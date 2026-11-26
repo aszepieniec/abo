@@ -3140,3 +3140,17 @@ fn undo_keeps_itself_and_each_mode() {
     refused(&dir, &["undo"], "hook");
     assert_eq!(std::fs::metadata(&year).unwrap().permissions().mode() & 0o777, 0o600);
 }
+
+/// An account moved whose balance is in its account in a commodity: the old
+/// one stays declared above it, as that stays where entries name it (I-A3),
+/// and the payable the configuration names moves with it.
+#[test]
+fn an_account_in_a_commodity_keeps_the_one_above_it() {
+    let dir = books("move-payable", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Pens", "Expenses:General=5.00", "Assets:Bank"]);
+    ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Trade"]);
+    let accounts = read(&dir, "journal/accounts.journal");
+    assert!(accounts.contains("account Liabilities:Payable\n") && accounts.contains("account Liabilities:Trade:EUR\n"), "{accounts}");
+    assert!(read(&dir, "abo.toml").contains("payable = \"Liabilities:Trade\""));
+    ok(&dir, &["check"]);
+}

@@ -3,7 +3,7 @@
 
 use super::args::{AgreementCmd, PartnerCmd, PartnerFlags, VersionFlags};
 use super::prompt::*;
-use super::run::{changed, changed_all, emit, still};
+use super::run::{changed, changed_as, emit, still};
 use crate::model::{self, Op};
 use crate::store::{self, Store};
 use crate::{input, views};
@@ -180,13 +180,15 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let v = version.version(&s.books, None, false)?;
             // Added, its signed copy filed, the one it replaces ended: one change.
             let filed = scan.as_ref().map(|p| scanned(p, signed.as_deref(), v.from, &id, 1, parties.first().map_or("", String::as_str))).transpose()?;
-            let ended = replaces.map(|old| -> Result<Op> { Ok(Op::AgreementEnd { id: old, status: model::AgreementStatus::Subsumed { by: id.clone(), on: v.from.yesterday()? } }) }).transpose()?;
+            let ended = replaces.clone().map(|old| -> Result<Op> { Ok(Op::AgreementEnd { id: old, status: model::AgreementStatus::Subsumed { by: id.clone(), on: v.from.yesterday()? } }) }).transpose()?;
             let add = Op::AgreementAdd { id, parties, version: v };
             let mut ops: Vec<&Op> = vec![&add];
             ops.extend(filed.as_ref().map(|(op, _)| op));
             ops.extend(ended.as_ref());
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
-            return changed_all(&mut s, &ops, &also, json);
+            // Logged as the one command of all it makes (MODEL.md §5.4).
+            let argv = crate::command::agreement(&add, filed.as_ref().map(|(op, _)| op), replaces.as_deref(), &s.books);
+            return changed_as(&mut s, &ops, &also, argv, json);
         }
         Some(AgreementCmd::Amend { id, version, no_template, scan, signed }) => {
             // What is not given is the version's in force from then.
@@ -199,7 +201,8 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let mut ops: Vec<&Op> = vec![&amend];
             ops.extend(filed.as_ref().map(|(op, _)| op));
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
-            return changed_all(&mut s, &ops, &also, json);
+            let argv = crate::command::agreement(&amend, filed.as_ref().map(|(op, _)| op), None, &s.books);
+            return changed_as(&mut s, &ops, &also, argv, json);
         }
         Some(AgreementCmd::Terminate { id, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Terminated { on: input::day(until.as_deref())? } },
         Some(AgreementCmd::Subsume { id, by, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on: input::day(until.as_deref())? } },

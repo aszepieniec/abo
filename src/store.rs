@@ -254,6 +254,18 @@ impl Store {
     /// takes back all, as it takes back the commit; none is made if one is
     /// refused.
     pub fn change_all(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
+        self.change_logged(ops, also, None).map(|(c, _)| c)
+    }
+
+    /// Operations as one change, logged as the one command `argv` that makes
+    /// them all, so that the log, run again, makes it as one change, which
+    /// one undo takes back (G-O8): a bill paid when it came, a bill filed
+    /// with its scan. With what each operation did, in turn.
+    pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], argv: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
+        self.change_logged(ops, also, Some(argv))
+    }
+
+    fn change_logged(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Option<Vec<String>>) -> Result<(Option<String>, Vec<String>)> {
         self.changeable()?;
         let mut n = self.books.clone();
         let mut lines: Vec<(Vec<String>, String)> = vec![];
@@ -263,11 +275,16 @@ impl Store {
             lines.push((crate::command::argv(op, &n), crate::command::subject(op, &n, &next)));
             n = next;
         }
-        let Some((argv, what)) = lines.pop() else { return Ok(None) };
+        let whats: Vec<String> = lines.iter().map(|(_, w)| w.clone()).collect();
+        let Some((argv, what)) = lines.pop() else { return Ok((None, whats)) };
         // The commit's subject says all; each line of the log, its own.
         let lower = |w: &str| w.chars().next().map_or(String::new(), |c| c.to_lowercase().collect::<String>() + &w[c.len_utf8()..]);
         let subject = lines.iter().map(|(_, w)| w.as_str()).chain([what.as_str()]).enumerate().map(|(i, w)| if i == 0 { w.to_string() } else { lower(w) }).collect::<Vec<_>>().join("; ");
-        self.write_lines(n, also, &[], &subject, lines, what.as_str(), argv)
+        let commit = match one {
+            None => self.write_lines(n, also, &[], &subject, lines, what.as_str(), argv)?,
+            Some(one) => self.write_lines(n, also, &[], &subject, vec![], &subject, one)?,
+        };
+        Ok((commit, whats))
     }
 
     /// Whether the books may be changed: not while a file holds a change no

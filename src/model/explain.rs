@@ -85,6 +85,9 @@ fn uses_account(m: &Books, a: &str) -> Vec<String> {
     if c.invoice.income == a {
         v.push("the company's settings name it the income invoices are booked to".to_string());
     }
+    if c.bill.payable.as_deref() == Some(a) {
+        v.push("the company's settings name it the payable".to_string());
+    }
     if m.vat_accounts().iter().any(|x| *x == a) {
         v.push("the company's settings name it a VAT account".to_string());
     }
@@ -419,6 +422,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 // Under the receivable, owed on per commodity: one named after one.
                 Op::AccountAdd(a) if *p == m.config.invoice.receivable && m.owes_per_commodity(p) => format!(
                     "{a} cannot be declared under {p}: what is under the receivable is named after a commodity declared, one for each, such as {p}:USD"
+                ),
+                Op::AccountAdd(a) if m.config.bill.payable.as_deref() == Some(p) && m.owes_per_commodity(p) => format!(
+                    "{a} cannot be declared under {p}: what is under the payable is named after a commodity declared, one for each, such as {p}:USD"
                 ),
                 Op::AccountAdd(a) if *p == m.config.invoice.receivable => format!(
                     "{a} cannot be declared under {p}: {}, and these books owe on it itself; a debt in another commodity is owed beside it, as {p}USD, which the invoice declares",
@@ -926,6 +932,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         "I-C3" => {
             let c = &n.config;
             let mut kinds: Vec<(String, &Account, &str)> = vec![("invoice.receivable".into(), &c.invoice.receivable, "an asset"), ("invoice.income".into(), &c.invoice.income, "an income account")];
+            kinds.extend(c.bill.payable.iter().map(|a| ("bill.payable".into(), a, "a liability")));
             let mut v = vec![];
             match &c.vat {
                 Vat::None => {}
@@ -950,6 +957,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             }
             if c.invoice.terms_days < 0 {
                 v.push(format!("the terms are {} days, below nought", c.invoice.terms_days));
+            }
+            if let Some((under, cy)) = c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).filter(|(_, cy)| n.commodities.contains_key(*cy)) {
+                v.push(format!("bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {under}"));
             }
             v
         }

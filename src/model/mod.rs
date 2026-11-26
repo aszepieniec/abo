@@ -332,8 +332,19 @@ pub struct Config {
     pub company: Company,
     pub vat: Vat,
     pub invoice: InvoiceCfg,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bill: BillCfg,
     #[serde(default)]
     pub payment: BTreeMap<String, PayOption>,
+}
+
+/// `[bill]`: added after the first format, so written only when set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BillCfg {
+    /// Where a bill paid when it came is owed (`Books::payable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payable: Option<Account>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1441,11 +1452,13 @@ impl Books {
     /// or has one under it that is; else the first option's.
     pub fn paid_from_in(&self, commodity: &str) -> Account {
         let balances = self.balances();
-        self.config
-            .payment
-            .values()
-            .map(|o| ops::suffixed(self, &o.account, commodity))
-            .find(|a| a.ends_with(&format!(":{commodity}")) || balances.keys().any(|(b, c)| b == a && c == commodity))
+        let at: Vec<Account> = self.config.payment.values().map(|o| ops::suffixed(self, &o.account, commodity)).collect();
+        // One that holds it first, then one declared for it: not one a
+        // payment would declare, while another option holds it.
+        at.iter()
+            .find(|a| balances.keys().any(|(b, c)| b == *a && c == commodity))
+            .or_else(|| at.iter().find(|a| a.ends_with(&format!(":{commodity}")) && self.accounts.contains(*a)))
+            .cloned()
             .unwrap_or_else(|| self.paid_from())
     }
 
@@ -1519,9 +1532,10 @@ impl Books {
         // Of accounts declared only: one mistyped is left to I-A1.
         let money = |p: &Posting| self.moves_money(&p.account) && self.postable(&p.account);
         let liability = |p: &Posting| class(&p.account) == "Liabilities";
-        // A liability a bill is owed on: VAT a bill charges itself, say, is not.
+        // The payable, or its account in a commodity: no other liability is
+        // read as what a bill paid when it came is owed on.
         let payable = self.payable();
-        let owed_on = |a: &str| payable.as_deref() == Some(a) || (1..=self.entries.len()).any(|id| matches!(self.entries[id - 1].kind, Kind::Bill(..)) && self.debt(id).is_some_and(|d| d.account == a || self.base_of(&d.account) == a));
+        let owed_on = |a: &str| payable.as_deref().is_some_and(|p| p == a || self.base_of(a) == p);
         // Money moved in (cash drawn, say), a liability debited (an old bill
         // paid), or a credit to what is neither: not a bill paid when it came.
         if ps.iter().any(|p| ((money(p) || liability(p)) && !credit(p)) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses")) {
@@ -1535,8 +1549,9 @@ impl Books {
             [a] => a.to_string(),
             _ => {
                 return Err(format!(
-                    "this bill is paid from {}, and a bill paid when it came is booked as the bill and one payment, from one account: book the bill crediting what is owed, such as Liabilities:Payable, with its total, then pay each part from its account",
-                    explain::and(&froms.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+                    "this bill is paid from {}, and a bill paid when it came is booked as the bill and one payment, from one account: book the bill crediting what is owed, {}, with its total, then pay each part from its account",
+                    explain::and(&froms.iter().map(|a| a.to_string()).collect::<Vec<_>>()),
+                    payable.as_deref().unwrap_or("such as Liabilities:Payable")
                 ))
             }
         };
@@ -1544,7 +1559,18 @@ impl Books {
         owing.sort();
         owing.dedup();
         let owes = match owing[..] {
-            [] => payable.clone().ok_or("a bill paid when it came is booked to a liability, what is owed, then paid from the money account: declare one, such as Liabilities:Payable")?,
+            [] => match payable.clone() {
+                Some(p) => p,
+                // No payable set, nor one to fall back on: set one, a
+                // liability declared already where there is one.
+                None => {
+                    let to = self.accounts.iter().find(|a| class(a) == "Liabilities" && self.postable(a)).cloned();
+                    return Err(match to {
+                        Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: `abo config set bill.payable {a}`, or the liability it is owed on"),
+                        None => "a bill paid when it came is owed on the payable, then paid from the money account, and no liability is declared to be it: `abo account add Liabilities:Payable`, then `abo config set bill.payable Liabilities:Payable`".to_string(),
+                    });
+                }
+            },
             [a] if owed_on(a) => a.to_string(),
             _ => return Ok(None),
         };
@@ -1559,6 +1585,9 @@ impl Books {
             _ if paid.iter().all(|p| p.cost.is_none() && p.amount.commodity == paid[0].amount.commodity) => {
                 (Amount { quantity: paid.iter().map(|p| p.amount.quantity).sum(), commodity: paid[0].amount.commodity.clone() }, None)
             }
+            _ if paid.iter().all(|p| p.amount.commodity == paid[0].amount.commodity) => {
+                return Err(format!("{from} is credited in more than one posting, at a cost: book the bill crediting what is owed with its total, then pay each part from {from}"))
+            }
             _ => return Err(format!("{from} is credited in more than one commodity: book the bill crediting what is owed with its total, then pay each part from {from}")),
         };
         let owed: Vec<&Posting> = ps.iter().filter(|p| liability(p)).collect();
@@ -1572,14 +1601,13 @@ impl Books {
         Ok(Some(PaidAtOnce { postings, from, amount: -amount.quantity, cost }))
     }
 
-    /// The liability a bill is owed on when none is named: the one the bill
-    /// booked last is owed on, whatever its date; with no bill yet, the
-    /// first named a payable.
+    /// Where a bill paid when it came is owed: `bill.payable`; in books
+    /// from before the key, the first liability named a payable (MODEL.md
+    /// §7.5). Never what earlier bills did, so the same postings book alike.
     pub fn payable(&self) -> Option<Account> {
         // Named without its commodity: the bill's own supplies it.
-        let last = (1..=self.entries.len()).rev().find_map(|id| matches!(self.entries[id - 1].kind, Kind::Bill(..)).then(|| self.debt(id)).flatten()).map(|d| self.base_of(&d.account).to_string());
         let owes = |a: &str| self.postable(a) || self.owes_per_commodity(a);
-        last.filter(|a| owes(a)).or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a)).cloned())
+        self.config.bill.payable.clone().or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a)).cloned())
     }
 
     /// What payment `id` takes off its debt: its one posting to the debt's
@@ -1704,6 +1732,7 @@ impl Books {
     pub fn config_accounts(&self) -> Vec<Account> {
         let c = &self.config;
         let mut v = vec![c.invoice.receivable.clone(), c.invoice.income.clone()];
+        v.extend(c.bill.payable.clone());
         match &c.vat {
             Vat::None => {}
             Vat::Flat { account, .. } => v.push(account.clone()),

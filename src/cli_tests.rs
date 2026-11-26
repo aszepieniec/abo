@@ -379,7 +379,8 @@ fn changes_at_once_are_each_made(#[strategy(2usize..6)] n: usize) {
 }
 
 /// `abo bill` given a bill paid when it came books it and its payment as
-/// one change: the bill settled, one commit, one undo taking back both.
+/// one change: the bill settled, one commit and one line of the log, the
+/// command as typed, and one undo taking back both.
 #[test]
 fn abo_bill_books_a_bill_paid_when_it_came() {
     let (_parent, books) = opened();
@@ -391,11 +392,82 @@ fn abo_bill_books_a_bill_paid_when_it_came() {
     let s = store::Store::open(&books).unwrap();
     assert_eq!(s.books.status(1, &s.books.standing()), Some(model::Status::Settled));
     let lines = store::lines(&books);
-    assert!(lines.len() == before + 2 && lines[before]["commit"] == lines[before + 1]["commit"], "{lines:?}");
+    assert!(lines.len() == before + 1 && lines[before]["argv"].to_string().contains("Assets:Bank"), "{lines:?}");
     assert!(abo(&books, start(), &args(&["undo"])).ok);
     // Both ids taken back: gaps, which no entry fills.
     let s = store::Store::open(&books).unwrap();
     assert!(s.books.entry(1).is_none() && s.books.entry(2).is_none());
+}
+
+/// `abo bill --paid-on` dates the payment apart from the bill, on or after
+/// it; without a money account to pay it from, it is refused.
+#[test]
+fn abo_bill_paid_on_dates_the_payment() {
+    let (_parent, books) = opened();
+    let o = abo(&books, start(), &args(&["bill", "--date", "2025-11-20", "--paid-on", "2025-11-25", "--desc", "Pens", "Expenses:Hosting=12.00", "Assets:Bank=-12.00"]));
+    assert!(o.ok, "{}", o.stderr);
+    let s = store::Store::open(&books).unwrap();
+    let dates: Vec<String> = [1, 2].map(|id| s.books.entry(id).unwrap().date.to_string()).into();
+    assert_eq!(dates, ["2025-11-20", "2025-11-25"]);
+    assert_eq!(s.books.status(1, &s.books.standing()), Some(model::Status::Settled));
+    // Before the bill: I-E3.
+    let o = abo(&books, start(), &args(&["bill", "--date", "2025-11-20", "--paid-on", "2025-11-19", "--desc", "Ink", "Expenses:Hosting=13.00", "Assets:Bank=-13.00"]));
+    assert!(!o.ok && o.json.as_ref().is_some_and(|j| j["rules"].to_string().contains("I-E3")), "{:?} {}", o.json, o.stderr);
+    // Owed, not paid: nothing for --paid-on to date.
+    let o = abo(&books, start(), &args(&["bill", "--paid-on", "2025-11-25", "--desc", "Ink", "Expenses:Hosting=13.00", "Liabilities:Payable=-13.00"]));
+    assert!(!o.ok && o.json.as_ref().is_some_and(|j| j["error"].as_str().unwrap_or("").contains("--paid-on")), "{:?} {}", o.json, o.stderr);
+    // A bill the rules refuse is refused in their words: I-A1, not --paid-on.
+    let o = abo(&books, start(), &args(&["bill", "--paid-on", "2025-11-25", "--desc", "Ink", "Expenses:Hosting=13.00", "Assets:Bnak=-13.00"]));
+    assert!(!o.ok && o.json.as_ref().is_some_and(|j| j["rules"].to_string().contains("I-A1")), "{:?} {}", o.json, o.stderr);
+}
+
+/// A bill filed with its scan and paid when it came, and an agreement added
+/// or amended with its signed copy, or replacing another, are each one
+/// change, logged as the one command that makes it: run again, the log
+/// makes the same books, an undo of it included (G-O8, MODEL.md §5.4).
+#[test]
+fn a_change_of_several_operations_is_one_line_of_the_log() {
+    let (_parent, books) = opened();
+    let src = Dir::new();
+    let scan = src.0.join("receipt.pdf");
+    std::fs::write(&scan, "%PDF-1.4\nreceipt\n%%EOF\n").unwrap();
+    let scan = scan.display().to_string();
+    let bill = |desc: &str, amount: &str| args(&["bill", "--date", "2025-11-20", "--scan", &scan, "--issuer", "Kiosk AG", "--paid-on", "2025-11-22", "--desc", desc, &format!("Expenses:Hosting={amount}"), "Assets:Bank"]);
+    let before = store::lines(&books).len();
+    let o = abo(&books, start(), &bill("Stamps", "3.00"));
+    assert!(o.ok, "{}", o.stderr);
+    assert_eq!(store::lines(&books).len(), before + 1);
+    let s = store::Store::open(&books).unwrap();
+    assert_eq!(s.books.status(1, &s.books.standing()), Some(model::Status::Settled));
+    assert!(s.books.documents.values().any(|d| d.of == Some(model::Of::Bill(1))));
+    // Taken back as one, and booked again: the log, run again, agrees.
+    assert!(abo(&books, start(), &args(&["undo"])).ok);
+    assert!(abo(&books, start(), &bill("Stamps again", "3.00")).ok);
+    assert!(abo(&books, start(), &args(&["bill", "--date", "2025-11-21", "--paid-on", "2025-11-23", "--desc", "Pens", "Expenses:Hosting=12.00", "Assets:Bank"])).ok);
+    assert!(abo(&books, start(), &args(&["undo"])).ok);
+    // An agreement added with its signed copy, amended with another, and
+    // replaced by one more, each one change: the last taken back.
+    let copy = |n: &str| {
+        let p = src.0.join(format!("{n}.pdf"));
+        std::fs::write(&p, format!("%PDF-1.4\n{n}\n%%EOF\n")).unwrap();
+        p.display().to_string()
+    };
+    assert!(abo(&books, start(), &args(&["partner", "add", "acme", "--name", "Acme"])).ok);
+    let (one, two, three) = (copy("one"), copy("two"), copy("three"));
+    for argv in [
+        vec!["agreement", "add", "acme-hosting", "--partner", "acme", "--from", "2025-10-01", "--scan", &one, "--signed", "2025-09-28"],
+        vec!["agreement", "amend", "acme-hosting", "--from", "2025-11-01", "--scan", &two],
+        vec!["agreement", "add", "acme-hosting-2", "--partner", "acme", "--from", "2025-11-15", "--scan", &three, "--replaces", "acme-hosting"],
+    ] {
+        let o = abo(&books, start(), &args(&argv));
+        assert!(o.ok, "{argv:?}: {}", o.stderr);
+    }
+    assert!(store::lines(&books).iter().rev().take(3).all(|l| l["argv"][0] == "agreement"), "one line each");
+    assert!(abo(&books, start(), &args(&["undo"])).ok);
+    let (_again_parent, again) = replayed(&books, start()).unwrap();
+    let theirs = store::Store::open(&books).unwrap().books;
+    let ours = store::Store::open(&again).unwrap().books;
+    assert_eq!(without_pdfs(ours), without_pdfs(theirs));
 }
 
 /// `abo invoices` and `abo reconcile` show what the model says: every
@@ -741,7 +813,8 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
 }
 
 /// `abo pay` without an amount pays what is open, from the first payment
-/// option's account: taken, the debt is settled.
+/// option's account that holds the debt's commodity (`paid_from_in`): taken,
+/// the debt is settled.
 #[proptest(cases(12))]
 fn pay_takes_what_is_open_from_money(#[strategy(plan())] plan: Vec<Step>, debt: proptest::sample::Index) {
     let (_parent, books, today) = after(&plan);
@@ -755,7 +828,7 @@ fn pay_takes_what_is_open_from_money(#[strategy(plan())] plan: Vec<Step>, debt: 
         prop_assert_eq!(n.open(d, &n.standing()), Decimal::ZERO);
         let Some(model::Kind::Payment { postings, .. }) = n.entries.last().map(|e| &e.kind) else { panic!("no payment") };
         // From where a payment comes unless said, as the model says.
-        prop_assert!(postings.iter().any(|p| p.account == m.paid_from()));
+        prop_assert!(postings.iter().any(|p| p.account == m.paid_from_in("EUR")), "{postings:?} {}", m.paid_from_in("EUR"));
     } else {
         prop_assert_eq!(n, m);
     }
@@ -866,6 +939,14 @@ pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
             let doc = parent.0.join(argv[at].replace('/', "-"));
             std::fs::write(&doc, bytes).unwrap();
             argv[at] = doc.display().to_string();
+        }
+        // A bill or an agreement filed with its scan: the scan, likewise.
+        if let Some(i) = argv.iter().position(|a| ["bill", "agreement"].contains(&argv[0].as_str()) && a.starts_with("--scan=")) {
+            let at = argv[i]["--scan=".len()..].to_string();
+            let bytes = Command::new("git").args(["show", &format!("{}:{}", l["commit"].as_str().unwrap(), at)]).current_dir(books).output().unwrap().stdout;
+            let doc = parent.0.join(at.replace('/', "-"));
+            std::fs::write(&doc, bytes).unwrap();
+            argv[i] = format!("--scan={}", doc.display());
         }
         // Each corporate document from the commit that added it, under its own name.
         if argv.starts_with(&["corporate".into(), "add".into()]) {

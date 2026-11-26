@@ -473,8 +473,8 @@ it. Its hash is a check, so that a PDF changed or lost since is a problem
 
 Every invoice in the books is one abo issued, so every invoice has both. An
 invoice issued elsewhere — before abo, or by other software — is not an
-invoice to the model; should books ever need to hold one, that is the time to
-model it.
+invoice to the model; DESIGN M8 specifies one, the external invoice, not
+built yet.
 
 **Other supporting documents** — a receipt, a bank's confirmation — are left
 out of the model. Should they be wanted, they would be kept as bills' and
@@ -555,8 +555,9 @@ of today's Bills page cannot occur.
 
 `Config` is `abo.toml`: the company's name, address, tax number and currency,
 and the date the books are closed through; the VAT method and its accounts;
-the receivable, income, terms and VAT rate invoices are issued with; and the
-payment options, by id. Its invariants
+the receivable, income, terms and VAT rate invoices are issued with; the
+payable a bill paid when it came is owed on; and the payment options, by
+id. Its invariants
 are in §4.8. It is part of the state, so changing it is an operation like any
 other (§5.2).
 
@@ -865,12 +866,12 @@ does, and that the books do not depend on the tree.
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
 | G-O6 | Changes sent at once are each made, one after another | §5 | `changes_at_once_are_each_made` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
-| G-O8 | Every commit abo makes holds the command of each of its operations (§5.4), whoever made it, a terminal or a form: every part of the operation written out, a document named where it is filed. The commands of all of them, run in order in an empty directory, `abo init` first, on any later day, each document read from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. Commits abo did not make, and books from before commits held their commands, are outside it. One function writes an operation as its command, another as its commit's subject. A command is one line of its commit, a newline in a word written `\n`; one over two lines, as commits made before that hold, is read back whole | §5 | `the_log_makes_each_change_again`, `abo-web::the_web_is_the_model`, `a_command_over_two_lines_is_read_whole` |
+| G-O8 | Every commit abo makes holds the command of each of its operations, or of a change of several the one command that makes them all (§5.4), whoever made it, a terminal or a form: every part of the operation written out, a document named where it is filed. The commands of all of them, run in order in an empty directory, `abo init` first, on any later day, each document read from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. Commits abo did not make, and books from before commits held their commands, are outside it. One function writes an operation as its command, another as its commit's subject. A command is one line of its commit, a newline in a word written `\n`; one over two lines, as commits made before that hold, is read back whole | §5 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `abo-web::the_web_is_the_model`, `a_command_over_two_lines_is_read_whole` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
 | G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
-| G-O13 | A bill's postings that credit one money account and no other credit but an expense or the one liability a bill is owed on, and debit neither, are read as a bill crediting that liability with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back. Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came` |
+| G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
 | G-O16 | Every command abo suggests, in a message or its help, is written in backticks and reads as a command abo takes, its blanks filled in; one a regression test is told to type runs, in a copy of its books, without a usage error or a panic | §5 | `every_command_abo_suggests_reads` |
@@ -1050,8 +1051,10 @@ not reused: those missing below were rules about a value now derived.
   same network.
 - **I-C3** Every account the configuration names is of its kind: money arrives
   in an asset, the receivable is an asset, income is income, input VAT is an
-  asset, output and flat-rate VAT are liabilities. A flat rate is above
-  nought; terms and the VAT rate are not below it.
+  asset, output and flat-rate VAT are liabilities, the payable is a
+  liability, and not an account in a commodity, since it owes in one for
+  each under it. A flat rate is above nought; terms and the VAT rate are
+  not below it.
 
 ### 4.9 Conditions on a change
 
@@ -1310,7 +1313,8 @@ again. `account move from to` is the move by an entry: `from` and every
 account under it are declared under `to` in their stead, one entry dated
 `date` moves each balance there, and the configuration names the new
 accounts; each old one stays where an entry or a statement names it, at
-nought, and is taken out where nothing does. Earlier periods and statements
+nought, or above its account in a commodity that stays, and is taken out
+where nothing does. Earlier periods and statements
 keep the old names. A VAT box's query is left as written: one naming a moved
 account is set again. A price removed changes no invoice:
 each holds the price it used.
@@ -1405,12 +1409,25 @@ same state (G-O8), but for what no command holds: an invoice PDF made again,
 and what a commit abo did not make changed. So the git history, not the log,
 is what restores a state.
 
-Two operations may be made as one change: the second applied to the state
-the first leaves, each checked as if alone, neither made if either is
-refused. The change is one commit and two lines of the log, each its own
-operation's command; undo takes back both, as the change was one. The
-browser's **File and book it** is the one such pair: a `file` and the
-`bill` that names its document.
+Two or three operations may be made as one change: each applied to the
+state the one before leaves, each checked as if alone, none made if any is
+refused. The change is one commit, and undo takes back all, as the change
+was one. It is logged as one line, the one command that makes it all, so
+that the log, run again, makes it as one change, and an undo of it takes
+back what the undo it records took back:
+
+- a bill paid when it came (G-O13), the `bill` and the `pay` of what the
+  money account paid, dated as the bill or `--paid-on`, logged with the
+  money account's posting as given and `--paid-on`;
+- a bill filed with its document, the browser's **File and book it** or
+  `abo bill --scan <file> --issuer <name>`, the `file` and the `bill` that
+  names it, logged with `--scan` naming the document where it is filed;
+- both, the `file`, the `bill` and the `pay`;
+- an agreement added or amended with its signed copy, or added in place
+  of another (§5.5): the `agreement_add` or `amend`, the `file` of its
+  copy and the `agreement_end` of the one replaced, logged as `abo
+  agreement add` or `amend` with `--scan` naming the copy where it is
+  filed, `--signed` its date, and `--replaces`.
 
 ### 5.5 Partners and agreements
 
@@ -1450,8 +1467,7 @@ id, or an agreement's version as `<id>/<n>`. `add` and `amend` given
 `--scan` file it as the new version's signed copy, dated `--signed` or
 else `--from`; `add --replaces=<old>` subsumes `<old>` by the new one, its
 last day the day before the new one's `--from`. What one command does is
-one change, a line of the log for each operation, as `abo file` and `abo
-agreement subsume` would log it. An invoice issued under an
+one change, logged as that one command (§5.4). An invoice issued under an
 agreement takes what it is not given from the invoice template of the
 version in force on the day it is for, its `--period`'s first or else its
 date; logged, what was left blank is written out
@@ -1686,6 +1702,17 @@ at its default and that `render` does not write is therefore canonical too
 (§8), and the next change abo makes writes the file without it. The format of
 fresh books' `abo.toml` is frozen in `src/model/format/abo.toml`, and a test
 holds `render` to it, so that a change to it is made on purpose.
+
+`bill.payable` is the second. It breaks two rules on purpose. `abo init`
+writes it, though fresh books' default would give the same account, so
+that the payable is the configuration's, never a name's: against rule 2,
+so books opened by this abo are refused by an older one, which does not
+know the key (rule 3). And its default breaks rule 1: before it, the payable was the liability the last bill was
+owed on, so that the same postings booked one way or another as earlier
+bills had gone (G-O13). Absent, it is the first declared liability whose
+name holds `payable`, and owes in its own name or in its accounts in
+commodities: what abo did before any bill was booked, and never what
+earlier bills did.
 
 ### 7.6 partners.toml and contracts/
 

@@ -598,6 +598,9 @@ pub(crate) enum Cmd {
     /// Book a supplier's bill: its postings, written as `abo post` takes them,
     /// one of which credits what is owed to a liability account, as
     /// `'Expenses:General 400.00' 'Assets:VAT:Input 40.00' Liabilities:Payable`.
+    /// Paid when it came, the money account it was paid from in its place,
+    /// as `'Expenses:General 12.50' Assets:Bank`: booked as the bill, owed on
+    /// the payable (`bill.payable`), and its payment, as one change.
     Bill {
         /// Defaults to the document's date, else today.
         #[arg(long)]
@@ -607,6 +610,13 @@ pub(crate) enum Cmd {
         /// The filed document it is the bill of, by its path or hash.
         #[arg(long)]
         document: Option<String>,
+        /// A document to file and book it with, as one change: a scan or a
+        /// PDF, dated --date; with --issuer.
+        #[arg(long, conflicts_with = "document", requires = "issuer")]
+        scan: Option<PathBuf>,
+        /// Who issued the --scan, to name the file after.
+        #[arg(long, requires = "scan")]
+        issuer: Option<String>,
         /// Book it though a bill owing the same is booked already within a
         /// week of it: it is another just like it. Not under the same number
         /// of the supplier's, which is that bill whatever is said.
@@ -624,6 +634,10 @@ pub(crate) enum Cmd {
         /// one number are one bill, whatever each owes.
         #[arg(long)]
         partner: Option<String>,
+        /// The day it was paid, when its postings pay it from a money
+        /// account and that is not the bill's date: on or after it.
+        #[arg(long)]
+        paid_on: Option<String>,
         /// As `abo post` takes them.
         postings: Vec<String>,
     },
@@ -793,7 +807,8 @@ pub(crate) enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         amount: Option<String>,
         /// The money account it is paid from, or, for an invoice, into.
-        /// Defaults to the first payment option's.
+        /// Defaults to the first payment option's that holds what is paid,
+        /// else the first payment option's; with none, Assets:Bank.
         #[arg(long)]
         from: Option<String>,
         /// What was paid, when in another commodity than the debt's:

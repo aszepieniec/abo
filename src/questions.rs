@@ -592,6 +592,7 @@ pub fn books(a: &Answers) -> NewBooks {
                 terms_days: 30,
                 vat_rate: if matches!(vat, Vat::None) { Decimal::ZERO } else { rate("sales_rate") },
             },
+            bill: model::BillCfg { payable: Some("Liabilities:Payable".into()) },
             vat,
             payment,
         },

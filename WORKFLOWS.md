@@ -319,7 +319,9 @@ whatever their dates, and is refused even when said to be another (N8).
 `bills/<year>/<date>-<issuer>-<hash>.<ext>`, its type read from
 its bytes, and the bill is booked, dated as the document, the
 document naming it in `bills/index`: in the browser one change, which one
-Undo takes back (MODEL.md §5.4); in a terminal two. **File it, to book
+Undo takes back (MODEL.md §5.4); in a terminal two, or one,
+`abo bill --scan <file> --issuer <name> --desc <text> <postings>`, which
+files and books as one change. **File it, to book
 later** on the form files the document alone, as `abo file` does. In the browser a bill the rules refuse
 files nothing, and the form comes back filled in but for the document. A
 document filed and not booked is listed under the form as **Filed, not booked
@@ -327,6 +329,23 @@ yet**; **Book it** opens the form with that document. A bill may be booked
 with no document, and its document filed later (**Upload** on the bill, which
 asks who issued it, or `abo file --for <bill>`). `abo bill --date`, given with
 a document, must be the document's date.
+
+**Paid when it came.** A bill whose postings credit a money account in
+place of a liability — `'Expenses:Office 70.95' Assets:Bank`, a receipt
+paid by card — is booked as the bill, owed on the payable (`bill.payable`, which
+`abo init` sets to `Liabilities:Payable` and `abo config set
+bill.payable` changes), and its payment
+from that account, as one change, which one Undo takes back (MODEL.md
+§5.4); the bill shows as settled. On the form, the same postings do the
+same. The payment is dated as the bill, or, in a terminal, `abo bill
+--paid-on <date>`: on or after the bill's date (I-E3), so a bill paid by
+transfer days after its date is booked with the day the money left. Paid from two money
+accounts, in two commodities, or from one account in two postings at a
+cost, it is refused with how to book it: the
+bill crediting the payable with its total, then a payment from each
+(B4). `--paid-on` with postings not read as a bill and its payment is
+refused: by the rule the bill breaks, or, where they make a bill as they
+stand, as having no payment to date.
 
 ### B3. The same bill twice — Supported
 Filing a document already filed is refused; booking a document a standing

@@ -80,7 +80,7 @@ pub fn rule(code: &str) -> &'static str {
         "I-S3" => "a statement's closing balance is the sum of every posting it and the account's earlier statements clear",
         "I-C1" => "the company's configuration is well formed",
         "I-C2" => "a payment option has what its kind needs",
-        "I-C3" => "each account the configuration names is of its kind, an asset or income, and no figure in it is below nought",
+        "I-C3" => "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought",
         "I-T1" => "a partner's or an agreement's id is well formed",
         "I-T2" => "what names a partner or an agreement names one there is",
         "I-T3" => "an agreement has its parties and versions",
@@ -384,7 +384,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     posted.extend(m.statements.keys().map(|k| k.0.as_str()));
     // The receivable is named, and debts are owed under it, one account
     // per commodity: it is declared, and may have those under it.
-    let configured: Vec<Account> = m.config_accounts().into_iter().filter(|a| *a != m.config.invoice.receivable || !m.owes_per_commodity(a)).collect();
+    let configured: Vec<Account> = m.config_accounts().into_iter().filter(|a| (*a != m.config.invoice.receivable && Some(a) != m.config.bill.payable.as_ref()) || !m.owes_per_commodity(a)).collect();
     posted.extend(configured.iter().map(String::as_str));
     // An account's account in a commodity not declared: the commodity is
     // what is lacking, said once, with the others.
@@ -739,6 +739,11 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
     }
     let mut kinds = vec![(&c.invoice.receivable, "Assets"), (&c.invoice.income, "Income")];
+    kinds.extend(c.bill.payable.iter().map(|a| (a, "Liabilities")));
+    // The payable owes per commodity under it: it is not one of those.
+    if c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).is_some_and(|(_, cy)| m.commodities.contains_key(cy)) {
+        no!("I-C3", "bill.payable names an account in a commodity");
+    }
     match &c.vat {
         Vat::None => {}
         Vat::Flat { account, rate } => {

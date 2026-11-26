@@ -369,6 +369,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             let c = &mut n.config;
             let mut named: Vec<&mut Account> = vec![&mut c.invoice.receivable, &mut c.invoice.income];
+            named.extend(c.bill.payable.as_mut());
             match &mut c.vat {
                 Vat::None => {}
                 Vat::Flat { account, .. } => named.push(account),
@@ -381,7 +382,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // ponytail: an hledger query of a VAT box is left as written;
             // one naming a moved account is the bookkeeper's to set again.
             let posted: BTreeSet<Account> = n.all_postings().into_iter().map(|(_, _, p)| p.account).chain(n.statements.keys().map(|k| k.0.clone())).collect();
-            for a in moved.iter().filter(|a| !posted.contains(*a)) {
+            // An old one stays where an entry names it, and so does the one
+            // above an account in a commodity that stays (I-A3).
+            let in_commodity = |a: &str| posted.iter().any(|p| p.strip_prefix(a).and_then(|r| r.strip_prefix(':')).is_some_and(|c| n.commodities.contains_key(c)));
+            for a in moved.iter().filter(|a| !posted.contains(*a) && !in_commodity(a)) {
                 n.accounts.remove(a);
             }
         }
@@ -662,7 +666,7 @@ pub enum Shape {
 
 pub fn shape(key: &str) -> Shape {
     match key.split('.').collect::<Vec<_>>()[..] {
-        ["company"] | ["vat"] | ["invoice"] | ["payment"] | ["payment", _] => Shape::Table,
+        ["company"] | ["vat"] | ["invoice"] | ["bill"] | ["payment"] | ["payment", _] => Shape::Table,
         ["invoice", "terms_days"] => Shape::WholeNumber,
         _ => Shape::Text,
     }
@@ -698,7 +702,7 @@ fn keys(root: &toml::Value, path: &[&str]) -> Option<Vec<(&'static str, Holds, b
     use Holds::*;
     let method = root.get("vat").and_then(|v| v.get("method")).and_then(toml::Value::as_str).unwrap_or("");
     Some(match path {
-        [] => vec![("company", Keys, true), ("vat", Keys, true), ("invoice", Keys, true), ("payment", Any, false)],
+        [] => vec![("company", Keys, true), ("vat", Keys, true), ("invoice", Keys, true), ("bill", Keys, false), ("payment", Any, false)],
         ["company"] => vec![("name", Text, true), ("currency", Text, true), ("address", Text, false), ("tax_id", Text, false), ("country", Text, false), ("closed_through", Date, false), ("cost_method", OneOf(&["fifo", "average"]), false)],
         ["vat"] => {
             let mut k = vec![("method", OneOf(&["none", "flat", "effective"]), true)];
@@ -709,6 +713,7 @@ fn keys(root: &toml::Value, path: &[&str]) -> Option<Vec<(&'static str, Holds, b
             }
             k
         }
+        ["bill"] => vec![("payable", Text, false)],
         ["invoice"] => vec![("receivable", Text, true), ("income", Text, true), ("terms_days", WholeNumber, true), ("vat_rate", Number, true)],
         ["payment"] => return None,
         ["payment", _] => {
@@ -1137,13 +1142,20 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         let same_partner = |id: EntryId| partner.is_some() && standing[id] && matches!(&m.entries[id - 1].kind, Kind::Bill(_, more) if more.partner.as_ref() == partner);
         let mut q = new.owed.quantity;
         q.rescale(m.places(&new.owed.commodity));
+        // The standing bill's number as it holds it, which `abo bills` shows.
+        let theirs = |id: EntryId| match &m.entries[id - 1].kind {
+            Kind::Bill(_, more) => more.number.clone(),
+            _ => number.to_string(),
+        };
         if let Some(id) = (1..=m.entries.len()).find(|&id| same_partner(id) && same_number(&m.entries[id - 1].kind)) {
+            let number = theirs(id);
             v.push(Violation {
                 code: "N8",
                 what: format!("{}, dated {}, is the bill of partner {} under their number {number}; a supplier numbers each bill once, so this is that bill", name(m, id), m.entries[id - 1].date, partner.unwrap()),
                 of: Subject::Field("number"),
             });
         } else if let Some(id) = (1..=m.entries.len()).find(|&id| owes_same(id) && same_number(&m.entries[id - 1].kind)) {
+            let number = theirs(id);
             v.push(Violation {
                 code: "N8",
                 what: format!("{}, dated {}, under the supplier's number {number}, owes the same, {q} {}, on {}; a supplier numbers each bill once, so this is that bill", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account),

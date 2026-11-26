@@ -246,6 +246,44 @@ fn version_flags(v: &model::Version) -> Vec<String> {
     a
 }
 
+/// `abo bill` as typed, for a change that is more than the bill: its
+/// postings as given, with the money account a bill paid when it came is
+/// paid from; `--paid-on`, where the payment is dated apart; and `--scan`
+/// and `--issuer`, where its document is filed with it, named where it is
+/// filed. The one command of the change, which makes it again as one
+/// (MODEL.md §5.4).
+pub fn bill(bill: &Op, typed: &[model::Posting], paid_on: Option<model::Date>, scan: Option<(&str, &str)>, m: &Books) -> Vec<String> {
+    let Op::Bill { date, description, document, again, more, .. } = bill else { return argv(bill, m) };
+    let op = Op::Bill { date: *date, description: description.clone(), postings: typed.to_vec(), document: document.clone().filter(|_| scan.is_none()), again: *again, more: more.clone() };
+    let mut a = argv(&op, m);
+    let mut flags = vec![];
+    if let Some((path, issuer)) = scan {
+        flags.extend([format!("--scan={path}"), format!("--issuer={issuer}")]);
+    }
+    flags.extend(paid_on.filter(|d| d != date).map(|d| format!("--paid-on={d}")));
+    let at = a.iter().position(|w| w == "--").unwrap_or(a.len());
+    a.splice(at..at, flags);
+    a
+}
+
+/// `abo agreement add` or `amend` as one command, for a change that is more
+/// than the version: `--scan` naming its signed copy where it is filed,
+/// `--signed` the day it is dated, and `--replaces`, the agreement the new
+/// one subsumes. The one command of the change, which makes it again as one
+/// (MODEL.md §5.4).
+pub fn agreement(op: &Op, scan: Option<&Op>, replaces: Option<&str>, m: &Books) -> Vec<String> {
+    let mut a = argv(op, m);
+    let mut flags = vec![];
+    if let Some(Op::File { sha256, date, name, ext, of }) = scan {
+        let filed = model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256);
+        flags.extend([format!("--scan={filed}"), format!("--signed={date}")]);
+    }
+    flags.extend(replaces.map(|r| format!("--replaces={r}")));
+    let at = a.iter().position(|w| w == "--").unwrap_or(a.len());
+    a.splice(at..at, flags);
+    a
+}
+
 /// What `op` did, as a commit's subject says it and the log keeps it: of the
 /// books before it, `m`, and after it, `n`.
 pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
