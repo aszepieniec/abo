@@ -480,9 +480,25 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
             }
         }
     }
-    for (p, _) in &c.puts {
+    for (p, bytes) in &c.puts {
         if let Some(e) = t.repo(p) {
             return Err(e);
+        }
+        // There already, as it is to be written, and not committed: the
+        // file a replayed log line names, read from its commit (G-O8).
+        // A `.keep` not committed is settled first, as MODEL §10 has it.
+        let keep = p.rsplit('/').next().is_some_and(|n| folded(n) == folded(KEEP));
+        if !keep && !t.is_file(p) && std::fs::symlink_metadata(s.root.join(p)).is_ok_and(|m| m.is_file()) && std::fs::read(s.root.join(p)).is_ok_and(|was| was == *bytes) {
+            // Taken in as abo writes every document, a file of its own, not
+            // executable: this one, the same bytes, goes, and abo writes
+            // its own, so that a hard link's other name is left as it was.
+            // Kept aside in abo's scratch, so that undo leaves it lying there
+            // again, not committed, as it was.
+            let kept = s.root.join(".abo/kept").join(p);
+            std::fs::create_dir_all(kept.parent().unwrap_or(&s.root))?;
+            std::fs::copy(s.root.join(p), &kept)?;
+            std::fs::remove_file(s.root.join(p))?;
+            continue;
         }
         // A link committed by hand that the change takes out is no link to
         // write through: it is moved aside first.
@@ -592,7 +608,7 @@ fn said(paths: &[String]) -> String {
 /// commit, however many.
 pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
     let t = Tree::read(&s.root)?;
-    let srcs = from.iter().map(|f| there(&t, f, "moved")).collect::<Result<Vec<_>>>()?;
+    let srcs = from.iter().map(|f| there(&t, f, "moved").map_err(|e| uncommitted(&s.root, f, "moves", e))).collect::<Result<Vec<_>>>()?;
     if let Some(keep) = srcs.iter().find(|p| !t.is_dir(p) && p.rsplit('/').next().is_some_and(|n| folded(n) == folded(KEEP))) {
         let dir = keep.rsplit_once('/').unwrap().0;
         return Err(refused(format!("{keep} keeps its directory, and goes only with it: move {dir} instead")));
@@ -727,7 +743,7 @@ pub fn rm(s: &mut Store, paths: &[String]) -> Result<String> {
     let t = Tree::read(&s.root)?;
     let mut ats: Vec<String> = vec![];
     for p in paths {
-        let at = there(&t, p, "removed")?;
+        let at = there(&t, p, "removed").map_err(|e| uncommitted(&s.root, p, "takes out", e))?;
         if let Some((dir, _)) = at.rsplit_once('/').filter(|(d, n)| {
             // One of two in other capitals may go: the other keeps it.
             let other = t.files.keys().any(|o| *o != at && o.rsplit_once('/').is_some_and(|(od, on)| od == *d && folded(on) == folded(KEEP)));
@@ -781,4 +797,14 @@ fn blobs(root: &Path, paths: &[String]) -> Result<Vec<Vec<u8>>> {
         at = end + 1 + size + 1;
     }
     Ok(all)
+}
+
+/// Not in the tree, but on disk: not committed, which abo neither moves nor
+/// takes out; said so, not as a path that is not there.
+fn uncommitted(root: &Path, path: &str, verb: &str, e: anyhow::Error) -> anyhow::Error {
+    let p = path.strip_suffix('/').unwrap_or(path);
+    match p.starts_with("corporate/") && root.join(p).symlink_metadata().is_ok() {
+        true => refused(format!("{p} is not committed: abo {verb} only what it committed; commit it yourself, or leave it be")),
+        false => e,
+    }
 }

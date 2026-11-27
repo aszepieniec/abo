@@ -106,6 +106,7 @@ struct Books {
     partners:    Map<Id, Partner>,                            // whom invoices go to and bills come from (§2.9)
     agreements:  Map<Id, Agreement>,                          // contracts with partners, in versions (§2.9)
     comments:    Map<usize, Comment>,                         // what people said of bills and invoices (§2.10)
+    moved:       Map<Account, Account>,                       // accounts moved, still declared, and where to (§5.1)
 }
 ```
 
@@ -386,7 +387,9 @@ not booked yet, and the Bills page lists it as one. It names its version and
 the version does not name it, so a contract's scan is filed for version 1
 after version 3 is added, and no version changes. It is not taken out: the
 agreement is kept as a record, and its documents with it. Filed by mistake,
-it is taken back by undo while nothing has happened since.
+it is taken back by undo while nothing has happened since; an agreement
+added by mistake is removed with its documents, while nothing else names
+it.
 
 **An invoice's content** is what it says. Its amounts are not in it: they
 follow.
@@ -647,7 +650,7 @@ starts from the template of the version in force on the day it is for,
 and the person issuing it says what changes. It is a form's fields, not an invoice:
 checked as any text is (I-C1), and for nothing it names, so a template
 naming an account moved since is refused when an invoice is issued from
-it, as the form refuses one typed. It is corrected in a new version.
+it (N15), as the form refuses one typed. It is corrected in a new version.
 
 **Status.** An agreement is active until it is terminated, or subsumed by
 another — a framework contract replacing the separate ones it gathers, a
@@ -819,8 +822,8 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-T1 | Whatever names a partner or an agreement — an invoice, a bill, an entry, an agreement, a document — names one there is; one is removed exactly when nothing names it | I-T1, I-T2 | `a_partner_is_removable_iff_unnamed`, `an_agreement_is_removable_iff_unnamed` |
-| G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo; one terminated or subsumed stays so and takes no new version, and no agreement is subsumed, through others, by itself | I-T3, I-T5, N11 | `versions_are_kept`, `ended_agreements_stay_ended` |
+| G-T1 | Whatever names a partner or an agreement — an invoice, a bill, an entry, an agreement, a document — names one there is; one is removed exactly when nothing names it, an agreement's own signed copies aside, which go with it | I-T1, I-T2 | `a_partner_is_removable_iff_unnamed`, `an_agreement_is_removable_iff_unnamed` |
+| G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo, or with its agreement, removed while nothing else names it; one terminated or subsumed stays so and takes no new version, and no agreement is subsumed, through others, by itself | I-T3, I-T5, N11 | `versions_are_kept`, `ended_agreements_stay_ended` |
 | G-T3 | An invoice under an agreement is to one of its parties, and one standing is for a day on or after the agreement begins, its period, if any, beginning by its last day; the version in force on the day it is for stays the one it was issued under, while it stands | I-T4, N10 | `invoices_under_an_agreement_are_to_its_parties_while_in_force`, `what_is_issued_keeps_its_version` |
 | G-T4 | What a partner owes, and is owed, in each commodity, is what their debts have open | I-T2, I-P1 | `partners_owe_what_their_debts_have_open` |
 
@@ -875,6 +878,7 @@ does, and that the books do not depend on the tree.
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
 | G-O16 | Every command abo suggests, in a message or its help, is written in backticks and reads as a command abo takes, its blanks filled in; one a regression test is told to type runs, in a copy of its books, without a usage error or a panic | §5 | `every_command_abo_suggests_reads` |
+| G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but for what follows an entry made before the move; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
 ### Whoever uses the pages
 
@@ -944,6 +948,11 @@ not reused: those missing below were rules about a value now derived.
   and every statement of it is in `C`. So `Assets:Wallet:BTC` is declared
   with `Assets:Wallet`, `Assets:BTC:Cold` is not declared, and a commodity
   is not declared while an account named after it holds another.
+- **I-A4** An account moved (§5.1) names where it went: another account
+  of its class, declared, with none under it but its accounts in
+  commodities, and not moved itself. So the account it names is not taken
+  out, nor is one declared under it, while the mark stands. So its successor takes postings, and a
+  move of that successor carries the mark on with it.
 - **I-K0** A commodity is three or more capital letters, A to Z, or a
   currency's sign alone, such as `$` or `€`, with 0 to 8
   places — BTC's eight. With the 12 digits I-K3 allows before the point, an
@@ -1051,9 +1060,11 @@ not reused: those missing below were rules about a value now derived.
   same network.
 - **I-C3** Every account the configuration names is of its kind: money arrives
   in an asset, the receivable is an asset, income is income, input VAT is an
-  asset, output and flat-rate VAT are liabilities, the payable is a
+  asset, a payment option's account neither the receivable nor input VAT
+  nor under either, output and flat-rate VAT are liabilities, the payable is a
   liability, and not an account in a commodity, since it owes in one for
-  each under it. A flat rate is above nought; terms and the VAT rate are
+  each under it; and none is an account moved (§5.1), as the settings
+  follow a move. A flat rate is above nought; terms and the VAT rate are
   not below it.
 
 ### 4.9 Conditions on a change
@@ -1137,10 +1148,11 @@ neither for an entry made long ago.
   an account posted to has none under it (I-A2).
 - **N13** No account is declared, by `account add`, as where `account move`
   moves one, or as a payment option's, with a segment begun by a lower-case
-  letter, or with a space or a `;` in it: one account has one spelling,
-  `Assets:Bank`, never also `Assets:bank`; a posting typed `Expenses:General
-  12.50` ends the name at its first space; and `;` begins a comment wherever
-  hledger reads one. One declared before stays as it is, since the
+  letter, or with a space, a `;` or a `,` in it: one account has one
+  spelling, `Assets:Bank`, never also `Assets:bank`; a posting typed
+  `Expenses:General 12.50` ends the name at its first space; `;` begins a
+  comment wherever hledger reads one; and a tag's value ends at a comma, so
+  a mark naming one (§5.1) would not. One declared before stays as it is, since the
   entries that post to it never change.
 
 - **N14** Nothing is booked to income, expenses or equity in another
@@ -1150,6 +1162,17 @@ neither for an entry made long ago.
   none: it is worth what that cost. Nor is a price taken out that such a
   posting is valued at.
 
+- **N15** Nothing new is booked to an account moved (§5.1), nor to its
+  accounts in commodities: an entry, a bill, an invoice, a payment from it
+  or a write-off to it is refused, naming the account it was moved to.
+  What follows an entry made before the move posts where that did: a
+  reversal, a credit note, and a payment's posting to its debt's own
+  account; but none dated before the old account's last posting, the
+  move's, so that it stays at nought from the move on. Nor do the
+  settings name one: they follow a move, and are not set back. So the old
+  name, kept where entries name it, takes no new figure by mistake: a
+  template, a habit, a script naming it.
+
 The conditions hold of every operation but `undo`, which takes back the last
 one and makes no change of its own: a period closed by mistake is reopened by
 undo, while nothing has happened since.
@@ -1157,7 +1180,7 @@ undo, while nothing has happened since.
 ### 4.10 Partners and agreements
 
 - **I-T1** Partner and agreement ids are well formed: one or more of a-z, 0-9
-  and `-`. A partner is named on their first line, and their tax number, if
+  and `-`; and no agreement's is `index`, which `contracts/index` is. A partner is named on their first line, and their tax number, if
   any, is one line.
 - **I-T2** What names a partner or an agreement names one there is: a bill's
   partner, an invoice's `to` and `agreement`, a plain entry's link's partner
@@ -1236,7 +1259,7 @@ Violations the books held before the operation are kept as `check` says them.
 | `agreement_add(id, parties, version)` | an active `Agreement` of one version, its template without the fields left blank, and none if none is left; refused if the id is taken |
 | `amend(agreement, version)` | a version, added after the agreement's last |
 | `agreement_end(id, status)` | the agreement's status: terminated, or subsumed by another, on a day |
-| `agreement_remove(id)` | an agreement nothing names: one added by mistake |
+| `agreement_remove(id)` | an agreement nothing names but its own signed copies, and those with it: one added by mistake |
 | `comment(entry, text)` | a `Comment` on the bill or invoice `entry`: a carriage return a newline, a tab four spaces, each line without the spaces it ends with, and no blank line first or last |
 | `uncomment(id)` | removes comment `id` |
 | `undo()` | the state before the last operation (§5.3) |
@@ -1304,6 +1327,11 @@ rearrangement is confirmed: a move each, in the order made. What each refuses is
 | `account move` of a class, into another class, or under itself | a balance says what its class is |
 | `account move` onto an account that holds a balance | the two would be one; onto one at nought, such as the name it had before, it goes |
 | `account move` of an account a standing debt is owed on | a payment takes off the debt's own account |
+| `account move` dated before a posting to the account or one under it | the move carries the balance on its day, and the old account is at nought from then |
+| `account move` of an account in a commodity alone, `Assets:Bank:EUR` | it is its account's, and moves with it |
+| `account move` of an account moved already | it went where its mark says; that one moves on; but what it holds again, a reversal's, is moved to where it went |
+| `account move` of `Income:ExchangeGains` or `Expenses:ExchangeLosses` | abo books exchange differences to them by name |
+| `account move` onto its own name | there is nothing to move |
 
 There is no edit, and no rename in place. An account's name is in every
 posting to it, and entries never change; a commodity's places are in every
@@ -1314,7 +1342,15 @@ account under it are declared under `to` in their stead, one entry dated
 `date` moves each balance there, and the configuration names the new
 accounts; each old one stays where an entry or a statement names it, at
 nought, or above its account in a commodity that stays, and is taken out
-where nothing does. Earlier periods and statements
+where nothing does. One that stays is retired: `moved` holds where it went,
+its declaration says so, `account Income:Consulting  ; moved:
+Income:Advisory`, which hledger reads as the account's tag, and nothing
+new is booked to it (N15). A mark that names an account moved on follows
+it (I-A4), and an account moved stays where it is when the one above it
+moves. What one holds again — a reversal of an entry made before the move
+puts it back — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. Moves
+made before abo kept `moved` are not in it, and those names are not
+retired. Earlier periods and statements
 keep the old names. A VAT box's query is left as written: one naming a moved
 account is set again. A price removed changes no invoice:
 each holds the price it used.

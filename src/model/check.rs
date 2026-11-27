@@ -19,6 +19,9 @@ pub enum Subject {
     #[default]
     None,
     Account(Account),
+    /// An account where it is declared: a name amiss (I-A0), or its mark,
+    /// moved (I-A4).
+    Mark(Account),
     Commodity(Commodity),
     /// A number past the bound.
     Number(Decimal),
@@ -56,6 +59,7 @@ pub fn rule(code: &str) -> &'static str {
         "I-A1" => "what is named is declared",
         "I-A2" => "postings go only to accounts with none under them but their accounts in commodities",
         "I-A3" => "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone",
+        "I-A4" => "an account moved names where it went: another account of its class, declared, taking postings, not moved itself",
         "I-K0" => "a commodity's name and places",
         "I-K1" => "no more places after the point than the commodity has",
         "I-K2" => "a price is above nought, in another commodity",
@@ -100,6 +104,7 @@ pub fn rule(code: &str) -> &'static str {
         "N12" => "an account holds one commodity at a time",
         "N13" => "a new account's name is written one way",
         "N14" => "income, expenses and equity in another commodity have a price by their day",
+        "N15" => "nothing new is booked to an account moved",
         _ => "a rule of the books",
     }
 }
@@ -162,7 +167,8 @@ pub fn segment_ok(s: &str) -> bool {
 /// that a posting typed as `Account 12.50` ends the name at the first; and
 /// no `;`, which begins a comment wherever hledger reads one.
 pub fn account_canonical(a: &str) -> bool {
-    !a.contains([' ', ';']) && a.split(':').all(|s| !s.starts_with(char::is_lowercase))
+    // A comma too: a tag's value ends at one, so a mark naming it would not.
+    !a.contains([' ', ';', ',']) && a.split(':').all(|s| !s.starts_with(char::is_lowercase))
 }
 
 /// `a` written so: each part, and each word after a space or `;`, begun by
@@ -172,7 +178,7 @@ pub fn canonical_account(a: &str) -> String {
         let mut c = w.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     };
-    a.split(':').map(|s| s.split([' ', ';']).map(capital).collect::<String>()).collect::<Vec<_>>().join(":")
+    a.split(':').map(|s| s.split([' ', ';', ',']).map(capital).collect::<String>()).collect::<Vec<_>>().join(":")
 }
 
 pub fn account_ok(a: &str) -> bool {
@@ -377,7 +383,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     // 3.1 Accounts and commodities.
     for a in &m.accounts {
         if !account_ok(a) {
-            no!("I-A0", "{a:?} is not an account whose first segment names a class");
+            no!(@of Subject::Mark(a.clone()), "I-A0", "{}", super::explain::account_problem(a));
         }
     }
     let mut posted: BTreeSet<&str> = postings.iter().map(|(_, _, p)| p.account.as_str()).collect();
@@ -411,6 +417,22 @@ pub fn check(m: &Books) -> Vec<Violation> {
             } else if !m.accounts.contains(&before) {
                 no!(@of Subject::Account(a.to_string()), "I-A3", "{a} is named after {c}, under {before}, which is not declared: an account named after a commodity is the account in it of the one it is under, so {before} is declared first");
             }
+        }
+    }
+    // I-A4: an account moved names where it went: another account,
+    // declared, and not moved itself, so that its successor takes postings.
+    for (a, to) in &m.moved {
+        let why = match () {
+            _ if !m.accounts.contains(a) => Some(format!("{a} is marked moved, and is not declared")),
+            _ if to == a => Some(format!("{a} is marked moved to itself")),
+            _ if !m.accounts.contains(to) => Some(format!("{a} is marked moved to {to}, which is not declared")),
+            _ if m.moved.contains_key(to) => Some(format!("{a} is marked moved to {to}, which is moved itself, to {}", m.moved[to])),
+            _ if class(to) != class(a) => Some(format!("{a} is marked moved to {to}, in another class; an account keeps its class")),
+            _ if !m.postable(to) => Some(format!("{a} is marked moved to {to}, which has accounts under it and takes no postings")),
+            _ => None,
+        };
+        if let Some(why) = why {
+            no!(@of Subject::Mark(a.clone()), "I-A4", "{why}");
         }
     }
     let named = |a: &str| a.rsplit_once(':').map(|(_, c)| c.to_string()).filter(|c| m.is_commodity(c) && m.base_of(a) != a);
@@ -755,6 +777,24 @@ pub fn check(m: &Books) -> Vec<Violation> {
         Vat::Effective { input, output } => kinds.extend([(input, "Assets"), (output, "Liabilities")]),
     }
     kinds.extend(c.payment.values().map(|o| (&o.account, "Assets")));
+    // No account moved: the settings follow a move (N15).
+    for a in m.config_accounts() {
+        if let Some(to) = m.moved_to(&a) {
+            no!("I-C3", "the settings name {a}, which was moved to {to}");
+        }
+    }
+    // Money arrives in an option's account: not the receivable, nor input
+    // VAT, which no money moves through (N4).
+    let input = match &c.vat {
+        Vat::Effective { input, .. } => Some(input),
+        _ => None,
+    };
+    for (id, o) in &c.payment {
+        let at = |a: &str| o.account == a || o.account.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
+        if at(&c.invoice.receivable) || input.is_some_and(|i| at(i)) {
+            no!("I-C3", "payment option {id}'s account, {}, is the receivable or input VAT, which no money moves through", o.account);
+        }
+    }
     for (a, k) in kinds {
         if class(a) != k {
             no!("I-C3", "{a} is named where an {k} account is wanted");
@@ -793,6 +833,10 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
     }
     for id in m.agreements.keys().filter(|id| !id_ok(id)) {
         no!("I-T1", "{} is not an agreement's id: one or more of a-z, 0-9 and -", super::explain::shown(id));
+    }
+    // contracts/index is the index of its documents: no agreement's.
+    if m.agreements.contains_key("index") {
+        no!("I-T1", "index is not an agreement's id: contracts/index lists the agreements' documents; name it otherwise, as index-1");
     }
     // I-T2: what names a partner or an agreement names one there is.
     let partner = |p: &str| m.partners.contains_key(p);
@@ -869,7 +913,7 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
         }
         if let (Some(end), Some(first)) = (a.ended_on(), a.versions.first()) {
             if end.tomorrow().is_ok_and(|d| d < first.from) {
-                no!("I-T3", "agreement {id} ends on {end}, before the day before it began, {}", first.from);
+                no!("I-T3", "agreement {id} would end on {end}, before it begins on {}: its last day is {} or later, so it is ended then or later, or replaced by one that takes effect on {0} or later", first.from, first.from.yesterday().map_or(String::new(), |d| d.to_string()));
             }
         }
     }

@@ -151,16 +151,20 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
 }
 
 /// The PDF of invoice or credit note `id` as the model holds it, made with
-/// the books' template: its bytes, and the template's path when making it
-/// put the template in the books.
-pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<&'static str>, Vec<String>)> {
+/// the books' template: its bytes, and the template's path when it is to be
+/// committed with it: seeded by making it (true), or there and not tracked
+/// by git (false), so that the books hold what the PDF was made from.
+pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<(&'static str, bool)>, Vec<String>)> {
     let (data, credit) = data_of(m, id)?;
     let (rel, src, data_rel) = if credit { (CREDIT_TEMPLATE_REL, CREDIT_TEMPLATE, CREDIT_DATA_REL) } else { (TEMPLATE_REL, TEMPLATE, DATA_REL) };
+    // One there and not committed: what the PDF is made from is in the
+    // books before it is made, so that the log makes the same PDF (G-O8).
+    template_ok(root, rel)?;
     let out = root.join(".abo/made.pdf");
     let seeded = crate::pdf::compile(root, rel, src, data_rel, &data, &out)?;
     let bytes = std::fs::read(&out)?;
     let _ = std::fs::remove_file(&out);
-    Ok((bytes, seeded.then_some(rel), unprinted(root, rel, &data)))
+    Ok((bytes, seeded.then_some((rel, true)), unprinted(root, rel, &data)))
 }
 
 fn unprinted(root: &Path, template: &str, data: &Data) -> Vec<String> {
@@ -216,18 +220,19 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
     std::fs::create_dir_all(root.join(".abo"))?;
     // The books' template if they hold one; abo's own otherwise, kept in
     // .abo/, which git ignores, so that a preview seeds nothing.
+    template_ok(root, TEMPLATE_REL)?;
     let template = match root.join(TEMPLATE_REL).exists() {
         true => format!("/{TEMPLATE_REL}"),
         false => {
-            std::fs::write(root.join(".abo/preview-invoice.typ"), TEMPLATE)?;
+            crate::pdf::scratch(&root.join(".abo/preview-invoice.typ"), TEMPLATE.as_bytes())?;
             "/.abo/preview-invoice.typ".to_string()
         }
     };
-    std::fs::write(root.join(DATA_REL), serde_json::to_vec_pretty(&data)?)?;
+    crate::pdf::scratch(&root.join(DATA_REL), &serde_json::to_vec_pretty(&data)?)?;
     let wrapper = root.join(".abo/preview.typ");
-    std::fs::write(
+    crate::pdf::scratch(
         &wrapper,
-        format!("#set page(background: rotate(-40deg, text(size: 120pt, weight: \"bold\", fill: rgb(200, 0, 0, 60))[PREVIEW]))\n#include \"{template}\"\n"),
+        format!("#set page(background: rotate(-40deg, text(size: 120pt, weight: \"bold\", fill: rgb(200, 0, 0, 60))[PREVIEW]))\n#include \"{template}\"\n").as_bytes(),
     )?;
     crate::pdf::typst(root, &wrapper, out)?;
     Ok(number)
@@ -244,12 +249,13 @@ pub fn issue(s: &mut Store, op: impl Fn(String) -> Op) -> Result<Issued> {
     let (bytes, seeded, warnings) = pdf_of(&s.root, &trial, id)?;
     let pdf = model::invoice_path(&number, "pdf");
     let mut also = vec![(pdf.clone(), bytes.clone())];
-    if let Some(t) = seeded {
+    if let Some((t, _)) = seeded {
         also.push((t.to_string(), std::fs::read(s.root.join(t))?));
     }
     let r = s.change(&op(sha256(&bytes)), &also);
+    // Seeded by this, taken out again; one that was there stays.
     if r.is_err() {
-        if let Some(t) = seeded {
+        if let Some((t, true)) = seeded {
             let _ = std::fs::remove_file(s.root.join(t));
         }
     }
@@ -272,4 +278,20 @@ mod tests {
         assert_eq!(p("10.10000"), "10.10");
         assert_eq!(p("10.123"), "10.123");
     }
+}
+
+/// The template at `rel` as an invoice or a preview may use it: no link on
+/// its way, dangling or not, which nothing is written or read through, out
+/// of the books or in; and, there, committed, so that what the PDF is made
+/// from is in the books and the log makes the same PDF (G-O8).
+fn template_ok(root: &Path, rel: &str) -> Result<()> {
+    for at in [rel.rsplit_once('/').map_or("", |(d, _)| d), rel].into_iter().filter(|p| !p.is_empty()) {
+        if std::fs::symlink_metadata(root.join(at)).is_ok_and(|m| m.is_symlink()) {
+            anyhow::bail!("{at} is a symbolic link, which abo does not follow: put the {} itself there, committed, or move it out to use abo's own", if at == rel { "template" } else { "directory" });
+        }
+    }
+    if root.join(rel).exists() && crate::repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{rel}")]).is_err() {
+        anyhow::bail!("{rel} is there, and not committed: commit it yourself first (git add -- {rel} && git commit -m '...' -- {rel}), so that what the PDF is made from is in the books, or move it out to use abo's own");
+    }
+    Ok(())
 }

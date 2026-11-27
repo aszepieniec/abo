@@ -125,7 +125,7 @@ fn uses_commodity(m: &Books, c: &str) -> Vec<String> {
 }
 
 /// What is wrong with an account's name, as I-A0 has it.
-fn account_problem(a: &str) -> String {
+pub(super) fn account_problem(a: &str) -> String {
     let segments: Vec<&str> = a.split(':').collect();
     let first = segments[0];
     if a.is_empty() {
@@ -321,7 +321,8 @@ fn near(m: &Books, a: &str) -> Option<String> {
     let last = |b: &str| b.rsplit(':').next().unwrap_or(b).to_lowercase();
     let off = |b: &str| distance(&lower, &b.to_lowercase());
     // What may be posted to, or owed on per commodity, its own named after it.
-    let postable: Vec<&String> = m.accounts.iter().filter(|b| m.postable(b) || m.owes_per_commodity(b)).collect();
+    // Not one moved, which takes nothing new (N15).
+    let postable: Vec<&String> = m.accounts.iter().filter(|b| (m.postable(b) || m.owes_per_commodity(b)) && m.moved_to(b).is_none()).collect();
     postable.iter().find(|b| b.to_lowercase() == lower)
         .or_else(|| postable.iter().find(|b| !a.contains(':') && last(b) == lower))
         .or_else(|| postable.iter().filter(|b| off(b) <= 2).min_by_key(|b| off(b)))
@@ -370,7 +371,10 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             _ => vec![],
         },
         "I-A1" => match op {
-            Op::AccountRemove(a) => vec![format!("{a} cannot be removed: {}; `abo entries {a}` lists the entries that post to it", and(&uses_account(m, a)))],
+            Op::AccountRemove(a) => {
+                let entries = if m.all_postings().iter().any(|(_, _, p)| p.account == *a) { format!("; `abo entries {a}` lists the entries that post to it") } else { String::new() };
+                vec![format!("{a} cannot be removed: {}{entries}", and(&uses_account(m, a)))]
+            }
             Op::CommodityRemove(c) => vec![format!("{c} cannot be removed: {}", and(&uses_commodity(m, c)))],
             _ => these
                 .iter()
@@ -385,6 +389,11 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                         // Named after a commodity: the account it is under, in that commodity.
                         (None, _) if a.rsplit_once(':').is_some_and(|(x, c)| m.accounts.contains(x) && (m.is_commodity(&c.to_uppercase()) || super::check::commodity_ok(&c.to_uppercase()))) => {
                             format!("{} is not declared: {} is", shown(a), a.rsplit_once(':').map_or("", |(x, _)| x))
+                        }
+                        // Under a class itself: an account in a commodity is of an account.
+                        (None, _) if a.rsplit_once(':').is_some_and(|(x, c)| class(x) == x && m.is_commodity(c)) => {
+                            let (x, c) = a.rsplit_once(':').unwrap_or_default();
+                            format!("{} is not declared, and cannot be: a class has no account in a commodity; an account in {c} is under an account of the class, {x}:<account>:{c}, that account declared first", shown(a))
                         }
                         (None, _) if a.rsplit_once(':').is_some_and(|(x, c)| !m.accounts.contains(x) && m.is_commodity(c)) => {
                             let (x, c) = a.rsplit_once(':').unwrap_or_default();
@@ -419,18 +428,34 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 _ => None,
             })
             .map(|p| match op {
+                // An option's account declared under one in use, as `account add` says it.
+                Op::OptionAdd { option: PayOption { account: a, .. }, .. } | Op::OptionEdit { change: OptionChange { account: Some(a), .. }, .. }
+                    if a.strip_prefix(p).is_some_and(|r| r.starts_with(':')) && !uses_account(m, p).is_empty() =>
+                {
+                    // Not the option being changed, whose account it was.
+                    let own = match op {
+                        Op::OptionEdit { id, .. } => format!("the payment option {id} names it"),
+                        _ => String::new(),
+                    };
+                    let uses: Vec<String> = uses_account(m, p).into_iter().filter(|u| *u != own).collect();
+                    format!("{a} cannot be declared under {p}: {}", and(&uses))
+                }
                 // Under the receivable, owed on per commodity: one named after one.
                 Op::AccountAdd(a) if *p == m.config.invoice.receivable && m.owes_per_commodity(p) => format!(
-                    "{a} cannot be declared under {p}: what is under the receivable is named after a commodity declared, one for each, such as {p}:USD"
+                    "{a} cannot be declared under {p}: what is under the receivable is named after a commodity declared, one for each, such as {p}:{}", m.config.company.currency
                 ),
                 Op::AccountAdd(a) if m.config.bill.payable.as_deref() == Some(p) && m.owes_per_commodity(p) => format!(
-                    "{a} cannot be declared under {p}: what is under the payable is named after a commodity declared, one for each, such as {p}:USD"
+                    "{a} cannot be declared under {p}: what is under the payable is named after a commodity declared, one for each, such as {p}:{}", m.config.company.currency
                 ),
                 Op::AccountAdd(a) if *p == m.config.invoice.receivable => format!(
                     "{a} cannot be declared under {p}: {}, and these books owe on it itself; a debt in another commodity is owed beside it, as {p}USD, which the invoice declares",
                     and(&uses_account(m, p))
                 ),
                 Op::AccountAdd(a) => format!("{a} cannot be declared under {p}: {}", and(&uses_account(m, p))),
+                // Onto its own parent: what stays under it, where entries name it.
+                Op::AccountMove { from, to, .. } if uses_account(m, p).is_empty() => format!(
+                    "{to} cannot take {from}'s place: {from} stays declared under {p}, where entries name it, and {p} would then hold postings with an account under it; move it beside, under another name"
+                ),
                 Op::AccountMove { to, .. } => format!("{to} cannot be under {p}: {}", and(&uses_account(m, p))),
                 // Its accounts in the commodity left as accounts of their own.
                 Op::CommodityRemove(c) => format!("{c} cannot be removed: {p}:{c}, {p}'s account in {c}, would be an account of its own under {p}, which is in use; take {p}:{c} out first"),
@@ -450,6 +475,12 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 }
             })
             .collect(),
+        // Said of the account taken out, or declared under, that a mark names.
+        "I-A4" => match op {
+            Op::AccountRemove(a) => m.moved.iter().filter(|(_, to)| *to == a).map(|(x, _)| format!("{a} cannot be removed: {x} was moved to it, and says so")).collect(),
+            Op::AccountAdd(a) => m.moved.iter().filter(|(_, to)| a.strip_prefix(to.as_str()).is_some_and(|r| r.starts_with(':'))).map(|(x, to)| format!("{a} cannot be declared under {to}: {x} was moved to {to}, which takes its postings")).collect(),
+            _ => these.iter().map(|x| x.what.clone()).collect(),
+        },
         "I-A3" => these
             .iter()
             .map(|x| {
@@ -665,7 +696,20 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             v
         }
         "I-B2" => {
-            let such = m.payable().unwrap_or("Liabilities:Payable".into());
+            // The payable; else a liability declared; else one to declare.
+            let such = match m.payable().or_else(|| m.accounts.iter().find(|a| class(a) == "Liabilities" && m.postable(a)).cloned()) {
+                // No payable set: a bill paid when it came waits for one.
+                Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs, `abo config set bill.payable {a}`"),
+                Some(a) => a,
+                None => "Liabilities:Payable, declared first, `abo account add Liabilities:Payable`".into(),
+            };
+            // The payable credited in more than one posting: one, with all it owes.
+            if let Op::Bill { postings, .. } = op {
+                let credits: Vec<&Posting> = postings.iter().filter(|q| q.amount.quantity < Decimal::ZERO && class(&q.account) == "Liabilities").collect();
+                if credits.len() > 1 && credits.iter().all(|q| m.base_of(&q.account) == m.base_of(&credits[0].account)) {
+                    return vec![format!("a bill credits what it owes in one posting, and these credit {} in {}: write them as one", m.base_of(&credits[0].account), credits.len())];
+                }
+            }
             match op {
                 // Paid from two money accounts, say: why it is not read as a
                 // bill and its payment (`Books::paid_at_once`), and what to do.
@@ -958,8 +1002,24 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             if c.invoice.terms_days < 0 {
                 v.push(format!("the terms are {} days, below nought", c.invoice.terms_days));
             }
+            for a in n.config_accounts() {
+                if let Some(to) = n.moved_to(&a) {
+                    v.push(format!("the settings name {a}, which was moved to {to}: name {to}"));
+                }
+            }
+            let input = match &c.vat {
+                Vat::Effective { input, .. } => Some(input.as_str()),
+                _ => None,
+            };
+            for (id, o) in &c.payment {
+                let at = |a: &str| o.account == a || o.account.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
+                if at(&c.invoice.receivable) || input.is_some_and(at) {
+                    v.push(format!("payment.{id}.account names {}, the receivable or input VAT, which no money moves through: an account money arrives in", o.account));
+                }
+            }
             if let Some((under, cy)) = c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).filter(|(_, cy)| n.commodities.contains_key(*cy)) {
-                v.push(format!("bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {under}"));
+                let name = n.moved_to(under).unwrap_or(under.to_string());
+                v.push(format!("bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {name}"));
             }
             v
         }
@@ -970,7 +1030,8 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 _ => unreachable!(),
             };
             let them = if what == "partner" { "them" } else { "it" };
-            vec![format!("{} names {what} {id}; a {what} is removed only while nothing names {them}", and(&by))]
+            let (names, an) = (if by.len() > 1 { "name" } else { "names" }, if what == "agreement" { "an" } else { "a" });
+            vec![format!("{} {names} {what} {id}; {an} {what} is removed only while nothing names {them}", and(&by))]
         }
         // Ended before an invoice issued under it.
         "I-T4" if matches!(op, Op::AgreementEnd { .. }) => {
@@ -1020,7 +1081,6 @@ fn naming_partner(m: &Books, p: &str) -> Vec<String> {
 /// agreements it subsumes.
 fn naming_agreement(m: &Books, a: &str) -> Vec<String> {
     let mut v: Vec<String> = (1..=m.entries.len()).filter(|&id| m.agreement_of(id).is_some_and(|x| x == a)).map(|id| name(m, id)).collect();
-    v.extend(m.documents.iter().filter(|(_, d)| d.version().is_some_and(|(x, _)| x == a)).map(|(h, d)| d.path(h)));
     v.extend(m.agreements.iter().filter(|(_, x)| matches!(&x.status, AgreementStatus::Subsumed { by, .. } if by == a)).map(|(id, _)| format!("agreement {id}")));
     v
 }

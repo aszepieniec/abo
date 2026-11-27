@@ -3150,7 +3150,50 @@ fn an_account_in_a_commodity_keeps_the_one_above_it() {
     ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Pens", "Expenses:General=5.00", "Assets:Bank"]);
     ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Trade"]);
     let accounts = read(&dir, "journal/accounts.journal");
-    assert!(accounts.contains("account Liabilities:Payable\n") && accounts.contains("account Liabilities:Trade:EUR\n"), "{accounts}");
+    assert!(accounts.contains("account Liabilities:Payable  ; moved: Liabilities:Trade\n") && accounts.contains("account Liabilities:Trade:EUR\n"), "{accounts}");
     assert!(read(&dir, "abo.toml").contains("payable = \"Liabilities:Trade\""));
+    ok(&dir, &["check"]);
+}
+
+/// A move carries the balance on its day: one dated before a posting to the
+/// account is refused, so the old account is never below nought for it.
+#[test]
+fn a_move_is_not_dated_before_what_it_carries() {
+    let dir = books("move-backdated", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "In", "Assets:Bank=1000.00", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-03-05", "--desc", "More", "Assets:Bank=500.00", "Equity:Opening"]);
+    refused(&dir, &["account", "move", "--date", "2026-02-01", "Assets:Bank", "Assets:Main"], "2026-03-05");
+    ok(&dir, &["account", "move", "--date", "2026-03-05", "Assets:Bank", "Assets:Main"]);
+}
+
+/// An agreement added by mistake with its signed copy is removed, its copy
+/// with it, and no directory left behind; undo puts both back (G-T2).
+#[test]
+fn an_agreement_goes_with_its_signed_copies() {
+    let dir = books("remove-agreement", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
+    let scan = dir.parent().unwrap().join("signed.pdf");
+    std::fs::write(&scan, b"%PDF-1.4\nsigned\n%%EOF\n").unwrap();
+    ok(&dir, &["agreement", "add", "p1", "--partner", "acme", "--from", "2026-01-01", "--scan", &scan.to_string_lossy()]);
+    ok(&dir, &["partner", "add", "kim", "--name", "Kim"]);
+    ok(&dir, &["agreement", "remove", "p1"]);
+    assert!(!dir.join("contracts").exists(), "contracts/ left behind");
+    ok(&dir, &["check"]);
+    ok(&dir, &["undo"]);
+    assert!(read(&dir, "contracts/index").contains(" p1/1\n"));
+}
+
+/// A reversal of an entry made before a move puts its amount back on the
+/// old name; moved again to where it went, it carries that there too.
+#[test]
+fn what_a_moved_account_holds_again_follows_it() {
+    let dir = books("move-again", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Expenses:X"]);
+    let first = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "A", "Expenses:X=10.00", "Assets:Bank"]);
+    ok(&dir, &["account", "move", "--date", "2026-04-01", "Expenses:X", "Expenses:Y"]);
+    ok(&dir, &["revert", &first, "--date", "2026-04-02"]);
+    refused(&dir, &["account", "move", "Expenses:X", "Expenses:Z"], "goes there too");
+    ok(&dir, &["account", "move", "Expenses:X", "Expenses:Y"]);
+    refused(&dir, &["account", "move", "Expenses:X", "Expenses:Y"], "already");
     ok(&dir, &["check"]);
 }

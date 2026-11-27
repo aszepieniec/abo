@@ -145,7 +145,11 @@ pub fn render(m: &Books) -> Files {
     f.insert("abo.toml".into(), toml::to_string(&config).expect("a config renders"));
 
     let mut sections = vec![];
-    sections.push(m.accounts.iter().map(|a| format!("account {a}\n")).collect::<String>());
+    // A moved one says where to: hledger reads it as the account's tag.
+    sections.push(m.accounts.iter().map(|a| match m.moved.get(a) {
+        Some(to) => format!("account {a}  ; moved: {to}\n"),
+        None => format!("account {a}\n"),
+    }).collect::<String>());
     // hledger wants the point even with no places after it: `1000. JPY`.
     sections.push(m.commodities.iter().map(|(c, p)| format!("commodity 1000.{} {c}\n", "0".repeat(*p as usize))).collect());
     sections.push(m.prices.iter().map(|((c, d), p)| format!("P {d} {c} {}\n", amount(m, p))).collect());
@@ -317,7 +321,40 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
     for (i, line) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or("").lines().enumerate() {
         let r = (|| -> Result<(), String> {
             if let Some(a) = line.strip_prefix("account ") {
+                // The name ends at two spaces, as hledger reads it; then its
+                // comment, of which abo reads the `moved:` tag alone, and
+                // writes no other (§7).
+                // At two whitespace characters together, of any kind, as
+                // hledger 1.50 ends it (one tab it keeps in the name, which
+                // I-A0 refuses), spaces about it no part of it.
+                let a = a.trim_start_matches(hs_space);
+                let chars: Vec<(usize, char)> = a.char_indices().collect();
+                let end = chars.windows(2).find(|w| hs_space(w[0].1) && hs_space(w[1].1)).map(|w| w[0].0);
+                let (a, comment) = match end {
+                    Some(i) => (a[..i].trim_end_matches(hs_space), a[i..].trim_matches(hs_space)),
+                    None => (a.trim_end_matches(hs_space), ""),
+                };
                 m.accounts.insert(a.into());
+                match comment.strip_prefix(';') {
+                    Some(c) => {
+                        let mut to: Vec<&str> = tags(c).into_iter().filter(|(k, v)| *k == "moved" && !v.is_empty()).map(|(_, v)| v).collect();
+                        to.dedup();
+                        // Declared twice, marked apart: no more readable than
+                        // two marks on one line.
+                        if let (Some(was), [to]) = (m.moved.get(a), &to[..]) {
+                            if was != to {
+                                return Err(format!("{a} is marked moved to {was} and {to}: one mark, naming where it went, is mended by hand"));
+                            }
+                        }
+                        match to[..] {
+                            [] => {}
+                            [to] => drop(m.moved.insert(a.into(), to.into())),
+                            _ => return Err(format!("{a} is marked moved to {}: one mark, naming where it went, is mended by hand", to.join(" and "))),
+                        }
+                    }
+                    None if comment.is_empty() => {}
+                    None => return Err("an account's name ends at two spaces, and only a comment follows".into()),
+                }
             } else if let Some(c) = line.strip_prefix("commodity ") {
                 let (q, c) = c.split_once(' ').ok_or("not a commodity")?;
                 let (_, places) = q.split_once('.').ok_or("no point")?;
@@ -546,6 +583,11 @@ fn parse_block(
         } else if let Some(p) = line.strip_prefix("    ") {
             let (account, rest) = p.split_once("  ").ok_or("not a posting")?;
             let rest = rest.trim_start();
+            // A comment after the amount, as hledger reads one: abo keeps
+            // none there, and reads it as no part of the amount.
+            if rest.contains(';') {
+                return Err(format!("{line:?} has a comment after its amount, and abo keeps none there; take it out by hand (`abo comment` keeps a note on a bill or an invoice)"));
+            }
             // The assertion is what `whole` says; render writes it back.
             let rest = rest.split_once(" =* ").or_else(|| rest.split_once(" = ")).map_or(rest, |(r, _)| r);
             let (a, cost) = match rest.split_once(" @@ ") {
@@ -648,7 +690,25 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
     for (name, at, line) in &notes {
         problems.push(format!("{name}:{at}: not as abo writes it: {line:?} is a comment, and abo keeps none between entries; take it out by hand (`abo comment` keeps a note on a bill or an invoice)"));
     }
-    if !hand.is_empty() || !notes.is_empty() {
+    // A declaration's comment but its one mark, `; moved: <account>`, is a
+    // comment abo keeps none of: said so, so that tidying, which would drop
+    // it, leaves it to be taken out by hand.
+    let mut kept = false;
+    for (i, line) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or("").lines().enumerate() {
+        let Some(a) = line.strip_prefix("account ") else { continue };
+        let a = a.trim_start_matches(hs_space);
+        let chars: Vec<(usize, char)> = a.char_indices().collect();
+        let Some(end) = chars.windows(2).find(|w| hs_space(w[0].1) && hs_space(w[1].1)).map(|w| w[0].0) else { continue };
+        let comment = a[end..].trim_matches(hs_space);
+        let Some(c) = comment.strip_prefix(';') else { continue };
+        let t = tags(c);
+        let mark = matches!(&t[..], [("moved", v)] if !v.is_empty()) && c.trim_matches(hs_space).starts_with("moved:") && !c.contains(',');
+        if !mark {
+            kept = true;
+            problems.push(format!("journal/accounts.journal:{}: not as abo writes it: {line:?} is a comment, and abo keeps none on a declaration but where it was moved; take it out by hand", i + 1));
+        }
+    }
+    if !hand.is_empty() || !notes.is_empty() || kept {
         return (Some(m), problems);
     }
     let canonical = render(&m);
@@ -659,7 +719,8 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
             (Some(a), Some(b)) => {
                 // Where they first differ; past the end of the file — a last
                 // line missing, or its newline — is its last line.
-                let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(a.lines().count().min(b.lines().count()));
+                // The same lines, but for a carriage return: the line that has it.
+                let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).or_else(|| a.split('\n').position(|l| l.ends_with('\r'))).unwrap_or(a.lines().count().min(b.lines().count()));
                 let line = (at + 1).min(a.lines().count().max(1));
                 problems.push(format!("{name}:{line}: not as abo writes it{}{}", differs(a, b, at), derived(a, line - 1)));
             }
@@ -676,7 +737,8 @@ fn differs(a: &str, b: &str, at: usize) -> String {
     // In backquotes, as typed: a quote is not escaped; a tab or another
     // control character is, so that nothing in the line is unseen.
     let q = |l: &str| format!("`{}`", l.chars().map(|c| if c.is_control() { c.escape_debug().to_string() } else { c.to_string() }).collect::<String>());
-    match (a.lines().nth(at), b.lines().nth(at)) {
+    // Split at newlines alone, so that a carriage return shows, as `\r`.
+    match (a.split('\n').nth(at).filter(|l| !l.is_empty() || at + 1 < a.split('\n').count()), b.split('\n').nth(at).filter(|l| !l.is_empty() || at + 1 < b.split('\n').count())) {
         (Some(x), Some(y)) => format!(": it says {}, where abo writes {}", q(x), q(y)),
         (Some(x), None) => format!(": {} and what follows it abo does not write", q(x)),
         (None, Some(y)) => format!(": abo writes {} after it", q(y)),
@@ -741,6 +803,11 @@ fn place(f: &Files, of: &super::check::Subject, first_by_hand: EntryId) -> Optio
                 let i = f.get("journal/accounts.journal")?.lines().position(|l| l.strip_prefix("account ").is_some_and(|r| r.trim_end() == a))?;
                 Some(format!("journal/accounts.journal:{}", i + 1))
             }),
+        // A mark is on the declaration of the account moved.
+        Subject::Mark(a) => {
+            let i = f.get("journal/accounts.journal")?.lines().position(|l| l.strip_prefix("account ").and_then(|r| r.strip_prefix(a.as_str())).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace)))?;
+            Some(format!("journal/accounts.journal:{}", i + 1))
+        }
         Subject::Statement(a, d) => {
             let head = format!("{d} Statement of {a}");
             journals().find_map(|(name, text)| Some(format!("{name}:{}", text.lines().position(|l| l == head)? + 1)))
@@ -768,4 +835,41 @@ fn derived(text: &str, at: usize) -> &'static str {
         }
     }
     ""
+}
+
+/// What hledger, in Haskell, takes for a space (`isSpace`): a tab to a
+/// carriage return, a space, a no-break space, and the other spaces of
+/// Unicode's Zs; not U+0085, U+2028 or U+2029, which Rust's would take.
+fn hs_space(c: char) -> bool {
+    matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+}
+
+/// A comment's tags, as hledger 1.50 reads them: a name, a word with no
+/// colon or space in it, that begins the comment, follows a space, follows
+/// the comma that ends a tag's value, or follows a colon with no name before
+/// it; then a colon. Its value runs to the next comma, and holds no tag.
+fn tags(comment: &str) -> Vec<(&str, &str)> {
+    let mut v = vec![];
+    let mut at = 0;
+    while at < comment.len() {
+        let rest = &comment[at..];
+        let word_end = rest.find(|c: char| hs_space(c) || c == ':').unwrap_or(rest.len());
+        let word = &rest[..word_end];
+        // A colon with no name before it: past it, as hledger reads on.
+        if word.is_empty() && rest.starts_with(':') {
+            at += 1;
+            continue;
+        }
+        if rest[word_end..].starts_with(':') && !word.is_empty() {
+            // A tag: its value to the next comma, then a name may follow.
+            let value = &rest[word_end + 1..];
+            let end = value.find(',').unwrap_or(value.len());
+            v.push((word, value[..end].trim_matches(hs_space)));
+            at += word_end + 1 + end + 1;
+        } else {
+            // Not one: on past the next space, whatever its width in bytes.
+            at += rest.char_indices().find(|(_, c)| hs_space(*c)).map_or(rest.len(), |(i, c)| i + c.len_utf8());
+        }
+    }
+    v
 }

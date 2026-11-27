@@ -627,7 +627,7 @@ fn render(root: &Path, st: &Statement, out: &Path) -> Result<()> {
     if !own {
         let builtin = root.join(BUILTIN_REL);
         std::fs::create_dir_all(builtin.parent().unwrap())?;
-        std::fs::write(&builtin, TEMPLATE)?;
+        crate::pdf::scratch(&builtin, TEMPLATE.as_bytes())?;
     }
     let template = if own { TEMPLATE_REL } else { BUILTIN_REL };
     crate::pdf::compile(root, template, TEMPLATE, DATA_REL, &for_typst(st), out).map(|_| ())

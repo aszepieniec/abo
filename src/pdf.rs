@@ -40,7 +40,7 @@ pub fn compile(
         }
         let json = root.join(data_rel);
         std::fs::create_dir_all(json.parent().unwrap())?;
-        std::fs::write(&json, serde_json::to_vec_pretty(data)?)?;
+        scratch(&json, &serde_json::to_vec_pretty(data)?)?;
         typst(root, &template, out)
     })();
     if result.is_err() {
@@ -54,8 +54,22 @@ pub fn compile(
     result.map(|()| seeded)
 }
 
+/// A scratch file of abo's own, `.abo/…`, written as a file of its own: what
+/// is there first, a link above all, taken out, so that nothing is written
+/// through one, into the books or out of them.
+pub fn scratch(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::write(path, bytes)
+}
+
 /// Compile a template to PDF. The one place abo runs typst.
 pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
+    // Made in abo's scratch, the PDF is a file of its own there too.
+    if out.starts_with(root.join(".abo")) && std::fs::symlink_metadata(out).is_ok() {
+        std::fs::remove_file(out)?;
+    }
     let mut typst = Command::new("typst");
     // A diagnostic on a line of its own, file:line:col: error: ..., not
     // drawn in boxes: the CLI shows only ASCII.

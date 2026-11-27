@@ -62,6 +62,9 @@ pub struct Books {
     pub agreements: BTreeMap<Id, Agreement>,
     /// What people said of bills and invoices, by the comment's id (§2.10).
     pub comments: BTreeMap<usize, Comment>,
+    /// Accounts moved, still declared where entries name them, each with
+    /// the one it was moved to: nothing new is booked to them (N15).
+    pub moved: BTreeMap<Account, Account>,
 }
 
 /// What someone said of a bill or an invoice: written under its entry. Who
@@ -506,6 +509,11 @@ impl PayOption {
             },
             _ => self,
         };
+        // A label the old network's own, a crypto option's default, follows
+        // the network, unless a label is given.
+        if c.label.is_none() && o.kind == PayKind::Crypto && c.network.as_ref().is_some_and(|n| *n != o.network) && o.label == o.network {
+            o.label = String::new();
+        }
         let given = [
             (c.label, &mut o.label),
             (c.holder, &mut o.holder),
@@ -805,7 +813,17 @@ impl Books {
             partners: BTreeMap::new(),
             agreements: BTreeMap::new(),
             comments: BTreeMap::new(),
+            moved: BTreeMap::new(),
         }
+    }
+
+    /// Where `a` was moved to, if it was: itself, or, an account in a
+    /// commodity, the one it is the account of, in that commodity.
+    pub fn moved_to(&self, a: &str) -> Option<Account> {
+        self.moved.get(a).cloned().or_else(|| {
+            let base = self.base_of(a);
+            (base != a).then(|| self.moved.get(base).map(|t| format!("{t}{}", &a[base.len()..]))).flatten()
+        })
     }
 
     /// The agreement invoice `id` is issued under.
@@ -1445,11 +1463,11 @@ impl Books {
         open
     }
 
-    /// Where a payment comes from unless said: the first payment option's
-    /// account, or the bank.
     /// Where a debt in `commodity` is paid from, or into, by default: the
     /// first payment option's account that holds it, or is named after it,
-    /// or has one under it that is; else the first option's.
+    /// or has one under it that is; else the first option's, in
+    /// `commodity`: one named after another commodity gives the account it
+    /// is under, which takes `commodity` as any posting to it does (N12).
     pub fn paid_from_in(&self, commodity: &str) -> Account {
         let balances = self.balances();
         let at: Vec<Account> = self.config.payment.values().map(|o| ops::suffixed(self, &o.account, commodity)).collect();
@@ -1459,11 +1477,20 @@ impl Books {
             .find(|a| balances.keys().any(|(b, c)| b == *a && c == commodity))
             .or_else(|| at.iter().find(|a| a.ends_with(&format!(":{commodity}")) && self.accounts.contains(*a)))
             .cloned()
-            .unwrap_or_else(|| self.paid_from())
+            .unwrap_or_else(|| {
+                let first = self.paid_from();
+                match first.rsplit_once(':') {
+                    Some((under, c)) if c != commodity && self.commodities.contains_key(c) && self.accounts.contains(under) => under.to_string(),
+                    _ => first,
+                }
+            })
     }
 
+    /// Where a payment comes from unless said: the first payment option's
+    /// account, or the bank.
     pub fn paid_from(&self) -> Account {
-        self.config.payment.values().next().map_or_else(|| "Assets:Bank".into(), |o| o.account.clone())
+        // The bank, where no option names one, as it was moved, if it was.
+        self.config.payment.values().next().map_or_else(|| self.moved_to("Assets:Bank").unwrap_or("Assets:Bank".into()), |o| o.account.clone())
     }
 
     /// Debt `d`'s status: none but for a bill or an invoice.
@@ -1607,7 +1634,8 @@ impl Books {
     pub fn payable(&self) -> Option<Account> {
         // Named without its commodity: the bill's own supplies it.
         let owes = |a: &str| self.postable(a) || self.owes_per_commodity(a);
-        self.config.bill.payable.clone().or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a)).cloned())
+        // Not one moved, which takes nothing new (N15).
+        self.config.bill.payable.clone().or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a) && self.moved_to(a).is_none()).cloned())
     }
 
     /// What payment `id` takes off its debt: its one posting to the debt's

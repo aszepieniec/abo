@@ -28,7 +28,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             );
         }
     }
-    let here = cli.dir.clone().unwrap_or(std::env::current_dir()?);
+    // A directory a change emptied goes, the shell's own among them.
+    let here = match cli.dir.clone() {
+        Some(d) => d,
+        None => std::env::current_dir().map_err(|_| match cli.cmd {
+            Cmd::Init { .. } => anyhow::anyhow!("the working directory is gone, taken out by another program: cd into the directory to open the books in, or give it with --dir"),
+            _ => anyhow::anyhow!("the working directory is gone, taken out as a change emptied it, or by another program: cd into the books, or give them with --dir"),
+        })?,
+    };
     // One command at a time in a company's books, whoever runs it; abo-web's
     // server takes the lock per change instead, and init has no books yet.
     // ponytail: held for the whole command, questions asked on the terminal
@@ -87,7 +94,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     flags.done()?;
                 }
                 None => {
-                    let mut term = Terminal { given: questions::Answers::from([("name".into(), name)]), start: Default::default() };
+                    let mut term = Terminal { given: questions::Answers::from([("name".into(), name)]), start: Default::default(), moved: Default::default() };
                     questions::walk(questions::INIT, "", &mut answers, &context, &mut term)?;
                 }
             }
@@ -185,10 +192,17 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                         bail!("--issuer: an issuer is needed, with letters or digits to name the file after");
                     }
                     let (sha256, day) = (store::sha256(&bytes), input::day(date.as_deref())?);
-                    // Filed already and waiting to be booked: booked by --document.
-                    if let Some(d) = s.books.documents.get(&sha256).filter(|d| d.of.is_none()) {
+                    // Filed already and waiting to be booked, or its bill
+                    // reverted: booked by --document.
+                    let standing = s.books.standing();
+                    if let Some(d) = s.books.documents.get(&sha256).filter(|d| match d.of {
+                        None => true,
+                        Some(model::Of::Bill(b)) => !standing.get(b).copied().unwrap_or(false),
+                        _ => false,
+                    }) {
                         let path = d.path(&sha256);
-                        bail!("--scan: this document is filed already, as {path}, and not booked yet: `abo bill --document {path} --desc <description> <postings>` books it");
+                        let why = format!("this document is filed already, as {path}, and no standing bill books it: `abo bill --document {path} --desc <description> <postings>` books it");
+                        return Err(store::Refused(vec![model::Violation::new("OP", why)]).into());
                     }
                     let path = model::Document { date: day, name: name.clone(), ext: ext.clone(), of: None }.path(&sha256);
                     Some((Op::File { sha256, date: day, name, ext, of: None }, path, bytes))
@@ -459,7 +473,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let from = from.unwrap_or_else(|| {
                 let a = s.books.paid_from_in(cost.as_ref().map_or(&owed, |c| &c.commodity));
                 let base = s.books.base_of(&a);
-                if s.books.config.payment.values().any(|o| o.account == base) { base.to_string() } else { a }
+                // Its option's account, where it is that account's in the
+                // commodity, so that what is booked says so (`filled`).
+                let options = || s.books.config.payment.values();
+                if options().any(|o| o.account == base) && !options().any(|o| o.account == a) { base.to_string() } else { a }
             });
             let date = input::day(date.as_deref())?;
             let op = Op::Pay { debt: id, date, amount, from, cost };
@@ -902,10 +919,46 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
 /// What changes nothing in the books is written outside them: a report, a
 /// preview.
 fn outside(books: &Store, path: &std::path::Path, what: &str) -> Result<()> {
-    let full = std::path::absolute(path)?;
-    let dir = full.parent().and_then(|d| d.canonicalize().ok()).unwrap_or_default();
-    if dir.starts_with(books.root.canonicalize()?) {
-        bail!("{} is in the books; {what} is written outside them", path.display());
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Component;
+    // Where it lands: through each link at the path, to the chain's end,
+    // dangling or not; the nearest directory there already resolved, and
+    // what is below it, made later, taken as written, `..` included.
+    let mut at = std::path::absolute(path)?;
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_symlink() => {
+                let to = std::fs::read_link(&at)?;
+                at = if to.is_absolute() { to } else { at.parent().map_or(to.clone(), |d| d.join(&to)) };
+            }
+            _ => break,
+        }
+    }
+    // The longest leading part there already, resolved; the rest, made
+    // later, taken as written, `..` popping what came before it.
+    let parts: Vec<Component> = at.components().collect();
+    let mut n = parts.len();
+    let mut landing = loop {
+        let head: std::path::PathBuf = parts[..n].iter().collect();
+        match head.canonicalize() {
+            Ok(c) => break c,
+            Err(_) if n > 1 => n -= 1,
+            Err(_) => break head,
+        }
+    };
+    for c in &parts[n..] {
+        match c {
+            Component::ParentDir => drop(landing.pop()),
+            Component::CurDir => {}
+            c => landing.push(c),
+        }
+    }
+    if landing.starts_with(books.root.canonicalize()?) {
+        bail!("{} is in the books, or leads there; {what} is written outside them", path.display());
+    }
+    // A file with other names: written in place, each would change.
+    if std::fs::metadata(&at).is_ok_and(|m| m.is_file() && m.nlink() > 1) {
+        bail!("{} has other names, hard links, which writing it would change too: {what} is written to a file of its own", path.display());
     }
     Ok(())
 }
@@ -1010,9 +1063,11 @@ fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
             _ => vec![],
         };
         for (typed, booked) in named.into_iter().filter(|(a, b)| a != b) {
-            let line = match b.base_of(&booked) != booked {
-                true => format!("\n{typed} is booked as {booked}, the account for its commodity."),
-                false => format!("\n{typed} is booked as {booked}: in its commodity they are one account."),
+            let line = match (b.base_of(&booked) != booked, b.base_of(&typed) == booked) {
+                (true, _) => format!("\n{typed} is booked as {booked}, the account for its commodity."),
+                (false, true) => format!("\n{typed} is booked as {booked}: in its commodity they are one account."),
+                // Books that owed on the payable itself owe another commodity beside it (N12).
+                (false, false) => format!("\n{typed} is booked as {booked}, beside it: what is owed in another commodity than {typed} holds is owed there."),
             };
             if !said.contains(&line) {
                 said.push(line);
@@ -1245,6 +1300,8 @@ pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
             ("I-A1", Subject::Commodity(c)) if c.to_uppercase() != *c => format!("{c} written in capitals, {}; and, if {0} is not declared, `abo commodity add {0} <places>`, its places the digits after the point, 2 for most currencies", c.to_uppercase()),
             ("I-A1", Subject::Commodity(c)) => format!("`abo commodity add {c} <places>`, its places the digits after the point, 2 for most currencies"),
             // ponytail: the account likely meant, read back from the message's end.
+            // Not a name an account can have: nothing to declare.
+            ("I-A1", _) if x.what.contains(", and cannot be:") => continue,
             ("I-A1", Subject::Account(a)) if x.what.ends_with(", which is declared first") => format!("`abo account add {}`", a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)),
             ("I-A1", of) => match (x.what.strip_suffix(" is").and_then(|w| w.rsplit_once(": ")), of) {
                 // The account a commodity's is under: that one, in that commodity.
@@ -1265,7 +1322,7 @@ pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
             ("I-I1", Subject::Field("default rate")) => "--vat-reason '<why no VAT is charged>'; or --vat-rate <percent>, to charge VAT after all".into(),
             ("N12", _) if x.what.contains("is given with no cost") => {
                 let there = x.what.split(" itself or in ").nth(1).and_then(|r| r.split(", to pay").next()).unwrap_or("the account in the cost's commodity");
-                format!("the payment in the debt's own commodity, at no cost: without --cost, or, paid when it came, the money posting without `@@`; or {there} funded first, by an entry of the money that came in")
+                format!("the payment in the debt's own commodity, at no cost; or {there} funded first, by an entry of the money that came in")
             }
             ("N12", Subject::Account(_)) if x.what.contains(" is named after ") => {
                 let to = x.what.rsplit(" to ").next().unwrap_or_default();
@@ -1290,15 +1347,25 @@ pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
                 let commodity = x.what.split(" on ").next().and_then(|w| w.rsplit_once(" in ")).map_or("", |(_, c)| c);
                 format!("an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`; or `abo unrecord --account {a} --commodity {commodity}`, if the statement was wrong")
             }
+            // A name retired by a move: the one it was moved to, wherever
+            // the command took the old one from.
+            ("N15", Subject::Account(a)) => {
+                let to = x.what.split(" was moved to ").nth(1).and_then(|r| r.split(':').next().map(|_| r.split(": ").next().unwrap_or(r))).unwrap_or("its new name");
+                format!("{to} in place of {a}, wherever this takes {a} from: a posting or flag given (`--income`, `--from`, `--to`), an invoice copied by `--like`, an agreement's invoice template (amended to name {to}), or a setting")
+            }
             // Under the same number it is that bill: no flag makes it another.
             ("N8", Subject::Field("number")) => continue,
             ("N8", _) => "--again, if it is another bill just like it".into(),
             // Paid from two accounts, say: the refusal says how to book it.
-            ("I-B2", _) if x.what.contains("a bill is a debt") => continue,
+            ("I-B2", _) if x.what.contains("a bill is a debt") || x.what.contains("in one posting") => continue,
             // The payable, as the refusal names it: `bill.payable`, or the one it falls back on.
             ("I-B2", _) => {
-                let payable = x.what.rsplit("such as ").next().filter(|p| p.starts_with("Liabilities")).unwrap_or("Liabilities:Payable");
-                format!("a posting crediting what is owed, '{payable}', which takes what balances the others; a bill paid when it came credits the money account instead, and is booked as paid")
+                let payable = x.what.rsplit("such as ").next().and_then(|p| p.split([',', ';']).next()).filter(|p| p.starts_with("Liabilities")).unwrap_or("Liabilities:Payable");
+                // With no payable set, a bill paid when it came is refused: not offered.
+                match x.what.contains("declared first") || x.what.contains("no payable is set") {
+                    true => format!("a posting crediting what is owed, '{payable}', which takes what balances the others"),
+                    false => format!("a posting crediting what is owed, '{payable}', which takes what balances the others; a bill paid when it came credits the money account instead, and is booked as paid"),
+                }
             }
             // To split an account in use: what names it moves under it first.
             // Said of a declaration only: a posting's own says what to post to.

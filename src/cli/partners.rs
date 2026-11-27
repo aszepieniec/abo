@@ -181,6 +181,7 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             // Added, its signed copy filed, the one it replaces ended: one change.
             let filed = scan.as_ref().map(|p| scanned(p, signed.as_deref(), v.from, &id, 1, parties.first().map_or("", String::as_str))).transpose()?;
             let ended = replaces.clone().map(|old| -> Result<Op> { Ok(Op::AgreementEnd { id: old, status: model::AgreementStatus::Subsumed { by: id.clone(), on: v.from.yesterday()? } }) }).transpose()?;
+            let from = v.from;
             let add = Op::AgreementAdd { id, parties, version: v };
             let mut ops: Vec<&Op> = vec![&add];
             ops.extend(filed.as_ref().map(|(op, _)| op));
@@ -188,7 +189,9 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
             // Logged as the one command of all it makes (MODEL.md §5.4).
             let argv = crate::command::agreement(&add, filed.as_ref().map(|(op, _)| op), replaces.as_deref(), &s.books);
-            return changed_as(&mut s, &ops, &also, argv, json);
+            changed_as(&mut s, &ops, &also, argv, json)?;
+            dated(scan.is_some() && signed.is_none(), from);
+            return Ok(());
         }
         Some(AgreementCmd::Amend { id, version, no_template, scan, signed }) => {
             // What is not given is the version's in force from then.
@@ -196,13 +199,16 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let a = s.books.agreements.get(&id);
             let base = a.and_then(|a| a.versions.get(a.in_force(from).unwrap_or(a.versions.len()).checked_sub(1)?)).cloned();
             let (n, party) = a.map_or((1, String::new()), |a| (a.versions.len() + 1, a.parties.first().cloned().unwrap_or_default()));
-            let filed = scan.as_ref().map(|p| scanned(p, signed.as_deref(), from, &id, n, &party)).transpose()?;
+            // Of no agreement: refused as without a scan, not for its name.
+            let filed = scan.as_ref().filter(|_| a.is_some()).map(|p| scanned(p, signed.as_deref(), from, &id, n, &party)).transpose()?;
             let amend = Op::Amend { version: version.version(&s.books, base.as_ref(), no_template)?, id };
             let mut ops: Vec<&Op> = vec![&amend];
             ops.extend(filed.as_ref().map(|(op, _)| op));
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
             let argv = crate::command::agreement(&amend, filed.as_ref().map(|(op, _)| op), None, &s.books);
-            return changed_as(&mut s, &ops, &also, argv, json);
+            changed_as(&mut s, &ops, &also, argv, json)?;
+            dated(filed.is_some() && signed.is_none(), from);
+            return Ok(());
         }
         Some(AgreementCmd::Terminate { id, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Terminated { on: input::day(until.as_deref())? } },
         Some(AgreementCmd::Subsume { id, by, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on: input::day(until.as_deref())? } },
@@ -223,10 +229,7 @@ fn scanned(path: &std::path::Path, signed: Option<&str>, from: model::Date, id: 
     }
     let date = match signed {
         Some(d) => input::day(Some(d))?,
-        None => {
-            eprintln!("The signed copy is dated {from}, the day it takes effect; --signed gives the day it was signed.");
-            from
-        }
+        None => from,
     };
     let sha256 = store::sha256(&bytes);
     let of = Some(model::Of::Version(id.into(), n));
@@ -331,5 +334,13 @@ impl VersionFlags {
             given.push(k);
         }
         Ok(model::Version { from, until, template: Some(template) })
+    }
+}
+
+/// Said once the signed copy is filed, dated as it takes effect for want of
+/// --signed: never of a change refused.
+fn dated(defaulted: bool, from: model::Date) {
+    if defaulted {
+        eprintln!("The signed copy is dated {from}, the day it takes effect; --signed gives the day it was signed.");
     }
 }

@@ -74,6 +74,8 @@ pub struct Context {
     pub declared: Option<Vec<String>>,
     /// The git identity to offer the books' commits: whoever asks finds it.
     pub identity: (String, String),
+    /// Accounts moved, and where to: an option's default account follows.
+    pub moved: std::collections::BTreeMap<String, String>,
 }
 
 /// A question's view of the answers so far: within its payment option first.
@@ -395,7 +397,10 @@ pub static OPTION: &[Q] = &[
                 key: "account",
                 label: "Account the money arrives in",
                 hint: "",
-                offer: Offer::From("Assets:Bank, Assets:Cash or Assets:Crypto, by kind", |env| env.kind().account().to_string()),
+                offer: Offer::From("Assets:Bank, Assets:Cash or Assets:Crypto, by kind, or where it was moved", |env| {
+                    let a = env.kind().account();
+                    env.context.moved.get(a).cloned().unwrap_or(a.to_string())
+                }),
                 check: Check::By(|s, env| answer::account(s).and_then(|a| as_new(a, env)).and_then(|a| if model::class(&a) == "Assets" { Ok(a) } else { Err(format!("{a} is not an account money arrives in: an asset.")) })),
             },
         ],
@@ -449,7 +454,7 @@ fn as_new(a: String, env: &Env) -> Result<String, String> {
     match env.context.declared.as_ref().is_some_and(|d| d.contains(&a)) || model::account_canonical(&a) {
         true => Ok(a),
         false => Err(format!(
-            "{a}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space or semicolon: {}",
+            "{a}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space, semicolon or comma: {}",
             model::canonical_account(&a)
         )),
     }

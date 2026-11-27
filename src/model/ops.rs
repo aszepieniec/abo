@@ -281,17 +281,31 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 return Err(format!("there is a payment option {} already", shown(&id)));
             }
             let option = option.canonical();
+            if option.account.trim().is_empty() {
+                return Err(format!("payment option {id}: its account is empty: name an asset"));
+            }
             // Declared along with it, as init declares an option's account.
             n.accounts.insert(option.account.clone());
             n.config.payment.insert(id, option);
         }
-        Op::OptionEdit { id, new_id, change } => {
+        Op::OptionEdit { id, new_id, mut change } => {
             let now = n.config.payment.remove(&id).ok_or(format!("there is no payment option {}", shown(&id)))?;
+            // Another kind, on the old kind's default account or where that
+            // was moved: the new kind's default, or where that was moved.
+            let default = |k: PayKind| m.moved_to(k.account()).unwrap_or(k.account().to_string());
+            // The old kind's default as named, or where it was moved.
+            let on_default = now.account == default(now.kind) || now.account == now.kind.account();
+            if let Some(kind) = change.kind.filter(|k| *k != now.kind && change.account.is_none() && on_default) {
+                change.account = Some(default(kind));
+            }
             let new = new_id.unwrap_or(id);
             if n.config.payment.contains_key(&new) {
                 return Err(format!("there is a payment option {} already", shown(&new)));
             }
             let option = now.changed(change).canonical();
+            if option.account.trim().is_empty() {
+                return Err(format!("payment option {new}: its account is empty: name an asset"));
+            }
             n.accounts.insert(option.account.clone());
             n.config.payment.insert(new, option);
         }
@@ -314,15 +328,64 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if !n.accounts.remove(&a) {
                 return Err(format!("{} is not declared", shown(&a)));
             }
+            // Gone, it is moved nowhere; one moved to it keeps it (I-A4).
+            n.moved.remove(&a);
         }
         Op::AccountMove { from, to, date } => {
+            let under = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(':'));
+            if to == from {
+                return Err(format!("{from} is its own name already: there is nothing to move"));
+            }
+            // Declared by hand or not: the mark naming it would end at the comma.
+            if to.contains(',') {
+                return Err(format!("{to} holds a comma, where the mark that names where {from} went would end (N13): move it to a name without one"));
+            }
             if let Some(why) = held_itself(m, &to) {
                 return Err(why);
             }
-            let under = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(':'));
-            let moved: Vec<Account> = m.accounts.iter().filter(|a| under(a, &from)).cloned().collect();
+            // A payment takes off the debt's own account: one moved would
+            // be posted to again.
+            let standing = m.standing();
+            if let Some(d) = (1..=m.entries.len()).find(|d| m.debt(*d).is_some_and(|x| under(&x.account, &from)) && m.open(*d, &standing) > Decimal::ZERO) {
+                return Err(format!("{} is owed on {}; pay or write it off first", name(m, d), m.debt(d).unwrap().account));
+            }
+            // Retired already: it went where its mark says, and stays; but
+            // what it holds again, a reversal's say, follows it there.
+            let went = m.moved_to(&from);
+            if let Some(went) = &went {
+                let holds = m.balances().iter().any(|((a, _), q)| under(a, &from) && !q.is_zero());
+                if !holds {
+                    return Err(format!("{from} was moved to {went} already: move {went}, if it is to move on"));
+                }
+                if to != *went {
+                    return Err(format!("{from} was moved to {went}, and what it holds again goes there too: `abo account move {from} {went}`"));
+                }
+            }
+            // An account in a commodity is its account's: it moves with it.
+            if m.base_of(&from) != from {
+                let of = m.base_of(&from);
+                return Err(format!("{from} is {of}'s account in {}: it moves with {of}, `abo account move {of} <to>`", &from[of.len() + 1..]));
+            }
+            // Where abo books exchange differences itself, by name.
+            if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(x, &from) && m.accounts.contains(*x)) {
+                return Err(format!("{x} is where abo books exchange differences itself, by that name: it is not moved"));
+            }
+            // Those moved before stay where they are, but for the one moved
+            // again to where it went, with its accounts in commodities.
+            let moved: Vec<Account> = m.accounts.iter().filter(|a| under(a, &from) && (went.is_some() || !m.moved.contains_key(*a))).cloned().collect();
+            // One under it moved before and holding a balance again goes
+            // where it went first: it is not carried along to another name.
+            let stranded = m.balances().into_iter().filter(|((a, _), q)| !q.is_zero() && under(a, &from) && !moved.contains(a)).find_map(|((a, _), _)| m.moved_to(&a).map(|w| (a, w)));
+            if let Some((a, w)) = stranded {
+                let a = m.base_of(&a).to_string();
+                let w = m.moved_to(&a).unwrap_or(w);
+                return Err(format!("{a} under it was moved to {w}, and holds a balance again: `abo account move {a} {w}` carries it there first"));
+            }
             if moved.is_empty() {
-                return Err(format!("no account is declared at or under {}", shown(&from)));
+                return Err(match m.accounts.iter().any(|a| under(a, &from)) {
+                    true => format!("every account under {from} was moved already, and stays where it is, its declaration saying where it went"),
+                    false => format!("no account is declared at or under {}", shown(&from)),
+                });
             }
             if class(&from) == from {
                 return Err(format!("{from} is a class; it moves under nothing"));
@@ -337,14 +400,13 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // Onto one that holds nothing, as the old name a move left: back
             // where it was, say. Onto one that holds something, never.
             let balances = m.balances();
-            if let Some(a) = moved.iter().map(|a| new(a)).find(|a| balances.keys().any(|(b, _)| b == a)) {
+            if let Some(a) = moved.iter().map(|a| new(a)).find(|a| went.is_none() && balances.keys().any(|(b, _)| b == a)) {
                 return Err(format!("{a} is declared already, and holds a balance: move it to a name not in use"));
             }
-            // A payment takes off the debt's own account: one moved would
-            // be posted to again.
-            let standing = m.standing();
-            if let Some(d) = (1..=m.entries.len()).find(|d| m.debt(*d).is_some_and(|x| under(&x.account, &from)) && m.open(*d, &standing) > Decimal::ZERO) {
-                return Err(format!("{} is owed on {}; pay or write it off first", name(m, d), m.debt(d).unwrap().account));
+            // It carries the balance on its day: none of what it carries is
+            // dated after it, so that the old account is at nought from then.
+            if let Some((last, at)) = m.all_postings().iter().filter(|(_, d, p)| moved.contains(&p.account) && *d > date).map(|(_, d, p)| (*d, p.account.clone())).max() {
+                return Err(format!("{at} has a posting dated {last}, after {date}: a move carries the balance on its day, so it is dated {last} or later"));
             }
             n.accounts.extend(moved.iter().map(|a| new(a)));
             // Income, expenses and equity in another commodity move at what
@@ -357,7 +419,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             };
             let postings: Vec<Posting> = balances
                 .into_iter()
-                .filter(|((a, _), _)| under(a, &from))
+                .filter(|((a, _), _)| moved.contains(a))
                 .flat_map(|((a, c), q)| {
                     let cost = (c != *home && !["Assets", "Liabilities"].contains(&class(&a))).then(|| booked(&a, &c)).flatten().filter(|w| !w.is_zero() && w.is_sign_negative() == q.is_sign_negative()).map(|w| Amount { quantity: w, commodity: home.clone() });
                     let with = |account: &str, sign: Decimal| Posting { cost: cost.clone().map(|k| Amount { quantity: k.quantity * sign, ..k }), ..Posting::new(account, q * sign, &c) };
@@ -387,6 +449,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let in_commodity = |a: &str| posted.iter().any(|p| p.strip_prefix(a).and_then(|r| r.strip_prefix(':')).is_some_and(|c| n.commodities.contains_key(c)));
             for a in moved.iter().filter(|a| !posted.contains(*a) && !in_commodity(a)) {
                 n.accounts.remove(a);
+            }
+            // A mark on one retired before follows where it went (I-A4).
+            for went in n.moved.values_mut().filter(|w| moved.contains(*w)) {
+                *went = new(went);
+            }
+            // Those that stay are retired, each to its new name (N15); a
+            // name moved back to is in use again.
+            for a in &moved {
+                n.moved.remove(&new(a));
+                if n.accounts.contains(a) {
+                    n.moved.insert(a.clone(), new(a));
+                } else {
+                    n.moved.remove(a);
+                }
             }
         }
         Op::CommodityAdd(c, p) => {
@@ -440,7 +516,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.status = status;
         }
-        Op::AgreementRemove { id } => drop(n.agreements.remove(&id).ok_or(format!("there is no agreement {}", shown(&id)))?),
+        // Added by mistake: with its own signed copies, which name it alone.
+        Op::AgreementRemove { id } => {
+            n.agreements.remove(&id).ok_or(format!("there is no agreement {}", shown(&id)))?;
+            n.documents.retain(|_, d| d.version().is_none_or(|(a, _)| a != id));
+        }
         Op::Comment { of, text } => {
             // Each line without the spaces it ends with; none blank first or
             // last; a tab four spaces, as pasted from a table.
@@ -874,6 +954,10 @@ fn config_edited(c: &Config, key: &str, value: Option<&str>) -> Result<Config, S
             let v = match shape(key) {
                 Shape::Table => toml::from_str::<toml::Table>(&format!("v = {value}")).ok().and_then(|t| t.get("v").cloned()).filter(toml::Value::is_table).ok_or(format!("{shown_key} takes keys, such as {{ name = value, ... }}"))?,
                 Shape::WholeNumber => toml::Value::Integer(value.parse().map_err(|_| format!("{shown_key} takes a whole number"))?),
+                // An account named empty: said as such, not as one not declared.
+                Shape::Text if value.trim().is_empty() && ["receivable", "income", "payable", "input", "output", "account"].contains(last) => {
+                    return Err(format!("{shown_key} is empty: name a declared account"));
+                }
                 Shape::Text => toml::Value::String(value.into()),
             };
             drop(t.insert(last.to_string(), v));
@@ -907,6 +991,47 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let closed_through = m.config.company.closed_through;
     let closed = |d: Date| closed_through.is_some_and(|c| d <= c);
     let added = n.entries.get(m.entries.len());
+    // N15: nothing new is booked to an account moved. What follows an
+    // entry made before the move posts where it did — a reversal, a credit
+    // note, a payment's posting to its debt's own account — but not before
+    // the old account's last posting, the move's, so that it stays at
+    // nought from the move on.
+    if let Some(e) = added.filter(|_| !matches!(op, Op::AccountMove { .. })) {
+        let id = n.entries.len();
+        let follows: Box<dyn Fn(&Posting) -> bool> = match &e.kind {
+            Kind::Reversal { .. } | Kind::CreditNote { .. } => Box::new(|_| true),
+            Kind::Payment { of, .. } => {
+                let own = n.debt(*of).map(|d| d.account);
+                Box::new(move |p: &Posting| own.as_deref() == Some(p.account.as_str()))
+            }
+            _ => Box::new(|_| false),
+        };
+        for p in n.postings(id) {
+            let Some(to) = m.moved_to(&p.account) else { continue };
+            let last = m.all_postings().iter().filter(|(_, _, q)| q.account == p.account).map(|(_, d, _)| *d).max();
+            if !follows(&p) {
+                v.push(Violation { code: "N15", what: format!("{} was moved to {to}: what is booked now goes to {to}", p.account), of: Subject::Account(p.account.clone()) });
+            } else if let Some(last) = last.filter(|l| e.date < *l) {
+                v.push(Violation { code: "N15", what: format!("{} was moved to {to}, its last posting dated {last}: what follows an entry made before the move is dated {last} or later", p.account), of: Subject::Field("date") });
+            }
+        }
+    }
+    // Nor do the settings name one: they follow a move, and are not set back.
+    if matches!(op, Op::ConfigSet { .. } | Op::ConfigUnset { .. } | Op::OptionAdd { .. } | Op::OptionEdit { .. }) {
+        let before = m.config_accounts();
+        for a in n.config_accounts().iter().filter(|a| !before.contains(a)) {
+            if let Some(to) = m.moved_to(a) {
+                // Of an account in a commodity, the account it is of, as
+                // the settings name that one.
+                // The payable names no account in a commodity (I-C3).
+                let to = match m.base_of(a) {
+                    base if base != a && n.config.bill.payable.as_deref() == Some(a.as_str()) => m.moved_to(base).unwrap_or(to),
+                    _ => to,
+                };
+                v.push(Violation { code: "N15", what: format!("{a} was moved to {to}: the settings name {to}"), of: Subject::Account(a.clone()) });
+            }
+        }
+    }
     let mut dated: Vec<Date> = added.map(|e| e.date).into_iter().collect();
     let mut touched: Vec<Date> = dated.clone();
     match op {
@@ -927,6 +1052,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             touched.push(*date);
         }
         Op::PriceRemove { date, .. } => touched.push(*date),
+        // A move at nought books no entry, and is dated all the same.
+        Op::AccountMove { date, .. } if added.is_none() => dated.push(*date),
         Op::Unrecord { .. } => touched.extend(m.statements.keys().filter(|k| !n.statements.contains_key(*k)).map(|k| k.2)),
         _ => {}
     }
@@ -1011,7 +1138,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if !super::check::account_canonical(a) {
             // Shown, its hidden characters `?`: a name typed may hold a
             // terminal's escape, which a refusal does not print.
-            no!("N13", "{}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space or semicolon: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
+            no!("N13", "{}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space, semicolon or comma: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
         }
     }
     // An account holds one commodity at a time, that of its latest
@@ -1171,7 +1298,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if let Op::Amend { id, version } = op {
         if let Some(a) = m.agreements.get(id) {
             if a.status != AgreementStatus::Active {
-                no!("N11", "agreement {id} is ended, its last day {}; an agreement ended takes no new version", a.ended_on().unwrap());
+                no!("N11", "agreement {id} is not active, {}, its last day {}; an agreement not active takes no new version", status_word(&a.status), a.ended_on().unwrap());
             }
             let standing = m.standing();
             if let Some(last) = m.invoices_under(id, &standing).into_iter().max_by_key(|&e| m.invoice_day(e)).filter(|&e| m.invoice_day(e).is_some_and(|d| version.from <= d)) {
@@ -1182,8 +1309,17 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     }
     if let Op::AgreementEnd { id, .. } = op {
         if let Some(a) = m.agreements.get(id).filter(|a| a.status != AgreementStatus::Active) {
-            no!("N11", "agreement {id} is ended already, its last day {}; what became of it does not change but by undo", a.ended_on().unwrap());
+            no!("N11", "agreement {id} is {} already, its last day {}; what became of it does not change but by undo", status_word(&a.status), a.ended_on().unwrap());
         }
     }
     v
+}
+
+/// An agreement's status, said: terminated, or subsumed by another.
+fn status_word(s: &AgreementStatus) -> String {
+    match s {
+        AgreementStatus::Terminated { .. } => "terminated".into(),
+        AgreementStatus::Subsumed { by, .. } => format!("subsumed by {by}"),
+        AgreementStatus::Active => "active".into(),
+    }
 }

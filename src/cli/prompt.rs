@@ -273,6 +273,9 @@ pub(crate) struct Terminal {
     pub(crate) given: questions::Answers,
     /// Answers being changed, each put on the line as it stands.
     pub(crate) start: questions::Answers,
+    /// Accounts moved, and where to: an option's account on its kind's
+    /// default, the kind changed, is offered the new kind's (`questions`).
+    pub(crate) moved: std::collections::BTreeMap<String, String>,
 }
 
 /// A question's label with its hint, as the terminal puts it: "IBAN (blank
@@ -320,8 +323,17 @@ impl questions::Source for Terminal {
         if let Some(v) = self.given.get(key) {
             return check(v).map_err(anyhow::Error::msg);
         }
-        let now = self.start.get(key).map_or(offer, String::as_str);
-        prompt_over_until(&question(label, hint), now, check)
+        let now = self.start.get(key).map_or(offer, String::as_str).to_string();
+        let v = prompt_over_until(&question(label, hint), &now, check)?;
+        // Another network, the label its old one's own: the label, asked
+        // after, offers the new one's, as `--network` takes it.
+        if let Some(prefix) = key.strip_suffix("network").filter(|_| v != now) {
+            let label = format!("{prefix}label");
+            if self.start.get(&label).is_some_and(|l| *l == now) {
+                self.start.remove(&label);
+            }
+        }
+        Ok(v)
     }
 
     fn lines(&mut self, key: &str, label: &str, hint: &str) -> Result<String> {
@@ -330,8 +342,43 @@ impl questions::Source for Terminal {
     }
 
     fn choice(&mut self, key: &str, label: &str, noun: &str, options: &[&'static str], offer: &str) -> Result<String> {
-        let now = self.start.get(key).map_or(offer, String::as_str);
-        Ok(choose(label, options, now, |s| answer::one_of(s, options, noun))?.to_string())
+        let now = self.start.get(key).map_or(offer, String::as_str).to_string();
+        let chosen = choose(label, options, &now, |s| answer::one_of(s, options, noun))?.to_string();
+        // Another kind, on the old one's default account (or where that was
+        // moved): the account question offers the new kind's, as `--kind` does.
+        if key.ends_with("kind") && chosen != now {
+            let default = |k: &str| {
+                let a = match k {
+                    "cash" => "Assets:Cash",
+                    "crypto" => "Assets:Crypto",
+                    _ => "Assets:Bank",
+                };
+                self.moved.get(a).cloned().unwrap_or(a.to_string())
+            };
+            let prefix = key.strip_suffix("kind").unwrap_or("");
+            let account = format!("{prefix}account");
+            let raw = match now.as_str() {
+                "cash" => "Assets:Cash",
+                "crypto" => "Assets:Crypto",
+                _ => "Assets:Bank",
+            };
+            if self.start.get(&account).is_some_and(|a| *a == default(&now) || a == raw) {
+                self.start.remove(&account);
+            }
+            // A label the old kind's default, which invoices print, likewise:
+            // the new kind's is offered.
+            let label = format!("{prefix}label");
+            let network = self.start.get(&format!("{prefix}network")).cloned().unwrap_or_default();
+            let old = match now.as_str() {
+                "cash" => "Cash".to_string(),
+                "crypto" => network,
+                _ => "Bank transfer".to_string(),
+            };
+            if self.start.get(&label).is_some_and(|l| *l == old) {
+                self.start.remove(&label);
+            }
+        }
+        Ok(chosen)
     }
 
     fn another(&mut self, _key: &str, question: &str, n: usize, skipped: bool) -> Result<bool> {
@@ -431,8 +478,12 @@ impl questions::Source for Flags {
 /// A payment option's questions, answered by flags: what is not given is
 /// what each offers.
 pub(crate) fn flagged_option(s: &Store, given: questions::Answers, others: Vec<String>) -> Result<(String, model::PayOption)> {
-    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), ..Default::default() };
+    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), moved: s.books.moved.clone(), ..Default::default() };
     let mut answers = questions::Answers::from([("name".into(), s.books.config.company.name.clone())]);
+    // Given empty, it is not left to the default: refused, as edit refuses it.
+    if given.get("account").is_some_and(|a| a.trim().is_empty()) {
+        bail!("--account is empty: name an asset, or leave it out for the kind's own");
+    }
     let keys: Vec<String> = given.keys().cloned().collect();
     let mut flags = Flags::new(given);
     questions::ask_item(questions::OPTION, "", "skip", questions::option_problem, &mut answers, &context, &mut flags)?;
@@ -447,10 +498,10 @@ pub(crate) fn flagged_option(s: &Store, given: questions::Answers, others: Vec<S
 
 /// A payment option's questions, starting from `start`; `None` if skipped.
 pub(crate) fn ask_option(s: &Store, start: questions::Answers, others: Vec<String>) -> Result<Option<(String, model::PayOption)>> {
-    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), ..Default::default() };
+    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), moved: s.books.moved.clone(), ..Default::default() };
     // The company's name, offered as the account holder.
     let mut answers = questions::Answers::from([("name".into(), s.books.config.company.name.clone())]);
-    let mut term = Terminal { given: Default::default(), start };
+    let mut term = Terminal { given: Default::default(), start, moved: s.books.moved.clone() };
     if questions::ask_item(questions::OPTION, "", "skip", questions::option_problem, &mut answers, &context, &mut term)? {
         return Ok(None);
     }

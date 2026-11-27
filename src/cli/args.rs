@@ -118,7 +118,7 @@ pub(crate) enum AgreementCmd {
         parties: Vec<String>,
         #[command(flatten)]
         version: VersionFlags,
-        /// Its signed copy, a PDF or a JPEG, filed with it under
+        /// Its signed copy, a PDF, JPEG, PNG or WebP, filed with it under
         /// contracts/. Without one, `abo file --for <agreement>/<n> --date <date> --issuer <issuer> <scan>` files it later.
         #[arg(long, value_name = "FILE")]
         scan: Option<PathBuf>,
@@ -142,7 +142,7 @@ pub(crate) enum AgreementCmd {
         /// The new version has no invoice template.
         #[arg(long)]
         no_template: bool,
-        /// Its signed copy, a PDF or a JPEG, filed with it under
+        /// Its signed copy, a PDF, JPEG, PNG or WebP, filed with it under
         /// contracts/. Without one, `abo file --for <agreement>/<n> --date <date> --issuer <issuer> <scan>` files it later.
         #[arg(long, value_name = "FILE")]
         scan: Option<PathBuf>,
@@ -172,7 +172,8 @@ pub(crate) enum AgreementCmd {
         #[arg(long, alias = "on")]
         until: Option<String>,
     },
-    /// Remove an agreement nothing names: one added by mistake.
+    /// Remove an agreement nothing names but its own signed copies, which
+    /// go with it: one added by mistake.
     Remove { id: String },
 }
 
@@ -741,8 +742,8 @@ pub(crate) enum Cmd {
     /// An account against a statement: what is cleared, what is not yet,
     /// each by the `ENTRY.N` that `abo record` takes.
     Reconcile {
-        /// Defaults to the first payment option's account, as `pay`'s does;
-        /// with none, Assets:Bank.
+        /// Defaults to the first payment option's account; with none,
+        /// Assets:Bank, or where it was moved.
         #[arg(long)]
         account: Option<String>,
         /// The account, given plainly: `abo reconcile Assets:Bank`.
@@ -764,8 +765,8 @@ pub(crate) enum Cmd {
     /// `abo reconcile`. Once recorded, nothing is booked to the account on or
     /// before its date.
     Record {
-        /// Defaults to the first payment option's account, as `pay`'s does;
-        /// with none, Assets:Bank.
+        /// Defaults to the first payment option's account; with none,
+        /// Assets:Bank, or where it was moved.
         #[arg(long)]
         account: Option<String>,
         /// Defaults to the one the account is named after, or else the one
@@ -787,8 +788,8 @@ pub(crate) enum Cmd {
     /// Take out an account's latest statement: of the first payment
     /// option's account, unless --account names another.
     Unrecord {
-        /// Defaults to the first payment option's account, as `pay`'s does;
-        /// with none, Assets:Bank.
+        /// Defaults to the first payment option's account; with none,
+        /// Assets:Bank, or where it was moved.
         #[arg(long)]
         account: Option<String>,
         /// Defaults to the one the account is named after, or else the one
@@ -807,8 +808,10 @@ pub(crate) enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         amount: Option<String>,
         /// The money account it is paid from, or, for an invoice, into.
-        /// Defaults to the first payment option's that holds what is paid,
-        /// else the first payment option's; with none, Assets:Bank.
+        /// Defaults to the first payment option's that holds what is paid;
+        /// else the first whose account in it is declared; else the first
+        /// payment option's, its account in what is paid; with none,
+        /// Assets:Bank, or where it was moved.
         #[arg(long)]
         from: Option<String>,
         /// What was paid, when in another commodity than the debt's:

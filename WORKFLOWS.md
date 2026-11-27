@@ -81,7 +81,16 @@ commodities and the prices, each with Add and Remove. CLI: `abo account add
 Refused (MODEL.md §5.1): an account whose first segment names no class, one
 under an account posted to, a commodity not of three or more capital letters
 or of more than 8 places, a removal of one in use, and a price on or before
-the closing date. There is no edit and no rename.
+the closing date. There is no edit, and no rename in place: `abo account
+move [--date <date>] <from> <to>` declares `from` and what is under it
+anew under `to` and moves their balances there by one entry, the
+configuration following; the old names stay where entries name them
+(MODEL.md §5.1). Refused: a move of a class, into another class, under
+itself or onto its own name, onto an account holding a balance, of one a
+debt still open is owed on, dated before a posting to it, of an account
+in a commodity alone (it moves with its account), of one moved already,
+or of the accounts abo books exchange differences to. A name moved from
+takes nothing new (N15): its declaration says where it went.
 
 ### A3. Start the web interface — Supported
 `abo-web serve [--dir x]` serves one company: the one whose books `x` (default:
@@ -186,7 +195,7 @@ each, **Add a party** for another), its first version (with no invoice
 template unless **Add an invoice template** opens one), and the agreement it
 **Replaces**, if any, which ends subsumed by it the day before it takes
 effect. Added, filed and replaced is one change, which one undo takes back;
-**Amend** asks for the amendment's signed copy first likewise. its page lists the invoices issued under it, with the version each
+**Amend** asks for the amendment's signed copy first likewise. Its page lists the invoices issued under it, with the version each
 was issued under, and an **Invoice** button for each party; its versions,
 one not yet in force marked, each with its signed copy to download, or a
 warning and an upload where none is filed; and forms to amend it (filled in
@@ -197,10 +206,11 @@ issued under it is refused, saying from when one may; so is ending it
 before such an invoice. Ended agreements are folded into the Partners page's
 agreements table, shown by **Show ended agreements**. CLI: `abo agreement
 [list [--ended]]` (ended ones counted, listed with `--ended`), `show <id>`, `add <id>
---partner ... --from ... [--template field=value ...] [--scan <file>
-[--signed <date>]] [--replaces <old>]`, `amend <id> --from ... [--scan
+--partner ... --from ... [--until <date>] [--template field=value ... |
+--template-from <invoice>] [--scan <file> [--signed <date>]] [--replaces
+<old>]`, `amend <id> --from ... [--scan
 <file> [--signed <date>]]` (what it is not given kept from the version in
-force; `--no-template` for none), `terminate <id> [--on]`, `subsume <id> --by <other> [--on]`,
+force; `--no-template` for none), `terminate <id> [--until <date>]`, `subsume <id> --by <other> [--until <date>]`,
 `remove <id>`; `abo file --for <id>/<n>` files a version's signed copy under
 `contracts/`.
 **Done when** `contracts/<id>.toml` holds its versions as added, and an
@@ -683,6 +693,115 @@ Listed so the list is complete; each has its trigger in DESIGN.md.
 - **Tax return** (§12) — not on the roadmap: each country's form is its own.
 
 ---
+
+## CLI swarms of 2026-11-26 and 27: wording still to mend
+
+The six swarms that tested paying on another day, one log line per change,
+`bill.payable`, retired names (N15, I-A4) and agreement removal found, besides
+what was fixed, messages that say something untrue, unclear or unfollowable.
+None changes what the books hold. Recorded here, to mend together:
+
+- **A parent's move refused for a retired child holding a balance again**
+  suggests `abo account move <child> <mark>` without the refused move's
+  `--date`; run as given, it dates the child's move today, and the parent's
+  move at its own date is then refused.
+- **A move onto the parent of a retired account**, refused under I-A2, names
+  the account moved as the one that stays under it, not the retired one.
+- **I-A2 on a posting to an account with accounts under it** offers a
+  retired child as one to post to.
+- **`account remove` of a mark's target with an account in a commodity**
+  says "take those out first", where taking that one out is refused under
+  I-A4: the I-A4 reason is the one to give first.
+- **`payment-options add --help`** does not say that the default account
+  follows a move.
+- **`abo check`'s undo note** tells to "move elsewhere" a tracked file edited
+  by hand; and, for a file the last change took out, says the change
+  "wrote" there.
+- **N15 with a broken mark** (marked moved to itself, or to an undeclared
+  account) says it was moved to that account: the I-A4 problem is the one
+  to say.
+- **`abo check` of a stray untracked file** under `invoices/` or `journal/`
+  says "by hand, then committed yourself", where the commands say to move
+  it out.
+- **A document changed by hand** (its hash no longer the one filed) is
+  offered "commit it yourself", which leaves the books broken; a tracked
+  file deleted by hand is told to be "moved elsewhere".
+- **A bill paid from two money accounts with no payable set** names an
+  undeclared `Liabilities:Payable` where a liability is declared.
+- **N15 for `config set bill.payable <old>:CHF`** says it was moved to the
+  base account, not its account in CHF.
+- **Payment option refusals** name the question's key or label, not the
+  flag given (`address` for `--wallet`; "Account the money arrives in:").
+- **N15's Try for a payment option** lists `--income`, `--from`, `--to`, not
+  `--account`, the flag given.
+- **A payment option's kind changed** stores an empty label, not the new
+  kind's default, as an add stores it.
+- **A move of an account in a commodity onto a declared parent** says "post
+  to Assets:Z"; the "moves with its account" reason is the one to give.
+- **`corporate rm` of a directory holding an untracked file** says
+  "Removed", though the directory stays for that file.
+- **A bill paid when it came, the payable typed without its commodity**,
+  gets no "is booked as … :CHF" notice in one case where a plain bill does.
+- **A dangling symlink at an untracked `contracts/<id>.toml`,
+  `invoices/**/*.json` or `journal/*.journal`** stops every command with a
+  raw "No such file or directory", where it is a change abo did not make
+  and is to be moved out.
+- **A journal file renamed by hand** (`mv journal/2026.journal journal/x.journal`)
+  is refused naming the old path alone; following that, the new one is
+  refused next: both are named at once for `invoices/` and `contracts/`.
+- **A comment committed by hand in a journal** makes every change say to run
+  `abo tidy`, which then refuses, rightly, as it would drop the comment.
+- **A symbolic link where abo writes a document's directory** is refused in
+  git's or the system's raw words.
+- **`abo.toml` deleted or renamed by hand** is said as "there are no books
+  here", with `abo init`, where it is a change abo did not make, restored
+  from the last commit.
+- **`abo check`'s mend for a payment option on the receivable** says "at the
+  line named" and names none; `abo payment-options edit <id> --account …`
+  mends it.
+- **A bill paid when it came with no payable set** suggests
+  `abo config set bill.payable <a retired account>`, which N15 refuses.
+- **I-C3 for an account under the receivable as a payment option's** gives
+  the receivable itself as the one meant, which I-C3 refuses too.
+- **Two different marks on one line** are said with a value repeated
+  ("Assets:Bank and Assets:Cash and Assets:Bank").
+- **Raw words for odd template paths:** a file at `templates`, or a
+  directory at `templates/invoice.typ`, gives the system's or typst's own
+  words, the latter with advice to commit it, which git cannot.
+- **A document changed by hand and committed** (an issued invoice's PDF) is
+  told "by hand, at the line named": a PDF has no line; reverting the hand
+  commit is the way.
+- **The revert advice for books that cannot be read** pointed to `abo log`,
+  which cannot run on them; it now names the commits made by hand.
+- **A staged journal file that `main.journal` does not include** is offered
+  "commit it yourself"; committed, `abo tidy` takes it out and says
+  "Rewrote". Nothing is lost (undo puts it back), but "Rewrote" for a
+  deletion, and the offer, mislead.
+- **A file not tracked, refused as a change abo did not make,** shows nothing
+  after "holds a change abo did not make:".
+- **An untracked symbolic link that cannot be read** is told "mend it by hand
+  at the line named", which would edit the file it points to.
+- **Asked on the terminal, a payment option's account** that N15 or I-C3
+  refuses ends the command, where one not an asset is asked again; changed
+  to a bank, an option is offered no account holder, where `add` offers the
+  company.
+- **A report or preview path through a dangling directory link** gets the
+  system's "File exists"; one through a link outside the books into them is
+  said to be "in the books, or leads there", without naming the link.
+- **I-C3 for a setting naming a moved account** names no key, says two
+  options' alike, and points to a line it does not name; the mend is
+  `abo payment-options edit <id> --account <new>` or `abo config set <key>`.
+- **N15 for a setting** says "the settings name" the new account, where they
+  would name the old; a change refused over problems already there names
+  an account not yet declared.
+- **`abo check` for a payment option on an account in a commodity of a moved
+  account** advises declaring that account, which leaves the problem.
+- **`abo undo` with several files staged** names one at a time.
+- **Advice for an edit already committed** says "or … is committed as it is"
+  after "Mend it by hand"; one clause would do.
+- **Suggestions, not defects:** `abo account list` could show where a moved
+  account went; `agreement remove` could name the copies it takes out; the
+  `unfile` refusal of a contract copy could point to `agreement remove`.
 
 ## Web swarm of 2026-11-22: found and fixed
 

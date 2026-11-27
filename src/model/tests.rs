@@ -769,6 +769,7 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
             ("partners", m.partners != n.partners),
             ("agreements", m.agreements != n.agreements),
             ("comments", m.comments != n.comments),
+            ("moved", m.moved != n.moved),
         ]
         .into_iter()
         .filter(|(_, c)| *c)
@@ -802,10 +803,12 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
                 (&["config", "accounts"], 1)
             }
             Op::AccountAdd(_) => (&["accounts"], grows(m.accounts.len(), n.accounts.len())),
-            Op::AccountRemove(_) => (&["accounts"], -grows(m.accounts.len(), n.accounts.len())),
+            Op::AccountRemove(_) => (&["accounts", "moved"], -grows(m.accounts.len(), n.accounts.len())),
             // The new declared, the balances moved by one entry if any, the
             // old taken out where unnamed: back onto an old name, perhaps none.
-            Op::AccountMove { .. } => (&["accounts", "entries", "config"], 1),
+            // Those that stay retired to their new names, one moved back to
+            // in use again (N15).
+            Op::AccountMove { .. } => (&["accounts", "entries", "config", "moved"], 1),
             Op::CommodityAdd(..) => (&["commodities"], grows(m.commodities.len(), n.commodities.len())),
             Op::CommodityRemove(_) => (&["commodities"], -grows(m.commodities.len(), n.commodities.len())),
             Op::PriceAdd { .. } => (&["prices"], grows(m.prices.len(), n.prices.len())),
@@ -816,7 +819,8 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
             Op::AgreementAdd { .. } => (&["agreements"], grows(m.agreements.len(), n.agreements.len())),
             Op::Amend { id, .. } => (&["agreements"], grows(m.agreements[id].versions.len(), n.agreements[id].versions.len())),
             Op::AgreementEnd { .. } => (&["agreements"], 1),
-            Op::AgreementRemove { .. } => (&["agreements"], -grows(m.agreements.len(), n.agreements.len())),
+            // With its own signed copies (G-T2).
+            Op::AgreementRemove { .. } => (&["agreements", "documents"], -grows(m.agreements.len(), n.agreements.len())),
             Op::Comment { .. } => (&["comments"], grows(m.comments.len(), n.comments.len())),
             Op::Uncomment { .. } => (&["comments"], -grows(m.comments.len(), n.comments.len())),
         };
@@ -1685,9 +1689,10 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
     let fail = |what: &'static str| move |v: Vec<Violation>| TestCaseError::fail(format!("{what}: {v:?}"));
     let file = Op::File { sha256: h.clone(), date: today, name: "acme-ag".into(), ext: "pdf".into(), of: None };
     let n = apply(&m, &file, today).map_err(fail("filing"))?;
-    // A bill in euros waits while one in another commodity is open (N12).
+    // A bill in euros waits while one in another commodity is open (N12);
+    // none goes to an account the plan moved (N15).
     let n = match apply(&n, &bill(&h), today) {
-        Err(v) if v.iter().all(|v| v.code == "N12") => return Ok(()),
+        Err(v) if v.iter().all(|v| v.code == "N12" || v.code == "N15") => return Ok(()),
         r => r.map_err(fail("booking"))?,
     };
     let first = n.entries.len();
@@ -1891,6 +1896,8 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
         }
     }
     c.payment.values_mut().for_each(|o| o.account = f(&o.account));
+    c.bill.payable = c.bill.payable.as_deref().map(f);
+    n.moved = m.moved.iter().map(|(a, to)| (f(a), f(to))).collect();
     n
 }
 
@@ -2439,7 +2446,6 @@ fn names_partner(m: &Books, p: &str) -> bool {
 fn names_agreement(m: &Books, a: &str) -> bool {
     let entry = |id| matches!(m.entry(id).map(|e| &e.kind), Some(Kind::Invoice { content, .. }) if content.agreement.as_deref() == Some(a));
     (1..=m.entries.len()).any(entry)
-        || m.documents.values().any(|d| d.version().is_some_and(|(x, _)| x == a))
         || m.agreements.values().any(|x| matches!(&x.status, AgreementStatus::Subsumed { by, .. } if by == a))
 }
 
@@ -2456,6 +2462,20 @@ fn a_partner_is_removable_iff_unnamed(#[strategy(plan())] plan: Vec<Step>, which
     }
 }
 
+/// G-O17: an account moved takes nothing new. A post to it is refused
+/// under N15; the same post to where it was moved to is not refused for it.
+#[proptest]
+fn moved_accounts_take_nothing_new(#[strategy(plan())] plan: Vec<Step>, which: Index) {
+    let (m, today) = end(&plan);
+    let Some(a) = pick(&which, &m.moved.keys().cloned().collect::<Vec<_>>()) else { return Ok(()) };
+    let to = m.moved[&a].clone();
+    let c = m.config.company.currency.clone();
+    let post = |x: &str| Op::Post { date: today, description: "After the move".into(), postings: vec![Posting::new(x, Decimal::ONE, &c), Posting::new("Equity:Opening", -Decimal::ONE, &c)], link: Link::default() };
+    let refused = |op: &Op| apply(&m, op, today).err().unwrap_or_default().iter().any(|v| v.code == "N15");
+    prop_assert!(refused(&post(&a)), "a post to {} was not refused", a);
+    prop_assert!(!refused(&post(&to)), "a post to {} was refused under N15", to);
+}
+
 /// G-T1: an agreement is removed exactly when nothing names it.
 #[proptest]
 fn an_agreement_is_removable_iff_unnamed(#[strategy(plan())] plan: Vec<Step>, which: Index) {
@@ -2469,7 +2489,8 @@ fn an_agreement_is_removable_iff_unnamed(#[strategy(plan())] plan: Vec<Step>, wh
 }
 
 /// G-T2: a version once added never changes and is not removed, nor is the
-/// document of one, but by undo or with the agreement, added by mistake.
+/// document of one, but by undo or with the agreement, removed while
+/// nothing but its own signed copies names it.
 #[proptest]
 fn versions_are_kept(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, op, n| {
@@ -2661,7 +2682,7 @@ fn an_account_misnamed() {
     // A space too, so that a posting's first space ends the name.
     for (typed, fixed) in [("Assets:bank", "Assets:Bank"), ("assets:Petty cash", "Assets:PettyCash"), ("Expenses:Travel:taxi", "Expenses:Travel:Taxi"), ("Expenses:2026 Travel", "Expenses:2026Travel"), ("Assets:Hi;there", "Assets:HiThere")] {
         let v = apply(&m, &Op::AccountAdd(typed.into()), day("2026-02-01")).unwrap_err();
-        assert!(v.iter().any(|v| v.code == "N13" && v.what.ends_with(&format!("never a small letter, and holds no space or semicolon: {fixed}"))), "{typed}: {v:?}");
+        assert!(v.iter().any(|v| v.code == "N13" && v.what.ends_with(&format!("never a small letter, and holds no space, semicolon or comma: {fixed}"))), "{typed}: {v:?}");
     }
     assert!(apply(&m, &Op::AccountAdd("Expenses:2026Travel".into()), day("2026-02-01")).is_ok());
     // Declared before, it stays: the books hold no problem, and take entries.
