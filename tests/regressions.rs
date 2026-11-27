@@ -2411,7 +2411,7 @@ fn an_entry_typed_by_hand_is_taken_in() {
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(!o.status.success() && said.contains("journal/main.journal:4: I-E1 (an entry balances): entry 4 does not balance: its postings sum to 1.00 EUR") && !said.contains("`abo tidy`, for"), "{said}");
-    refused(&dir, &["tidy"], "takes in no entry typed by hand while the books break a rule");
+    refused(&dir, &["tidy"], "writes no books that break a rule");
     assert!(read(&dir, "journal/main.journal").contains("Unbalanced"));
 }
 
@@ -2637,7 +2637,9 @@ fn a_debt_is_owed_under_the_account_named_per_commodity() {
         let t = read(&old, f).replace("account Assets:Receivable:EUR\n", "").replace("Assets:Receivable:EUR     ", "Assets:Receivable         ").replace("Assets:Receivable:EUR", "Assets:Receivable");
         std::fs::write(old.join(f), t).unwrap();
     }
-    by_hand(&old, "As abo booked it before");
+    // As issued so: in the invoice's own commit, an issued .json never
+    // changing after (G-I3).
+    git(&old, &["commit", "-qa", "--amend", "--no-edit"]);
     ok(&old, &["check"]);
     ok(&old, &["invoice", "--to", "C", "--item", "1|10|More", "--date", "2026-03-01"]);
     ok(&old, &["invoice", "--to", "Hudson", "--item", "1|1500|Consulting", "--currency", "USD", "--date", "2026-03-02", "--vat-rate", "0", "--vat-reason", "Export"]);
@@ -2679,7 +2681,7 @@ fn an_account_misnamed_is_refused_without_its_hidden_characters() {
     let dir = books("misnamed-hidden", &[]);
     let said = refused(&dir, &["account", "add", "Expenses:\u{1b}[2J4EI;\u{39a}c\u{1}\\^"], "N13");
     assert!(!said.chars().any(|c| c.is_control() && c != '\n'), "{said:?}");
-    assert!(said.contains("Expenses:?[2J4EI;\u{39a}c?\\^") && said.contains("Expenses:?[2J4EI\u{39a}c?\\^"), "{said}");
+    assert!(said.contains("Expenses:?[2J4EI;\u{39a}c?\\^") && said.contains("Expenses:2J4EI\u{39a}c"), "{said}");
 }
 
 /// Text typed into a command came back raw in what abo said of it — a date
@@ -2763,7 +2765,6 @@ fn a_change_that_fails_puts_back_each_file_as_it_was() {
     std::fs::create_dir_all(dir.join("corporate/x")).unwrap();
     std::fs::write(dir.join("corporate/x/run.sh"), "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(dir.join("corporate/x/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink("../../abo.toml", dir.join("corporate/x/link")).unwrap();
     git(&dir, &["add", "corporate"]);
     git(&dir, &["commit", "-q", "-m", "By hand"]);
     let hook = dir.join(".git/hooks/pre-commit");
@@ -2772,11 +2773,9 @@ fn a_change_that_fails_puts_back_each_file_as_it_was() {
     let head = |d: &Path| String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(d).output().unwrap().stdout).unwrap();
     let before = head(&dir);
     assert!(!abo(&dir, &["corporate", "mv", "corporate/x/run.sh", "corporate/y/run.sh"]).status.success());
-    assert!(!abo(&dir, &["corporate", "rm", "corporate/x/link"]).status.success());
     assert_eq!(head(&dir), before);
     let status = String::from_utf8(std::process::Command::new("git").args(["status", "--porcelain", "--untracked-files=all"]).current_dir(&dir).output().unwrap().stdout).unwrap();
     assert_eq!(status, "", "{status}");
-    assert!(std::fs::symlink_metadata(dir.join("corporate/x/link")).unwrap().file_type().is_symlink());
     std::fs::remove_file(&hook).unwrap();
     // Moved, a file keeps its mode.
     ok(&dir, &["corporate", "mv", "corporate/x/run.sh", "corporate/y/run.sh"]);
@@ -3037,8 +3036,37 @@ fn a_change_stopped_half_way_is_taken_back() {
     assert!(!dir.join(".git/REVERT_HEAD").exists());
 }
 
+/// A comment where no rule for comments looked, an indented line in a
+/// journal abo does not write: `abo tidy` took the file out, comment and
+/// all. Now any line holding `;` that abo would not write back is a comment
+/// it keeps none of, and tidy leaves it to be taken out by hand.
+#[test]
+fn tidy_drops_no_comment_wherever_it_stands() {
+    let dir = books("any-comment", &[]);
+    std::fs::write(dir.join("journal/notes.journal"), "    old ; keep this\n").unwrap();
+    git(&dir, &["add", "journal/notes.journal"]);
+    git(&dir, &["commit", "-qm", "notes"]);
+    refused(&dir, &["tidy"], "is a comment, and abo keeps none there");
+    assert!(dir.join("journal/notes.journal").exists());
+}
+
+/// A link anywhere in the books, symbolic or hard, committed or not: every
+/// command is refused, reading ones too, until it is gone (MODEL.md §10).
+#[test]
+fn a_link_in_the_books_holds_every_command_up() {
+    let dir = books("any-link", &[]);
+    std::fs::hard_link(dir.join("abo.toml"), dir.join("copy.toml")).unwrap();
+    refused(&dir, &["check"], "copy.toml has another name, a hard link");
+    std::fs::remove_file(dir.join("copy.toml")).unwrap();
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    std::os::unix::fs::symlink("/etc", dir.join("notes/etc")).unwrap();
+    refused(&dir, &["account", "add", "Expenses:Travel"], "notes/etc is a symbolic link");
+    std::fs::remove_file(dir.join("notes/etc")).unwrap();
+    ok(&dir, &["check"]);
+}
+
 /// A `.keep` committed by hand as a symbolic link: `mv` advised an `rm`
-/// that `rm` refused; it is taken out, and a `.keep` put in its place.
+/// that `rm` refused; every command is refused until it goes, by hand.
 /// A git repository committed by hand under corporate/ was not seen:
 /// `mv` left it behind; it is refused by name.
 #[test]
@@ -3049,8 +3077,9 @@ fn links_and_repositories_committed_by_hand() {
     std::fs::write(dir.join("corporate/c/f"), "f").unwrap();
     git(&dir, &["add", "-A", "corporate"]);
     git(&dir, &["commit", "-qm", "by hand"]);
-    ok(&dir, &["corporate", "rm", "--", "corporate/c/.keep"]);
-    assert!(std::fs::symlink_metadata(dir.join("corporate/c/.keep")).unwrap().is_file());
+    refused(&dir, &["corporate", "rm", "--", "corporate/c/.keep"], "corporate/c/.keep is a symbolic link");
+    git(&dir, &["rm", "-q", "corporate/c/.keep"]);
+    git(&dir, &["commit", "-qm", "by hand"]);
     ok(&dir, &["corporate", "mkdir", "corporate/sub"]);
     git(&dir.join("corporate/sub"), &["init", "-q", "inner"]);
     git(&dir.join("corporate/sub/inner"), &["-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "x"]);
@@ -3196,4 +3225,227 @@ fn what_a_moved_account_holds_again_follows_it() {
     ok(&dir, &["account", "move", "Expenses:X", "Expenses:Y"]);
     refused(&dir, &["account", "move", "Expenses:X", "Expenses:Y"], "already");
     ok(&dir, &["check"]);
+}
+
+// ---- found by the eleventh swarm, of careless users, 2026-11-27 ----
+
+/// An account whose last part was in capitals, `Assets:Bank:ZKB`, was
+/// taken for an account in a commodity ZKB, which none is: it could not be
+/// moved alone. A bill owed on `Liabilities:Payable:CHF`, CHF undeclared,
+/// was booked there in EUR, and CHF could then not be declared.
+#[test]
+fn a_name_in_capitals_is_no_commodity_until_declared() {
+    let dir = books("capitals", &[]);
+    ok(&dir, &["account", "add", "Assets:Bank:ZKB"]);
+    ok(&dir, &["account", "move", "Assets:Bank:ZKB", "Assets:ZKB"]);
+    refused(&dir, &["bill", "--date", "2027-02-27", "--desc", "Migros", "Expenses:General 39", "Liabilities:Payable:CHF"], "Liabilities:Payable in place of Liabilities:Payable:CHF");
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+}
+
+/// N13 offered `Expenses:-foo`, `Expenses:Office:` and the like as the way
+/// to write them, each refused again; a name typed on a Mac, `Bu` and a
+/// mark, as `BuRo`.
+#[test]
+fn n13_offers_a_name_it_takes() {
+    let dir = books("n13-offer", &[]);
+    for (typed, offered) in [("Expenses:-foo", "Expenses:Foo"), ("Expenses:Office:", "Expenses:Office"), ("Expenses::Rent", "Expenses:Rent"), ("Expenses:Bu\u{308}ro", "Expenses:Büro")] {
+        let said = refused(&dir, &["account", "add", typed], "N13");
+        assert!(said.contains(&format!("dashes: {offered}")), "{said}");
+        ok(&dir, &["account", "add", offered]);
+    }
+}
+
+/// check advised declaring `account expenses:general` by hand, which a
+/// name so written breaks again; and `abo account add Assets:Bank` where
+/// accounts were under it, which account add refuses.
+#[test]
+fn check_advises_nothing_that_is_refused() {
+    let dir = books("advice-taken", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "K", "Assets:Bank 10000", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-02-28 Gipfeli\n    expenses:general  4.50 EUR\n    Assets:Bank\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let o = abo(&dir, &["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!said.contains("account expenses:general") && said.contains("expenses:general as Expenses:General"), "{said}");
+    let dir = books("advice-sub", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "K", "Assets:Bank 10000", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Assets:Bank\n", "account Assets:Bank:Raiffeisen\n")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let o = abo(&dir, &["check"]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("abo account add Assets:Bank`"), "{}", String::from_utf8_lossy(&o.stdout));
+}
+
+/// tidy took in an entry typed by hand that no operation would book: to an
+/// account moved, in a period closed, after today.
+#[test]
+fn tidy_takes_in_only_what_abo_would_book() {
+    let dir = books("tidy-books", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "K", "Assets:Bank 10000", "Equity:Opening"]);
+    ok(&dir, &["account", "move", "Assets:Bank", "Assets:ZKB", "--date", "2027-02-20"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.clone() + "\n2027-02-28 Kaffee\n    Expenses:General  12.00 EUR\n    Assets:Bank\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["tidy"], "N15");
+    std::fs::write(dir.join("journal/2027.journal"), j + "\n2027-12-24 Later\n    Expenses:General  12.00 EUR\n    Assets:ZKB\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["tidy"], "N1");
+}
+
+/// tidy took out a journal included by hand, its entries with it, and said
+/// it had rewritten it.
+#[test]
+fn tidy_takes_out_no_journal_it_did_not_write() {
+    let dir = books("tidy-extra", &[]);
+    std::fs::write(dir.join("journal/extra.journal"), "2027-02-02 Tea\n    Expenses:General  3.00 EUR\n    Assets:Cash  -3.00 EUR\n").unwrap();
+    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include extra.journal\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "hand"]);
+    refused(&dir, &["tidy"], "abo writes no such file");
+    assert!(dir.join("journal/extra.journal").exists());
+}
+
+/// A comment hledger reads, after an amount, on a line of its own in an
+/// entry, after a commodity, made the books unreadable, every report with
+/// them; a comment in abo.toml or partners.toml tidy dropped unsaid.
+#[test]
+fn a_comment_anywhere_is_a_problem_not_unreadable_books() {
+    let dir = books("comment-read", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    let (j, a) = (read(&dir, "journal/2027.journal"), read(&dir, "journal/accounts.journal"));
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("12.50 EUR\n", "12.50 EUR  ; blue ones\n").replacen("    ; id: 1\n", "    ; id: 1\n    ; from the shop\n", 1)).unwrap();
+    std::fs::write(dir.join("journal/accounts.journal"), a.replace("commodity 1000.00 EUR", "commodity 1000.00 EUR  ; euro")).unwrap();
+    std::fs::write(dir.join("abo.toml"), format!("# ask the accountant\n{}", read(&dir, "abo.toml"))).unwrap();
+    git(&dir, &["commit", "-qam", "notes"]);
+    ok(&dir, &["balance"]);
+    ok(&dir, &["log"]);
+    let said = refused(&dir, &["tidy"], "would drop what these lines say");
+    for c in ["blue ones", "from the shop", "; euro", "ask the accountant"] {
+        assert!(said.contains(c), "{c}: {said}");
+    }
+}
+
+/// abo.toml with CRLF line ends: check said no problems, and the next
+/// booking rewrote it in its own commit.
+#[test]
+fn crlf_in_abo_toml_is_not_as_abo_writes_it() {
+    let dir = books("crlf-toml", &[]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace('\n', "\r\n")).unwrap();
+    git(&dir, &["commit", "-qam", "crlf"]);
+    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "tidy");
+}
+
+/// `abo credit 0002` credited entry 2, invoice 2026-0001, for good.
+#[test]
+fn a_number_begun_by_0_is_no_entry() {
+    let dir = books("zero-id", &[]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|A", "--date", "2027-02-10"]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|200|B", "--date", "2027-02-20"]);
+    refused(&dir, &["credit", "0002"], "as 2027-0002");
+}
+
+/// An invoice's .json changed by hand, committed: tidy booked the invoice
+/// at what its PDF never said.
+#[test]
+fn tidy_books_no_invoice_changed_by_hand() {
+    let dir = books("json-edit", &[]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-03-01"]);
+    let p = "invoices/2027/2027-0001.json";
+    std::fs::write(dir.join(p), read(&dir, p).replace("\"100\"", "\"200\"")).unwrap();
+    git(&dir, &["commit", "-qam", "fix"]);
+    refused(&dir, &["tidy"], "an issued invoice never changes");
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("100.00 EUR") && !j.contains("200.00 EUR"), "{j}");
+}
+
+/// A commit made by hand with abo's message, `git commit -C HEAD`: the log
+/// listed the booking twice, and undo took back the hand commit as abo's.
+#[test]
+fn a_commit_made_again_with_abos_message_is_not_abos() {
+    let dir = books("remade", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("address = \"\"", "address = \"Main St 1\"")).unwrap();
+    let o = Command::new("git").args(["commit", "-qa", "-C", "HEAD"]).current_dir(&dir).env("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z").output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(ok(&dir, &["log"]).matches("Book Pens").count(), 1);
+    refused(&dir, &["undo"], "is not a change abo made");
+}
+
+/// A journal git does not track was read, and tidy committed it as abo's,
+/// so that the log no longer made the books again.
+#[test]
+fn a_journal_not_committed_holds_tidy_up() {
+    let dir = books("loose-journal", &[]);
+    std::fs::write(dir.join("journal/2027.journal"), "2027-01-05 Draft\n    Expenses:General  9.00 EUR\n    Assets:Bank\n").unwrap();
+    refused(&dir, &["tidy"], "holds a change abo did not make");
+}
+
+/// Books copied without their .git into another repository were committed
+/// there in part, and undo took out what that never held.
+#[test]
+fn books_without_their_own_git_are_refused() {
+    let dir = books("no-git", &[]);
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    git(&dir.parent().unwrap().to_path_buf(), &["init", "-q"]);
+    refused(&dir, &["check"], "no .git of their own");
+}
+
+/// A signed copy whose line was taken out of contracts/index: forgotten,
+/// with check saying no problems.
+#[test]
+fn a_document_no_index_line_names_is_a_problem() {
+    let dir = books("orphan-doc", &[]);
+    std::fs::write(dir.join("../s.pdf"), "%PDF-1.4 x\n%%EOF\n").unwrap();
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme AG"]);
+    ok(&dir, &["agreement", "add", "s1", "--partner", "acme", "--from", "2027-01-01", "--scan", dir.join("../s.pdf").to_str().unwrap()]);
+    std::fs::write(dir.join("contracts/index"), "").unwrap();
+    git(&dir, &["commit", "-qam", "idx"]);
+    let o = abo(&dir, &["check"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("no line of contracts/index names"), "{}", String::from_utf8_lossy(&o.stdout));
+}
+
+/// A preview to `p.png` was a PNG, abo saying it wrote a PDF.
+#[test]
+fn a_preview_is_a_pdf_whatever_its_name() {
+    let dir = books("png-preview", &[]);
+    let out = dir.join("../p.png");
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--preview", out.to_str().unwrap()]);
+    assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+}
+
+/// An invoice to a partner with another address given lost the partner's
+/// tax number, and with it the VAT the customer's country decides.
+#[test]
+fn an_address_given_keeps_the_partners_tax_number() {
+    let dir = books("partner-tax", &[]);
+    ok(&dir, &["company", "--tax-id", "DE123456789"]);
+    ok(&dir, &["partner", "add", "fr", "--name", "Client FR", "--tax-id", "FR12345678901"]);
+    let p = "invoices/2027/2027-0001.json";
+    ok(&dir, &["invoice", "--partner", "fr", "--to", "Client FR SARL", "--to", "1 rue X", "--item", "1|100|x", "--vat-reason", "Reverse charge"]);
+    assert!(read(&dir, p).contains("FR12345678901"), "{}", read(&dir, p));
+}
+
+/// Corporate: a file renamed by hand and changed, staged: undo's advice put
+/// back the old name and lost the change. A file copied into corporate/ by
+/// hand, given to add: the advice was to take it out, the file given.
+/// `q.pdf/` of a committed file: called not committed. `COM¹.pdf` taken.
+#[test]
+fn corporate_advice_keeps_what_was_written() {
+    let dir = books("corp-advice", &[]);
+    std::fs::write(dir.join("../Statuten.pdf"), "v1\n").unwrap();
+    let src = dir.join("../Statuten.pdf").display().to_string();
+    ok(&dir, &["corporate", "mkdir", "corporate/A"]);
+    ok(&dir, &["corporate", "add", &src, "corporate/A"]);
+    git(&dir, &["mv", "corporate/A/Statuten.pdf", "corporate/A/Statuten 2024.pdf"]);
+    std::fs::write(dir.join("corporate/A/Statuten 2024.pdf"), "v1\nsigned\n").unwrap();
+    let said = refused(&dir, &["undo"], "Statuten 2024.pdf");
+    assert!(said.contains("rm --cached -f") && said.contains("which keeps the file"), "{said}");
+    git(&dir, &["reset", "-q", "--hard"]);
+    let _ = std::fs::remove_file(dir.join("corporate/A/Statuten 2024.pdf"));
+    std::fs::write(dir.join("corporate/A/HR.pdf"), "hr\n").unwrap();
+    let said = refused(&dir, &["corporate", "add", dir.join("corporate/A/HR.pdf").to_str().unwrap(), "corporate/A"], "move it out of the books first");
+    assert!(!said.contains("take it out first"), "{said}");
+    std::fs::remove_file(dir.join("corporate/A/HR.pdf")).unwrap();
+    refused(&dir, &["corporate", "rm", "corporate/A/Statuten.pdf/"], "not a directory");
+    std::fs::write(dir.join("../COM¹.pdf"), "c\n").unwrap();
+    refused(&dir, &["corporate", "add", dir.join("../COM¹.pdf").to_str().unwrap(), "corporate/A"], "device");
 }

@@ -206,6 +206,7 @@ impl Store {
         // A change stopped half way, where no abo holds the books now: taken
         // back before anything is read — by a page abo-web shows, or read
         // for a change before its lock is taken. Held, it is the holder's.
+        repo::no_links(&root)?;
         if changing(&root)?.exists() {
             let _ = repo::lock(&root, false);
         }
@@ -213,9 +214,37 @@ impl Store {
         let books = books.ok_or_else(|| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {}\n{}", problems.join("\n  "), under_way(&root).map_or_else(|| unreadable_mend(&root, &problems), |w| format!("Mend it so: {w}.")))))?;
         // The hashes the books hold are checks: the files must have them.
         let mut binaries: Vec<(String, String)> = books.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
+        // A document committed that no line of its index names: filed once,
+        // its line taken out by hand, and the books would forget it.
+        let filed: std::collections::HashSet<&str> = binaries.iter().map(|(p, _)| p.as_str()).collect();
+        let kept = repo::git_in(&root, &["ls-files", "-z", "--", "bills", "contracts"]).unwrap_or_default();
+        for f in kept.split('\0').filter(|f| !f.is_empty() && !filed.contains(f)) {
+            let index = if f.starts_with("bills/") { "bills/index" } else { "contracts/index" };
+            let own = f == index || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/'));
+            if !own && !f.ends_with("/.keep") {
+                problems.push(format!("{f}: a document committed that no line of {index} names, its line taken out by hand: put the line back (git log -p -- {index} shows it), or take the file out with git rm"));
+            }
+        }
         for id in 1..=books.entries.len() {
             if let (Some(n), model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. }) = (books.number_text(id), &books.entries[id - 1].kind) {
                 binaries.push((model::invoice_path(&n, "pdf"), pdf.clone()));
+            }
+        }
+        // An invoice issued never changes (G-I3), and abo writes its .json
+        // once: one changed in a commit since, and not as it was issued, is
+        // a hand edit, which tidying would book.
+        let changed = repo::git_in(&root, &["log", "--diff-filter=M", "--name-only", "--format=", "--", "invoices"]).unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        for json in changed.lines().filter(|l| l.ends_with(".json") && seen.insert(l.to_string())) {
+            let issued = repo::git_in(&root, &["log", "--diff-filter=A", "-1", "--format=%H", "--", json]).unwrap_or_default();
+            let issued = issued.trim();
+            if issued.is_empty() {
+                continue;
+            }
+            // What it says, not how it is laid out, which tidying writes.
+            let said = |b: Option<Vec<u8>>| b.map(|b| serde_json::from_slice::<serde_json::Value>(&b).map_err(|_| b));
+            if said(std::fs::read(root.join(json)).ok()) != said(repo::git_bytes(&root, &format!("{issued}:{json}")).ok()) {
+                problems.push(format!("{json}: an issued invoice never changes, and this was changed by hand since it was issued: put it back (git restore --source={} -- {json}) and commit that", &issued[..issued.len().min(10)]));
             }
         }
         for (rel, hash) in binaries {
@@ -337,12 +366,10 @@ impl Store {
         // committed alone.
         // Not in the last commit: nothing to put back; it is moved out.
         let out = taken_out(&self.root, &files);
-        // A link where the books keep a file: no part of them, never committed.
-        let link = files.iter().any(|f| std::fs::symlink_metadata(self.root.join(f)).is_ok_and(|m| m.is_symlink()));
         let ways = if let Some(w) = under_way(&self.root) {
             w
-        } else if undo || link {
-            format!("{}{out}", if link { "a symbolic link, which abo does not follow, is no part of the books: " } else { "" })
+        } else if undo {
+            out
         } else if breaks.is_empty() {
             format!("commit it yourself ({}); or {out}", commit_command(&self.root, &files))
         } else {
@@ -433,12 +460,14 @@ impl Store {
         let ours = ["status", "--porcelain", "-z", "--untracked-files=no", "--", "abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml", "templates", "corporate"];
         let mut files = porcelain(&repo::git_in(&self.root, &ours)?);
         // Not committed, and read as the books all the same: an agreement,
-        // an invoice's content, an index, the partners. Committed on, the
-        // books would hold what their history lacks. (A journal not
-        // committed is an entry typed by hand, which tidying takes in.)
-        let read = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "abo.toml", "partners.toml", "invoices", "bills/index", "contracts"];
+        // an invoice's content, an index, the partners, a journal. Committed
+        // on, the books would hold what their history lacks; a journal's
+        // entries typed by hand are taken in once it is committed, so that
+        // the log, replayed, finds them (G-O8).
+        let read = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "abo.toml", "partners.toml", "invoices", "bills/index", "contracts", "journal"];
         let state = |f: &str| {
             ["abo.toml", "partners.toml", "bills/index", "contracts/index"].contains(&f)
+                || (f.starts_with("journal/") && f.ends_with(".journal"))
                 || (f.starts_with("invoices/") && f.ends_with(".json"))
                 || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
         };
@@ -460,21 +489,33 @@ impl Store {
         // An entry typed by hand is taken in as it is: one that breaks a
         // rule is mended where it was typed first, not written as abo's.
         // A comment typed by hand abo would drop: it is taken out by hand.
-        let notes: Vec<&String> = self.problems.iter().filter(|p| p.contains("is a comment, and abo keeps none")).collect();
+        let notes: Vec<&String> = self.problems.iter().filter(|p| p.contains("a comment, and abo keeps none") || p.contains("abo writes no such file") || p.contains("an issued invoice never changes")).collect();
         if !notes.is_empty() {
             return Err(amiss(AmissKind::Problems, format!("`abo tidy` would drop what these lines say:\n  {}", notes.iter().map(|p| p.as_str()).collect::<Vec<_>>().join("\n  "))));
         }
+        // Books that break a rule are not written anew: written so, a
+        // statement's balance or a derived posting would say what the books
+        // only hold, and hledger read them no longer (G-F5).
         let broken = model::check(&self.books);
-        if !broken.is_empty() && self.problems.iter().any(|p| p.contains("is an entry abo did not write")) {
+        let typed = self.problems.iter().filter(|p| p.contains("is an entry abo did not write")).count();
+        if !broken.is_empty() {
             let these: Vec<&String> = self.problems.iter().filter(|p| broken.iter().any(|v| p.ends_with(&v.to_string()))).collect();
-            return Err(amiss(
-                AmissKind::Problems,
-                format!(
-                    "`abo tidy` takes in no entry typed by hand while the books break a rule:\n  {}\n{}",
-                    these.iter().map(|p| p.as_str()).collect::<Vec<_>>().join("\n  "),
-                    by_hand_first(&broken)
-                ),
-            ));
+            return Err(amiss(AmissKind::Problems, format!("`abo tidy` writes no books that break a rule:\n  {}\n{}", these.iter().map(|p| p.as_str()).collect::<Vec<_>>().join("\n  "), by_hand_first(&broken))));
+        }
+        // An entry typed by hand is taken in as `abo post` would book it,
+        // or not at all: not in a period closed, not after today, not to an
+        // account moved, not under a statement recorded.
+        if typed > 0 {
+            let mut was = self.books.clone();
+            let hand = was.entries.split_off(was.entries.len() - typed);
+            for (k, e) in hand.into_iter().enumerate() {
+                let model::Kind::Plain(postings, link) = e.kind else { continue };
+                let op = model::Op::Post { date: e.date, description: e.description.clone(), postings, link };
+                was = model::apply(&was, &op, today()?).map_err(|v| {
+                    let id = self.books.entries.len() - typed + k + 1;
+                    amiss(AmissKind::Problems, format!("`abo tidy` takes in no entry typed by hand that abo would not book: entry {id}, {:?} on {}, is refused:\n  {}\nMend it by hand at the line named, or take it out, and commit that.", e.description, e.date, v.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n  ")))
+                })?;
+            }
         }
         let differ = render_on_disk(&self.root, &self.books)?;
         if differ.is_empty() {
@@ -514,8 +555,7 @@ impl Store {
         paths.retain(|p| put(p) || tracked.contains(p) || self.root.join(p).exists());
         // Nor is one written over: a document or a PDF put where a file git
         // does not track already lies, other than it, would lose it.
-        // A link there, dangling or not, is in the way as much as a file.
-        let in_way = |p: &str, b: &[u8]| std::fs::symlink_metadata(self.root.join(p)).is_ok_and(|m| m.is_symlink() || std::fs::read(self.root.join(p)).map_or(true, |was| was != b));
+        let in_way = |p: &str, b: &[u8]| self.root.join(p).exists() && std::fs::read(self.root.join(p)).map_or(true, |was| was != b);
         if let Some((p, _)) = also.iter().find(|(p, b)| !tracked.contains(p) && in_way(p, b)) {
             bail!("{p} is a file git does not track, where this change writes one: abo writes over no file it did not commit, so move it out of the books first");
         }
@@ -692,7 +732,12 @@ impl Store {
     pub fn undo_refused(&self) -> Result<Option<String>> {
         let head = repo::git_in(&self.root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
         let last = lines(&self.root).last().and_then(|l| l["commit"].as_str().map(String::from));
-        if last.as_deref() != Some(head.as_str()) {
+        // abo dates its commit once, as made: one amended, or made again
+        // with its message (`git commit -C`), has a later commit date, and
+        // is a commit by hand with abo's words.
+        let dates = repo::git_in(&self.root, &["log", "-1", "--format=%aI %cI"])?;
+        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]);
+        if last.as_deref() != Some(head.as_str()) || remade {
             return Ok(Some(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert <entry>`")));
         }
         // A change abo did not make: taken out, not committed, which would
@@ -845,26 +890,6 @@ impl Store {
             bail!(why);
         }
         let head = repo::git_in(&self.root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
-        // A corporate add that took in a file lying where it put it, not
-        // committed: undone, it lies there again, as it did.
-        let line = lines(&self.root).last().cloned().unwrap_or_default();
-        let argv_was: Vec<String> = line["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
-        let in_place: Vec<(String, Vec<u8>)> = match argv_was.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["corporate", "add", ref rest @ ..] => {
-                let srcs = rest.iter().filter(|a| **a != "--").copied().collect::<Vec<_>>();
-                let srcs = &srcs[..srcs.len().saturating_sub(1)];
-                // Only one it kept aside, there before it: the log names every
-                // source by where it landed.
-                srcs.iter()
-                    .filter(|p| p.starts_with("corporate/"))
-                    .filter_map(|p| {
-                        let kept = std::fs::read(self.root.join(".abo/kept").join(p)).ok()?;
-                        repo::git_bytes(&self.root, &format!("HEAD:{p}")).ok().filter(|b| *b == kept).map(|b| (p.to_string(), b))
-                    })
-                    .collect()
-            }
-            _ => vec![],
-        };
         // In the way of the revert, as it would write it: taken out first,
         // as nothing is lost by it.
         let back: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty() && self.as_before(p)).map(String::from).collect();
@@ -919,13 +944,6 @@ impl Store {
         }
         let commit = repo::git_in(&self.root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
         end(&self.root, &recorded)?;
-        for (p, bytes) in in_place {
-            if !self.root.join(&p).exists() {
-                std::fs::create_dir_all(self.root.join(&p).parent().unwrap_or(&self.root))?;
-                std::fs::write(self.root.join(&p), bytes)?;
-            }
-            let _ = std::fs::remove_file(self.root.join(".abo/kept").join(&p));
-        }
         *self = Store::open(&self.root)?;
         Ok(commit)
     }
@@ -972,13 +990,20 @@ fn unreadable_mend(root: &Path, problems: &[String]) -> String {
 
 /// How `files` are committed by hand: those git does not track added
 /// first; those deleted or renamed, already staged, committed as they are.
+/// `git`, and `--literal-pathspecs` where a name holds what git would
+/// read as a pattern, so that the command given takes those files alone.
+fn git_for(files: &[&String]) -> &'static str {
+    if files.iter().any(|f| f.contains(['*', '?', '[', ']', '\\'])) { "git --literal-pathspecs" } else { "git" }
+}
+
 fn commit_command(root: &Path, files: &[String]) -> String {
     let q = |fs: &[&String]| fs.iter().map(|f| crate::command::quoted(f)).collect::<Vec<_>>().join(" ");
     let all: Vec<&String> = files.iter().collect();
     let loose: Vec<&String> = files.iter().filter(|f| repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", f]).is_err() && root.join(f).symlink_metadata().is_ok()).collect();
+    let git = git_for(&all);
     match loose.is_empty() {
-        true => format!("git commit -m '...' -- {}", q(&all)),
-        false => format!("git add -- {} && git commit -m '...' -- {}", q(&loose), q(&all)),
+        true => format!("{git} commit -m '...' -- {}", q(&all)),
+        false => format!("{git} add -- {} && {git} commit -m '...' -- {}", q(&loose), q(&all)),
     }
 }
 
@@ -996,16 +1021,31 @@ fn taken_out(root: &Path, files: &[String]) -> String {
     let staged = |f: &String| repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", f]).is_ok();
     // A file renamed by hand: what it was is put back, and it goes, by one
     // restore of both, as the last commit holds its content.
-    let renamed: Vec<String> = repo::git_in(root, &["diff", "--cached", "--name-status", "-M", "HEAD"]).unwrap_or_default().lines().filter(|l| l.starts_with('R')).filter_map(|l| l.split('\t').nth(2).map(String::from)).collect();
+    // Only one the same as it was, staged and on disk: one changed besides
+    // is a file the last commit lacks, kept and moved out, as restoring it
+    // would lose the change.
+    let blob = |spec: &str| repo::git_in(root, &["rev-parse", "-q", "--verify", spec]).ok().map(|b| b.trim().to_string());
+    let on_disk = |f: &str| repo::git_in(root, &["hash-object", "--", f]).ok().map(|b| b.trim().to_string());
+    let renamed: Vec<String> = repo::git_in(root, &["diff", "--cached", "--name-status", "-M", "HEAD"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with('R'))
+        .filter_map(|l| {
+            let mut parts = l.split('\t').skip(1);
+            let (was, to) = (parts.next()?, parts.next()?);
+            let held = blob(&format!("HEAD:{was}"));
+            (held.is_some() && blob(&format!(":{to}")) == held && on_disk(to) == held).then(|| to.to_string())
+        })
+        .collect();
     let (new, rest): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| !in_head(f) && !renamed.contains(f));
     let (committed, changed): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|f| as_head(f));
     let (new_staged, new_loose): (Vec<&String>, Vec<&String>) = new.into_iter().partition(|f| staged(f));
     let mut ways = vec![];
     if !changed.is_empty() {
-        ways.push(format!("take it out (git restore --source=HEAD --staged --worktree -- {}), which puts back what the last commit holds", q(&changed)));
+        ways.push(format!("take it out ({} restore --source=HEAD --staged --worktree -- {}), which puts back what the last commit holds", git_for(&changed), q(&changed)));
     }
     if !new_staged.is_empty() {
-        ways.push(format!("unstage {} (git rm --cached -f -- {0}, which keeps the file) and move it out of the books, as the last commit holds none of it", q(&new_staged)));
+        ways.push(format!("unstage {} ({} rm --cached -f -- {0}, which keeps the file) and move it out of the books, as the last commit holds none of it", q(&new_staged), git_for(&new_staged)));
     }
     if !new_loose.is_empty() {
         ways.push(format!("move {} out of the books, as the last commit holds none of it", q(&new_loose)));
@@ -1099,9 +1139,17 @@ pub fn lines(root: &Path) -> Vec<serde_json::Value> {
     // ponytail: books from before commits carried their lines kept them in
     // .abo/log.jsonl; read first, as every one is older than any commit's.
     let mut all: Vec<serde_json::Value> = std::fs::read_to_string(root.join(".abo/log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%B%x1e"]).unwrap_or_default();
+    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%B%x1e"]).unwrap_or_default();
+    let mut before: Option<(String, String)> = None;
     for c in out.split('\x1e') {
-        let [commit, who, email, at, body] = c.trim_start().splitn(5, '\x1f').collect::<Vec<_>>()[..] else { continue };
+        let [commit, who, email, at, committed, body] = c.trim_start().splitn(6, '\x1f').collect::<Vec<_>>()[..] else { continue };
+        // A commit made again by hand with the one before's message and
+        // date, `git commit -C HEAD`: no change of abo's, and none twice.
+        let copy = before.as_ref().is_some_and(|(a, b)| a == at && b == body) && at != committed;
+        before = Some((at.to_string(), body.to_string()));
+        if copy {
+            continue;
+        }
         let Some((subject, changes)) = body.split_once("\n\n") else { continue };
         let mut said = None;
         // A command whose quote is still open at the end of its line goes on
@@ -1359,14 +1407,21 @@ pub fn by_hand_first(broken: &[model::Violation]) -> String {
     let mut lines: Vec<String> = broken
         .iter()
         .filter_map(|v| match (&v.of, v.code) {
-            (model::Subject::Account(a), "I-A1") => Some(format!("account {a}")),
+            (model::Subject::Account(a), "I-A1") if model::account_ok(a) => Some(format!("account {a}")),
             (model::Subject::Commodity(c), "I-A1") => Some(format!("commodity 1000.00 {c}")),
             _ => None,
         })
         .collect();
     lines.dedup();
     let declare = if lines.is_empty() { String::new() } else { format!("declare what it names by adding to journal/accounts.journal the line{} {}; ", if lines.len() == 1 { "" } else { "s" }, lines.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")) };
-    format!("Mend it by hand, as abo changes nothing while it is there: {declare}put right at the line named what else it breaks; commit that; then `abo tidy` takes it in.")
+    // A name not as abo writes one is not declared, but written so where
+    // it is posted to: `expenses:general` as Expenses:General.
+    let misnamed: Vec<String> = broken.iter().filter_map(|v| match (&v.of, v.code) {
+        (model::Subject::Account(a), "I-A1") if !model::account_ok(a) => Some(format!("{a} as {}", model::canonical_account(a))),
+        _ => None,
+    }).collect();
+    let rename = if misnamed.is_empty() { String::new() } else { format!("write {} where it is posted to; ", misnamed.join(", ")) };
+    format!("Mend it by hand, as abo changes nothing while it is there: {declare}{rename}put right at the line named what else it breaks; commit that; then `abo tidy` takes it in.")
 }
 
 /// Where a change says what it is changing until it is made — its kind,

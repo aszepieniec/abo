@@ -475,8 +475,9 @@ than it was booked at, the payment books the difference to
 `Income:ExchangeGains` or `Expenses:ExchangeLosses`, and says so.
 
 ### C4. Invoice a partner, or under an agreement — Supported (browser, CLI)
-The invoice form's **Partner** fills in their name, address and tax number
-when the customer is left blank; the invoice keeps them as printed. A
+The invoice form's **Partner** fills in their name and address when the
+customer is left blank, and their tax number when that is; the invoice
+keeps them as printed. A
 period, from and to, may be printed on it. **Invoice** on an agreement's
 page opens the form under it, to that party, filled in from the invoice
 template of the version in force today; what is different this time is
@@ -751,8 +752,6 @@ None changes what the books hold. Recorded here, to mend together:
   refused next: both are named at once for `invoices/` and `contracts/`.
 - **A comment committed by hand in a journal** makes every change say to run
   `abo tidy`, which then refuses, rightly, as it would drop the comment.
-- **A symbolic link where abo writes a document's directory** is refused in
-  git's or the system's raw words.
 - **`abo.toml` deleted or renamed by hand** is said as "there are no books
   here", with `abo init`, where it is a change abo did not make, restored
   from the last commit.
@@ -779,8 +778,6 @@ None changes what the books hold. Recorded here, to mend together:
   deletion, and the offer, mislead.
 - **A file not tracked, refused as a change abo did not make,** shows nothing
   after "holds a change abo did not make:".
-- **An untracked symbolic link that cannot be read** is told "mend it by hand
-  at the line named", which would edit the file it points to.
 - **Asked on the terminal, a payment option's account** that N15 or I-C3
   refuses ends the command, where one not an asset is asked again; changed
   to a bank, an option is offered no account holder, where `add` offers the
@@ -799,9 +796,106 @@ None changes what the books hold. Recorded here, to mend together:
 - **`abo undo` with several files staged** names one at a time.
 - **Advice for an edit already committed** says "or … is committed as it is"
   after "Mend it by hand"; one clause would do.
+- **A no-break space** where abo writes a plain one is shown as a plain one in
+  "it says … where abo writes …", so the two quoted lines look alike.
+- **A comment after a posting's amount** is reported at the entry's date line,
+  not the posting's; an indented comment line under a posting is said to be
+  "a comment after its amount".
+- **`abo undo` blocked by a hand commit** points to `abo revert <entry>`, where
+  abo's change was a corporate one, which `abo corporate rm` takes back.
+- **`abo undo` with a hand file staged under `corporate/`** says to move it out
+  of the books; unstaging alone is enough.
+- **A problem in an invoice's content** is said at its entry in the journal,
+  which then gets "mend by hand" advice besides the right one for the
+  content.
+- **An option's label stored empty** (following its network or kind) is
+  offered as no default when asked again.
+- **A file where the `invoices` directory goes** gives the system's "Not a
+  directory".
+- **Not built: replaying `corporate add` in place.** Its log line names each
+  document where it landed in the books; replayed with the document copied
+  to that same place, the add refuses the file there as not committed. A
+  replay copies it elsewhere first, as the tests' does. (Taking such a file
+  in was tried and taken out again: undoing it could not tell a file that
+  lay there from one brought from elsewhere without keeping copies aside,
+  which brought problems of its own.)
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Careless-user swarm of 2026-11-27: found and fixed
+
+Five testers played ordinary but error-prone users: account names typed
+loosely, hand edits of the journal, real corporate file names, invoices
+and paths, git carelessness. Links in the books were out of scope, as
+abo now refuses every command while one is there (MODEL §10). Fixed, with
+the tests under "found by the eleventh swarm" in `tests/regressions.rs`:
+a name in capitals taken for a commodity not declared; N13 offering names
+it refuses; check advising declarations that are refused; tidy taking in
+hand entries no operation would book, rewriting books that break a rule,
+dropping an included journal, booking an invoice whose `.json` was
+changed by hand, and dropping `#` comments in TOML files; a comment
+hledger reads making the whole books unreadable; CRLF in abo.toml swept
+into the next commit; `0002` taken for entry 2; a hand commit with abo's
+message taken for abo's; an untracked journal taken in as abo's; books
+without their own `.git`; a signed copy forgotten when its index line
+went; a preview to `.png` written as PNG; `--to` dropping the partner's
+tax number; corporate advice that lost a renamed file's change or the
+file given; `q.pdf/` called not committed; Windows' `COM¹`, `COM0`,
+`CONIN$` taken.
+
+Wording, recorded, not mended:
+- **payment-options add/edit with a misspelt --account** declares the new
+  account, as specified, without saying so.
+- **`abo revert` of an entry made before a move** leaves the old account
+  holding a balance again, as §5.1 says, without saying to move it on.
+- **A move to a lower-case name** is refused as changing its class, not as
+  misspelt; payment-options and config refusals of a lower-case account
+  offer no spelling.
+- **Refusals naming an account undeclared or moved** give no "likely
+  meant" in several commands (G-O14).
+- **I-C3 problems in abo.toml** say "at the line named" and name none, nor
+  the option.
+- **`payment-options remove` help** says an id's start will do; the whole
+  id is needed.
+- **"not as abo writes it"** compares a line with an unrelated one when
+  declarations are out of order.
+- **Problems are said at an entry's first line**, not the line that holds
+  them; some name no line, and "mend it by hand at the line named" then
+  names none.
+- **check's undo warning** says "move it elsewhere first" for an ordinary
+  edit not committed; refusals say nothing changes "until `abo tidy`",
+  where tidy refuses the same problem; a trailing space on a date line is
+  an I-E0 problem "by hand".
+- **account add with a hand entry** posting to an account not declared
+  points to `abo tidy`, which refuses; check advises otherwise.
+- **A file renamed by hand with plain mv** is named as deleted only.
+- **Undo of mkdir or mv** says "Took back" where an untracked file keeps
+  the directory.
+- **`abo corporate add FILE`** with no directory says FILES is missing;
+  arguments the wrong way round get advice to list a directory; paths as
+  the shell completes them (`./corporate/…`, absolute, or from inside a
+  directory of `corporate/`) are refused.
+- **A binary file changed by hand** shows nothing after "holds a change abo
+  did not make:".
+- **Refusals' phrasing:** "is not moved onto itself", "reads as more than a
+  letter", "move them apart", mkdir of a file "is there already"; an NFD
+  name renamed to NFC says "Moved X to X".
+- **0% VAT by default** is refused without saying the rate was defaulted.
+- **An agreement's invoice template** takes `vat_rate=abc`, `due_days=x`;
+  its invoices then fail with a raw decimal error.
+- **A PDF or document deleted by hand** gets "commit it yourself", "move it
+  elsewhere" and "take it out", which puts it back; `abo unfile` mends it,
+  unsaid.
+- **Raw system or typst errors** for a preview or report path that is a
+  directory, has no extension, or runs through a file; a raw git error when
+  `.git` is gone; `abo init` offered when abo.toml is deleted from books git
+  tracks.
+- **Undo refused over an unrelated edit** offers `git restore`, which drops
+  it, and not `git stash`.
+- **An amended commit made within the same second** as abo's is still taken
+  for abo's: abo tells its own by the commit date matching the author date.
+- **Smaller oddities** in check's labels and messages, seen in passing.
 
 ## Web swarm of 2026-11-22: found and fixed
 

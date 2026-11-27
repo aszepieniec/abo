@@ -2130,8 +2130,8 @@ fn any_text_the_rules_allow_survives(
     // space but single U+0020s between other characters, and may hold `;`.
     #[strategy("[A-Za-z0-9\u{a1}-\u{ac}\u{ae}-\u{17f}\u{1f600}-\u{1f64f}]([ -:<-~\u{a0}-\u{ac}\u{ae}-\u{17f}\u{391}-\u{3a1}\u{3a3}-\u{3c9}\u{2000}-\u{200a}\u{2010}-\u{2027}\u{2030}-\u{205e}\u{3000}-\u{303f}\u{1f600}-\u{1f64f}]{0,22}[!-:<-~\u{a1}-\u{ac}\u{ae}-\u{17f}])?")]
     description: String,
-    // Begun by no lower-case letter, as a new account is declared (N13).
-    #[strategy("[!-9;-`{-~\u{c0}-\u{d6}\u{2010}-\u{2027}\u{3001}-\u{303f}]( ?[!-9;-~\u{a1}-\u{ac}\u{ae}-\u{17f}\u{2010}-\u{2027}\u{3001}-\u{303f}]){0,15}")]
+    // A capital or a digit, then letters, digits and dashes (§2.2).
+    #[strategy("[A-Z0-9\u{c0}-\u{d6}\u{391}-\u{3a1}][A-Za-z0-9\u{c0}-\u{d6}\u{e0}-\u{f6}\u{100}-\u{17f}\u{391}-\u{3a1}\u{3b1}-\u{3c9}-]{0,15}")]
     segment: String,
     #[strategy("[ -~\u{a0}-\u{ac}\u{ae}-\u{17f}\u{2010}-\u{2027}\n]{1,40}")] lines: String,
 ) {
@@ -2139,7 +2139,6 @@ fn any_text_the_rules_allow_survives(
     prop_assert!(check::segment_ok(&segment), "the strategy drew {:?}", segment);
     let today = day("2026-06-30");
     let account = format!("Expenses:{segment}");
-    // Declared as before N13 refused a space: hledger reads one still.
     let mut m = fresh();
     m.accounts.insert(account.clone());
     let post = Op::Post { date: today, description: description.clone(), postings: vec![Posting::new(&account, Decimal::ONE, "EUR"), Posting::new("Assets:Bank", -Decimal::ONE, "EUR")], link: Default::default() };
@@ -2682,14 +2681,13 @@ fn an_account_misnamed() {
     // A space too, so that a posting's first space ends the name.
     for (typed, fixed) in [("Assets:bank", "Assets:Bank"), ("assets:Petty cash", "Assets:PettyCash"), ("Expenses:Travel:taxi", "Expenses:Travel:Taxi"), ("Expenses:2026 Travel", "Expenses:2026Travel"), ("Assets:Hi;there", "Assets:HiThere")] {
         let v = apply(&m, &Op::AccountAdd(typed.into()), day("2026-02-01")).unwrap_err();
-        assert!(v.iter().any(|v| v.code == "N13" && v.what.ends_with(&format!("never a small letter, and holds no space, semicolon or comma: {fixed}"))), "{typed}: {v:?}");
+        assert!(v.iter().any(|v| v.code == "N13" && v.what.ends_with(&format!("then letters, digits and dashes: {fixed}"))), "{typed}: {v:?}");
     }
     assert!(apply(&m, &Op::AccountAdd("Expenses:2026Travel".into()), day("2026-02-01")).is_ok());
-    // Declared before, it stays: the books hold no problem, and take entries.
+    // In the books, read as written: one rule (I-A0).
     let mut old = m.clone();
     old.accounts.insert("Expenses:travel".into());
-    assert_eq!(check(&old), vec![]);
-    assert!(apply(&old, &post("Expenses:travel"), day("2026-02-01")).is_ok());
+    assert!(check(&old).iter().any(|v| v.code == "I-A0"));
 }
 
 /// An account holds one commodity at a time (N12): another goes to its

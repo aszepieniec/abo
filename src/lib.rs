@@ -112,6 +112,7 @@ pub fn cli_main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let json = cli.json;
+    let dir = cli.dir.clone().or_else(|| std::env::current_dir().ok());
     match cli::run(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -127,7 +128,9 @@ pub fn cli_main() -> std::process::ExitCode {
                 match e.downcast_ref::<store::Refused>() {
                     Some(r) => {
                         eprintln!("{}", model::answer::printed(&r.to_string()));
-                        let try_ = cli::hints(r);
+                        // The books as they stand, to offer no command they would refuse.
+                        let books = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.books);
+                        let try_ = cli::hints(r, books.as_ref());
                         if !try_.is_empty() {
                             eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));
                         }

@@ -919,46 +919,45 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
 /// What changes nothing in the books is written outside them: a report, a
 /// preview.
 fn outside(books: &Store, path: &std::path::Path, what: &str) -> Result<()> {
-    use std::os::unix::fs::MetadataExt as _;
     use std::path::Component;
-    // Where it lands: through each link at the path, to the chain's end,
-    // dangling or not; the nearest directory there already resolved, and
-    // what is below it, made later, taken as written, `..` included.
-    let mut at = std::path::absolute(path)?;
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&at) {
+    // Where it lands, resolved as the system will once the directories
+    // missing are made: a part at a time, a link followed where it is met,
+    // `..` taking back the part before it as resolved; a part not there yet
+    // a directory to be made.
+    let mut todo: std::collections::VecDeque<std::ffi::OsString> = std::path::absolute(path)?.components().filter_map(|c| match c {
+        Component::Normal(n) => Some(n.to_os_string()),
+        Component::ParentDir => Some("..".into()),
+        _ => None,
+    }).collect();
+    let mut at = PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(part) = todo.pop_front() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        match std::fs::symlink_metadata(&next) {
             Ok(m) if m.is_symlink() => {
-                let to = std::fs::read_link(&at)?;
-                at = if to.is_absolute() { to } else { at.parent().map_or(to.clone(), |d| d.join(&to)) };
+                hops += 1;
+                anyhow::ensure!(hops <= 40, "{}: too many links to follow", path.display());
+                let to = std::fs::read_link(&next)?;
+                if to.is_absolute() {
+                    at = PathBuf::from("/");
+                }
+                for c in to.components().rev() {
+                    match c {
+                        Component::Normal(n) => todo.push_front(n.to_os_string()),
+                        Component::ParentDir => todo.push_front("..".into()),
+                        _ => {}
+                    }
+                }
             }
-            _ => break,
+            _ => at = next,
         }
     }
-    // The longest leading part there already, resolved; the rest, made
-    // later, taken as written, `..` popping what came before it.
-    let parts: Vec<Component> = at.components().collect();
-    let mut n = parts.len();
-    let mut landing = loop {
-        let head: std::path::PathBuf = parts[..n].iter().collect();
-        match head.canonicalize() {
-            Ok(c) => break c,
-            Err(_) if n > 1 => n -= 1,
-            Err(_) => break head,
-        }
-    };
-    for c in &parts[n..] {
-        match c {
-            Component::ParentDir => drop(landing.pop()),
-            Component::CurDir => {}
-            c => landing.push(c),
-        }
-    }
-    if landing.starts_with(books.root.canonicalize()?) {
+    if at.starts_with(books.root.canonicalize()?) {
         bail!("{} is in the books, or leads there; {what} is written outside them", path.display());
-    }
-    // A file with other names: written in place, each would change.
-    if std::fs::metadata(&at).is_ok_and(|m| m.is_file() && m.nlink() > 1) {
-        bail!("{} has other names, hard links, which writing it would change too: {what} is written to a file of its own", path.display());
     }
     Ok(())
 }
@@ -1253,7 +1252,7 @@ fn mending(s: &Store) -> String {
     let broken = model::check(&s.books);
     // Mended by a command: what lacks a declaration, what is only not as
     // abo writes it; by hand, the rest.
-    let note = |p: &String| p.contains("is a comment, and abo keeps none");
+    let note = |p: &String| p.contains("a comment, and abo keeps none") || p.contains("abo writes no such file") || p.contains("an issued invoice never changes");
     let mut by_hand = s.problems.iter().filter(|p| !p.contains(": not as abo writes it") || note(p)).count();
     // abo changes nothing while an entry typed by hand is there: what it
     // breaks is mended by hand too.
@@ -1262,7 +1261,10 @@ fn mending(s: &Store) -> String {
     }
     for v in &broken {
         let line = match (&v.of, v.code) {
-            (model::Subject::Account(a), "I-A1") => format!("`abo account add {a}`"),
+            // A name no account takes (N13): nothing to declare; mended by hand.
+            (model::Subject::Account(a), "I-A1") if !model::account_canonical(a) => continue,
+            (model::Subject::Account(a), "I-A1") if addable(Some(&s.books), a) => format!("`abo account add {a}`"),
+            (model::Subject::Account(_), "I-A1") => continue,
             (model::Subject::Commodity(c), "I-A1") if c.to_uppercase() != *c => format!("`abo commodity add {} <places>`, and {c} written {0}", c.to_uppercase()),
             (model::Subject::Commodity(c), "I-A1") => format!("`abo commodity add {c} <places>`"),
             _ => continue,
@@ -1284,11 +1286,17 @@ fn mending(s: &Store) -> String {
     format!("To mend them:\n  {}", how.join("\n  "))
 }
 
+/// Whether `abo account add a` would be taken by `books`, if known.
+fn addable(books: Option<&model::Books>, a: &str) -> bool {
+    books.is_none_or(|m| store::today().is_ok_and(|t| model::apply(m, &model::Op::AccountAdd(a.into()), t).is_ok()))
+}
+
 /// What to type to get past a refusal, where what it is of says: the
 /// commands that declare, price or take out what it lacks, and the flags it
 /// wants.
-pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
+pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<String> {
     use model::Subject;
+    let addable = |a: &str| addable(books, a);
     let mut v: Vec<String> = vec![];
     for x in &r.0 {
         let h = match (x.code, &x.of) {
@@ -1302,13 +1310,16 @@ pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
             // ponytail: the account likely meant, read back from the message's end.
             // Not a name an account can have: nothing to declare.
             ("I-A1", _) if x.what.contains(", and cannot be:") => continue,
-            ("I-A1", Subject::Account(a)) if x.what.ends_with(", which is declared first") => format!("`abo account add {}`", a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)),
+            ("I-A1", Subject::Account(a)) if x.what.ends_with(", which is declared first") && addable(a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)) => format!("`abo account add {}`", a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)),
+            ("I-A1", Subject::Account(_)) if x.what.ends_with(", which is declared first") => continue,
             ("I-A1", of) => match (x.what.strip_suffix(" is").and_then(|w| w.rsplit_once(": ")), of) {
                 // The account a commodity's is under: that one, in that commodity.
                 (Some((_, meant)), Subject::Account(a)) if a.strip_prefix(meant).is_some_and(|r| r.starts_with(':')) => format!("{meant} in place of {a}"),
-                (Some((_, meant)), Subject::Account(a)) => format!("{meant} in place of {a}, if that is what was meant; else `abo account add {a}`"),
+                (Some((_, meant)), Subject::Account(a)) if addable(a) => format!("{meant} in place of {a}, if that is what was meant; else `abo account add {a}`"),
+                (Some((_, meant)), Subject::Account(a)) => format!("{meant} in place of {a}"),
                 // Not a name an account can have: only the one meant.
                 (Some((typed, meant)), _) => format!("{meant} in place of {}", typed.strip_suffix(" is not declared").unwrap_or(typed)),
+                (None, Subject::Account(a)) if !model::account_canonical(a) || !addable(a) => continue,
                 (None, Subject::Account(a)) => format!("`abo account add {a}`"),
                 (None, _) => continue,
             },
@@ -1349,6 +1360,8 @@ pub(crate) fn hints(r: &store::Refused) -> Vec<String> {
             }
             // A name retired by a move: the one it was moved to, wherever
             // the command took the old one from.
+            // Given where another class belongs: that is what to put right.
+            ("N15", _) if r.0.iter().any(|v| v.code == "I-I1" && v.what.contains("income")) => continue,
             ("N15", Subject::Account(a)) => {
                 let to = x.what.split(" was moved to ").nth(1).and_then(|r| r.split(':').next().map(|_| r.split(": ").next().unwrap_or(r))).unwrap_or("its new name");
                 format!("{to} in place of {a}, wherever this takes {a} from: a posting or flag given (`--income`, `--from`, `--to`), an invoice copied by `--like`, an agreement's invoice template (amended to name {to}), or a setting")

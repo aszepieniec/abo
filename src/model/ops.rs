@@ -169,8 +169,12 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::Invoice { date, mut customer, commodity, lines, rate, reason, reference, note, pdf, mut more } => {
             let c = &m.config;
-            if let Some(p) = more.to.as_ref().and_then(|p| m.partners.get(p)).filter(|_| customer.trim().is_empty()) {
-                customer = p.lines.clone();
+            // The partner's name and address, and tax number, each where
+            // not given: an address given keeps the partner's tax number.
+            if let Some(p) = more.to.as_ref().and_then(|p| m.partners.get(p)) {
+                if customer.trim().is_empty() {
+                    customer = p.lines.clone();
+                }
                 if more.customer_tax_id.trim().is_empty() {
                     more.customer_tax_id = p.tax_id.clone();
                 }
@@ -1131,14 +1135,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             }
         }
     }
-    // A new account is written one way: no part begun by a small letter, no space.
-    // Those declared before stay as they are, as the entries posting to them.
-    // Whatever declares it: account add or move, a payment option.
+    // A new account is written one way (check::segment_ok), whatever
+    // declares it: account add or move, a payment option.
     for a in n.accounts.difference(&m.accounts) {
         if !super::check::account_canonical(a) {
             // Shown, its hidden characters `?`: a name typed may hold a
             // terminal's escape, which a refusal does not print.
-            no!("N13", "{}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space, semicolon or comma: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
+            no!("N13", "{}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
         }
     }
     // An account holds one commodity at a time, that of its latest

@@ -54,26 +54,19 @@ pub fn compile(
     result.map(|()| seeded)
 }
 
-/// A scratch file of abo's own, `.abo/…`, written as a file of its own: what
-/// is there first, a link above all, taken out, so that nothing is written
-/// through one, into the books or out of them.
+/// A scratch file of abo's own, `.abo/…`.
 pub fn scratch(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path).is_ok() {
-        std::fs::remove_file(path)?;
-    }
     std::fs::write(path, bytes)
 }
 
 /// Compile a template to PDF. The one place abo runs typst.
 pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
-    // Made in abo's scratch, the PDF is a file of its own there too.
-    if out.starts_with(root.join(".abo")) && std::fs::symlink_metadata(out).is_ok() {
-        std::fs::remove_file(out)?;
-    }
     let mut typst = Command::new("typst");
     // A diagnostic on a line of its own, file:line:col: error: ..., not
     // drawn in boxes: the CLI shows only ASCII.
-    typst.arg("compile").arg("--diagnostic-format").arg("short").arg("--root").arg(root);
+    // A PDF, whatever the path given ends with: typst would write a PNG
+    // for `.png`, and fill in a `{p}` in it.
+    typst.arg("compile").arg("--format").arg("pdf").arg("--diagnostic-format").arg("short").arg("--root").arg(root);
     // Dated by the operation's stamp, as its commit is.
     if let Ok(s) = crate::repo::Stamp::now(root) {
         typst.arg("--creation-timestamp").arg(s.time.to_string());

@@ -234,6 +234,10 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
         &wrapper,
         format!("#set page(background: rotate(-40deg, text(size: 120pt, weight: \"bold\", fill: rgb(200, 0, 0, 60))[PREVIEW]))\n#include \"{template}\"\n").as_bytes(),
     )?;
+    // Into a directory not yet made, as a report's PDF goes.
+    if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d)?;
+    }
     crate::pdf::typst(root, &wrapper, out)?;
     Ok(number)
 }
@@ -280,15 +284,15 @@ mod tests {
     }
 }
 
-/// The template at `rel` as an invoice or a preview may use it: no link on
-/// its way, dangling or not, which nothing is written or read through, out
-/// of the books or in; and, there, committed, so that what the PDF is made
-/// from is in the books and the log makes the same PDF (G-O8).
+/// The template at `rel` as an invoice or a preview may use it: there,
+/// committed, so that what the PDF is made from is in the books and the log
+/// makes the same PDF (G-O8).
 fn template_ok(root: &Path, rel: &str) -> Result<()> {
-    for at in [rel.rsplit_once('/').map_or("", |(d, _)| d), rel].into_iter().filter(|p| !p.is_empty()) {
-        if std::fs::symlink_metadata(root.join(at)).is_ok_and(|m| m.is_symlink()) {
-            anyhow::bail!("{at} is a symbolic link, which abo does not follow: put the {} itself there, committed, or move it out to use abo's own", if at == rel { "template" } else { "directory" });
-        }
+    // Nor any other file there not committed, which the template may
+    // include: what the PDF is made from is all in the books.
+    let loose = crate::repo::git_in(root, &["ls-files", "--others", "-z", "--", "templates"]).unwrap_or_default();
+    if let Some(f) = loose.split('\0').find(|f| !f.is_empty() && *f != rel) {
+        anyhow::bail!("{f} is there, and not committed, and the template may include it: commit it yourself first (git add -- {f} && git commit -m '...' -- {f}), so that what the PDF is made from is in the books, or move it out");
     }
     if root.join(rel).exists() && crate::repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{rel}")]).is_err() {
         anyhow::bail!("{rel} is there, and not committed: commit it yourself first (git add -- {rel} && git commit -m '...' -- {rel}), so that what the PDF is made from is in the books, or move it out to use abo's own");

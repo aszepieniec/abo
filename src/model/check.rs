@@ -155,34 +155,43 @@ fn hledger_reads(field: &str, s: &str) -> bool {
     })
 }
 
-/// A segment of an account's name: what hledger reads as written, and of
-/// its grammar, no `:`, which separates segments, and no two spaces, which
-/// end the name.
+/// A segment of an account's name: a capital letter or a digit, then
+/// letters, digits and dashes. Nothing hledger, git or a shell reads as
+/// more than itself: no space, which with another ends the name; no `;`, a
+/// comment; no `,`, the end of a tag's value; no `:`, between segments. And
+/// no part begun by a small letter, so that one account is written one way.
+/// Read and written alike (I-A0, N13).
 pub fn segment_ok(s: &str) -> bool {
-    !s.is_empty() && text_ok(s) && !s.contains(':') && !s.contains("  ") && hledger_reads("SEGMENT", s)
+    let mut c = s.chars();
+    c.next().is_some_and(|f| f.is_alphanumeric() && !f.is_lowercase()) && c.all(|x| x.is_alphanumeric() || x == '-')
 }
 
-/// An account's name as a new one is declared (N13): no part begun by a
-/// lower-case letter, so that one account is written one way; no space, so
-/// that a posting typed as `Account 12.50` ends the name at the first; and
-/// no `;`, which begins a comment wherever hledger reads one.
+/// Every segment as `segment_ok` has it, the class aside.
 pub fn account_canonical(a: &str) -> bool {
-    // A comma too: a tag's value ends at one, so a mark naming it would not.
-    !a.contains([' ', ';', ',']) && a.split(':').all(|s| !s.starts_with(char::is_lowercase))
+    a.split(':').all(segment_ok)
 }
 
-/// `a` written so: each part, and each word after a space or `;`, begun by
-/// a capital, those taken out: `assets:petty cash` is `Assets:PettyCash`.
+/// `a` written so: in NFC, each part, and each word in it, begun by a
+/// capital, what lies between words taken out, and a part left empty
+/// dropped: `assets:petty cash` is `Assets:PettyCash`, `Expenses::-rent:`
+/// `Expenses:Rent`. What `segment_ok` takes, whatever it is given, but for
+/// a name with no letter or digit in it.
 pub fn canonical_account(a: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
     let capital = |w: &str| {
         let mut c = w.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     };
-    a.split(':').map(|s| s.split([' ', ';', ',']).map(capital).collect::<String>()).collect::<Vec<_>>().join(":")
+    let a: String = a.nfc().collect();
+    a.split(':')
+        .map(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '-')).map(|w| capital(w.trim_start_matches('-'))).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 pub fn account_ok(a: &str) -> bool {
-    a.split(':').all(segment_ok) && CLASSES.contains(&class(a))
+    account_canonical(a) && CLASSES.contains(&class(a))
 }
 
 /// Three or more capital letters, `EUR`; or a currency's sign alone, `$`

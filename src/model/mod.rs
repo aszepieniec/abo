@@ -19,7 +19,7 @@ mod text;
 pub mod tests;
 
 pub use answer::hidden;
-pub use check::{account_canonical, canonical_account, check, rule, option_problem, Subject, Violation};
+pub use check::{account_canonical, account_ok, canonical_account, check, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name};
 pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES};
 pub use text::{parse, read, render, Files};
@@ -1015,8 +1015,9 @@ impl Books {
     /// when that is declared; any other account, itself.
     pub fn base_of<'a>(&self, a: &'a str) -> &'a str {
         match a.rsplit_once(':') {
-            // A commodity declared, or written as one, not declared yet.
-            Some((x, c)) if (self.commodities.contains_key(c) || c == self.config.company.currency || (check::commodity_ok(c) && !c.chars().any(char::is_lowercase))) && self.accounts.contains(x) => x,
+            // A commodity declared: `Assets:Bank:ZKB`, ZKB none, is an
+            // account of its own.
+            Some((x, c)) if (self.commodities.contains_key(c) || c == self.config.company.currency) && self.accounts.contains(x) => x,
             _ => a,
         }
     }

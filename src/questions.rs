@@ -454,7 +454,7 @@ fn as_new(a: String, env: &Env) -> Result<String, String> {
     match env.context.declared.as_ref().is_some_and(|d| d.contains(&a)) || model::account_canonical(&a) {
         true => Ok(a),
         false => Err(format!(
-            "{a}: each part of an account's name begins with a capital letter or another character, never a small letter, and holds no space, semicolon or comma: {}",
+            "{a}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}",
             model::canonical_account(&a)
         )),
     }

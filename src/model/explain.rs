@@ -126,20 +126,15 @@ fn uses_commodity(m: &Books, c: &str) -> Vec<String> {
 
 /// What is wrong with an account's name, as I-A0 has it.
 pub(super) fn account_problem(a: &str) -> String {
-    let segments: Vec<&str> = a.split(':').collect();
-    let first = segments[0];
+    let first = a.split(':').next().unwrap_or_default();
     if a.is_empty() {
         "an account needs a name".into()
     } else if let Some(c) = a.chars().find(|c| hidden(*c)) {
         format!("an account's name cannot hold U+{:04X}, a hidden character", c as u32)
-    } else if segments.iter().any(|s| s.is_empty()) {
+    } else if a.split(':').any(str::is_empty) {
         format!("{a} has an empty segment, at an end or between two colons")
-    } else if a.contains("  ") {
-        format!("{a} holds two spaces together, which end an account's name")
-    } else if segments.iter().any(|s| s.ends_with(|c: char| c == ' ' || other_space(c))) {
-        format!("{a} has a segment that ends in a space")
-    } else if a.chars().any(other_space) {
-        format!("{a} holds a space other than the plain one")
+    } else if !super::check::account_canonical(a) {
+        format!("{a}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", super::check::canonical_account(a))
     } else if let Some(c) = CLASSES.iter().find(|c| c.eq_ignore_ascii_case(first)) {
         format!("{a} begins with {first}; the class is written {c}")
     } else {
@@ -204,6 +199,8 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             _ if removal => *c != "I-A1",
             _ if no_invoice => !["I-I1", "I-D1", "N1", "N2"].contains(c),
             "I-K1" => has("I-A1"),
+            // A name not so written: N13 says it, and how it is.
+            "I-A0" => has("N13"),
             // The account an invoice or bill declares for a commodity not declared.
             "N13" => has("I-A1") && matches!(op, Op::Invoice { .. } | Op::Bill { .. }),
             "I-E3" => has("N2"),

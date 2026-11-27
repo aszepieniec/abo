@@ -148,6 +148,40 @@ pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(root)
 }
 
+/// No symbolic link and no file with another name, a hard link, anywhere in
+/// the books but git's own directory: abo would read or write through one,
+/// out of the books or into another file. Every command is refused until
+/// it is gone (MODEL.md §10).
+pub fn no_links(root: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    // A git repository of their own, too: books copied without their .git
+    // into another's would be committed there, in part, and undo take out
+    // what that never held.
+    if !root.join(".git").exists() {
+        bail!("the books in {} have no .git of their own: abo keeps books in a git repository of their own. Copied without it, copy them again with it, or open new books with `abo init` and bring the old ones' text in by hand", root.display());
+    }
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let path = e.path();
+            if dir == root && e.file_name() == ".git" {
+                continue;
+            }
+            let m = std::fs::symlink_metadata(&path)?;
+            let rel = path.strip_prefix(root).unwrap_or(&path).display();
+            if m.is_symlink() {
+                bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out (with git rm, if it is committed)");
+            } else if m.is_dir() {
+                todo.push(path);
+            } else if m.nlink() > 1 {
+                bail!("{rel} has another name, a hard link, and a change to either changes both; abo works only on books that hold none: make it a file of its own (cp {rel} {rel}.copy && mv {rel}.copy {rel})");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether a change is being made to the books at `root` just now, by
 /// whoever holds them through `lock`.
 pub fn busy(root: &Path) -> bool {
@@ -159,8 +193,10 @@ pub fn busy(root: &Path) -> bool {
 /// index, at once. Waits for its turn, or with `wait` false says the books
 /// are busy. Released when the file it returns is dropped.
 pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
+    no_links(root)?;
     std::fs::create_dir_all(root.join(".abo"))?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(".abo/lock"))?;
+    let lock = root.join(".abo/lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock)?;
     if wait {
         f.lock()?;
     } else if f.try_lock().is_err() {

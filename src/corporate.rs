@@ -48,8 +48,16 @@ pub fn folded(name: &str) -> String {
     nfc(&nfc(name).to_lowercase().to_uppercase().to_lowercase())
 }
 
+/// Names Windows keeps for devices, with any extension: `CON`, `nul.txt`,
+/// `COM¹.pdf`.
+const WINDOWS: [&str; 32] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+    "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
 /// Why `name` cannot be a name under `corporate/` (MODEL.md §3, Corporate
-/// documents), if it cannot.
+/// documents), if it cannot: one a file can have on Linux, macOS and
+/// Windows alike, and git reads as no pattern.
 pub fn bad_name(name: &str) -> Option<String> {
     let q = shown(name);
     if name.is_empty() {
@@ -60,6 +68,10 @@ pub fn bad_name(name: &str) -> Option<String> {
         Some(format!("{q} holds a slash"))
     } else if name.contains('\\') {
         Some(format!("{q} holds a backslash"))
+    } else if let Some(c) = name.chars().find(|c| r#"<>:"|?*[]"#.contains(*c)) {
+        Some(format!("{q} holds {c}, which Windows or git reads as more than a letter"))
+    } else if WINDOWS.contains(&name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase().as_str()) {
+        Some(format!("{q} is a name Windows keeps for a device"))
     } else if name.chars().any(crate::model::hidden) {
         Some(format!("{q} holds a character that does not show"))
     } else if name.chars().next().is_some_and(|c| matches!(unicode_general_category::get_general_category(c), unicode_general_category::GeneralCategory::NonspacingMark | unicode_general_category::GeneralCategory::SpacingMark | unicode_general_category::GeneralCategory::EnclosingMark)) {
@@ -341,22 +353,8 @@ fn clash(path: &str, other: &str) -> anyhow::Error {
     }
 }
 
-/// No symbolic link on the way to `rel`, nor at it, which taking it out
-/// would follow out of `corporate/`.
-fn no_link(root: &Path, rel: &str) -> Result<()> {
-    let mut at = root.to_path_buf();
-    for (i, p) in rel.split('/').enumerate() {
-        at.push(p);
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(refused(format!("{} is a symbolic link, which abo does not follow: take it out first", rel.split('/').take(i + 1).collect::<Vec<_>>().join("/"))));
-        }
-    }
-    Ok(())
-}
-
 /// Nothing on disk where `rel` is to be written but what the last commit
-/// holds: no directory on its way a symbolic link or a file, which writing
-/// would follow out of `corporate/`, and no file there not committed.
+/// holds: no directory on its way a file, and no file there not committed.
 fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
@@ -367,14 +365,12 @@ fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
         if meta.is_dir() && at.join(".git").exists() {
             return Err(refused(format!("{} is a git repository of its own, which abo does not write into: take it out first", parts[..=i].join("/"))));
         }
-        if meta.file_type().is_symlink() || (!last && !meta.is_dir()) || (last && !t.is_file(rel)) {
+        if (!last && !meta.is_dir()) || (last && !t.is_file(rel)) {
             let at = parts[..=i].join("/");
             return Err(refused(if !last && t.is_file(&at) {
                 format!("{at} is a file, not a directory")
-            } else if meta.file_type().is_symlink() {
-                format!("{at} is a symbolic link, which abo does not follow: take it out first")
             } else {
-                format!("{at} is there, and not committed: commit it yourself (`git add --force -- {q}`, then `git commit`), or take it out first", q = crate::command::quoted(&at))
+                format!("{at} is there, and not committed: commit it yourself (`git add --force -- {q}`, then `git commit`), or move it out of the books first, and add it from there if it is the file given", q = crate::command::quoted(&at))
             }));
         }
     }
@@ -480,36 +476,11 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
             }
         }
     }
-    for (p, bytes) in &c.puts {
+    for (p, _) in &c.puts {
         if let Some(e) = t.repo(p) {
             return Err(e);
         }
-        // There already, as it is to be written, and not committed: the
-        // file a replayed log line names, read from its commit (G-O8).
-        // A `.keep` not committed is settled first, as MODEL §10 has it.
-        let keep = p.rsplit('/').next().is_some_and(|n| folded(n) == folded(KEEP));
-        if !keep && !t.is_file(p) && std::fs::symlink_metadata(s.root.join(p)).is_ok_and(|m| m.is_file()) && std::fs::read(s.root.join(p)).is_ok_and(|was| was == *bytes) {
-            // Taken in as abo writes every document, a file of its own, not
-            // executable: this one, the same bytes, goes, and abo writes
-            // its own, so that a hard link's other name is left as it was.
-            // Kept aside in abo's scratch, so that undo leaves it lying there
-            // again, not committed, as it was.
-            let kept = s.root.join(".abo/kept").join(p);
-            std::fs::create_dir_all(kept.parent().unwrap_or(&s.root))?;
-            std::fs::copy(s.root.join(p), &kept)?;
-            std::fs::remove_file(s.root.join(p))?;
-            continue;
-        }
-        // A link committed by hand that the change takes out is no link to
-        // write through: it is moved aside first.
-        if t.is_link(p) && c.removes.contains(p) {
-            continue;
-        }
         clear(&s.root, p, &t)?;
-    }
-    for p in &c.removes {
-        // A link committed is taken out itself: what it names is not followed.
-        no_link(&s.root, if t.is_link(p) { p.rsplit_once('/').map_or(p.as_str(), |(d, _)| d) } else { p })?;
     }
     let mut paths: Vec<String> = c.puts.iter().map(|(p, _)| p.clone()).chain(c.removes.iter().cloned()).collect();
     paths.sort();
@@ -689,9 +660,6 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
             }
         }
         let under = t.under(src);
-        for p in &under {
-            no_link(&s.root, p)?;
-        }
         // As the last commit holds them, not as a filter on checkout wrote them.
         let blobs = blobs(&s.root, &under)?;
         // Of two keeps alike, `.keep` itself is the one carried; two that
@@ -803,7 +771,9 @@ fn blobs(root: &Path, paths: &[String]) -> Result<Vec<Vec<u8>>> {
 /// takes out; said so, not as a path that is not there.
 fn uncommitted(root: &Path, path: &str, verb: &str, e: anyhow::Error) -> anyhow::Error {
     let p = path.strip_suffix('/').unwrap_or(path);
-    match p.starts_with("corporate/") && root.join(p).symlink_metadata().is_ok() {
+    // Committed, the refusal is another: a file named with a `/` after it, say.
+    let committed = crate::repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]).is_ok();
+    match p.starts_with("corporate/") && !committed && root.join(p).symlink_metadata().is_ok() {
         true => refused(format!("{p} is not committed: abo {verb} only what it committed; commit it yourself, or leave it be")),
         false => e,
     }

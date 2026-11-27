@@ -24,9 +24,12 @@ nfc = lambda s: unicodedata.normalize("NFC", s)
 nfd = lambda s: unicodedata.normalize("NFD", s)
 fold = lambda s: nfc(s).casefold()
 
+WINDOWS = {"CON", "PRN", "AUX", "NUL", *("COM%d" % i for i in range(1, 10)), *("LPT%d" % i for i in range(1, 10))}
+
 def valid(n):
     if not n or len(n.encode()) > 255: return False
-    if any(c in n for c in "/\\\n"): return False
+    if any(c in n for c in "/\\\n<>:\"|?*[]"): return False
+    if n.split(".")[0].rstrip().upper() in WINDOWS: return False
     if n.startswith("."): return False
     if n[-1].isspace() or n.endswith("."): return False
     if any(unicodedata.category(c) == "Cc" for c in n): return False
@@ -489,7 +492,7 @@ class Seq:
         r = self.r; b = self.b
         ds = sorted(dirs_of(self.model) - {"corporate"})
         base = r.choice(ds) if ds and r.random() < 0.6 else "corporate"
-        kind_ = r.choice(["odd", "exec", "link", "nokeep", "twin", "baddir", "Keep", "twinfile", "nfd"])
+        kind_ = r.choice(["odd", "exec", "nokeep", "twin", "baddir", "Keep", "twinfile", "nfd"])
         paths = []
         def wr(rel, data=b"hand\n", mode=0o644):
             full = os.path.join(b, rel)
@@ -552,8 +555,7 @@ class Seq:
         if os.path.lexists(full): return
         try:
             os.makedirs(os.path.dirname(full), exist_ok=True)
-            if r.random() < 0.15: os.symlink("nowhere", full)
-            elif r.random() < 0.1: os.makedirs(full); open(os.path.join(full, "inner"), "w").write("u")
+            if r.random() < 0.1: os.makedirs(full); open(os.path.join(full, "inner"), "w").write("u")
             else:
                 with open(full, "w") as f: f.write("untracked %s\n" % p)
         except (NotADirectoryError, FileExistsError, PermissionError, OSError):

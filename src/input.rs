@@ -272,8 +272,14 @@ pub fn line(n: usize, raw: &str) -> Result<model::Line> {
 
 /// An entry by its id, or an invoice or credit note by its number.
 pub fn debt(b: &Books, text: &str) -> Result<usize> {
-    if let Ok(id) = text.parse::<usize>() {
+    // `0002` is no id, as abo writes none so, but the end of a number: not
+    // taken for entry 2.
+    if let Ok(id) = text.parse::<usize>().ok().filter(|_| !text.starts_with('0')).ok_or(()) {
         return Ok(id);
+    }
+    if text.starts_with('0') && text.bytes().all(|c| c.is_ascii_digit()) {
+        let ends: Vec<String> = (1..=b.entries.len()).filter_map(|id| b.number_text(id)).filter(|n| n.ends_with(&format!("-{text}"))).collect();
+        return Err(not_found(format!("{text} is no entry's id, as abo writes none with a 0 first; give an invoice's whole number{}", if ends.is_empty() { String::new() } else { format!(", as {}", ends.join(" or ")) })));
     }
     (1..=b.entries.len())
         .find(|&id| b.number_text(id).as_deref() == Some(text))

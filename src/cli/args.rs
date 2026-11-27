@@ -649,8 +649,9 @@ pub(crate) enum Cmd {
         /// Defaults to the partner's, with --partner.
         #[arg(long)]
         to: Vec<String>,
-        /// The partner it is to, by their id: their name, address and tax
-        /// number are printed, unless --to and --customer-tax-id say others.
+        /// The partner it is to, by their id: their name and address are
+        /// printed unless --to says others, and their tax number unless
+        /// --customer-tax-id does.
         #[arg(long)]
         partner: Option<String>,
         /// The agreement it is issued under: --partner names one of its

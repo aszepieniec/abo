@@ -118,12 +118,14 @@ invariant.
 ### 2.2 Accounts, commodities and prices
 
 `Account` is a path of segments joined by `:`: `Assets:Bank:PostFinance`. A
-segment is a non-empty text that holds no `:`, which separates segments, and
-no two spaces in a row, which end the name — those from hledger's grammar —
-and whose every character hledger reads as written where it stands
-(§2.3, *Which characters*). A new account is declared with no segment begun
-by a lower-case letter, and no space or `;` (N13), so that `Assets:Bank` has no second spelling
-`Assets:bank`. `Commodity` is three or more capital letters, A to
+segment is a capital letter or a digit, then letters, digits and dashes:
+`Bank`, `Büro`, `2026`, `Fx-Loss`. Nothing in it means more than itself to
+hledger, git or a shell: no space, which with another ends the name; no
+`;`, which begins a comment; no `,`, which ends a tag's value (§5.1); no
+`:`, which separates segments. And none is begun by a small letter, so that
+`Assets:Bank` has no second spelling `Assets:bank`. One rule, read and
+written alike: an account in the books not so written is a problem
+(I-A0), and none is declared (N13). `Commodity` is three or more capital letters, A to
 Z: EUR, CHF, BTC; or a currency's sign alone, `$`, `€`, which hledger takes
 as a commodity of its own, not as USD or EUR. `Places` is the digits after the point, 0 to 8:
 `commodity 1000.00 EUR` declares 2, BTC has 8. A price `P 2026-09-30 BTC
@@ -838,7 +840,11 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 ### Corporate documents
 
 A *name* is a part of a path under `corporate/`: a text (§2) of at most 255
-bytes, not empty, that holds no `/`, `\` or newline, does not begin with `.`
+bytes, not empty, that a file can have on Linux, macOS and Windows alike
+and git reads as no pattern: it holds no `/`, `\`, `<`, `>`, `:`, `"`, `|`,
+`?`, `*`, `[`, `]` or newline, is no name Windows keeps for a device (`CON`,
+`PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to
+`LPT9`, and `COM¹` to `COM³`, `LPT¹` to `LPT³`, with any extension), does not begin with `.`
 or with a mark that joins the character before it, and does not end with a space of any kind or a `.`. Within a directory no two
 names are the same once their case is folded — `ß` as `ss`, `Σ`, `σ` and `ς`
 as one — so that a copy of the books on a computer that ignores case keeps
@@ -1147,13 +1153,9 @@ neither for an entry made long ago.
   company's currency, and owe in another beside it, `Assets:ReceivableUSD`:
   an account posted to has none under it (I-A2).
 - **N13** No account is declared, by `account add`, as where `account move`
-  moves one, or as a payment option's, with a segment begun by a lower-case
-  letter, or with a space, a `;` or a `,` in it: one account has one
-  spelling, `Assets:Bank`, never also `Assets:bank`; a posting typed
-  `Expenses:General 12.50` ends the name at its first space; `;` begins a
-  comment wherever hledger reads one; and a tag's value ends at a comma, so
-  a mark naming one (§5.1) would not. One declared before stays as it is, since the
-  entries that post to it never change.
+  moves one, or as a payment option's, but one whose segments are as §2.2
+  says; the refusal offers it so written: `assets:petty cash` as
+  `Assets:PettyCash`.
 
 - **N14** Nothing is booked to income, expenses or equity in another
   commodity than the company's without a price of it by its day, `abo
@@ -1852,7 +1854,24 @@ no rules of its own: it is where the two differ. One exception: a line of
   them first; then an undeclared account by declaring it, what is not
   canonical by tidying, the rest by hand at the line named, and committed.
 - **`abo tidy`** rewrites what is committed canonically, as one commit, and
-  says what remains that tidying cannot mend.
+  says what remains that tidying cannot mend. It drops nothing a person
+  wrote. abo writes `;` in a journal only in its own tags, so a line
+  holding a comment as hledger reads one — after an amount, on a line of
+  its own in an entry, after a commodity — or a `#` comment in a TOML file,
+  that `render` does not write back, is a comment abo keeps none of. parse
+  reads past it, so the books are read and reports run, and says it as a
+  problem; tidying waits until it is taken out by hand. So for a journal
+  abo does not write, included by hand, and an invoice's `.json` changed
+  in a commit since it was issued (G-I3): tidying would take the one out
+  and book the other. It writes no books that break a rule, as hledger
+  might then read them no longer; and it takes in an entry typed by hand
+  only as `abo post` would book it, every condition met (N1, N2, N7, N15
+  and the rest), or not at all.
+- **The books are a git repository of their own**, `.git` at their root,
+  and a journal or other state git does not track is a change not
+  committed, holding every operation up, tidying included. A document
+  committed under `bills/` or `contracts/` that no line of its index names
+  is a problem.
 
 This replaces both today's refusal to read an `abo.toml` it would not have
 written, and its sweeping a hand edit into its own commit.
@@ -1910,6 +1929,12 @@ With the model, one set of invariants holds, and the 76 rule-version switches ar
   is moved as one, `.keep` itself where it is one of them, and either may be
   taken out alone while the other stays; nor is a `.keep` written where a file not committed sits,
   until that is settled.
+- **Links in the books.** No symbolic link and no file with a second name,
+  a hard link, is anywhere in the books but `.git`, `.abo` itself among
+  them: abo would read or write through one, out of the books or into
+  another file. Every command, one that only reads too, is refused while
+  one is there, naming it, until it is taken out by hand
+  (`repo::no_links`).
 - **The log** and the rest of `.abo/` are working state, as today.
 - **Reports** are functions of the state, not part of it.
 - **Users** are the gateway's (DESIGN §8): the author of a commit is the person

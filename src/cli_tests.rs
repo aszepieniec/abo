@@ -797,14 +797,14 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
     let tidy = abo(&books, today, &args(&["tidy"]));
     // A line hledger reads as a comment, say a `; next id:` edited, abo
     // keeps nowhere: tidy refuses to drop what it says, and names it.
-    let note = problems.iter().any(|p| p.contains("is a comment, and abo keeps none"));
+    let note = problems.iter().any(|p| p.contains("a comment, and abo keeps none") || p.contains("abo writes no such file"));
     let only_layout = state.as_ref().is_some_and(|s| model::check(s).is_empty()) && !note;
     if note && opens.is_ok() {
         let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
         prop_assert!(!tidy.ok && said.contains("would drop what these lines say"), "{:?} {}", tidy.json, tidy.stderr);
     }
     if only_layout && opens.is_ok() {
-        prop_assert!(tidy.ok, "{}", tidy.stderr);
+        prop_assert!(tidy.ok, "{:?} {} {:?}", tidy.json, tidy.stderr, problems);
         let after = abo(&books, today, &args(&["check"]));
         let left = store::Store::open(&books).unwrap().problems;
         prop_assert_eq!(after.ok, left.is_empty(), "{:?}", left);
@@ -1279,8 +1279,11 @@ fn corporate_paths_stay_inside(#[strategy(vec((0usize..4, corporate_path(), corp
     }
     let ok = abo(&books, start(), &args(&["corporate", "mkdir", "corporate/a"]));
     prop_assert!(ok.ok, "{}", ok.stderr);
-    // A link out of the books, not committed: what writing through it would reach.
+    // A link in the books: every command refused until it is gone (MODEL.md §10).
     std::os::unix::fs::symlink(&parent.0, books.join("corporate/evil")).unwrap();
+    let o = abo(&books, start(), &args(&["corporate", "mkdir", "corporate/b"]));
+    prop_assert!(!o.ok && format!("{:?}{}", o.json, o.stderr).contains("corporate/evil is a symbolic link"), "{:?} {}", o.json, o.stderr);
+    std::fs::remove_file(books.join("corporate/evil")).unwrap();
     let (kept, around) = (outside_corporate(&books), everything(&parent.0).into_iter().filter(|p| !p.starts_with(&books)).collect::<BTreeSet<_>>());
     for (kind, a, b, hidden) in &steps {
         let given = match kind {
@@ -1400,8 +1403,9 @@ fn corporate_commands_change_only_their_tree() {
         "corporate/minutes/.keep", "corporate/minutes/statutes/.keep", "corporate/minutes/statutes/2024/.keep", "corporate/minutes/statutes/2024/articles.pdf",
         "corporate/old/.keep", "corporate/old/extract.pdf", "corporate/registry/.keep", "corporate/registry/2025/.keep",
     ]);
-    // Names git would read as patterns, and one its .gitignore names, beside
-    // files it does not track: those are neither committed nor taken out.
+    // Names git would read as patterns are refused; one its .gitignore
+    // names, beside files it does not track: those are neither committed
+    // nor taken out.
     let t0 = [
         "corporate/minutes/.keep", "corporate/minutes/statutes/.keep", "corporate/minutes/statutes/2024/.keep", "corporate/minutes/statutes/2024/articles.pdf",
         "corporate/old/.keep", "corporate/old/extract.pdf", "corporate/registry/.keep", "corporate/registry/2025/.keep",
@@ -1412,9 +1416,13 @@ fn corporate_commands_change_only_their_tree() {
     for n in ["*", "[d] x.pdf", "contract~"] {
         std::fs::write(parent.0.join(n), n).unwrap();
     }
-    take(&["corporate", "add", &src("*"), &src("[d] x.pdf"), &src("contract~"), "corporate/old"], &[
+    for n in ["*", "[d] x.pdf"] {
+        let o = abo(&books, start(), &args(&["corporate", "add", &src(n), "corporate/old"]));
+        assert!(!o.ok && format!("{:?}{}", o.json, o.stderr).contains("reads as more than a letter"), "{:?} {}", o.json, o.stderr);
+    }
+    take(&["corporate", "add", &src("contract~"), "corporate/old"], &[
         "corporate/minutes/.keep", "corporate/minutes/statutes/.keep", "corporate/minutes/statutes/2024/.keep", "corporate/minutes/statutes/2024/articles.pdf",
-        "corporate/old/*", "corporate/old/.keep", "corporate/old/[d] x.pdf", "corporate/old/contract~", "corporate/old/extract.pdf", "corporate/registry/.keep", "corporate/registry/2025/.keep",
+        "corporate/old/.keep", "corporate/old/contract~", "corporate/old/extract.pdf", "corporate/registry/.keep", "corporate/registry/2025/.keep",
     ]);
     take(&["undo"], &t0);
     for n in ["corporate/old/.env", "corporate/old/d"] {
@@ -1423,18 +1431,18 @@ fn corporate_commands_change_only_their_tree() {
     }
     refuse(&["corporate", "rm", "corporate/old/.keep"]);
     // Committed by hand: a directory without .keep, a name abo would not
-    // give, a symbolic link. Moved, each directory gets one; the name is
-    // taken away all the same; the link is not moved, but taken out.
+    // give. Moved, each directory gets one; the name is taken away all the
+    // same. A symbolic link committed holds every command up until it goes.
     std::fs::create_dir_all(books.join("corporate/hand/deep")).unwrap();
     std::fs::write(books.join("corporate/hand/deep/a.pdf"), "a").unwrap();
     std::fs::write(books.join("corporate/hand/bad."), "b").unwrap();
     std::os::unix::fs::symlink("../../abo.toml", books.join("corporate/hand/link")).unwrap();
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand"]).unwrap();
+    refuse(&["corporate", "rm", "corporate/hand/bad."]);
+    crate::repo::git_in(&books, &["rm", "-q", "corporate/hand/link"]).unwrap();
+    crate::repo::git_in(&books, &["commit", "-q", "-m", "Link out"]).unwrap();
     let o = abo(&books, start(), &args(&["corporate", "rm", "corporate/hand/bad."]));
-    assert!(o.ok, "{}", o.stderr);
-    refuse(&["corporate", "mv", "corporate/hand", "corporate/kept"]);
-    let o = abo(&books, start(), &args(&["corporate", "rm", "corporate/hand/link"]));
     assert!(o.ok, "{}", o.stderr);
     assert!(books.join("abo.toml").is_file());
     take(&["corporate", "mv", "corporate/hand", "corporate/kept"], &[

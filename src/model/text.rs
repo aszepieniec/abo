@@ -297,7 +297,52 @@ fn toml_line(text: &str, e: &toml::de::Error) -> usize {
 
 /// The state the files say, or every place they cannot be read.
 pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
+    parse_noting(f).map(|(m, _)| m)
+}
+
+/// A comment abo keeps none of, read past: its file, line and text. Said
+/// as a problem, and `abo tidy` waits until it is taken out (MODEL.md §8).
+type Note = (String, usize, String);
+
+/// What hledger reads as a comment in a line of a journal, cut off: the
+/// line before it, and whether there was one.
+fn uncommented(s: &str) -> (&str, bool) {
+    match s.split_once(';') {
+        Some((before, _)) => (before.trim_end(), true),
+        None => (s.trim_end(), false),
+    }
+}
+
+/// The blocks of a year's journal, each its lines with their numbers: one
+/// ends at a blank line, a line of only spaces among them, or where the
+/// next date line begins; a comment on a line of its own between them is
+/// no part of one (`hand_comments` says it).
+fn blocks(text: &str) -> Vec<Vec<(usize, &str)>> {
+    let mut all = vec![];
+    let mut block: Vec<(usize, &str)> = vec![];
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || comment_line(line) || !line.starts_with(char::is_whitespace) {
+            if !block.is_empty() {
+                all.push(std::mem::take(&mut block));
+            }
+            if line.trim().is_empty() || comment_line(line) {
+                continue;
+            }
+        }
+        block.push((i + 1, line));
+    }
+    if !block.is_empty() {
+        all.push(block);
+    }
+    all
+}
+
+fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
+    // A byte-order mark an editor put first is no part of the text: read
+    // past, and not as abo writes it.
+    let f = &f.iter().map(|(k, v)| (k.clone(), v.strip_prefix('\u{feff}').unwrap_or(v).to_string())).collect::<Files>();
     let mut errs = vec![];
+    let mut notes: Vec<Note> = vec![];
     let config = match f.get("abo.toml").map(|t| toml::from_str::<Config>(t)) {
         Some(Ok(c)) => c,
         Some(Err(e)) => {
@@ -314,11 +359,24 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
     let dec = |s: &str| Decimal::from_str_exact(s).map_err(|_| format!("{s:?} is not a number"));
     let date = |s: &str| super::ymd(s).ok_or(format!("{s:?} is not a date written yyyy-mm-dd"));
     let amt = |s: &str| -> Result<Amount, String> {
+        let s = s.trim_end();
         let (q, c) = s.split_once(' ').ok_or(format!("{s:?} is not an amount"))?;
         Ok(Amount { quantity: dec(q)?, commodity: c.into() })
     };
 
-    for (i, line) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or("").lines().enumerate() {
+    for (i, raw) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or("").lines().enumerate() {
+        // A comment on a commodity or a price, or on a line of its own:
+        // read past, and said. A declaration's is `read`'s to say.
+        let line = match raw.starts_with("account ") {
+            true => raw,
+            false => {
+                let (line, comment) = if comment_line(raw) { ("", true) } else { uncommented(raw) };
+                if comment {
+                    notes.push(("journal/accounts.journal".into(), i + 1, raw.into()));
+                }
+                line
+            }
+        };
         let r = (|| -> Result<(), String> {
             if let Some(a) = line.strip_prefix("account ") {
                 // The name ends at two spaces, as hledger reads it; then its
@@ -379,24 +437,15 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
         if year.is_none() {
             continue;
         }
-        let mut block: Vec<(usize, &str)> = vec![];
-        for (i, line) in text.lines().chain([""]).enumerate() {
-            if !line.is_empty() {
-                block.push((i + 1, line));
+        for block in blocks(text) {
+            if by_hand(&block) {
                 continue;
             }
-            if block.is_empty() {
-                continue;
+            let mut skipped = vec![];
+            if let Err(e) = parse_block(f, &block, &mut m, &mut entries, &amt, &date, &mut skipped) {
+                errs.push(format!("{name}:{}: {e}", block[0].0));
             }
-            let at = block[0].0;
-            if by_hand(&block) || block.iter().all(|(_, l)| comment_line(l)) {
-                block.clear();
-                continue;
-            }
-            if let Err(e) = parse_block(f, &block, &mut m, &mut entries, &amt, &date) {
-                errs.push(format!("{name}:{at}: {e}"));
-            }
-            block.clear();
+            notes.extend(skipped.into_iter().map(|(at, l)| (name.clone(), at, l.to_string())));
         }
     }
     // An id with no entry is a gap: given once, and taken back by undo.
@@ -421,8 +470,12 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
     for (name, at, block) in hand_entries(f) {
-        match parse_hand(&block) {
-            Ok(e) => m.entries.push(e),
+        let mut skipped = vec![];
+        match parse_hand(&block, &mut skipped) {
+            Ok(e) => {
+                m.entries.push(e);
+                notes.extend(skipped.into_iter().map(|(at, l)| (name.clone(), at, l.to_string())));
+            }
             Err(e) => errs.push(format!("{name}:{at}: {e}")),
         }
     }
@@ -467,7 +520,7 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
         }
     }
     if errs.is_empty() {
-        Ok(m)
+        Ok((m, notes))
     } else {
         Err(errs)
     }
@@ -489,6 +542,10 @@ fn hand_entries(f: &Files) -> Vec<(String, usize, Vec<(usize, &str)>)> {
         let year = name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
         let main = name == "journal/main.journal";
         if !year && !main {
+            continue;
+        }
+        if year {
+            found.extend(blocks(text).into_iter().filter(|b| by_hand(b)).map(|b| (name.clone(), b[0].0, b)));
             continue;
         }
         let mut block: Vec<(usize, &str)> = vec![];
@@ -524,14 +581,24 @@ fn hand_comments(f: &Files) -> Vec<(String, usize, &str)> {
     f.range("journal/".to_string()..)
         .take_while(|(k, _)| k.starts_with("journal/"))
         .filter(|(k, _)| *k != "journal/accounts.journal")
-        .flat_map(|(name, text)| text.lines().enumerate().filter(|(_, l)| comment_line(l) && !l.starts_with("; next id: ")).map(move |(i, l)| (name.clone(), i + 1, l)))
+        // A comment on a line of its own, or after an `include` or an
+        // entry's or a statement's date line: a description holds no `;`.
+        .flat_map(|(name, text)| text.lines().enumerate().filter(|(_, l)| (comment_line(l) && !l.starts_with("; next id: ")) || (!l.starts_with(char::is_whitespace) && !comment_line(l) && l.contains(';'))).map(move |(i, l)| (name.clone(), i + 1, l)))
         .collect()
 }
 
 /// An entry typed by hand: a date, as hledger writes one, a description,
 /// and its postings, as `abo post` takes them, every commodity written.
 /// What abo keeps elsewhere, or not at all, is said, not dropped.
-fn parse_hand(block: &[(usize, &str)]) -> Result<Entry, String> {
+fn parse_hand<'a>(block: &[(usize, &'a str)], notes: &mut Vec<(usize, &'a str)>) -> Result<Entry, String> {
+    // Its comments read past, and said: on the date line, on lines of their
+    // own, after an amount.
+    for (at, l) in block {
+        if l.contains(';') {
+            notes.push((*at, l));
+        }
+    }
+    let block: Vec<(usize, &str)> = block.iter().map(|(at, l)| (*at, uncommented(l).0)).filter(|(_, l)| !l.trim().is_empty()).collect();
     let head = block[0].1;
     let (d, description) = head.split_once(char::is_whitespace).map_or((head, ""), |(d, r)| (d, r.trim()));
     let date = super::ymd(&d.replace(['/', '.'], "-")).ok_or(format!("{d:?} is not a date, such as 2026-01-05"))?;
@@ -541,9 +608,6 @@ fn parse_hand(block: &[(usize, &str)]) -> Result<Entry, String> {
     if description.starts_with('(') {
         return Err(format!("{head:?}: abo gives an entry no code; take the code out"));
     }
-    if description.contains(';') || block[1..].iter().any(|(_, l)| l.trim_start().starts_with(';')) {
-        return Err(format!("{head:?} has a comment, and abo keeps none on an entry typed by hand; take it out (`abo comment` keeps a note on a bill or an invoice)"));
-    }
     if block[1..].iter().any(|(_, l)| !l.starts_with(char::is_whitespace)) {
         return Err(format!("{head:?}: a posting is indented"));
     }
@@ -551,13 +615,14 @@ fn parse_hand(block: &[(usize, &str)]) -> Result<Entry, String> {
     Ok(Entry { date, description: description.into(), kind: Kind::Plain(postings, Link::default()) })
 }
 
-fn parse_block(
+fn parse_block<'a>(
     f: &Files,
-    block: &[(usize, &str)],
+    block: &[(usize, &'a str)],
     m: &mut Books,
     entries: &mut BTreeMap<EntryId, Entry>,
     amt: &dyn Fn(&str) -> Result<Amount, String>,
     date: &dyn Fn(&str) -> Result<Date, String>,
+    notes: &mut Vec<(usize, &'a str)>,
 ) -> Result<(), String> {
     let (d, description) = block[0].1.split_once(' ').ok_or("not a date and a description")?;
     let d = date(d)?;
@@ -565,29 +630,28 @@ fn parse_block(
     let mut postings = vec![];
     // Its comments: an id, and the lines under it.
     let mut comments: Vec<(usize, Vec<String>)> = vec![];
-    for (_, line) in &block[1..] {
+    // A tag abo writes: its key one of these, before the postings and the
+    // comments abo keeps. Any other line hledger reads as a comment is one
+    // abo keeps none of, read past.
+    const TAGS: [&str; 13] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment"];
+    for (at, line) in &block[1..] {
         let text = if *line == "    ;" { Some("") } else { line.strip_prefix("    ;   ") };
+        let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).filter(|(k, _)| TAGS.contains(k) && postings.is_empty());
         if let (Some(t), Some((_, lines)), true) = (text, comments.last_mut(), postings.is_empty()) {
             lines.push(t.replace(COLON, ":"));
         } else if let Some(c) = line.strip_prefix("    ; comment: ").filter(|_| postings.is_empty()) {
             comments.push((c.trim().parse().map_err(|_| format!("{c:?} is not a comment's id"))?, vec![]));
-        } else if !postings.is_empty() && line.starts_with("    ;") {
-            return Err(format!("{line:?} follows the postings: an entry's tags and comments come before them"));
-        } else if !comments.is_empty() && line.starts_with("    ;") && !line.starts_with("    ; ") {
-            return Err(format!("{line:?} is not a line of a comment: abo writes each as `    ;   ` and the line, and a blank one as `    ;`"));
-        } else if !comments.is_empty() && line.starts_with("    ;") {
-            return Err(format!("{line:?} follows a comment: an entry's tags come before its comments"));
-        } else if let Some(t) = line.strip_prefix("    ; ") {
-            let (k, v) = t.split_once(':').ok_or("not a tag")?;
+        } else if let (Some((k, v)), true) = (tag, comments.is_empty()) {
             tags.push((k, v.trim_start()));
+        } else if line.trim_start().starts_with(';') {
+            notes.push((*at, line));
         } else if let Some(p) = line.strip_prefix("    ") {
+            let (p, comment) = uncommented(p);
+            if comment {
+                notes.push((*at, line));
+            }
             let (account, rest) = p.split_once("  ").ok_or("not a posting")?;
             let rest = rest.trim_start();
-            // A comment after the amount, as hledger reads one: abo keeps
-            // none there, and reads it as no part of the amount.
-            if rest.contains(';') {
-                return Err(format!("{line:?} has a comment after its amount, and abo keeps none there; take it out by hand (`abo comment` keeps a note on a bill or an invoice)"));
-            }
             // The assertion is what `whole` says; render writes it back.
             let rest = rest.split_once(" =* ").or_else(|| rest.split_once(" = ")).map_or(rest, |(r, _)| r);
             let (a, cost) = match rest.split_once(" @@ ") {
@@ -664,7 +728,7 @@ fn parse_block(
 /// What the files say, and every problem with them: a place they cannot be
 /// read, an invariant they break, or a file not as `render` writes it.
 pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
-    let m = match parse(f) {
+    let (m, read_past) = match parse_noting(f) {
         Ok(m) => m,
         Err(e) => return (None, e),
     };
@@ -684,11 +748,18 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
         let id = first + k;
         let year = m.entry(id).map_or(0, |e| e.date.year());
         let mark = block[0].1.split_whitespace().nth(1).filter(|w| matches!(*w, "*" | "!")).map_or(String::new(), |m| format!(", without its mark {m}: abo marks no entry, and clears a posting by the statement `abo record` records"));
+        let mark = match block[1..].iter().find_map(|(_, l)| l.trim_start().chars().next().filter(|c| matches!(c, '*' | '!'))) {
+            Some(m) if mark.is_empty() => format!(", without the mark {m} on its posting: abo marks no posting by hand, and clears one by the statement `abo record` records"),
+            _ => mark,
+        };
         problems.push(format!("{name}:{at}: not as abo writes it: {:?} is an entry abo did not write; `abo tidy` takes it in as entry {id}, in journal/{year:04}.journal{mark}", block[0].1));
     }
     let notes = hand_comments(f);
     for (name, at, line) in &notes {
         problems.push(format!("{name}:{at}: not as abo writes it: {line:?} is a comment, and abo keeps none between entries; take it out by hand (`abo comment` keeps a note on a bill or an invoice)"));
+    }
+    for (name, at, line) in &read_past {
+        problems.push(format!("{name}:{at}: not as abo writes it: {line:?} holds a comment, and abo keeps none there; take it out by hand (`abo comment` keeps a note on a bill or an invoice)"));
     }
     // A declaration's comment but its one mark, `; moved: <account>`, is a
     // comment abo keeps none of: said so, so that tidying, which would drop
@@ -705,17 +776,47 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
         let mark = matches!(&t[..], [("moved", v)] if !v.is_empty()) && c.trim_matches(hs_space).starts_with("moved:") && !c.contains(',');
         if !mark {
             kept = true;
-            problems.push(format!("journal/accounts.journal:{}: not as abo writes it: {line:?} is a comment, and abo keeps none on a declaration but where it was moved; take it out by hand", i + 1));
+            // Its mark, if it has one, stays: said as the line to leave.
+            let name = a[..end].trim_end_matches(hs_space);
+            let leave = match t.iter().find(|(k, v)| *k == "moved" && !v.is_empty()) {
+                Some((_, to)) => format!("leave it `account {name}  ; moved: {to}`, its mark, and take out the rest by hand"),
+                None => "take it out by hand".into(),
+            };
+            problems.push(format!("journal/accounts.journal:{}: not as abo writes it: {line:?} is a comment, and abo keeps none on a declaration but where it was moved; {leave}", i + 1));
         }
     }
-    if !hand.is_empty() || !notes.is_empty() || kept {
+    let canonical = render(&m);
+    // The rule for every comment, wherever it stands (MODEL.md §8): what
+    // parse read past is said above; any other line that holds what
+    // hledger or TOML reads as a comment, and that abo would not write back,
+    // is one abo would drop, and `abo tidy` waits until it is taken out.
+    let ours: std::collections::HashSet<&str> = canonical.values().flat_map(|c| c.lines()).collect();
+    let mut dropped = false;
+    for (name, text) in f {
+        let journal = name.starts_with("journal/") && name.ends_with(".journal");
+        if !journal && !name.ends_with(".toml") {
+            continue;
+        }
+        // A year's blocks are parse's: what it read past is said already.
+        let year = is_year(name);
+        for (i, line) in text.lines().enumerate() {
+            let comment = match journal {
+                true => line.contains(';') && !(year && line.starts_with(char::is_whitespace)),
+                false => toml_comment(line),
+            };
+            if comment && !ours.contains(line) {
+                dropped = true;
+                problems.push(format!("{name}:{}: not as abo writes it: {line:?} is a comment, and abo keeps none there; take it out by hand", i + 1));
+            }
+        }
+    }
+    if dropped || !hand.is_empty() || !notes.is_empty() || !read_past.is_empty() || kept {
         return (Some(m), problems);
     }
-    let canonical = render(&m);
     for name in canonical.keys().chain(f.keys().filter(|k| !canonical.contains_key(*k))) {
         match (f.get(name), canonical.get(name)) {
             (Some(a), Some(b)) if a == b => {}
-            (Some(a), Some(b)) if name == "abo.toml" && at_defaults_dropped(a, b) == *b => {}
+            (Some(a), Some(b)) if name == "abo.toml" && !a.contains('\r') && at_defaults_dropped(a, b) == *b => {}
             (Some(a), Some(b)) => {
                 // Where they first differ; past the end of the file — a last
                 // line missing, or its newline — is its last line.
@@ -725,6 +826,11 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
                 problems.push(format!("{name}:{line}: not as abo writes it{}{}", differs(a, b, at), derived(a, line - 1)));
             }
             (None, _) => problems.push(format!("{name}: missing")),
+            // A journal of its own, included by hand: tidying would take
+            // it out, and what it says with it.
+            // (A year's abo reads whole: an entry there is taken in where
+            // its date puts it, and what is left is space.)
+            (Some(t), None) if name.starts_with("journal/") && !t.trim().is_empty() && !is_year(name) => problems.push(format!("{name}: abo writes no such file, and `abo tidy` waits, as it would take it out with all it says: type its entries into journal/<year>.journal, or take it out by hand")),
             (_, None) => problems.push(format!("{name}: says nothing abo would write")),
         }
     }
@@ -835,6 +941,31 @@ fn derived(text: &str, at: usize) -> &'static str {
         }
     }
     ""
+}
+
+/// Whether `name` is a year's journal, `journal/2026.journal`.
+fn is_year(name: &str) -> bool {
+    name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether TOML reads a comment in `line`: a `#` outside a string.
+fn toml_comment(line: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some('"'), '\\') if !escaped => {
+                escaped = true;
+                continue;
+            }
+            (Some(q), c) if c == q && !escaped => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => return true,
+            _ => {}
+        }
+        escaped = false;
+    }
+    false
 }
 
 /// What hledger, in Haskell, takes for a space (`isSpace`): a tab to a
