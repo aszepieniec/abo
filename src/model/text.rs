@@ -204,7 +204,11 @@ pub fn render(m: &Books) -> Files {
     }
     f.insert("journal/main.journal".into(), main);
 
-    let bills: String = m.documents.iter().filter(|(_, d)| d.version().is_none()).map(|(h, d)| format!("{h} {} {}\n", d.path(h), d.entry().map_or("-".into(), |id| id.to_string()))).collect();
+    let invoices: String = m.documents.iter().filter_map(|(h, d)| Some(format!("{h} {} {}\n", d.path(h), d.invoice()?))).collect();
+    if !invoices.is_empty() {
+        f.insert("invoices/index".into(), invoices);
+    }
+    let bills: String = m.documents.iter().filter(|(_, d)| d.version().is_none() && d.invoice().is_none()).map(|(h, d)| format!("{h} {} {}\n", d.path(h), d.entry().map_or("-".into(), |id| id.to_string()))).collect();
     if !bills.is_empty() {
         f.insert("bills/index".into(), bills);
     }
@@ -268,7 +272,16 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files) -> String {
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
         Kind::Payment { of, .. } => tags.push(("pays", of.to_string())),
-        Kind::Reversal { of } => tags.push(("reverses", of.to_string())),
+        Kind::Reversal { of, number } => {
+            tags.push(("reverses", of.to_string()));
+            tags.extend(number.clone().map(|n| ("number", n)));
+        }
+        Kind::External(_, more) => {
+            tags.push(("external-invoice", more.number.clone()));
+            tags.extend(more.due.map(|d| ("due", d.to_string())));
+            tags.extend(more.agreement.clone().map(|a| ("agreement", a)));
+            tags.extend(more.partner.clone().map(|p| ("partner", p)));
+        }
         // Not rendered: `render` passes gaps over.
         Kind::Gone => {}
     }
@@ -561,17 +574,24 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
         }
     }
 
-    for index in ["bills/index", "contracts/index"] {
+    for index in ["bills/index", "contracts/index", "invoices/index"] {
         let contracts = index == "contracts/index";
+        let invoices = index == "invoices/index";
         for (i, line) in f.get(index).map(String::as_str).unwrap_or("").lines().enumerate() {
             let r = (|| -> Result<(), String> {
                 let [h, path, of] = line.split(' ').collect::<Vec<_>>()[..] else { return Err(format!("not a hash, a path and {}", if contracts { "a version" } else { "a bill" })) };
-                let top = if contracts { "contracts/" } else { "bills/" };
+                let top = if contracts { "contracts/" } else if invoices { "invoices/" } else { "bills/" };
                 let rest = path.strip_prefix(top).and_then(|p| p.split_once('/')).ok_or(format!("not a path under {top}"))?.1;
                 let (stem, ext) = rest.rsplit_once('.').ok_or("no extension")?;
                 let (d, stem) = stem.split_at_checked(10).ok_or("no date")?;
                 let (name, _) = stem.strip_prefix('-').and_then(|s| s.rsplit_once('-')).ok_or("no name")?;
                 let of = match (contracts, of) {
+                    // An external invoice's PDF, or its credit note's: which,
+                    // the entry it names says.
+                    (false, e) if invoices => {
+                        let id: EntryId = e.parse().map_err(|_| "not an entry")?;
+                        Some(if m.entries.get(id.wrapping_sub(1)).is_some_and(|x| matches!(x.kind, Kind::Reversal { .. })) { Of::Reversal(id) } else { Of::External(id) })
+                    }
                     (false, "-") => None,
                     (false, b) => Some(Of::Entry(b.parse().map_err(|_| "not an entry")?)),
                     (true, v) => {
@@ -754,7 +774,7 @@ fn parse_block<'a>(
     // A tag abo writes: its key one of these, before the postings and the
     // comments abo keeps. Any other line hledger reads as a comment is one
     // abo keeps none of, read past.
-    const TAGS: [&str; 13] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment"];
+    const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
     for (at, line) in &block[1..] {
         ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
@@ -838,7 +858,11 @@ fn parse_block<'a>(
             Kind::Bill(postings, BillMore { number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from) })
         }
         ["id", "pays"] => Kind::Payment { of: id(tag("pays").unwrap())?, postings },
-        ["id", "reverses"] => Kind::Reversal { of: id(tag("reverses").unwrap())? },
+        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from) },
+        _ if may(&["id", "external-invoice"], &["due", "agreement", "partner"]) => {
+            let more = ExternalMore { number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) };
+            Kind::External(postings, more)
+        }
         _ if may(&["id", "invoice"], &["agreement", "partner"]) => {
             let file: InvoiceFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
             Kind::Invoice { content: Box::new(file.content), pdf: file.pdf }

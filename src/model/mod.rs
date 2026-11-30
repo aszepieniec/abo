@@ -230,6 +230,10 @@ pub struct Period {
 pub enum Of {
     /// A bill, or an entry booked by hand: a receipt, a trade's record.
     Entry(EntryId),
+    /// An external invoice: its PDF as sent.
+    External(EntryId),
+    /// The reversal of an external invoice: its credit note's PDF as sent.
+    Reversal(EntryId),
     /// An agreement, and the place of the version it is of, from 1.
     Version(Id, usize),
 }
@@ -271,8 +275,12 @@ pub enum Kind {
     CreditNote { of: EntryId, note: String, pdf: Hash },
     /// Takes something off debt `of`.
     Payment { of: EntryId, postings: Vec<Posting> },
-    /// The opposite of `of`.
-    Reversal { of: EntryId },
+    /// The opposite of `of`. Of an external invoice, the credit note that
+    /// corrects it, by the number that note prints, if it has one.
+    Reversal { of: EntryId, number: Option<String> },
+    /// An invoice the company wrote itself, elsewhere, and issued without
+    /// abo: its postings as written, and what it prints besides. A debt.
+    External(Vec<Posting>, ExternalMore),
     /// An id given and taken back by undo: no entry, and no other entry
     /// ever has it (MODEL.md §2.3).
     Gone,
@@ -282,6 +290,18 @@ pub enum Kind {
 /// agreement, each if given; with both, the partner is a party to it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Link {
+    pub partner: Option<Id>,
+    pub agreement: Option<Id>,
+}
+
+/// What an external invoice prints besides its postings: its number, as
+/// printed; when it is due; whom it is to, and under what agreement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalMore {
+    /// One line, trimmed, not empty, nothing hidden, no comma.
+    pub number: String,
+    /// On or after its own date.
+    pub due: Option<Date>,
     pub partner: Option<Id>,
     pub agreement: Option<Id>,
 }
@@ -801,7 +821,7 @@ impl Kind {
     /// The entry this one names.
     pub fn names(&self) -> Option<EntryId> {
         match self {
-            Kind::Payment { of, .. } | Kind::CreditNote { of, .. } | Kind::Reversal { of } => Some(*of),
+            Kind::Payment { of, .. } | Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } => Some(*of),
             _ => None,
         }
     }
@@ -809,7 +829,16 @@ impl Kind {
     /// The entry this one reverses.
     pub fn reverses(&self) -> Option<EntryId> {
         match self {
-            Kind::CreditNote { of, .. } | Kind::Reversal { of } => Some(*of),
+            Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } => Some(*of),
+            _ => None,
+        }
+    }
+
+    /// The number an external invoice or its credit note prints.
+    pub fn printed(&self) -> Option<&str> {
+        match self {
+            Kind::External(_, more) => Some(&more.number),
+            Kind::Reversal { number, .. } => number.as_deref(),
             _ => None,
         }
     }
@@ -818,6 +847,26 @@ impl Kind {
     pub fn numbered(&self) -> bool {
         matches!(self, Kind::Invoice { .. } | Kind::CreditNote { .. })
     }
+}
+
+/// The number in `year` that a printed number claims: the year, then
+/// digits, with something but letters and digits between them (§2.7).
+pub fn claimed(printed: &str, year: i16) -> Option<(i16, usize)> {
+    let rest = printed.strip_prefix(&format!("{year:04}"))?;
+    let digits = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+    (digits.len() < rest.len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+        .filter(|n| *n > 0)
+        .map(|n| (year, n))
+}
+
+/// The name an external invoice's PDF is filed under, from its number: its
+/// letters and digits folded to ASCII and lower case, each run of anything
+/// else one `-`, none at either end; `invoice` where nothing is left.
+pub fn number_name(number: &str) -> String {
+    let s = crate::repo::slug(number);
+    if s.is_empty() { "invoice".into() } else { s }
 }
 
 /// An invoice's or credit note's file, by its number: `invoices/2026/
@@ -832,6 +881,7 @@ impl Document {
     pub fn path(&self, sha256: &str) -> String {
         let dir = match &self.of {
             Some(Of::Version(a, _)) => format!("contracts/{a}"),
+            Some(Of::External(_) | Of::Reversal(_)) => format!("invoices/{:04}", self.date.year()),
             _ => format!("bills/{:04}", self.date.year()),
         };
         format!("{dir}/{}-{}-{}.{}", self.date, self.name, sha256.chars().take(8).collect::<String>(), self.ext)
@@ -841,6 +891,14 @@ impl Document {
     pub fn entry(&self) -> Option<EntryId> {
         match self.of {
             Some(Of::Entry(b)) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The external invoice, or its credit note, it is the document of.
+    pub fn invoice(&self) -> Option<EntryId> {
+        match self.of {
+            Some(Of::External(id) | Of::Reversal(id)) => Some(id),
             _ => None,
         }
     }
@@ -913,6 +971,7 @@ impl Books {
     pub fn under(&self, id: EntryId) -> Option<&Id> {
         match &self.entry(id)?.kind {
             Kind::Invoice { content, .. } => content.agreement.as_ref(),
+            Kind::External(_, more) => more.agreement.as_ref(),
             _ => None,
         }
     }
@@ -932,6 +991,7 @@ impl Books {
     pub fn invoice_day(&self, id: EntryId) -> Option<Date> {
         match &self.entry(id)?.kind {
             Kind::Invoice { content, .. } => Some(content.period.map_or(self.entries[id - 1].date, |p| p.from)),
+            Kind::External(..) => Some(self.entries[id - 1].date),
             _ => None,
         }
     }
@@ -948,6 +1008,7 @@ impl Books {
         match &self.entry(id)?.kind {
             Kind::Bill(_, more) => more.partner.as_ref(),
             Kind::Invoice { content, .. } => content.to.as_ref(),
+            Kind::External(_, more) => more.partner.as_ref(),
             Kind::Plain(_, link) => link.partner.as_ref(),
             k => self.partner_of(k.names().filter(|of| *of < id)?),
         }
@@ -988,9 +1049,9 @@ impl Books {
     pub fn postings(&self, id: EntryId) -> Vec<Posting> {
         let Some(e) = self.entry(id) else { return vec![] };
         match &e.kind {
-            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::Payment { postings: p, .. } => p.clone(),
+            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::Payment { postings: p, .. } | Kind::External(p, _) => p.clone(),
             Kind::Invoice { content, .. } => self.invoice_postings(content),
-            Kind::CreditNote { of, .. } | Kind::Reversal { of } if *of < id => {
+            Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } if *of < id => {
                 self.postings(*of).iter().map(Posting::negated).collect()
             }
             _ => vec![],
@@ -1064,21 +1125,55 @@ impl Books {
         v
     }
 
-    /// An invoice's or credit note's number: its year, and its place among
-    /// that year's. ponytail: a scan per call; index them if books grow large.
+    /// The number in its year that entry `id`, an external invoice or its
+    /// credit note, claims (§2.7): its printed number read as its date's
+    /// year, then digits, anything but letters and digits between them.
+    /// `2026-003` and `2026/0003` claim 3 of 2026; `INV-77` none.
+    pub fn claims(&self, id: EntryId) -> Option<(i16, usize)> {
+        let e = self.entry(id)?;
+        claimed(e.kind.printed()?, e.date.year())
+    }
+
+    /// The numbers of `year` taken before entry `upto` (one past the last
+    /// for all): claimed by an external invoice or credit note, or given to
+    /// an invoice or credit note abo issued.
+    fn taken(&self, year: i16, upto: EntryId) -> BTreeSet<usize> {
+        let mut taken = BTreeSet::new();
+        for id in 1..upto.min(self.entries.len() + 1) {
+            let e = &self.entries[id - 1];
+            if e.date.year() != year {
+                continue;
+            }
+            if let Some((_, n)) = self.claims(id) {
+                taken.insert(n);
+            } else if e.kind.numbered() {
+                let n = (1..).find(|n| !taken.contains(n)).unwrap_or_default();
+                taken.insert(n);
+            }
+        }
+        taken
+    }
+
+    /// An invoice's or credit note's number, abo's: its year, and the lowest
+    /// number above nought no earlier entry took (§2.7). ponytail: a scan
+    /// per call; index them if books grow large.
     pub fn number(&self, id: EntryId) -> Option<(i16, usize)> {
         let e = self.entry(id).filter(|e| e.kind.numbered())?;
         let y = e.date.year();
-        Some((y, self.entries[..id].iter().filter(|x| x.kind.numbered() && x.date.year() == y).count()))
+        let taken = self.taken(y, id);
+        Some((y, (1..).find(|n| !taken.contains(n)).unwrap_or_default()))
     }
 
+    /// The number an invoice or credit note goes by: abo's, or the one an
+    /// external invoice or its credit note prints.
     pub fn number_text(&self, id: EntryId) -> Option<String> {
-        self.number(id).map(|(y, n)| format!("{y:04}-{n:04}"))
+        self.number(id).map(|(y, n)| format!("{y:04}-{n:04}")).or_else(|| self.entry(id)?.kind.printed().map(String::from))
     }
 
     /// The number the next invoice or credit note of `year` takes.
     pub fn next_number(&self, year: i16) -> String {
-        format!("{year:04}-{:04}", self.entries.iter().filter(|x| x.kind.numbered() && x.date.year() == year).count() + 1)
+        let taken = self.taken(year, usize::MAX);
+        format!("{year:04}-{:04}", (1..).find(|n| !taken.contains(n)).unwrap_or_default())
     }
 
     /// Why an invoice charges no VAT unless given a rate, if it does not:
@@ -1389,7 +1484,7 @@ impl Books {
         let mut gone: BTreeSet<EntryId> = BTreeSet::new();
         for id in (1..=self.entries.len()).rev() {
             let e = &self.entries[id - 1];
-            if let Kind::Reversal { of } = e.kind {
+            if let Kind::Reversal { of, .. } = e.kind {
                 if !gone.contains(&id) && to.is_none_or(|t| e.date <= t) {
                     gone.extend([id, of]);
                 }
@@ -1531,7 +1626,7 @@ impl Books {
     /// or takes back the expense it was booked to.
     pub fn written_off_to(&self, d: EntryId) -> Option<&'static [&'static str]> {
         match self.entry(d)?.kind {
-            Kind::Invoice { .. } => Some(&["Expenses"]),
+            Kind::Invoice { .. } | Kind::External(..) => Some(&["Expenses"]),
             Kind::Bill(..) => Some(&["Income", "Expenses"]),
             _ => None,
         }
@@ -1620,6 +1715,11 @@ impl Books {
                 owed: Amount { quantity: self.totals(content).2, commodity: content.commodity.clone() },
                 sign: Decimal::ONE,
             }),
+            // Its one debit: what the customer owes (I-I5).
+            Kind::External(ps, _) => match &ps.iter().filter(|p| p.amount.quantity > Decimal::ZERO).collect::<Vec<_>>()[..] {
+                [p] => Some(Debt { account: p.account.clone(), owed: p.amount.clone(), sign: Decimal::ONE }),
+                _ => None,
+            },
             _ => None,
         }
     }

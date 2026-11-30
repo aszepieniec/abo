@@ -102,6 +102,15 @@ impl When {
     }
 }
 
+/// An external invoice's printed number: one that claims a number of its
+/// year, as `2026-003`, or any other text.
+#[derive(Arbitrary, Debug, Clone)]
+pub enum Printed {
+    #[weight(4)]
+    Claim(#[strategy(1usize..12)] usize),
+    Text(#[strategy(prop_oneof![2 => "INV-[0-9]{1,3}", 1 => text()])] String),
+}
+
 #[derive(Arbitrary, Debug, Clone)]
 pub enum Part {
     #[weight(6)]
@@ -201,11 +210,37 @@ pub enum Draw {
         to: Option<Index>,
     },
     Credit { invoice: Index, #[strategy(hash())] pdf: String, when: When },
+    /// An invoice written elsewhere: owed on the receivable, now and then
+    /// in USD, with its PDF now and then.
+    #[weight(3)]
+    External {
+        #[strategy(money())]
+        net: Decimal,
+        #[strategy(proptest::bool::weighted(0.2))]
+        usd: bool,
+        number: Printed,
+        #[strategy(text())]
+        description: String,
+        #[strategy(proptest::option::weighted(0.3, -3i64..60))]
+        due_in: Option<i64>,
+        #[strategy(proptest::option::weighted(0.3, any::<Index>()))]
+        partner: Option<Index>,
+        #[strategy(proptest::option::weighted(0.5, hash()))]
+        pdf: Option<String>,
+        when: When,
+    },
     #[weight(4)]
     Pay { debt: Index, part: Part, #[strategy(proptest::bool::weighted(0.1))] from_receivable: bool, when: When },
     WriteOff { debt: Index, to: Index, when: When },
     #[weight(2)]
-    Revert { entry: Index, when: When },
+    Revert {
+        entry: Index,
+        when: When,
+        /// A credit note's number, now and then: of an external invoice's,
+        /// the number it prints; of anything else, refused (I-I6).
+        #[strategy(proptest::option::weighted(0.2, prop_oneof![Just(None), (1usize..12).prop_map(Some)]))]
+        number: Option<Option<usize>>,
+    },
     #[weight(2)]
     Record { clears: u64, #[strategy(proptest::bool::weighted(0.1))] off: bool },
     Unrecord,
@@ -439,7 +474,32 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             let to = pick(&to, &["Expenses:Other", "Income:Sales", INPUT, OUTPUT]).unwrap();
             Op::WriteOff { debt: pick(&debt, &debts).unwrap_or(1), date: when.at(today), to: to.into() }
         }
-        Draw::Revert { entry, when } => Op::Revert { entry: pick(&entry, &ids).unwrap(), date: when.at(today) },
+        Draw::Revert { entry, when, number } => {
+            let date = when.at(today);
+            let number = number.map(|n| n.map_or_else(|| "CN-1".to_string(), |n| format!("{:04}-{n:03}", date.year())));
+            Op::Revert { entry: pick(&entry, &ids).unwrap(), date, number, document: None }
+        }
+        Draw::External { net, usd: u, number, description, due_in, partner, pdf, when } => {
+            let date = when.at(today);
+            let vat = net.checked_mul(Decimal::new(81, 3)).map(|v| round(v, 2)).unwrap_or_default();
+            let total = net.checked_add(vat).unwrap_or(net);
+            // Income and VAT in the company's currency (I-E4); owed in USD
+            // at a cost of one EUR a dollar.
+            let mut owed = Posting::new(RECEIVABLE, total, usd(u));
+            if u {
+                owed.cost = Some(Amount { quantity: total, commodity: "EUR".into() });
+            }
+            let mut postings = vec![owed, Posting::new("Income:Sales", -net, "EUR")];
+            if !vat.is_zero() {
+                postings.push(Posting::new(OUTPUT, -vat, "EUR"));
+            }
+            let number = match number {
+                Printed::Claim(n) => format!("{:04}-{n:03}", date.year()),
+                Printed::Text(t) => t,
+            };
+            let more = ExternalMore { number, due: due_in.and_then(|d| date.checked_add(jiff::Span::new().days(d)).ok()), partner: partner.and_then(|i| pick(&i, &partners)), agreement: None };
+            Op::External { date, description, postings, more, document: pdf.map(|h| (h, "pdf".into())) }
+        }
         Draw::Record { clears: bits, off } => {
             let key = (BANK.to_string(), "EUR".to_string(), today);
             let cleared: BTreeSet<PostingRef> = m.statements.values().flat_map(|s| s.clears.iter().copied()).collect();
@@ -779,14 +839,15 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
         let (part, by): (&[&str], i64) = match op {
             // An account in a commodity the entry posts to is declared
             // with it, if it is not: `Assets:Bank:CHF` (N12).
+            // A credit note written elsewhere, its PDF with it.
             Op::Post { .. } | Op::Credit { .. } | Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. } => {
                 let new: Vec<_> = n.accounts.difference(&m.accounts).collect();
                 prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| n.base_of(a) != a.as_str() && n.postings(n.entries.len()).iter().any(|p| &&p.account == a)), "{:?} declared {:?}", op, new);
-                (&["entries", "accounts"], grows(m.entries.len(), n.entries.len()))
+                (&["entries", "documents", "accounts"], grows(m.entries.len(), n.entries.len()))
             }
             // A debt in another commodity declares the account it is owed
             // on, if it is not: of its own for that commodity (N12).
-            Op::Invoice { .. } | Op::Bill { .. } => {
+            Op::Invoice { .. } | Op::Bill { .. } | Op::External { .. } => {
                 let new: Vec<_> = n.accounts.difference(&m.accounts).collect();
                 prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| n.debt(n.entries.len()).is_some_and(|d| &&d.account == a) || (n.base_of(a) != a.as_str() && n.postings(n.entries.len()).iter().any(|p| &&p.account == a))), "{:?} declared {:?}", op, new);
                 (&["entries", "documents", "accounts"], grows(m.entries.len(), n.entries.len()))
@@ -889,7 +950,7 @@ fn vat_accounts_move_as_the_method_says(#[strategy(plan())] plan: Vec<Step>) {
         let allowed = |a: &str| -> bool {
             match &m.config.vat {
                 Vat::Effective { input, .. } if a == input => by_hand || matches!(kind, Kind::Bill(..)),
-                Vat::Effective { output, .. } if a == output => by_hand || matches!(kind, Kind::Invoice { .. }),
+                Vat::Effective { output, .. } if a == output => by_hand || matches!(kind, Kind::Invoice { .. } | Kind::External(..)),
                 Vat::Flat { account, .. } if a == account => by_hand,
                 _ => true,
             }
@@ -934,6 +995,7 @@ fn given_texts(m: &Books, op: &Op) -> Vec<String> {
         Op::File { sha256, name, ext, .. } => v.extend([sha256.clone(), name.clone(), ext.clone()]),
         Op::Unfile { sha256 } => v.push(sha256.clone()),
         Op::Bill { description, postings: ps, document, more, .. } => v.extend([vec![description.clone(), more.number.clone()], postings(ps), document.iter().cloned().collect()].concat()),
+        Op::External { description, postings: ps, more, .. } => v.extend([vec![description.clone(), more.number.clone()], postings(ps)].concat()),
         Op::Invoice { customer, commodity, lines, reason, reference, note, pdf, more, .. } => {
             v.extend([customer.clone(), commodity.clone(), reason.clone(), reference.clone(), note.clone(), pdf.clone(), more.customer_tax_id.clone()]);
             v.extend(lines.iter().map(|l| l.description.clone()));
@@ -1007,8 +1069,10 @@ fn refusals_speak_of_the_books_before(#[strategy(plan())] plan: Vec<Step>) {
             }
             for word in ["invoice ", "credit note "] {
                 for t in numbers_after(w, word) {
+                    // abo's number, or the one an external invoice prints.
                     let numbered = t.len() == 9 && t.as_bytes()[4] == b'-' && !t[5..].contains('-');
-                    prop_assert!(numbered, "{} names {}{} by its id: {:?}", x, word, t, op);
+                    let printed = (1..=m.entries.len()).any(|id| m.entries[id - 1].kind.printed() == Some(&t[..]));
+                    prop_assert!(numbered || printed, "{} names {}{} by its id: {:?}", x, word, t, op);
                 }
             }
             // What was given, as given and as printed, its hidden characters `?`;
@@ -1067,16 +1131,22 @@ fn every_rule_is_checked() {
     }
 }
 
-/// §2.7: in each year, invoices and credit notes are numbered 1, 2, 3, … in
-/// the order of their ids and of their dates.
+/// §2.7: in each year, invoices and credit notes abo issued are numbered
+/// in the order of their ids and of their dates: 1, 2, 3, … in a year no
+/// external invoice or credit note claims a number of.
 #[proptest]
 fn invoice_numbers_run_without_gaps(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
+        let claimed: BTreeSet<i16> = (1..=n.entries.len()).filter_map(|id| n.claims(id)).map(|(y, _)| y).collect();
         let mut seen: BTreeMap<i16, (usize, Date)> = BTreeMap::new();
         for id in 1..=n.entries.len() {
             if let Some((y, k)) = n.number(id) {
                 let (count, last) = seen.entry(y).or_insert((0, Date::MIN));
-                prop_assert_eq!(k, *count + 1);
+                if claimed.contains(&y) {
+                    prop_assert!(k > *count);
+                } else {
+                    prop_assert_eq!(k, *count + 1);
+                }
                 prop_assert!(n.entries[id - 1].date >= *last);
                 *count = k;
                 *last = n.entries[id - 1].date;
@@ -1194,9 +1264,9 @@ fn documents_alike_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy("
 fn reverting_twice_restores(#[strategy(plan())] plan: Vec<Step>, entry: Index) {
     let (m, today) = end(&plan);
     let Some(e) = pick(&entry, &(1..=m.entries.len()).collect::<Vec<_>>()) else { return Ok(()) };
-    let Ok(once) = apply(&m, &Op::Revert { entry: e, date: today }, today) else { return Ok(()) };
+    let Ok(once) = apply(&m, &Op::Revert { entry: e, date: today, number: None, document: None }, today) else { return Ok(()) };
     prop_assert!(!once.standing()[e]);
-    let twice = apply(&once, &Op::Revert { entry: once.entries.len(), date: today }, today);
+    let twice = apply(&once, &Op::Revert { entry: once.entries.len(), date: today, number: None, document: None }, today);
     let twice = twice.map_err(|v| TestCaseError::fail(format!("the reversal cannot be reverted: {v:?}")))?;
     let (before, after) = (m.standing(), twice.standing());
     for id in 1..=m.entries.len() {
@@ -1237,7 +1307,7 @@ fn writing_off_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index) {
 }
 
 /// A credit note cancels its invoice — it no longer stands, and nothing is
-/// open — and takes the next number of its year.
+/// open — and takes the next number free in its year.
 #[proptest]
 fn crediting_cancels(#[strategy(plan())] plan: Vec<Step>, invoice: Index) {
     let (m, today) = end(&plan);
@@ -1247,8 +1317,7 @@ fn crediting_cancels(#[strategy(plan())] plan: Vec<Step>, invoice: Index) {
     let standing = n.standing();
     prop_assert!(!standing[i]);
     prop_assert_eq!(n.open(i, &standing), Decimal::ZERO);
-    let same_year = m.entries.iter().filter(|e| e.kind.numbered() && e.date.year() == today.year()).count();
-    prop_assert_eq!(n.number(n.entries.len()), Some((today.year(), same_year + 1)));
+    prop_assert_eq!(n.number_text(n.entries.len()), Some(m.next_number(today.year())));
 }
 
 #[derive(Arbitrary, Debug, Clone)]
@@ -1395,7 +1464,16 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
         }
         Kind::CreditNote { of, .. } => t.extend([("invoice", number), ("credits", of.to_string())]),
         Kind::Payment { of, .. } => t.push(("pays", of.to_string())),
-        Kind::Reversal { of } => t.push(("reverses", of.to_string())),
+        Kind::Reversal { of, number } => {
+            t.push(("reverses", of.to_string()));
+            t.extend(number.clone().map(|n| ("number", n)));
+        }
+        Kind::External(_, more) => {
+            t.push(("external-invoice", more.number.clone()));
+            t.extend(more.due.map(|d| ("due", d.to_string())));
+            t.extend(more.agreement.clone().map(|a| ("agreement", a)));
+            t.extend(more.partner.clone().map(|p| ("partner", p)));
+        }
         Kind::Gone => {}
     }
     t.extend(m.comments.iter().filter(|(_, c)| c.of == id).map(|(cid, _)| ("comment", cid.to_string())));
@@ -1631,13 +1709,13 @@ fn payments_are_reverted_first(#[strategy(plan())] plan: Vec<Step>, debt: Index)
     let Some(d) = pick(&debt, &paid) else { return Ok(()) };
     let cancel = match m.entries[d - 1].kind {
         Kind::Invoice { .. } => Op::Credit { invoice: d, date: today, note: "Wrong".into(), pdf: "0".repeat(64) },
-        _ => Op::Revert { entry: d, date: today },
+        _ => Op::Revert { entry: d, date: today, number: None, document: None },
     };
     let early = apply(&m, &cancel, today);
     prop_assert!(early.as_ref().is_err_and(|v| v.iter().any(|v| v.code == "I-R3" || v.code == "I-P1")), "{:?}", early.map(|_| ()));
     let mut n = m.clone();
     for p in pays(d) {
-        n = match apply(&n, &Op::Revert { entry: p, date: today }, today) {
+        n = match apply(&n, &Op::Revert { entry: p, date: today, number: None, document: None }, today) {
             Ok(n) => n,
             // What it took off the debt put back where a debt in another
             // commodity is open now: that waits (N12).
@@ -1655,7 +1733,7 @@ fn invoices_are_credited_not_reverted(#[strategy(plan())] plan: Vec<Step>, entry
     let (m, today) = end(&plan);
     let numbered: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| m.entries[i - 1].kind.numbered()).collect();
     let Some(i) = pick(&entry, &numbered) else { return Ok(()) };
-    let r = apply(&m, &Op::Revert { entry: i, date: today }, today);
+    let r = apply(&m, &Op::Revert { entry: i, date: today, number: None, document: None }, today);
     prop_assert!(r.as_ref().is_err_and(|v| v.iter().any(|v| v.code == "I-R1")), "{:?}", r.map(|_| ()));
 }
 
@@ -1701,7 +1779,7 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
     prop_assert!(unfiled.is_err());
     let twice = apply(&n, &file, today);
     prop_assert!(twice.is_err());
-    let n = apply(&n, &Op::Revert { entry: first, date: today }, today).map_err(fail("reverting"))?;
+    let n = apply(&n, &Op::Revert { entry: first, date: today, number: None, document: None }, today).map_err(fail("reverting"))?;
     let n = apply(&n, &bill(&h), today).map_err(fail("booking again"))?;
     prop_assert_eq!(n.documents[&h].entry(), Some(n.entries.len()));
 }
@@ -1873,7 +1951,7 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     n.accounts = m.accounts.iter().map(|a| f(a)).collect();
     for e in &mut n.entries {
         match &mut e.kind {
-            Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. } => ps.iter_mut().for_each(|p| p.account = f(&p.account)),
+            Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. } | Kind::External(ps, _) => ps.iter_mut().for_each(|p| p.account = f(&p.account)),
             Kind::Invoice { content, .. } => {
                 let a = &mut content.accounts;
                 a.receivable = f(&a.receivable);
@@ -1906,6 +1984,7 @@ fn rename_op(op: &Op, f: &dyn Fn(&str) -> String) -> Op {
     match op.clone() {
         Op::Post { date, description, postings, link, document } => Op::Post { date, description, postings: ps(&postings), link, document },
         Op::Bill { date, description, postings, document, again, more } => Op::Bill { date, description, postings: ps(&postings), document, again, more },
+        Op::External { date, description, postings, more, document } => Op::External { date, description, postings: ps(&postings), more, document },
         Op::Pay { debt, date, amount, from, cost } => Op::Pay { debt, date, amount, from: f(&from), cost },
         Op::WriteOff { debt, date, to } => Op::WriteOff { debt, date, to: f(&to) },
         Op::Record { account, commodity, date, balance, clears } => Op::Record { account: f(&account), commodity, date, balance, clears },
@@ -2011,6 +2090,42 @@ fn comments_are_kept_and_read_by_nothing(#[strategy(plan())] plan: Vec<Step>, ne
         nc.notes = n.notes.clone();
         prop_assert_eq!(nc, n);
     }
+}
+
+/// §2.7 and I-I7: within each year no number is given twice, by abo or
+/// claimed by an external invoice or its credit note; abo's own each take
+/// the lowest number above nought no earlier entry took; and booking an
+/// external invoice that claims a number taken is refused.
+#[proptest]
+fn external_invoices_claim_numbers(#[strategy(plan())] plan: Vec<Step>) {
+    run(&plan, |m, op, outcome, _| {
+        if let (Some(Op::External { date, more, .. }), true) = (op, m.config.invoice.receivable == RECEIVABLE) {
+            let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+            let standing = m.standing();
+            let taken = claimed(&more.number, date.year()).is_some_and(|k| (1..=m.entries.len()).any(|id| (m.number(id) == Some(k)) || (m.claims(id) == Some(k) && (standing[id] || matches!(m.entries[id - 1].kind, Kind::Reversal { .. })))));
+            let twice = (1..=m.entries.len()).any(|id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::External(_, x) if fold(&x.number) == fold(&more.number)));
+            if taken || twice {
+                prop_assert!(outcome.as_ref().is_err_and(|v| v.iter().any(|v| matches!(v.code, "I-I7" | "I-I6" | "I-K3" | "I-D1"))), "{:?} claims a number taken: {:?}", more.number, outcome.as_ref().err());
+            }
+        }
+        let Ok(n) = outcome else { return Ok(()) };
+        let standing = n.standing();
+        let mut seen: BTreeMap<(i16, usize), EntryId> = BTreeMap::new();
+        for id in 1..=n.entries.len() {
+            let e = &n.entries[id - 1];
+            let (claim, abo) = (n.claims(id), n.number(id));
+            if let Some((y, k)) = abo {
+                // The lowest free, by the letter of §2.7.
+                let earlier: BTreeSet<usize> = (1..id).filter(|&x| n.entries[x - 1].date.year() == y).filter_map(|x| n.claims(x).or(n.number(x))).map(|(_, k)| k).collect();
+                prop_assert_eq!(Some(k), (1..).find(|k| !earlier.contains(k)), "entry {}", id);
+            }
+            let counts = abo.is_some() || (claim.is_some() && (standing[id] || matches!(e.kind, Kind::Reversal { .. })));
+            if let Some(k) = claim.or(abo).filter(|_| counts) {
+                prop_assert!(seen.insert(k, id).is_none(), "number {:?} given twice, the second to entry {}", k, id);
+            }
+        }
+        Ok(())
+    })?;
 }
 
 /// Every account the state names, declared or not.
@@ -2451,7 +2566,7 @@ fn cleared_entries_are_not_reverted(#[strategy(plan())] plan: Vec<Step>, entry: 
     let ids: Vec<EntryId> = (1..=m.entries.len()).filter(|&id| m.entry(id).is_some()).collect();
     let Some(id) = pick(&entry, &ids) else { return Ok(()) };
     let cleared = m.statements.values().any(|s| s.clears.iter().any(|r| r.entry == id));
-    let r = apply(&m, &Op::Revert { entry: id, date: today }, today);
+    let r = apply(&m, &Op::Revert { entry: id, date: today, number: None, document: None }, today);
     prop_assert_eq!(r.as_ref().is_err_and(|v| v.iter().any(|v| v.code == "N9")), cleared);
 }
 
@@ -2470,6 +2585,7 @@ fn names_partner(m: &Books, p: &str) -> bool {
     let entry = |id| match m.entry(id).map(|e| &e.kind) {
         Some(Kind::Bill(_, more)) => more.partner.as_deref() == Some(p),
         Some(Kind::Invoice { content, .. }) => content.to.as_deref() == Some(p),
+        Some(Kind::External(_, more)) => more.partner.as_deref() == Some(p),
         _ => false,
     };
     (1..=m.entries.len()).any(entry) || m.agreements.values().any(|a| a.parties.iter().any(|x| x == p))
@@ -2478,7 +2594,7 @@ fn names_partner(m: &Books, p: &str) -> bool {
 /// What names agreement `a`: an invoice issued under it, a document of one
 /// of its versions, an agreement it subsumes.
 fn names_agreement(m: &Books, a: &str) -> bool {
-    let entry = |id| matches!(m.entry(id).map(|e| &e.kind), Some(Kind::Invoice { content, .. }) if content.agreement.as_deref() == Some(a));
+    let entry = |id| m.under(id).is_some_and(|x| x == a);
     (1..=m.entries.len()).any(entry)
         || m.agreements.values().any(|x| matches!(&x.status, AgreementStatus::Subsumed { by, .. } if by == a))
 }

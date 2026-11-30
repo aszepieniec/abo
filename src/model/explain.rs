@@ -16,6 +16,7 @@ pub fn name(m: &Books, id: EntryId) -> String {
     match m.entry(id).map(|e| &e.kind) {
         Some(Kind::Invoice { .. }) => format!("invoice {}", m.number_text(id).unwrap_or_default()),
         Some(Kind::CreditNote { .. }) => format!("credit note {}", m.number_text(id).unwrap_or_default()),
+        Some(Kind::External(_, more)) => format!("invoice {} (written elsewhere, entry {id})", more.number),
         Some(Kind::Bill(..)) => format!("bill {id} ({})", m.entries[id - 1].description),
         Some(_) => format!("entry {id}"),
         None => format!("no entry has the id {id}"),
@@ -165,7 +166,7 @@ fn description_problem(d: &str) -> String {
 /// The postings an operation was given, if it was given any.
 fn given_postings(op: &Op) -> Option<&[Posting]> {
     match op {
-        Op::Post { postings, .. } | Op::Bill { postings, .. } => Some(postings),
+        Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => Some(postings),
         _ => None,
     }
 }
@@ -202,7 +203,7 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             // A name not so written: N13 says it, and how it is.
             "I-A0" => has("N13"),
             // The account an invoice or bill declares for a commodity not declared.
-            "N13" => has("I-A1") && matches!(op, Op::Invoice { .. } | Op::Bill { .. }),
+            "N13" => has("I-A1") && matches!(op, Op::Invoice { .. } | Op::Bill { .. } | Op::External { .. }),
             "I-E3" => has("N2"),
             // An invoice with no price: said once, as the invoice's.
             "N14" => has("I-E4"),
@@ -459,7 +460,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 _ => {
                     // In a commodity none under it is named after, where some are.
                     let c = match op {
-                        Op::Post { postings, .. } | Op::Bill { postings, .. } => postings.iter().find(|q| q.account == p).map(|q| q.amount.commodity.clone()),
+                        Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => postings.iter().find(|q| q.account == p).map(|q| q.amount.commodity.clone()),
                         Op::Pay { from, cost, debt, .. } if from == p => cost.as_ref().map(|c| c.commodity.clone()).or_else(|| m.debt(*debt).map(|d| d.owed.commodity)),
                         Op::Invoice { commodity, .. } => Some(commodity.clone()),
                         _ => None,
@@ -517,7 +518,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 }
             };
             match op {
-                Op::Post { postings, .. } | Op::Bill { postings, .. } => {
+                Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => {
                     for p in postings {
                         see("", &p.amount);
                         if let Some(c) = &p.cost {
@@ -545,7 +546,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             _ => vec![],
         },
         "I-E0" => match op {
-            Op::Post { description, .. } | Op::Bill { description, .. } => vec![description_problem(description)],
+            Op::Post { description, .. } | Op::Bill { description, .. } | Op::External { description, .. } => vec![description_problem(description)],
             _ => vec![],
         },
         "I-E1" => match given_postings(op) {
@@ -590,6 +591,35 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             }
             _ => vec![],
         },
+        // An invoice written elsewhere, or its credit note: said of the
+        // number given, and of what in the books before has it.
+        "I-I6" | "I-I7" if matches!(op, Op::External { .. } | Op::Revert { number: Some(_), .. }) => {
+            let (date, number) = match op {
+                Op::External { date, more, .. } => (*date, more.number.trim()),
+                Op::Revert { date, number: Some(n), .. } => (*date, n.trim()),
+                _ => return vec![],
+            };
+            let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+            let standing = m.standing();
+            let mut v = vec![];
+            if code == "I-I6" {
+                match op {
+                    Op::Revert { entry, .. } if !matches!(m.entry(*entry).map(|e| &e.kind), Some(Kind::External(..))) => v.push(format!("{} was not written elsewhere: only an invoice written elsewhere is corrected by a credit note with a number of its own", name(m, *entry))),
+                    _ if number.is_empty() || !text_ok(number) || number.contains(',') => v.push(format!("the number {} is empty, or holds a comma or a hidden character, where hledger would end it", shown(number))),
+                    Op::External { more, .. } if more.due.is_some_and(|d| d < date) => v.push(format!("it would be due on {}, before its own date, {date}", more.due.unwrap_or(date))),
+                    _ => {}
+                }
+                if let (Op::External { .. }, Some(other)) = (op, (1..=m.entries.len()).find(|&id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::External(_, x) if fold(&x.number) == fold(number)))) {
+                    v.push(format!("{} is numbered so already", name(m, other)));
+                }
+            } else if let Some((y, k)) = claimed(number, date.year()) {
+                let has = (1..=m.entries.len()).find(|&id| m.number(id) == Some((y, k)) || (m.claims(id) == Some((y, k)) && (standing[id] || matches!(m.entries[id - 1].kind, Kind::Reversal { .. }))));
+                if let Some(other) = has {
+                    v.push(format!("{} has number {k} of {y} already: a number printed by an invoice written elsewhere is no other's", name(m, other)));
+                }
+            }
+            v
+        }
         "I-B3" => match op {
             Op::Bill { date, more, .. } => {
                 let mut v = vec![];
@@ -619,7 +649,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         "I-E2" => {
             let mut v = vec![];
             match op {
-                Op::Post { postings, .. } | Op::Bill { postings, .. } => {
+                Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => {
                     for p in postings {
                         let Some(c) = &p.cost else { continue };
                         let (a, cost) = (amount(m, p.amount.quantity, &p.amount.commodity), amount(m, c.quantity, &c.commodity));

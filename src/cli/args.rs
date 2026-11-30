@@ -562,12 +562,14 @@ pub(crate) enum Cmd {
     /// bills/<year>/<date>-<issuer>-<hash>.<ext>, which `abo bill` then books; or, with --for AGREEMENT/N, a contract or an amendment as
     /// signed, at contracts/<agreement>/<date>-<issuer>-<hash>.<ext>.
     File {
-        /// The date on it.
+        /// The date on it. For an invoice written elsewhere, or its credit
+        /// note, its entry's, which it is dated as.
         #[arg(long)]
-        date: String,
-        /// Who issued it.
+        date: Option<String>,
+        /// Who issued it. Not for an invoice written elsewhere, or its credit
+        /// note: its PDF is named after the number it prints.
         #[arg(long)]
-        issuer: String,
+        issuer: Option<String>,
         /// The entry it is the document of, by its id, when that is booked
         /// already: a bill, or one booked by `abo post`; or an agreement's
         /// version, as `acme-hosting/2`: its contract or amendment as
@@ -583,10 +585,15 @@ pub(crate) enum Cmd {
     /// Say something of a bill or an invoice: written under its entry, and
     /// signed by the commit, with who you are, as git names you, and when.
     Comment {
-        /// The bill's id, or the invoice's number, such as 2026-0017.
+        /// The bill's id, or the invoice's number, such as 2026-0017; with
+        /// --number, left out.
         entry: String,
         /// What to say; a newline in it starts a line.
-        text: String,
+        text: Option<String>,
+        /// An invoice written elsewhere, by the number it prints: then the
+        /// one word after it is what to say.
+        #[arg(long)]
+        number: Option<String>,
     },
     /// Take out a comment, by its id, as `abo comments` shows it.
     Uncomment { id: String },
@@ -808,7 +815,11 @@ pub(crate) enum Cmd {
     Pay {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it, such as 2026-0003.
-        debt: String,
+        #[arg(required_unless_present = "number")]
+        debt: Option<String>,
+        /// An invoice written elsewhere, by the number it prints.
+        #[arg(long, conflicts_with = "debt")]
+        number: Option<String>,
         /// Defaults to what it has open. In the debt's commodity, which may
         /// be left out: `400.00`, `1,250.00` or `400.00 USD`.
         #[arg(long, allow_hyphen_values = true)]
@@ -834,7 +845,11 @@ pub(crate) enum Cmd {
     WriteOff {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it.
-        debt: String,
+        #[arg(required_unless_present = "number")]
+        debt: Option<String>,
+        /// An invoice written elsewhere, by the number it prints.
+        #[arg(long, conflicts_with = "debt")]
+        number: Option<String>,
         /// The account it is written off to: an expense account for an
         /// invoice; for a bill, an income account (forgiven, as other income),
         /// or the expense account it was booked to (the cost taken back).
@@ -939,6 +954,40 @@ pub(crate) enum Cmd {
         date: Option<String>,
         /// The entry's id, as `abo entries` shows it.
         entry: String,
+        /// Of an invoice written elsewhere: the number its credit note prints.
+        #[arg(long)]
+        number: Option<String>,
+        /// Of an invoice written elsewhere: its credit note's PDF, filed with it.
+        #[arg(long)]
+        document: Option<PathBuf>,
+    },
+    /// Book an invoice the company wrote and sent without abo: its postings,
+    /// written as `abo post` takes them, one of which debits what the
+    /// customer owes to the receivable, or an account under it, as
+    /// `'Assets:Receivable 1081.00' 'Income:Sales -1000.00'
+    /// 'Liabilities:VAT:Output -81.00'`; its number as it prints it, and
+    /// its PDF as sent.
+    BookInvoice {
+        /// As the PDF prints it, such as 2026-003.
+        #[arg(long)]
+        number: String,
+        #[arg(long = "desc")]
+        description: String,
+        /// Defaults to today; the PDF is dated as it.
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        due: Option<String>,
+        /// Whom it is to, by their id.
+        #[arg(long)]
+        partner: Option<String>,
+        /// The agreement it is issued under; --partner defaults to its party.
+        #[arg(long)]
+        agreement: Option<String>,
+        /// The PDF as it was sent, filed with it.
+        #[arg(long)]
+        document: Option<PathBuf>,
+        postings: Vec<String>,
     },
     /// The configuration, read and changed by keys named as in abo.toml:
     /// company.closed_through closes a period, invoice.terms_days sets the

@@ -184,7 +184,7 @@ pub fn text_files(root: &Path) -> Result<Files> {
             add(format!("invoices/{year}/{name}"))?;
         }
     }
-    for rel in ["bills/index", "contracts/index", "partners.toml"] {
+    for rel in ["bills/index", "contracts/index", "invoices/index", "partners.toml"] {
         if root.join(rel).is_file() {
             add(rel.into())?;
         }
@@ -217,9 +217,12 @@ impl Store {
         // A document committed that no line of its index names: filed once,
         // its line taken out by hand, and the books would forget it.
         let filed: std::collections::HashSet<&str> = binaries.iter().map(|(p, _)| p.as_str()).collect();
-        let kept = repo::git_in(&root, &["ls-files", "-z", "--", "bills", "contracts"]).unwrap_or_default();
-        for f in kept.split('\0').filter(|f| !f.is_empty() && !filed.contains(f)) {
-            let index = if f.starts_with("bills/") { "bills/index" } else { "contracts/index" };
+        let kept = repo::git_in(&root, &["ls-files", "-z", "--", "bills", "contracts", "invoices"]).unwrap_or_default();
+        // Under invoices/, abo's own files are by number, `2026-0017.pdf`;
+        // an external invoice's PDF has a date first, and its index names it.
+        let issued = |f: &str| f == "invoices/index" || f.rsplit('/').next().is_some_and(|n| n.len() < 10 || n.as_bytes().get(10) != Some(&b'-') || n.ends_with(".json"));
+        for f in kept.split('\0').filter(|f| !f.is_empty() && !filed.contains(f) && !(f.starts_with("invoices/") && issued(f))) {
+            let index = if f.starts_with("bills/") { "bills/index" } else if f.starts_with("invoices/") { "invoices/index" } else { "contracts/index" };
             let own = f == index || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/'));
             if !own && !f.ends_with("/.keep") {
                 problems.push(format!("{f}: a document committed that no line of {index} names, its line taken out by hand: put the line back (git log -p -- {index} shows it), or take the file out with git rm"));
@@ -466,7 +469,7 @@ impl Store {
         // the log, replayed, finds them (G-O8).
         let read = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "abo.toml", "partners.toml", "invoices", "bills/index", "contracts", "journal"];
         let state = |f: &str| {
-            ["abo.toml", "partners.toml", "bills/index", "contracts/index"].contains(&f)
+            ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&f)
                 || (f.starts_with("journal/") && f.ends_with(".journal"))
                 || (f.starts_with("invoices/") && f.ends_with(".json"))
                 || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
@@ -979,7 +982,7 @@ fn unreadable_mend(root: &Path, problems: &[String]) -> String {
     // invoice's content, said at its entry): a change in one of the books'
     // own files is named too, but taken out only if it is what cannot be
     // read; one that reads is not thrown away for it.
-    let state = |f: &str| ["abo.toml", "partners.toml", "bills/index", "contracts/index"].contains(&f) || f.starts_with("journal/") || (f.starts_with("invoices/") && f.ends_with(".json")) || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"));
+    let state = |f: &str| ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&f) || f.starts_with("journal/") || (f.starts_with("invoices/") && f.ends_with(".json")) || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"));
     let maybe: Vec<String> = changed.into_iter().filter(|f| state(f) && !named.contains(f)).collect();
     let mut said = format!("Mend it by hand at the line named; or {}", taken_out(root, &named));
     for f in &maybe {
@@ -1090,7 +1093,7 @@ fn files_at(root: &Path, rev: &str) -> Result<Files> {
     let names = repo::git_in(root, &["ls-tree", "-r", "--name-only", rev, "--", "abo.toml", "journal", "invoices", "bills/index", "contracts", "partners.toml"])?;
     let mut f = Files::new();
     let contract = |n: &str| n == "contracts/index" || n.strip_prefix("contracts/").is_some_and(|c| c.ends_with(".toml") && !c.contains('/'));
-    for rel in names.lines().filter(|n| ["abo.toml", "bills/index", "partners.toml"].contains(n) || contract(n) || n.ends_with(".journal") || n.ends_with(".json")) {
+    for rel in names.lines().filter(|n| ["abo.toml", "bills/index", "invoices/index", "partners.toml"].contains(n) || contract(n) || n.ends_with(".journal") || n.ends_with(".json")) {
         f.insert(rel.to_string(), repo::git_in(root, &["show", &format!("{rev}:{rel}")])?);
     }
     Ok(f)

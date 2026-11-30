@@ -25,7 +25,12 @@ pub enum Op {
     /// `cost`: what was paid, when in another commodity than the debt's.
     Pay { debt: EntryId, date: Date, amount: Decimal, from: Account, cost: Option<Amount> },
     WriteOff { debt: EntryId, date: Date, to: Account },
-    Revert { entry: EntryId, date: Date },
+    /// Of an external invoice, its credit note's printed number and PDF,
+    /// each if given: the PDF's hash and extension, filed with it.
+    Revert { entry: EntryId, date: Date, number: Option<String>, document: Option<(Hash, String)> },
+    /// An external invoice (MODEL.md §2.4): `document`, its PDF's hash and
+    /// extension, filed with it.
+    External { date: Date, description: String, postings: Vec<Posting>, more: ExternalMore, document: Option<(Hash, String)> },
     Record { account: Account, commodity: Commodity, date: Date, balance: Decimal, clears: BTreeSet<PostingRef> },
     Unrecord { account: Account, commodity: Commodity },
     ConfigSet { key: String, value: String },
@@ -127,6 +132,18 @@ fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Re
         Some(d) => Err(format!("{} is the document of {} already; another {what}'s document is filed with `abo file` first", d.path(h), name(m, d.entry().unwrap_or_default()))),
         None => Err("no document is filed under that name or hash; `abo file` files one, and says where, and `abo bills` lists those filed".into()),
     }
+}
+
+/// A PDF filed with the entry just added to `n`, as the document `of` it:
+/// named after the number it prints.
+fn filed_with(n: &mut Books, document: Option<(Hash, String)>, date: Date, of: Of) -> Result<(), String> {
+    let Some((h, ext)) = document else { return Ok(()) };
+    if let Some(d) = n.documents.get(&h) {
+        return Err(format!("this document is filed already, as {}", d.path(&h)));
+    }
+    let printed = n.entries.last().and_then(|e| e.kind.printed()).unwrap_or("credit note");
+    n.documents.insert(h, Document { date, name: number_name(printed), ext, of: Some(of) });
+    Ok(())
 }
 
 fn build(m: &Books, op: &Op) -> Result<Books, String> {
@@ -244,6 +261,25 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             n.entries[next - 1].description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
         }
         Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?),
+        Op::External { date, description, mut postings, mut more, document } => {
+            more.number = more.number.trim().to_string();
+            if let (None, Some([p])) = (&more.partner, more.agreement.as_ref().and_then(|a| m.agreements.get(a)).map(|a| &a.parties[..])) {
+                more.partner = Some(p.clone());
+            }
+            // What is owed, on an account of its own for its commodity, as
+            // a bill's (N12); the rest where any entry's goes.
+            for p in postings.iter_mut() {
+                p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) {
+                    let a = owed_on(m, &p.account, &p.amount.commodity);
+                    n.accounts.insert(a.clone());
+                    a
+                } else {
+                    suffixed_on(m, &p.account, &p.amount.commodity, Some(date))
+                };
+            }
+            n.entries.push(entry(date, description, Kind::External(postings, more)));
+            filed_with(&mut n, document, date, Of::External(next))?;
+        }
         Op::WriteOff { debt, date, to } => {
             let standing = m.standing();
             let open = m.open(debt, &standing);
@@ -258,7 +294,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let cost = booked(m, debt, open);
             n.entries.push(payment(m, debt, date, open, &to, cost, "Write off")?);
         }
-        Op::Revert { entry: id, date } => n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id })),
+        Op::Revert { entry: id, date, number, document } => {
+            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
+            filed_with(&mut n, document, date, Of::Reversal(next))?;
+        }
         Op::Record { account, commodity, date, balance, clears } => {
             // Of `Assets:Bank` in CHF: recorded on `Assets:Bank`, of it and of
             // `Assets:Bank:CHF` alike; once on a day.
@@ -1095,7 +1134,21 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         (Op::Bill { .. }, Vat::Flat { account: a, .. }) | (Op::Bill { .. }, Vat::Effective { output: a, .. }) if posts(a) => {
             no!("N3", "a bill posts nothing to {a} under this VAT method")
         }
+        // As an invoice abo issues: output VAT under `effective`, nothing
+        // to input VAT or a flat rate's account.
+        (Op::External { .. }, Vat::Flat { account: a, .. }) | (Op::External { .. }, Vat::Effective { input: a, .. }) if posts(a) => {
+            no!("N3", "an invoice posts nothing to {a} under this VAT method")
+        }
         _ => {}
+    }
+    // I-I5: what the customer owes, the one debit, on the receivable or an
+    // account under it; read from the configuration, so a condition.
+    if let (Op::External { .. }, Some(_)) = (op, added) {
+        let r = &m.config.invoice.receivable;
+        let debits: Vec<Posting> = n.postings(n.entries.len()).into_iter().filter(|p| p.amount.quantity > Decimal::ZERO).collect();
+        if !matches!(&debits[..], [p] if p.account == *r || p.account.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with(':'))) {
+            no!("I-I5", "an external invoice debits one account, with what the customer owes: the receivable, {r}, or an account under it");
+        }
     }
     // What pays or writes off a debt moves no VAT: that was booked with it.
     if let Op::Pay { .. } | Op::WriteOff { .. } = op {

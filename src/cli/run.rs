@@ -120,6 +120,26 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let bytes = std::fs::read(&src).with_context(|| format!("{}", src.display()))?;
             // What it is, from what it holds, not from its name.
             let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
+            // An invoice written elsewhere, or its credit note: its PDF, named
+            // after the number it prints, and dated as it.
+            let printed = bill.as_deref().and_then(|b| b.parse::<usize>().ok()).and_then(|id| {
+                let e = s.books.entry(id)?;
+                let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if matches!(s.books.entry(of).map(|x| &x.kind), Some(model::Kind::External(..))));
+                match &e.kind {
+                    model::Kind::External(..) => Some((model::Of::External(id), e.kind.printed().unwrap_or_default().to_string(), e.date)),
+                    _ if credit => Some((model::Of::Reversal(id), e.kind.printed().unwrap_or("credit note").to_string(), e.date)),
+                    _ => None,
+                }
+            });
+            if let Some((of, number, day)) = printed {
+                let date = date.as_deref().map(|d| input::day(Some(d))).transpose()?.unwrap_or(day);
+                let doc = model::Document { date, name: model::number_name(&number), ext, of: Some(of) };
+                let sha256 = store::sha256(&bytes);
+                let path = doc.path(&sha256);
+                let op = Op::File { sha256, date, name: doc.name.clone(), ext: doc.ext.clone(), of: doc.of.clone() };
+                return changed(&mut s, &op, &[(path, bytes)], cli.json);
+            }
+            let (Some(date), Some(issuer)) = (date, issuer) else { bail!("--date and --issuer are needed: the date on it, and who issued it") };
             let name = repo::slug(&issuer);
             if name.is_empty() {
                 bail!("an issuer is needed, with letters or digits to name the file after");
@@ -136,9 +156,15 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let op = Op::File { sha256, date: doc.date, name: doc.name.clone(), ext: doc.ext.clone(), of: doc.of.clone() };
             changed(&mut s, &op, &[(path.clone(), bytes)], cli.json)
         }
-        Cmd::Comment { entry, text } => {
+        Cmd::Comment { entry, text, number } => {
             let mut s = Store::open(&here)?;
-            let of = input::debt(&s.books, &entry)?;
+            // By --number, the one word given is what to say.
+            let (entry, text) = match (text, &number) {
+                (Some(t), None) => (Some(entry), t),
+                (None, Some(_)) => (None, entry),
+                _ => bail!("give the bill's id or the invoice's number and what to say; or --number and what to say"),
+            };
+            let of = input::debt_or_number(&s.books, entry.as_deref(), number.as_deref())?;
             changed(&mut s, &Op::Comment { of, text }, &[], cli.json)
         }
         Cmd::Uncomment { id } => {
@@ -457,9 +483,9 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     .join("\n")
             })
         }
-        Cmd::Pay { debt: d, amount, from, cost, date } => {
+        Cmd::Pay { debt: d, number, amount, from, cost, date } => {
             let mut s = Store::open(&here)?;
-            let id = input::debt(&s.books, &d)?;
+            let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
             // In the debt's commodity, written or not.
             let owed = s.books.debt(id).map(|d| d.owed.commodity).unwrap_or_default();
             // Of what is no debt, what it owes is not asked: paying it is refused as it is.
@@ -487,17 +513,30 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let op = Op::Pay { debt: id, date, amount, from, cost };
             changed(&mut s, &op, &[], cli.json)
         }
-        Cmd::WriteOff { debt: d, to, date } => {
+        Cmd::WriteOff { debt: d, number, to, date } => {
             let mut s = Store::open(&here)?;
-            let id = input::debt(&s.books, &d)?;
+            let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
             let date = input::day(date.as_deref())?;
             changed(&mut s, &Op::WriteOff { debt: id, date, to }, &[], cli.json)
         }
-        Cmd::Revert { date, entry } => {
+        Cmd::Revert { date, entry, number, document } => {
             let mut s = Store::open(&here)?;
             let id = input::debt(&s.books, &entry)?;
             let date = input::day(date.as_deref())?;
-            changed(&mut s, &Op::Revert { entry: id, date }, &[], cli.json)
+            let next = s.books.entries.len() + 1;
+            let printed = number.clone().unwrap_or_else(|| "credit note".into());
+            let (document, files) = pdf(document.as_deref(), date, &printed, model::Of::Reversal(next))?;
+            changed(&mut s, &Op::Revert { entry: id, date, number, document }, &files, cli.json)
+        }
+        Cmd::BookInvoice { number, description, date, due, partner, agreement, document, postings } => {
+            let mut s = Store::open(&here)?;
+            let postings = input::postings(&s.books, &postings)?;
+            let date = input::day(date.as_deref())?;
+            let due = due.map(|d| input::day(Some(&d))).transpose()?;
+            let next = s.books.entries.len() + 1;
+            let (document, files) = pdf(document.as_deref(), date, &number, model::Of::External(next))?;
+            let op = Op::External { date, description, postings, more: model::ExternalMore { number, due, partner, agreement }, document };
+            changed(&mut s, &op, &files, cli.json)
         }
         Cmd::Reconcile { account, at, commodity, date, balance } => {
             let account = account.or(at);
@@ -1092,6 +1131,18 @@ fn cautions(b: &model::Books, ops: &[&Op], entry: Option<usize>) -> Vec<String> 
 }
 
 /// Make a change, and say what it made.
+/// A PDF given with an invoice written elsewhere, or its credit note: its
+/// hash and extension, for the operation, and the file as it is filed,
+/// named after the number it prints and dated as its entry.
+fn pdf(src: Option<&std::path::Path>, date: model::Date, number: &str, of: model::Of) -> Result<(Option<(String, String)>, Vec<(String, Vec<u8>)>)> {
+    let Some(src) = src else { return Ok((None, vec![])) };
+    let bytes = std::fs::read(src).with_context(|| format!("{}", src.display()))?;
+    let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
+    let sha256 = store::sha256(&bytes);
+    let path = model::Document { date, name: model::number_name(number), ext: ext.clone(), of: Some(of) }.path(&sha256);
+    Ok((Some((sha256, ext)), vec![(path, bytes)]))
+}
+
 pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: bool) -> Result<()> {
     let before = s.books.entries.len();
     let commit = s.change(op, also)?;

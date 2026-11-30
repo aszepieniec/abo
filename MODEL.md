@@ -272,11 +272,21 @@ enum Kind {
     Invoice { content: Content, pdf: Hash },
     /// Cancels invoice `of` in full. Numbered in the invoices' series.
     CreditNote { of: EntryId, note: Text, pdf: Hash },
-    /// Something taken off debt `of`, a `Bill` or `Invoice` entry: money
-    /// paid, or the rest written off to an account for it.
+    /// Something taken off debt `of`, a `Bill`, `Invoice` or `External`
+    /// entry: money paid, or the rest written off to an account for it.
     Payment { of: EntryId, postings: Vec<Posting> },
-    /// The opposite of `of`.
-    Reversal { of: EntryId },
+    /// The opposite of `of`. Of an external invoice, the credit note that
+    /// corrects it, by the number that note prints, if it has one.
+    Reversal { of: EntryId, number: Option<Text> },
+    /// An invoice the company wrote and issued without abo. A debt.
+    External(Vec<Posting>, ExternalMore),
+}
+
+struct ExternalMore {
+    number:    Text,          // as its PDF prints it: not empty
+    due:       Option<Date>,  // on or after its date
+    partner:   Option<Id>,    // whom it is to (§2.9)
+    agreement: Option<Id>,    // what it is issued under, if any (§2.9)
 }
 ```
 
@@ -301,7 +311,21 @@ the bill is booked, or never: the entry does not change after. A bill booked
 without one, or with the wrong one, is reverted and booked again. A bill with something open
 past its due date is overdue, as an invoice is.
 
-`postings(e)` is the entry's own postings for `Plain`, `Bill` and `Payment`.
+An **external invoice** is booked as a bill is, on the other side:
+postings the person writes, one of which debits what the customer owes; its
+PDF as it was sent, kept as it came (§2.5); and its number as the PDF prints
+it. Its booking is what its PDF says. The three things an invoice abo issued
+has and an external one does not, content abo reads, a PDF abo made and a
+number abo counted, are what abo needs to make the PDF and to guarantee its
+arithmetic (G-I1); of an external invoice, abo guarantees what it guarantees
+of a bill: that it balances, that what it owes is what is open, and that its
+document is the one filed. It is cancelled by a `Reversal`, as a bill is: the
+credit note that corrects it is written where it was, and booked here as its
+reversal, whole, with that note's printed number and its PDF, if given. A
+part credited is a reversal, and the invoice booked again for what stands.
+
+`postings(e)` is the entry's own postings for `Plain`, `Bill`, `Payment` and
+`External`.
 For the others it is defined:
 
 - **An invoice's**: the receivable debited with the total; then income
@@ -313,7 +337,7 @@ For the others it is defined:
 The amounts are those of §2.5. An entry so defined balances by construction,
 and cannot disagree with what the invoice says or with what it reverses.
 
-A **debt** is a `Bill` or `Invoice` entry. Whether one is settled is not
+A **debt** is a `Bill`, `Invoice` or `External` entry. Whether one is settled is not
 stored: it is settled when its payments have taken off all it owes (§2.7). A
 debt is cancelled when it is reversed: a bill's booking by a `Reversal`, an
 invoice by a `CreditNote`.
@@ -362,13 +386,22 @@ struct Document {
 enum Of {
     Entry(EntryId),          // the Bill or Plain entry it is the document of, once booked
     Version(Id, usize),      // an agreement, and the place of the version it is of
+    External(EntryId),       // an external invoice: its PDF as sent
+    Reversal(EntryId),       // the reversal of an external invoice: its credit note's PDF
 }
 ```
 
 Its path follows from these and its hash:
 `bills/<year>/<date>-<name>-<first 8 digits of the hash>.<ext>`, or, of a
 version of agreement `<id>`, `contracts/<id>/<date>-<name>-<first 8 digits
-of the hash>.<ext>`. The hash is a check: the file at that path has it, or
+of the hash>.<ext>`, or, of an external invoice or its credit note,
+`invoices/<year>/<date>-<name>-<first 8 digits of the hash>.<ext>`, `<name>`
+its printed number's letters and digits, folded to ASCII and in lower case,
+each run of anything else one `-`, and `invoice` where nothing is left. Such
+a PDF is filed with its entry or after it, never before, and is dated as it:
+the company has its PDF in hand when it books it, so none waits to be
+booked. Beside abo's own `invoices/2026/2026-0017.pdf`, which has no date in
+front, it is never one of those. The hash is a check: the file at that path has it, or
 `parse` reports it (§8). One map holds both, so a file is filed once, as an
 entry's document or as an agreement's, not as both.
 
@@ -528,35 +561,42 @@ same.
 |---|---|
 | `postings(e)` | §2.4 |
 | `amount`, `net`, `vat`, `total` | of an invoice: §2.5 |
-| `number(e)` | of an invoice or credit note: its year, and its place among that year's invoices and credit notes, by id: `2026-0017` |
+| `claims(e)` | of an external invoice or its credit note, the number of its year its printed number claims: its date's year, then digits, with something but letters and digits between them: `2026-003` and `2026/0003` claim 3, `2026-0020` 20, `INV-77` none |
+| `number(e)` | of an invoice or credit note abo issued: its year, and the lowest number above nought that no entry of that year with a smaller id claims or has: `2026-0017` |
 | `path(document)` | §2.5 |
 | `balance(account, commodity, period)` | the sum of the postings, in that commodity and period, to the accounts under it; hledger computes the same (§1) |
 | `reversed(e)` | a standing `Reversal` or `CreditNote` names `e` |
 | `standing(e)` | `e` is not reversed |
-| `account(d)` | the debt's account: the one liability a bill's booking credits (I-B2), an invoice's receivable |
-| `owed(d)` | what the debt's entry put on `account(d)`: the credit, or the total |
+| `account(d)` | the debt's account: the one liability a bill's booking credits (I-B2), an invoice's receivable, the one account an external invoice debits (I-I5) |
+| `owed(d)` | what the debt's entry put on `account(d)`: the credit, the total, or the debit |
 | `paid(d)` | the sum, over standing payments of `d`, of what each took off `account(d)` |
 | `open(d)` | nought if `d` is reversed, else `owed − paid` |
 | `settled(d)` | `d` stands, and `open(d)` is nought |
 | `cleared(p)` | some statement clears posting `p` |
 | `whole(s)` | every posting to the statement's account, in its commodity, dated on or before it, is cleared by it or an earlier statement: its balance is then the account's, and hledger checks it too (§7.3) |
-| `partner(e)` | of a bill, its `partner`; of an invoice, its `to`; of a plain entry, its link's partner; of a credit note, a payment or a reversal, that of the entry it names; else none |
+| `partner(e)` | of a bill or an external invoice, its `partner`; of an invoice, its `to`; of a plain entry, its link's partner; of a credit note, a payment or a reversal, that of the entry it names; else none |
 | `customer(p)`, `supplier(p)` | an invoice, a bill, has `partner` p |
 | `agreements(p)` | the agreements `p` is a party to |
 | `active(a)` | `a`'s status is `Active` |
 | `last_day(a)` | the earlier of the `until` of `a`'s version in force and the day its status ends it, where either is |
 | `in_force(a, d)` | the last added of `a`'s versions whose `from` is on or before `d` (§2.9) |
-| `under(a)` | the standing invoices whose `agreement` is `a` |
+| `under(a)` | the standing invoices, issued by abo or not, whose `agreement` is `a` |
 | `owed_to(p, c)`, `owed_by(p, c)` | the sum of `open(d)` over the standing invoices, the standing bills, `d` in commodity `c` with `partner(d) = p` |
 
 `reversed` and `standing` are defined by each other; since a reverser has a
 greater id than what it reverses (I-E3), they are defined by induction on the
 id, from the last entry down.
 
-An invoice's number is its place, not a stored value: the numbers of a year
-run 1, 2, 3, … with no gap and no repeat because they are counted, not
-assigned. Nothing removes one: undo does not take back an invoice or a
-credit note issued (§5.3).
+An invoice's number is counted, not stored. Without external invoices, the
+numbers of a year run 1, 2, 3, … with no gap and no repeat. Twelve invoices
+written before abo, printed 2026-001 to 2026-012 and booked first, make
+abo's first 2026-0013. One printed 2026-0020, booked later, leaves 20 out of
+abo's series: abo goes on 13 to 19, then 21. A gap is left only where an
+external invoice claims a number above abo's latest, and abo fills it as it
+issues. An external invoice whose number claims none, `INV-77`, takes
+nothing from abo's series. Nothing removes a number: undo does not take back
+an invoice or a credit note abo issued (§5.3), and every external one, standing or
+not, keeps what it claims from abo's.
 
 Because a payment names one debt, `paid` and `open` are always known. The `?`
 of today's Bills page cannot occur.
@@ -855,7 +895,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-I1 | An invoice's entry posts what the invoice says, its amounts rounded commercially | §2.4, §2.5 | `invoices_post_what_they_say`, `rounding_is_half_away_from_nought` |
-| G-I2 | Invoice numbers run 1, 2, 3, … within each year, in date order, without gap or repeat | I-I2 | `invoice_numbers_run_without_gaps` |
+| G-I2 | Within each year no number is given twice, by abo or claimed by an external invoice or credit note; abo's own take the lowest number free, so without external invoices they run 1, 2, 3, … in date order, without gap or repeat | I-I2, I-I7, §2.7 | `invoice_numbers_run_without_gaps`, `external_invoices_claim_numbers`, `an_invoice_written_elsewhere_is_booked_and_claims_its_number` |
 | G-I3 | An invoice, once issued, never changes — its number, amounts and postings — whatever is configured, declared or booked after it; it is corrected by a credit note | I-K0, I-R1, §5.1 | `entries_never_change`, `invoices_are_credited_not_reverted` |
 | G-I4 | An invoice is issued as the configuration and the declarations stand on its day | I-I1, I-C1, I-C2, I-K2, N3 | `issuing_follows_the_configuration` |
 
@@ -1082,8 +1122,26 @@ not reused: those missing below were rules about a value now derived.
   commodity's places; its receivable is an asset, its income an income account,
   its output VAT a liability. An exempt invoice says why. Its total does not come to nought at its home price. A home price is above nought and in
   another commodity. A credit note's `of` is an invoice.
-- **I-I2** Within a year, invoices and credit notes are dated in the order of
-  their ids, so their numbers follow their dates.
+- **I-I2** Within a year, invoices and credit notes abo issued are dated in
+  the order of their ids, so their numbers follow their dates. External
+  invoices are dated as they were written.
+- **I-I5** An external invoice debits exactly one account, with what the
+  customer owes: the configured receivable or an account under it
+  (`Assets:Receivable:Acme`, or one in a commodity by N12). So no money
+  account is a debt's account, which I-P3 would close to every other
+  posting. A condition on the change (§4.9), since it reads the
+  configuration.
+- **I-I6** An external invoice's number, and its credit note's, is one
+  line, trimmed, not empty, with nothing hidden and no comma; no two
+  standing external invoices have the same number, compared by their
+  letters and digits in lower case; its due date, if it has one, is on or
+  after its own. Among standing ones only, so that one reversed and booked
+  again keeps its number. Only the reversal of an external invoice prints a
+  number.
+- **I-I7** No number of a year is taken twice: a number claimed by a
+  standing external invoice or by an external credit note is claimed by no
+  other, and is no number abo gave. Since abo takes the lowest number free,
+  only booking an external invoice or credit note can break it.
 
 ### 4.5 Payments
 
@@ -1107,8 +1165,9 @@ not reused: those missing below were rules about a value now derived.
 
 ### 4.6 Reversals
 
-- **I-R1** An entry is reversed by at most one standing entry. An invoice is
-  reversed by a credit note alone — it is corrected by a credit note, DESIGN
+- **I-R1** An entry is reversed by at most one standing entry. An invoice abo
+  issued is reversed by a credit note alone, and an external invoice, as a
+  bill, by a `Reversal` alone — it is corrected by a credit note, DESIGN
   M3 — and a credit note by nothing.
 - **I-R3** An entry is not reversed while another standing entry, other than
   its reversal, names it. So a bill's booking is not reverted, nor an invoice
@@ -1302,14 +1361,15 @@ Violations the books held before the operation are kept as `check` says them.
 | Operation | Adds or changes |
 |---|---|
 | `post(date, description, postings, link)` | a `Plain` entry; with an agreement and no partner, the partner is its party, if it has one alone |
-| `file(bytes, date, issuer, for)` | a `Document`, by the bytes' hash; `for`, when given, a `Bill` entry or an agreement's version it is the document of |
+| `file(bytes, date, issuer, for)` | a `Document`, by the bytes' hash; `for`, when given, a `Bill` or `Plain` entry, an agreement's version, or an external invoice or its credit note, it is the document of: that one's dated as its entry and named after its number |
 | `unfile(document)` | removes a `Document` that names no standing bill and no version: one filed by mistake, or a reverted bill's |
 | `bill(document, description, postings)` | a `Bill` entry, its partner, when given, among what it says besides; `document`, when given — filed already, naming no bill or a reversed one — now names it |
 | `invoice(customer, lines, rate, …)` | an `Invoice` entry with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
 | `credit(invoice, note)` | a `CreditNote` entry, reversing the invoice, and its PDF |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to)` | a `Payment` entry of what is open, from the account `to` |
-| `revert(entry, date)` | a `Reversal` entry |
+| `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
+| `external(date, description, number, postings, more, document?)` | an `External` entry, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
 | `unrecord(account, commodity)` | removes the latest statement of the account in the commodity; an earlier one cannot go, since later ones count what it cleared (I-S3) |
 | `config_set(key, value)`, `config_unset(key)` | `config` (§5.2) |
@@ -1492,7 +1552,9 @@ whoever holds the states keeps — the git history, in the books:
   taken out that it could not take out. Begun and failed, it is taken back.
 - It is not defined where the operation issued an invoice or a credit note:
   one issued may be with the customer already, and is cancelled by a credit
-  note (F5), not taken back.
+  note (F5), not taken back. An external invoice, or its credit note, abo
+  did not send: undo takes it back, and, being the last operation, no
+  invoice abo issued came after it.
 
 This replaces today's undo, which reverses the text of any past commit. Over a
 state, "the last operation" is well defined; "the text of an old commit,
@@ -1631,6 +1693,8 @@ invoices/2026/2026-0017.json # invoice 2026-0017's content and its PDF's hash, w
 invoices/2026/2026-0017.pdf  # made at issue, kept as made
 bills/2026/…                 # bills' and plain entries' documents, kept as they came; known by their hash
 bills/index                  # every such document: its hash, path and entry, written by render
+invoices/2026/2026-05-15-2026-001-1a2b3c4d.pdf  # an external invoice's PDF, kept as it came
+invoices/index               # every external invoice's or its credit note's PDF: its hash, path and entry, written by render
 partners.toml                # partners, written by render
 contracts/acme-hosting.toml  # an agreement: its parties, status and versions, written by render
 contracts/acme-hosting/…     # an agreement's documents, kept as they came; known by their hash
@@ -1727,6 +1791,22 @@ A derived value written out — an invoice's postings and number, a reversal's
 postings, a statement's assertion — is written for hledger and for a person
 reading; `parse` does not read it as a fact. A file whose written value
 differs from the derived one is not canonical (§8).
+
+An external invoice carries its number as the tag's value, and its due
+date, agreement and partner, each if it has one; the credit note that
+reverses one, `; number:` under `reverses:`:
+
+```
+2026-05-15 Dupemine Limited, consulting May
+    ; id: 9
+    ; external-invoice: 2026-001
+    ; due: 2026-06-14
+    ; partner: dupemine
+    Assets:Receivable:CHF                         9418.80 CHF
+    Income:Consulting                            -9418.80 CHF
+```
+
+hledger ends a tag's value at a comma, which I-I6 keeps out of a number.
 
 ### 7.3 A statement
 

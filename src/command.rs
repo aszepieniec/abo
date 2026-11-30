@@ -24,7 +24,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
         Op::File { sha256, date, name, ext, of } => {
             a = vec![s("file"), flag("date", date), flag("issuer", name)];
             match of {
-                Some(model::Of::Entry(b)) => a.push(flag("for", b)),
+                Some(model::Of::Entry(b) | model::Of::External(b) | model::Of::Reversal(b)) => a.push(flag("for", b)),
                 Some(model::Of::Version(id, n)) => a.push(flag("for", &format!("{id}/{n}"))),
                 None => {}
             }
@@ -114,10 +114,34 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             if let Some(c) = cost {
                 a.push(flag("cost", &format!("{} {}", c.quantity, c.commodity)));
             }
-            a.extend([s("--"), debt(m, *d)]);
+            a.extend(named(m, *d));
         }
-        Op::WriteOff { debt: d, date, to } => a = vec![s("write-off"), flag("to", to), flag("date", date), s("--"), debt(m, *d)],
-        Op::Revert { entry, date } => a = vec![s("revert"), flag("date", date), s("--"), debt(m, *entry)],
+        Op::WriteOff { debt: d, date, to } => {
+            a = vec![s("write-off"), flag("to", to), flag("date", date)];
+            a.extend(named(m, *d));
+        }
+        Op::Revert { entry, date, number, document } => {
+            a = vec![s("revert"), flag("date", date)];
+            a.extend(number.iter().map(|n| flag("number", n)));
+            // Where its PDF is filed: the log reads it from the commit.
+            if let Some((h, ext)) = document {
+                let of = model::Of::Reversal(m.entries.len() + 1);
+                a.push(flag("document", &model::Document { date: *date, name: model::number_name(number.as_deref().unwrap_or("credit note")), ext: ext.clone(), of: Some(of) }.path(h)));
+            }
+            a.extend([s("--"), entry.to_string()]);
+        }
+        Op::External { date, description, postings, more, document } => {
+            a = vec![s("book-invoice"), flag("date", date), flag("desc", description), flag("number", &more.number)];
+            a.extend(more.due.iter().map(|d| flag("due", d)));
+            a.extend(more.partner.iter().map(|p| flag("partner", p)));
+            a.extend(more.agreement.iter().map(|x| flag("agreement", x)));
+            if let Some((h, ext)) = document {
+                let of = model::Of::External(m.entries.len() + 1);
+                a.push(flag("document", &model::Document { date: *date, name: model::number_name(&more.number), ext: ext.clone(), of: Some(of) }.path(h)));
+            }
+            a.push(s("--"));
+            a.extend(postings.iter().map(posting));
+        }
         Op::Record { account, commodity, date, balance, clears } => {
             a = vec![s("record"), flag("account", account), flag("commodity", commodity), flag("date", date), flag("balance", balance), s("--")];
             a.extend(clears.iter().map(|r| format!("{}.{}", r.entry, r.n)));
@@ -214,7 +238,14 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             a.extend([s("--"), id.clone()]);
         }
         Op::AgreementRemove { id } => a = vec![s("agreement"), s("remove"), s("--"), id.clone()],
-        Op::Comment { of, text } => a = vec![s("comment"), s("--"), debt(m, *of), text.clone()],
+        Op::Comment { of, text } => {
+            a = vec![s("comment")];
+            match m.entry(*of).map(|e| &e.kind) {
+                Some(model::Kind::External(_, more)) => a.extend([flag("number", &more.number), s("--")]),
+                _ => a.extend([s("--"), debt(m, *of)]),
+            }
+            a.push(text.clone());
+        }
         Op::Uncomment { id } => a = vec![s("uncomment"), s("--"), id.to_string()],
     }
     a
@@ -295,6 +326,7 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
         Op::Bill { description, .. } => format!("Book the bill {description}"),
         Op::Invoice { .. } => format!("Invoice {}", n.number_text(n.entries.len()).unwrap_or_default()),
         Op::Credit { .. } => format!("Credit note {}", n.number_text(n.entries.len()).unwrap_or_default()),
+        Op::External { more, .. } => format!("Book the invoice {} written elsewhere", more.number),
         Op::Pay { debt: d, amount, .. } => {
             let c = m.debt(*d).map(|x| x.owed.commodity).unwrap_or_default();
             format!("Pay {} {c} of {}", model::grouped(*amount, m.places(&c), &c, " "), name(m, *d))
@@ -341,7 +373,16 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
 
 /// A debt or an entry as a command names it: an invoice by its number.
 fn debt(m: &Books, id: model::EntryId) -> String {
-    m.number_text(id).unwrap_or_else(|| id.to_string())
+    m.number(id).map_or_else(|| id.to_string(), |(y, n)| format!("{y:04}-{n:04}"))
+}
+
+/// A debt as the last words of a command: an invoice written elsewhere by
+/// --number, which a bare argument never names; any other after `--`.
+fn named(m: &Books, id: model::EntryId) -> Vec<String> {
+    match m.entry(id).map(|e| &e.kind) {
+        Some(model::Kind::External(_, more)) => vec![format!("--number={}", more.number)],
+        _ => vec!["--".into(), debt(m, id)],
+    }
 }
 
 /// A debt or an entry as a person names it.
@@ -349,6 +390,7 @@ fn name(m: &Books, id: model::EntryId) -> String {
     match &m.entry(id).map(|e| &e.kind) {
         Some(model::Kind::Invoice { .. }) => format!("invoice {}", debt(m, id)),
         Some(model::Kind::CreditNote { .. }) => format!("credit note {}", debt(m, id)),
+        Some(model::Kind::External(_, more)) => format!("invoice {}", more.number),
         Some(model::Kind::Bill(..)) => format!("bill {id}"),
         _ => format!("entry {id}"),
     }

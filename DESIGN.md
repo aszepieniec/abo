@@ -912,179 +912,13 @@ Not legal advice, but none of this is controversial.
   `abo-web`, its own binary (§3), which shows the AI tab where that program
   is installed.
 
-- **M8 — invoices the company writes itself.** Specified, not built. Below
-  is what MODEL.md says once it is built, section by section; its rules move
-  into MODEL.md §4 with the code that checks them (M-3).
-
-  **Definition.** An *external invoice* is an invoice the company wrote and
-  issued without abo: its PDF from another program, its number its own. abo
-  books it as it books a bill, on the other side: postings the person
-  writes, one of which debits what the customer owes; its document, the PDF
-  as it was sent, kept as it came and known by its hash; and its number,
-  as the PDF prints it. It is a debt. Paid, written off, reverted and
-  commented on as a bill is, it is listed on Invoices beside the invoices
-  abo issued.
-
-  The three things an invoice abo issued has and an external one does not
-  — content abo reads, a PDF abo made, a number abo counted — are what abo
-  needs to make the PDF and to guarantee its arithmetic (G-I1). An external
-  invoice's arithmetic is its author's; abo guarantees of it what it
-  guarantees of a bill: that it balances, that what it owes is what is
-  open, and that its document is the one filed.
-
-  **§2.4 Kinds.** A seventh kind:
-
-  ```rust
-  /// An invoice the company wrote itself, elsewhere. A debt.
-  External(Vec<Posting>, ExternalMore),
-
-  struct ExternalMore {
-      number:    Text,          // as the PDF prints it: not empty
-      due:       Option<Date>,  // on or after its date
-      partner:   Option<Id>,    // whom it is to (§2.9)
-      agreement: Option<Id>,    // what it is issued under, if any (§2.9)
-  }
-  ```
-
-  `postings(e)` is its own. N12 gives its debt, as a bill's, an account of
-  its own for its commodity under the one named. A *debt* is a `Bill`, an `Invoice` or an
-  `External` entry; `account(d)` of an external invoice is the one asset it
-  debits (I-I5), `owed(d)` that debit. `partner(e)` is its `partner`. It is
-  cancelled by a `Reversal`, as a bill is: the credit note that corrects it
-  is written where it was, and booked here as its reversal, whole. A part
-  credited is a reversal and the invoice booked again for what stands. The
-  reversal of an external invoice may carry the credit note's printed
-  number and its PDF: `Reversal { of, number: Option<Text> }`, the number
-  written `; number: <text>` under `reverses:`, and the PDF a document of
-  the reversal (§2.5). A reversal of anything else carries none.
-
-  **§2.5 Documents.** `Of` gains `External(EntryId)`, and `Reversal(EntryId)`
-  for an external credit note's PDF, which is kept as an external
-  invoice's is. They stay apart from `Of::Entry`, which names a bill or a
-  plain entry: a document's path follows from it alone, and these are kept
-  under `invoices/`, those under `bills/`. Its path is
-  `invoices/<year>/<date>-<name>-<first 8 digits of the hash>.<ext>`,
-  `<name>` derived from its number, not stored: its letters and digits
-  folded to ASCII and lower case, each run of anything else one `-`, none
-  at either end, and `invoice` where nothing is left:
-  `invoices/2026/2026-05-15-2026-001-1a2b3c4d.pdf`, beside abo's
-  `invoices/2026/2026-0017.pdf`, which has no date in front and so is never
-  one of these. Its date is its entry's, not given apart. `invoices/index`
-  lists them as `bills/index` lists bills', and is one of the files
-  `render` writes (§7.1). An external invoice's document is filed with it
-  or after it, never before: no document waits for an external invoice to
-  be booked, as one waits for a bill, because the company has its own PDF
-  in hand when it books it. Booked without one is an ordinary state, as for
-  a bill. Booked again: a document whose external invoice is reversed may
-  name the one booked in its place, as a bill's may. `unfile` does not take
-  out a document that names a standing external invoice.
-
-  The sentence "Every invoice in the books is one abo issued … that is the
-  time to model it" is replaced by this definition.
-
-  **§2.7 Derived.** An external invoice's or credit note's printed number
-  *claims* a number in its year when it reads as one of abo's: its date's
-  year, then digits, with anything but letters and digits between them.
-  `2026-003` and `2026/0003` claim 3 of 2026, `2026-0020` claims 20, and
-  `INV-77` claims none. `number(e)` of an invoice or a credit note abo
-  issues is its year and the lowest number above nought that no external
-  invoice or credit note with a smaller id claims and no invoice or credit
-  note abo issued with a smaller id has. It is counted, as today, never
-  stored.
-
-  So the twelve invoices a company wrote before abo, printed 2026-001 to
-  2026-012 and booked first, make abo's first 2026-0013. One printed
-  2026-0020, booked later, leaves 20 out of abo's series: abo goes on 13 to
-  19, then 21. A gap is left only where an external invoice claims a
-  number above abo's latest, and abo fills it as it issues. An external
-  invoice with a number abo does not read, `INV-77`, takes nothing from
-  abo's series.
-
-  **§4 Rules.**
-
-  New rules take numbers not used before (I-I3 was retired):
-
-  - I-I5: an external invoice debits exactly one account: the configured
-    receivable or an account under it (`invoice.receivable`; an account in
-    a commodity under it, by N12, or one per customer,
-    `Assets:Receivable:Acme`). So no money account is a debt's account,
-    which I-P3 would close to every other posting. A condition on the
-    change, §4.9, since it reads the configuration.
-  - I-I6: an external invoice's number is one line, trimmed, not empty, with
-    nothing hidden and no comma; no two standing external invoices have the
-    same number, compared as N8 compares a bill's (letters and digits, in
-    lower case); its due date, if it has one, is on or after its own. Among
-    standing ones only, so that one reversed and booked again keeps its
-    number. An external credit note's number is held to the same.
-  - I-I7: no two numbers of a year are the same: a number claimed (§2.7)
-    by a standing external invoice, or by an external credit note, is not
-    claimed again and is no number abo gave. Since abo takes the lowest
-    number free, only booking an external invoice or credit note can break
-    it, and that is refused; abo's own invoicing is never held up by it.
-  - I-E4 takes in external invoices: one in another commodity posts its
-    income and output VAT in the company's currency, and is owed in its own
-    commodity at their cost, so that VAT is reckoned in one currency.
-  - I-I2 stays as it is, of invoices and credit notes abo issued: since
-    each takes the lowest number free, theirs follow their dates. External
-    invoices are dated as they were written.
-  - I-B1 takes in an external invoice's document: it names an `External`
-    entry dated as itself, and no two documents name the same one.
-  - I-P1 to I-P3, I-R3 and I-E3 apply as they read: each speaks of debts,
-    and an external invoice is one. I-P3 keeps the receivable's balance what
-    its debts have open, whichever kind each is.
-  - Rules that speak of invoices name the kind: I-R1, "an `Invoice` is
-    reversed by a credit note alone, and an `External`, as a `Bill`, by a
-    `Reversal` alone"; I-I1, "a credit note's `of` is an `Invoice`". I-T4
-    and N10 hold an external invoice under an agreement as they hold an
-    invoice, its date the day it is for.
-  - I-N1 and §2.10: comments are on bills, invoices and external invoices.
-    I-T2: a partner or an agreement an external invoice names is not
-    removed. `customer(p)`, `under(a)`, `owed_to` and `owed_by` (§2.7) count
-    external invoices among invoices; a payment's `of` may name one.
-  - N2 takes in an external invoice's document: not filed or taken out on
-    or before `closed_through`.
-  - N3, a condition and not an invariant, since which accounts are VAT's is
-    configuration: an external invoice posts to VAT accounts as an invoice
-    abo issues does: output VAT under `effective`, neither input VAT nor a
-    flat rate's account. N4: written off, to an expense account, as an
-    invoice is.
-
-  **§5 Operations.**
-
-  | Operation | Adds or changes |
-  |---|---|
-  | `external(date, description, number, postings, more, document?)` | an `External` entry; `document`, when given, filed with it and naming it |
-  | `file(bytes, for: External(id))` | its document, later, dated as its entry |
-
-  Undo takes back an external invoice, unlike one abo issued: abo sent
-  nothing. Undo is of the last operation alone, so no invoice abo issued
-  came after it.
-
-  **§7.2 Text.**
-
-  ```
-  2026-05-15 Dupemine Limited, consulting May
-      ; id: 9
-      ; external-invoice: 2026-001
-      ; due: 2026-06-14
-      ; partner: dupemine
-      Assets:Receivable:CHF                         9418.80 CHF
-      Income:Consulting                            -9418.80 CHF
-  ```
-
-  The number is the tag's value: hledger ends one at a comma, which I-I4
-  keeps out. Comments follow its tags, as a bill's do.
-
-  **§3 Guarantees.** G-D1 to G-D3 hold of it as of any debt. G-I2 becomes:
-  within each year no number is given twice, by abo or claimed by an
-  external invoice or credit note; abo's own take the lowest number free,
-  and follow their dates. G-I1 and G-I3 are of invoices abo issues, and
-  say so. A new property, `external_invoices_claim_numbers`, books external
-  invoices and credit notes among issued ones, and checks that no number
-  is given twice, that abo's take the lowest free, and that booking a
-  clashing one is refused.
-
-  **CLI.**
+- **M8 — invoices the company writes itself.** **Done** in abo: an
+  *external invoice*, one the company wrote and issued without abo, is
+  booked as a bill is, on the other side, its number as its PDF prints it,
+  and claims that number in abo's series. MODEL.md says it: §2.4 (the kind),
+  §2.5 (its PDF, under `invoices/`), §2.7 (numbers claimed), §4.4 (I-I5 to
+  I-I7), §5 (`external`, and `revert` with a credit note's number and PDF),
+  §5.3 (undo takes one back), §7 (its text, `invoices/index`). The CLI:
 
   ```
   abo book-invoice --number <number> --desc <description>
@@ -1094,11 +928,10 @@ Not legal advice, but none of this is controversial.
   abo revert <id> [--number <number>] [--document <file>]   # its credit note
   ```
 
-  Postings as `abo post` takes them; `--date` defaults to the document's.
-  `pay`, `write-off`, `revert` and `comment` take its id, as they take a
-  bill's, or its number with `--number`: a bare argument is read as today,
-  an id or a number abo gave, so that an external invoice numbered `17` or
-  `2026-0020` is never taken for entry 17 or for abo's invoice.
+  `pay`, `write-off` and `comment` take its number with `--number`: a bare
+  argument is an id or a number abo gave, so that an external invoice
+  numbered `17` or `2026-0020` is never taken for entry 17 or for abo's
+  invoice. **Open:** abo-web.
 
   **abo-web.** Invoices lists external invoices with the rest: their number,
   date, customer, total, due date, status and PDF; **Issue again** is not

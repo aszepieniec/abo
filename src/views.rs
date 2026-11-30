@@ -58,6 +58,36 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
         .filter_map(|id| {
             let e = &b.entries[id - 1];
             let number = b.number_text(id)?;
+            // Written elsewhere: what it owes, and whom to, as booked; its
+            // credit note, a reversal printing a number, or none.
+            let external = |x: model::EntryId| match &b.entry(x)?.kind {
+                Kind::External(_, more) => Some(more),
+                _ => None,
+            };
+            let elsewhere = match &e.kind {
+                Kind::External(..) => Some((id, false)),
+                Kind::Reversal { of, number: Some(_) } if external(*of).is_some() => Some((*of, true)),
+                _ => None,
+            };
+            if let Some((inv, credit)) = elsewhere {
+                let (more, debt) = (external(inv)?, b.debt(inv)?);
+                let money = |d: Decimal| Amount::new(b, d, &debt.owed.commodity);
+                let open = if credit { Decimal::ZERO } else { b.open(id, &standing) };
+                let customer = more.partner.as_ref().and_then(|p| b.partners.get(p)).map_or_else(|| b.entries[inv - 1].description.clone(), |p| p.lines.lines().next().unwrap_or_default().to_string());
+                return Some(InvoiceRow {
+                    entry: id,
+                    number,
+                    date: e.date.to_string(),
+                    customer,
+                    total: money(debt.owed.quantity * if credit { -Decimal::ONE } else { Decimal::ONE }),
+                    due: if credit { String::new() } else { more.due.map(|d| d.to_string()).unwrap_or_default() },
+                    open: (!credit).then(|| money(open)),
+                    status: if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) },
+                    overdue: !credit && standing[id] && !open.is_zero() && more.due.is_some_and(|d| d < today),
+                    credits: credit.then(|| more.number.clone()),
+                    has_open: !open.is_zero(),
+                });
+            }
             let (inv, credit) = match &e.kind {
                 Kind::Invoice { .. } => (id, false),
                 Kind::CreditNote { of, .. } => (*of, true),

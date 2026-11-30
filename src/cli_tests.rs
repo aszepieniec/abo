@@ -179,6 +179,24 @@ fn command(op: &Op, m: &Books, src: &Path) -> (Vec<String>, Option<Op>) {
             *a.last_mut().unwrap() = path.display().to_string();
             (a, model_op)
         }
+        // With its PDF: a file of its own, whose hash the model op takes,
+        // typed where `--document` names it.
+        Op::External { document: Some((h, ext)), .. } | Op::Revert { document: Some((h, ext)), .. } => {
+            let bytes = [b"%PDF-1.4\n%%EOF\n".as_slice(), h.as_bytes()].concat();
+            let path = src.join(format!("pdf-{}.{ext}", &store::sha256(h.as_bytes())[..16]));
+            std::fs::write(&path, &bytes).unwrap();
+            let doc = Some((store::sha256(&bytes), ext.clone()));
+            let model_op = match op.clone() {
+                Op::External { date, description, postings, more, .. } => Op::External { date, description, postings, more, document: doc },
+                Op::Revert { entry, date, number, .. } => Op::Revert { entry, date, number, document: doc },
+                o => o,
+            };
+            let mut a = crate::command::argv(&model_op, m);
+            for w in a.iter_mut().filter(|w| w.starts_with("--document=")) {
+                *w = format!("--document={}", path.display());
+            }
+            (a, Some(model_op))
+        }
         // Added through its questions: what is blank is what they offer.
         Op::OptionAdd { id, option } => (crate::command::argv(op, m), Some(Op::OptionAdd { id: id.clone(), option: offered(m, option.clone()) })),
         _ => (crate::command::argv(op, m), Some(op.clone())),
@@ -419,6 +437,48 @@ fn abo_bill_paid_on_dates_the_payment() {
     // A bill the rules refuse is refused in their words: I-A1, not --paid-on.
     let o = abo(&books, start(), &args(&["bill", "--paid-on", "2025-11-25", "--desc", "Ink", "Expenses:Hosting=13.00", "Assets:Bnak=-13.00"]));
     assert!(!o.ok && o.json.as_ref().is_some_and(|j| j["rules"].to_string().contains("I-A1")), "{:?} {}", o.json, o.stderr);
+}
+
+/// An invoice written elsewhere: booked with its PDF, under `invoices/`, its
+/// number claimed, so that abo's own goes on past it; paid and commented on
+/// by --number; listed with abo's; and corrected by a credit note, booked
+/// as its reversal with that note's number and PDF.
+#[test]
+fn an_invoice_written_elsewhere_is_booked_and_claims_its_number() {
+    let (_parent, books) = opened();
+    let src = Dir::new();
+    let pdf = |n: &str| {
+        let p = src.0.join(format!("{n}.pdf"));
+        std::fs::write(&p, format!("%PDF-1.4\n{n}\n%%EOF\n")).unwrap();
+        p.display().to_string()
+    };
+    let book = |number: &str, doc: &str| args(&["book-invoice", "--date", "2025-11-03", "--number", number, "--desc", "Dupemine Limited, consulting", "--document", doc, "Assets:Receivable=108.10", "Income:Sales=-100.00", &format!("{}=-8.10", mt::OUTPUT)]);
+    let o = abo(&books, start(), &book("2025-001", &pdf("a")));
+    assert!(o.ok, "{}", o.stderr);
+    let index = std::fs::read_to_string(books.join("invoices/index")).unwrap();
+    assert!(index.contains(" invoices/2025/2025-11-03-2025-001-") && index.trim_end().ends_with(" 1"), "{index}");
+    // Its number is its own: claimed twice, refused.
+    assert!(!abo(&books, start(), &book("2025-001", &pdf("b"))).ok);
+    // abo's own invoice of the year takes the lowest number free.
+    let o = abo(&books, start(), &args(&["invoice", "--to", "C", "--item", "1|100|A", "--date", "2025-11-10"]));
+    assert!(o.ok, "{}", o.stderr);
+    let s = store::Store::open(&books).unwrap();
+    assert_eq!(s.books.number_text(2).as_deref(), Some("2025-0002"));
+    // Paid in part and commented on by the number it prints; listed.
+    assert!(abo(&books, start(), &args(&["pay", "--number", "2025-001", "--amount", "50.00", "--date", "2025-11-20"])).ok);
+    assert!(abo(&books, start(), &args(&["comment", "--number", "2025-001", "asked for the rest"])).ok);
+    let o = abo(&books, start(), &args(&["invoices"]));
+    let rows = o.json.as_ref().unwrap().as_array().unwrap().clone();
+    assert!(rows.iter().any(|r| r["number"] == "2025-001" && r["status"] == "part paid"), "{rows:?}");
+    // The payment taken back, the invoice corrected by a credit note.
+    assert!(abo(&books, start(), &args(&["revert", "--date", "2025-11-21", "3"])).ok);
+    let o = abo(&books, start(), &args(&["revert", "--date", "2025-11-21", "--number", "2025-CN1", "--document", &pdf("c"), "1"]));
+    assert!(o.ok, "{}", o.stderr);
+    assert!(std::fs::read_to_string(books.join("invoices/index")).unwrap().lines().count() == 2);
+    assert!(abo(&books, start(), &args(&["check"])).ok);
+    // The log, run again, makes the same books (G-O8).
+    let (_d, again) = replayed(&books, start()).unwrap();
+    assert_eq!(without_pdfs(store::Store::open(&again).unwrap().books), without_pdfs(store::Store::open(&books).unwrap().books));
 }
 
 /// An entry booked by hand takes a document as a bill does: booked with one
@@ -992,6 +1052,14 @@ pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
             let doc = parent.0.join(at.replace('/', "-"));
             std::fs::write(&doc, bytes).unwrap();
             argv[i] = format!("--scan={}", doc.display());
+        }
+        // An invoice written elsewhere, or its credit note, with its PDF: likewise.
+        if let Some(i) = argv.iter().position(|a| ["book-invoice", "revert"].contains(&argv[0].as_str()) && a.starts_with("--document=")) {
+            let at = argv[i]["--document=".len()..].to_string();
+            let bytes = Command::new("git").args(["show", &format!("{}:{}", l["commit"].as_str().unwrap(), at)]).current_dir(books).output().unwrap().stdout;
+            let doc = parent.0.join(at.replace('/', "-"));
+            std::fs::write(&doc, bytes).unwrap();
+            argv[i] = format!("--document={}", doc.display());
         }
         // Each corporate document from the commit that added it, under its own name.
         if argv.starts_with(&["corporate".into(), "add".into()]) {

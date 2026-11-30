@@ -291,21 +291,43 @@ pub fn line(n: usize, raw: &str) -> Result<model::Line> {
 
 /// An entry by its id, or an invoice or credit note by its number.
 pub fn debt(b: &Books, text: &str) -> Result<usize> {
+    // A number abo gave, not one an external invoice prints: that one is
+    // named by --number, so that `17` is never taken for it (MODEL.md §2.7).
+    let abo = |id| b.number(id).map(|(y, n)| format!("{y:04}-{n:04}"));
     // `0002` is no id, as abo writes none so, but the end of a number: not
     // taken for entry 2.
     if let Ok(id) = text.parse::<usize>().ok().filter(|_| !text.starts_with('0')).ok_or(()) {
         return Ok(id);
     }
     if text.starts_with('0') && text.bytes().all(|c| c.is_ascii_digit()) {
-        let ends: Vec<String> = (1..=b.entries.len()).filter_map(|id| b.number_text(id)).filter(|n| n.ends_with(&format!("-{text}"))).collect();
+        let ends: Vec<String> = (1..=b.entries.len()).filter_map(abo).filter(|n| n.ends_with(&format!("-{text}"))).collect();
         return Err(not_found(format!("{text} is no entry's id, as abo writes none with a 0 first; give an invoice's whole number{}", if ends.is_empty() { String::new() } else { format!(", as {}", ends.join(" or ")) })));
     }
     (1..=b.entries.len())
-        .find(|&id| b.number_text(id).as_deref() == Some(text))
+        .find(|&id| abo(id).as_deref() == Some(text))
         .ok_or_else(|| match text.split_once('-').is_some_and(|(y, n)| y.len() == 4 && y.bytes().chain(n.bytes()).all(|b| b.is_ascii_digit())) {
             true => not_found(format!("there is no invoice {text}: `abo invoices` lists those issued")),
             false => not_found(format!("there is no entry {text}: give an entry's id, as `abo entries` shows it, or an invoice's number, as `abo invoices` does")),
         })
+}
+
+/// An external invoice by the number it prints, as written or with other
+/// marks between its letters and digits, case aside: the standing one, else
+/// the latest.
+pub fn external(b: &Books, number: &str) -> Result<usize> {
+    let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let standing = b.standing();
+    let all: Vec<usize> = (1..=b.entries.len()).filter(|&id| matches!(b.entry(id).map(|e| &e.kind), Some(model::Kind::External(_, more)) if fold(&more.number) == fold(number))).collect();
+    all.iter().rev().find(|&&id| standing[id]).or(all.last()).copied().ok_or_else(|| not_found(format!("no invoice written elsewhere is numbered {number}: `abo invoices` lists them")))
+}
+
+/// A debt named by DEBT, or by --number, an external invoice's: one of them.
+pub fn debt_or_number(b: &Books, debt: Option<&str>, number: Option<&str>) -> Result<usize> {
+    match (debt, number) {
+        (Some(d), None) => self::debt(b, d),
+        (None, Some(n)) => external(b, n),
+        _ => Err(unreadable("give the debt's id or abo's number, or --number for an invoice written elsewhere, not both".into())),
+    }
 }
 
 /// A filed document's hash, by its path, its hash, or eight or more of
