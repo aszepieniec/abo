@@ -88,8 +88,8 @@ An entry carries its id and its kind as tags:
     Liabilities:Payable                          -110.00 EUR
 ```
 
-- A bill's document names its bill, in `bills/index`, by the bill's id; its
-  hash is also the duplicate check.
+- A bill's document, or a plain entry's, names its entry, in `bills/index`,
+  by the entry's id; its hash is also the duplicate check.
 - `invoice:` carries an invoice's number, which is its place in its year:
   counted, not stored. `credits:` on a credit note names the invoice it
   cancels, by id; it is numbered in the same series, and its entry is the
@@ -211,6 +211,11 @@ Document filenames are derived from the date, the issuer slug and the sha256 —
 **never** from a client-supplied filename (§8). The browser's **Book a bill**
 form asks for all of it at once and runs both commands, the entry validated
 before the document is filed, so a bill that cannot be booked is not filed.
+
+An entry booked by hand takes a document the same way: `abo post --document
+<bills/...>` books it with one filed, dated as the document, and `abo file
+--for <id>` gives one to an entry already booked. A receipt, or the record of
+a trade, is kept beside the entry it is the record of.
 
 A filed document that is not booked stays in the books; undoing its `abo file`
 line removes it. Once it is booked, that undo is refused: the booking names it.
@@ -955,7 +960,9 @@ Not legal advice, but none of this is controversial.
 
   **§2.5 Documents.** `Of` gains `External(EntryId)`, and `Reversal(EntryId)`
   for an external credit note's PDF, which is kept as an external
-  invoice's is. Its path is
+  invoice's is. They stay apart from `Of::Entry`, which names a bill or a
+  plain entry: a document's path follows from it alone, and these are kept
+  under `invoices/`, those under `bills/`. Its path is
   `invoices/<year>/<date>-<name>-<first 8 digits of the hash>.<ext>`,
   `<name>` derived from its number, not stored: its letters and digits
   folded to ASCII and lower case, each run of anything else one `-`, none
@@ -1103,7 +1110,29 @@ Not legal advice, but none of this is controversial.
 
   **Import.** A converter from other books (MODEL.md §9) books each invoice
   they hold as an external invoice, with its PDF, in date order; abo's own
-  invoices then follow on in the same year.
+  invoices then follow on in the same year. Checked against books kept in
+  hledger by hand (Astarisc's, 2026, 14 invoices), M8 needs no more than
+  this. What such books hold that it does not take as it stands is the
+  converter's to settle:
+
+  - A receivable for each customer, `Assets:Receivables:CKBA`: I-I5 takes
+    any account under `invoice.receivable`. One that no invoice is on, a
+    social insurer's refund say, is posted to by plain entries as before:
+    I-P3 is of the accounts debts are on.
+  - One payment of several invoices: booked as one payment of each, on the
+    same day, what each settles.
+  - A payment of several transfers, each with its transaction's hash: one
+    payment, its money account's posting the sum, and each hash a note
+    under that posting (MODEL.md §2.11).
+  - An invoice's booking is what its PDF says: its commodity, its amounts,
+    its date. One booked otherwise, 16667.00 USDC booked as 13473.60 CHF,
+    is booked as the PDF says, owed in USDC at that cost (I-E4), and the
+    difference said in the converter's report, invoice by invoice.
+  - Money received in a commodity abo then holds at cost: what the old books
+    valued it at may differ from what abo realises when it is sold (G-H6).
+    The converter's check is each account's balance in each commodity,
+    equal to the old books' at each month end; its value in the company's
+    currency is reported apart, and a difference said, not hidden.
 
 Reconciliation was not in the original list of workflows and is the one that
 recurs most: bills arrive a few at a time, the statement arrives all at once and

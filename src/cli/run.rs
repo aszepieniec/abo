@@ -103,11 +103,16 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let r = serde_json::json!({ "root": dir.display().to_string(), "commit": commit });
             emit(cli.json, &r, || format!("Books opened in {} ({commit}).\nNext: `abo account add` and `abo post`.", dir.display()))
         }
-        Cmd::Post { date, description, partner, agreement, postings } => {
+        Cmd::Post { date, description, document, partner, agreement, postings } => {
             let mut s = Store::open(&here)?;
             let postings = input::postings(&s.books, &postings)?;
-            let date = input::day(date.as_deref())?;
-            let op = Op::Post { date, description, postings, link: model::Link { partner, agreement } };
+            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
+            // Dated as its document, unless said, as a bill is.
+            let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
+                (None, Some(d)) => d.date,
+                (d, _) => input::day(d)?,
+            };
+            let op = Op::Post { date, description, postings, link: model::Link { partner, agreement }, document };
             changed(&mut s, &op, &[], cli.json)
         }
         Cmd::File { date, issuer, bill, src } => {
@@ -124,7 +129,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let of = match bill.as_deref().map(|b| b.rsplit_once('/')) {
                 None => None,
                 Some(Some((a, n))) => Some(model::Of::Version(a.to_string(), n.parse().map_err(|_| anyhow::anyhow!("--for {a}/{n}: {n} is not a version's number, such as 1"))?)),
-                Some(None) => Some(model::Of::Bill(bill.as_deref().unwrap().parse().map_err(|_| input::Unreadable(format!("--for {} is neither a bill's id, as `abo bills` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
+                Some(None) => Some(model::Of::Entry(bill.as_deref().unwrap().parse().map_err(|_| input::Unreadable(format!("--for {} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
             };
             let doc = model::Document { date: input::day(Some(&date))?, name, ext, of };
             let path = doc.path(&sha256);
@@ -197,7 +202,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     let standing = s.books.standing();
                     if let Some(d) = s.books.documents.get(&sha256).filter(|d| match d.of {
                         None => true,
-                        Some(model::Of::Bill(b)) => !standing.get(b).copied().unwrap_or(false),
+                        Some(model::Of::Entry(b)) => !standing.get(b).copied().unwrap_or(false),
                         _ => false,
                     }) {
                         let path = d.path(&sha256);

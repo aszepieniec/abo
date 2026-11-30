@@ -173,6 +173,19 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
         (None, Some(i)) if !text[..i].ends_with(ws) => (&text[..i], text[i + 1..].trim_start()),
         _ => text.split_once(ws).map_or((text, ""), |(a, r)| (a, r.trim_start())),
     };
+    // One space before an amount, and two after it or its cost: hledger
+    // reads the account's name up to the two, the amount among it.
+    if let Some((name, tail)) = account.split_once(ws) {
+        if tail.split_whitespace().any(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')) {
+            let fixed = [name, tail, rest].iter().filter(|s| !s.is_empty()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" ");
+            return Err(unreadable(format!(
+                "`{text}`: hledger reads an account's name up to two spaces or a tab, so it reads the account {account}{}. \
+                 Put two spaces between the account and the amount: `{}`",
+                if rest.is_empty() { ", with no amount".to_string() } else { format!(" and the amount {rest}") },
+                fixed.replacen(' ', "  ", 1),
+            )));
+        }
+    }
     // After the account, as hledger reads it: an account's name may hold `;`.
     if rest.contains(';') {
         return Err(unreadable(format!("{text}: abo keeps no comment on a posting; `abo comment` comments on a bill or an invoice")));
@@ -249,8 +262,14 @@ pub fn postings_in<S: AsRef<str>>(default: Option<&str>, texts: impl IntoIterato
             Some(amount) => out.push(model::Posting { account, amount, cost }),
             None => {
                 let mut rest: Vec<_> = sums.iter().filter(|(_, q)| !q.is_zero()).map(|(c, q)| model::Amount { quantity: -q, commodity: c.clone() }).collect();
+                // The others balance: nought, in the company's currency. As
+                // a journal is read there is none to give it, and hledger
+                // reads an amount of no commodity: refused, as one written so.
                 if rest.is_empty() {
-                    rest.push(model::Amount { quantity: Decimal::ZERO, commodity: default.unwrap_or_default().to_string() });
+                    let Some(d) = default else {
+                        return Err(unreadable(format!("{account} leaves its amount out, and the other postings balance without it, so it moves nothing: take it out, or write its amount with its commodity")));
+                    };
+                    rest.push(model::Amount { quantity: Decimal::ZERO, commodity: d.to_string() });
                 }
                 out.extend(rest.into_iter().map(|amount| model::Posting { account: account.clone(), amount, cost: None }));
             }
@@ -348,6 +367,12 @@ fn postings_as_hledger_writes_them() {
     let said = |t: &str| one(t).unwrap_err().to_string();
     assert!(said("Assets:Wise 2 Savings").contains("If Savings names an account, it comes before the amount, as part of the account's name: `Assets:Wise:Savings 2`"));
     assert!(said("Expenses:Food Court 12.50").contains("write it joined, `Expenses:FoodCourt 12.50`, or under it, `Expenses:Food:Court 12.50`"));
+    // One space before the amount, two before the cost's: the amount read as part of the account's name.
+    assert!(said("Expenses:Fees USDC -80.00 @@ CHF    65.81200").ends_with(
+        "it reads the account Expenses:Fees USDC -80.00 @@ CHF and the amount 65.81200. Put two spaces between the account and the amount: `Expenses:Fees  USDC -80.00 @@ CHF 65.81200`"
+    ));
+    assert!(said("Expenses:Fees -USDC    80.00").ends_with("it reads the account Expenses:Fees -USDC and the amount 80.00. Put two spaces between the account and the amount: `Expenses:Fees  -USDC 80.00`"));
+    assert!(said("Expenses:General 12.50 @@ CHF  10").contains("it reads the account Expenses:General 12.50 @@ CHF and the amount 10."));
     assert!(said("Expenses:General 12.50 Eur").ends_with("a currency is written in capitals: `Expenses:General 12.50 EUR`"));
     for (typed, is) in [
         ("Expenses:General  12.50", "Expenses:General|12.50 EUR|None"),
@@ -375,6 +400,10 @@ fn postings_as_hledger_writes_them() {
         assert!(read(&[typed]).is_err(), "{typed}");
     }
     assert_eq!(one("Assets:Hi;There  5").unwrap(), "Assets:Hi;There|5 EUR|None");
+    // Left out where the others balance: nought in the company's currency;
+    // as a journal is read, refused, as hledger reads it of no commodity.
+    assert_eq!(read(&["Expenses:General 0", "Assets:Bank"]).unwrap()[1], "Assets:Bank|0 EUR|None");
+    assert!(postings_in(None, ["Expenses:General  1 EUR", "Assets:Bank  -1 EUR", "Assets:Cash"]).unwrap_err().to_string().contains("Assets:Cash leaves its amount out"));
     assert!(read(&["Expenses:General", "12.50", "Assets:Bank"]).unwrap_err().to_string().contains("were given as words of their own"));
     for typed in [] as [&str; 0] {
         assert!(read(&[typed]).is_err(), "{typed}");

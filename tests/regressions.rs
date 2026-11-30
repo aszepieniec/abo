@@ -3038,15 +3038,15 @@ fn a_change_stopped_half_way_is_taken_back() {
 
 /// A comment where no rule for comments looked, an indented line in a
 /// journal abo does not write: `abo tidy` took the file out, comment and
-/// all. Now any line holding `;` that abo would not write back is a comment
-/// it keeps none of, and tidy leaves it to be taken out by hand.
+/// all. Now a journal abo does not write is left, with all it says, to be
+/// taken out by hand.
 #[test]
 fn tidy_drops_no_comment_wherever_it_stands() {
     let dir = books("any-comment", &[]);
     std::fs::write(dir.join("journal/notes.journal"), "    old ; keep this\n").unwrap();
     git(&dir, &["add", "journal/notes.journal"]);
     git(&dir, &["commit", "-qm", "notes"]);
-    refused(&dir, &["tidy"], "is a comment, and abo keeps none there");
+    refused(&dir, &["tidy"], "abo writes no such file");
     assert!(dir.join("journal/notes.journal").exists());
 }
 
@@ -3306,9 +3306,10 @@ fn tidy_takes_out_no_journal_it_did_not_write() {
 
 /// A comment hledger reads, after an amount, on a line of its own in an
 /// entry, after a commodity, made the books unreadable, every report with
-/// them; a comment in abo.toml or partners.toml tidy dropped unsaid.
+/// them; a comment in abo.toml or partners.toml tidy dropped unsaid. Now a
+/// journal's are kept (MODEL.md §2.11), and a TOML file's said.
 #[test]
-fn a_comment_anywhere_is_a_problem_not_unreadable_books() {
+fn a_comment_anywhere_is_kept_or_said() {
     let dir = books("comment-read", &[]);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
     let (j, a) = (read(&dir, "journal/2027.journal"), read(&dir, "journal/accounts.journal"));
@@ -3319,9 +3320,17 @@ fn a_comment_anywhere_is_a_problem_not_unreadable_books() {
     ok(&dir, &["balance"]);
     ok(&dir, &["log"]);
     let said = refused(&dir, &["tidy"], "would drop what these lines say");
-    for c in ["blue ones", "from the shop", "; euro", "ask the accountant"] {
-        assert!(said.contains(c), "{c}: {said}");
+    assert!(said.contains("ask the accountant"), "{said}");
+    for c in ["blue ones", "from the shop", "; euro"] {
+        assert!(!said.contains(c), "{c}: {said}");
     }
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("# ask the accountant\n", "")).unwrap();
+    git(&dir, &["commit", "-qam", "no note"]);
+    ok(&dir, &["tidy"]);
+    let (j, a) = (read(&dir, "journal/2027.journal"), read(&dir, "journal/accounts.journal"));
+    assert!(j.contains("12.50 EUR  ; blue ones\n") && j.contains("    ; from the shop\n    ; id: 1\n"), "{j}");
+    assert!(a.contains("commodity 1000.00 EUR  ; euro\n"), "{a}");
+    ok(&dir, &["check"]);
 }
 
 /// abo.toml with CRLF line ends: check said no problems, and the next

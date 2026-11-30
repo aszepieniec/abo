@@ -10,8 +10,9 @@ use super::*;
 #[derive(Clone, Debug)]
 pub enum Op {
     /// `link`: with an agreement and no partner, its party, if it has one.
-    Post { date: Date, description: String, postings: Vec<Posting>, link: Link },
-    /// `of`: the bill, or an agreement's version, it is the document of.
+    /// `document`: a filed one it is booked with, as a bill is.
+    Post { date: Date, description: String, postings: Vec<Posting>, link: Link, document: Option<Hash> },
+    /// `of`: the entry, or an agreement's version, it is the document of.
     File { sha256: Hash, date: Date, name: String, ext: String, of: Option<Of> },
     Unfile { sha256: Hash },
     /// `again`: booked though a standing bill owes the same (N8). `more`:
@@ -87,7 +88,10 @@ pub struct InvoiceMore {
 }
 
 pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
-    let n = build(m, op).map_err(|what| vec![Violation::new("OP", what)])?;
+    let mut n = build(m, op).map_err(|what| vec![Violation::new("OP", what)])?;
+    let mut notes = std::mem::take(&mut n.notes);
+    notes.prune(&n);
+    n.notes = notes;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
     let before = check(m);
@@ -111,22 +115,39 @@ pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
     }
 }
 
+/// Document `h` named by the entry just added to `n`, a `what`: one filed
+/// and booked by none standing, dated as the entry.
+fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Result<(), String> {
+    let (next, standing) = (n.entries.len(), m.standing());
+    let a = if what.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    match n.documents.get_mut(h) {
+        Some(d) if d.version().is_some() => Err(format!("{} is an agreement's document, not {a} {what}'s", d.path(h))),
+        Some(d) if d.date != date => Err(format!("{} is dated {}; {a} {what} is dated as its document", d.path(h), d.date)),
+        Some(d) if d.entry().is_none_or(|of| !standing[of]) => Ok(d.of = Some(Of::Entry(next))),
+        Some(d) => Err(format!("{} is the document of {} already; another {what}'s document is filed with `abo file` first", d.path(h), name(m, d.entry().unwrap_or_default()))),
+        None => Err("no document is filed under that name or hash; `abo file` files one, and says where, and `abo bills` lists those filed".into()),
+    }
+}
+
 fn build(m: &Books, op: &Op) -> Result<Books, String> {
     let mut n = m.clone();
     let next = m.entries.len() + 1;
     let about = |id: EntryId| m.entry(id).map(|e| e.description.clone()).ok_or(format!("no entry has the id {id}"));
     let entry = |date: Date, description: String, kind| Entry { date, description, kind };
     match op.clone() {
-        Op::Post { date, description, postings, mut link } => {
+        Op::Post { date, description, postings, mut link, document } => {
             if let (None, Some([p])) = (&link.partner, link.agreement.as_ref().and_then(|a| m.agreements.get(a)).map(|a| &a.parties[..])) {
                 link.partner = Some(p.clone());
             }
-            n.entries.push(entry(date, description, Kind::Plain(routed(m, postings, date), link)))
+            n.entries.push(entry(date, description, Kind::Plain(routed(m, postings, date), link)));
+            if let Some(h) = document {
+                booked_with(m, &mut n, &h, date, "entry")?;
+            }
         }
         Op::File { sha256, date, name, ext, of } => {
             if let Some(d) = m.documents.get(&sha256) {
                 let booked = match &d.of {
-                    Some(Of::Bill(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
+                    Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
                     Some(Of::Version(a, v)) => format!(", the document of version {v} of agreement {a}"),
                     _ => String::new(),
                 };
@@ -137,8 +158,12 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         Op::Unfile { sha256 } => match m.documents.get(&sha256) {
             Some(Document { of: Some(Of::Version(a, v)), .. }) => return Err(format!("this is the document of version {v} of agreement {a}; an agreement's documents are kept with it, as a record")),
             // As Bill: a reverted bill's document is booked by none.
-            Some(d) if d.bill().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
-            Some(d) => return Err(format!("{} is the document of {}; revert the bill first", d.path(&sha256), name(m, d.bill().unwrap_or_default()))),
+            Some(d) if d.entry().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
+            Some(d) => {
+                let of = d.entry().unwrap_or_default();
+                let what = if matches!(m.entry(of).map(|e| &e.kind), Some(Kind::Bill(..))) { "bill" } else { "entry" };
+                return Err(format!("{} is the document of {}; revert the {what} first", d.path(&sha256), name(m, of)));
+            }
             None => return Err("no document is filed with this hash; `abo bills` lists those filed".into()),
         },
         Op::Bill { date, description, mut postings, document, more, .. } => {
@@ -157,14 +182,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             n.entries.push(entry(date, description, Kind::Bill(postings, more)));
             if let Some(h) = document {
-                let standing = m.standing();
-                match n.documents.get_mut(&h) {
-                    Some(d) if d.version().is_some() => return Err(format!("{} is an agreement's document, not a bill's", d.path(&h))),
-                    Some(d) if d.date != date => return Err(format!("{} is dated {}; a bill is dated as its document", d.path(&h), d.date)),
-                    Some(d) if d.bill().is_none_or(|of| !standing[of]) => d.of = Some(Of::Bill(next)),
-                    Some(d) => return Err(format!("{} is the document of {} already; another bill's document is filed with `abo file` first", d.path(&h), name(m, d.bill().unwrap_or_default()))),
-                    None => return Err("no document is filed under that name or hash; `abo file` files one, and says where, and `abo bills` lists those filed".into()),
-                }
+                booked_with(m, &mut n, &h, date, "bill")?;
             }
         }
         Op::Invoice { date, mut customer, commodity, lines, rate, reason, reference, note, pdf, mut more } => {

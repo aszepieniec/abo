@@ -510,7 +510,7 @@ impl Store {
             let hand = was.entries.split_off(was.entries.len() - typed);
             for (k, e) in hand.into_iter().enumerate() {
                 let model::Kind::Plain(postings, link) = e.kind else { continue };
-                let op = model::Op::Post { date: e.date, description: e.description.clone(), postings, link };
+                let op = model::Op::Post { date: e.date, description: e.description.clone(), postings, link, document: None };
                 was = model::apply(&was, &op, today()?).map_err(|v| {
                     let id = self.books.entries.len() - typed + k + 1;
                     amiss(AmissKind::Problems, format!("`abo tidy` takes in no entry typed by hand that abo would not book: entry {id}, {:?} on {}, is refused:\n  {}\nMend it by hand at the line named, or take it out, and commit that.", e.description, e.date, v.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n  ")))

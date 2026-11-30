@@ -375,13 +375,13 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
     Some(match d.clone() {
         Draw::Post { from, to, q, description, when } => {
             let (a, b) = (pick(&from, &PLAIN).unwrap(), pick(&to, &[&PLAIN[..], &[RECEIVABLE]].concat()).unwrap());
-            Op::Post { date: when.at(today), description, postings: vec![Posting::new(a, q, "EUR"), Posting::new(b, -q, "EUR")], link: Default::default() }
+            Op::Post { date: when.at(today), description, postings: vec![Posting::new(a, q, "EUR"), Posting::new(b, -q, "EUR")], link: Default::default(), document: None }
         }
         Draw::File { sha256, name, bill, version, when } => {
             let versions: Vec<Of> = m.agreements.iter().flat_map(|(id, a)| (1..=a.versions.len() + 1).map(|n| Of::Version(id.clone(), n))).collect();
             let of = match version.and_then(|i| pick(&i, &versions)) {
                 Some(v) => Some(v),
-                None => bill.and_then(|i| pick(&i, &kind(|k| matches!(k, Kind::Bill(..))))).map(Of::Bill),
+                None => bill.and_then(|i| pick(&i, &kind(|k| matches!(k, Kind::Bill(..) | Kind::Plain(..))))).map(Of::Entry),
             };
             Op::File { sha256, date: when.at(today), name, ext: "pdf".into(), of }
         }
@@ -397,7 +397,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
                 owed.cost = Some(Amount { quantity: -total, commodity: "EUR".into() });
             }
             let postings = vec![Posting::new("Expenses:Hosting", net, "EUR"), Posting::new(if to_output { OUTPUT } else { INPUT }, vat, "EUR"), owed];
-            let loose: Vec<Hash> = m.documents.iter().filter(|(_, x)| x.version().is_none() && x.bill().is_none_or(|b| !standing[b])).map(|(h, _)| h.clone()).collect();
+            let loose: Vec<Hash> = m.documents.iter().filter(|(_, x)| x.version().is_none() && x.entry().is_none_or(|b| !standing[b])).map(|(h, _)| h.clone()).collect();
             let date = when.at(today);
             let due = due_in.and_then(|d| jiff::Span::new().try_days(d).ok()).and_then(|s| date.checked_add(s).ok());
             let more = BillMore { number: number.unwrap_or_default(), due, partner: partner.map(|i| pick(&i, &partners).unwrap_or_else(|| "zz-none".into())) };
@@ -830,7 +830,7 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
             let relinked: Vec<_> = m.documents.iter().filter(|(h, d)| n.documents.get(*h) != Some(d)).collect();
             prop_assert!(relinked.len() <= 1);
             for (h, d) in relinked {
-                prop_assert_eq!(&n.documents[h], &Document { of: Some(Of::Bill(n.entries.len())), ..d.clone() });
+                prop_assert_eq!(&n.documents[h], &Document { of: Some(Of::Entry(n.entries.len())), ..d.clone() });
             }
             prop_assert_eq!(m.documents.len(), n.documents.len());
         }
@@ -1156,7 +1156,7 @@ fn documents_keep_their_bill(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, op, n| {
         if op.is_some() {
             let standing = m.standing();
-            for (h, d) in m.documents.iter().filter(|(_, d)| d.bill().is_some_and(|b| standing[b])) {
+            for (h, d) in m.documents.iter().filter(|(_, d)| d.entry().is_some_and(|b| standing[b])) {
                 prop_assert_eq!(n.documents.get(h).and_then(|x| x.of.clone()), d.of.clone());
             }
         }
@@ -1605,7 +1605,7 @@ fn closed_dates_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64
     let Ok(m) = apply(&m, &Op::ConfigSet { key: "company.closed_through".into(), value: at.to_string() }, today) else { return Ok(()) };
     let c = m.config.company.closed_through.unwrap();
     let names = |r: &Outcome, code: &str| r.as_ref().is_err_and(|v| v.iter().any(|v| v.code == code));
-    let post = Op::Post { date: c, description: "Late".into(), postings: vec![Posting::new(BANK, Decimal::ONE, "EUR"), Posting::new("Equity:Opening", -Decimal::ONE, "EUR")], link: Default::default() };
+    let post = Op::Post { date: c, description: "Late".into(), postings: vec![Posting::new(BANK, Decimal::ONE, "EUR"), Posting::new("Equity:Opening", -Decimal::ONE, "EUR")], link: Default::default(), document: None };
     prop_assert!(names(&apply(&m, &post, today), "N2"));
     let record = Op::Record { account: "Expenses:Other".into(), commodity: "EUR".into(), date: c, balance: Decimal::ZERO, clears: BTreeSet::new() };
     prop_assert!(names(&apply(&m, &record, today), "N2"));
@@ -1696,14 +1696,14 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
         r => r.map_err(fail("booking"))?,
     };
     let first = n.entries.len();
-    prop_assert_eq!(n.documents[&h].bill(), Some(first));
+    prop_assert_eq!(n.documents[&h].entry(), Some(first));
     let unfiled = apply(&n, &Op::Unfile { sha256: h.clone() }, today);
     prop_assert!(unfiled.is_err());
     let twice = apply(&n, &file, today);
     prop_assert!(twice.is_err());
     let n = apply(&n, &Op::Revert { entry: first, date: today }, today).map_err(fail("reverting"))?;
     let n = apply(&n, &bill(&h), today).map_err(fail("booking again"))?;
-    prop_assert_eq!(n.documents[&h].bill(), Some(n.entries.len()));
+    prop_assert_eq!(n.documents[&h].entry(), Some(n.entries.len()));
 }
 
 /// N4: a payment moves money through a money account — an asset, not the
@@ -1904,7 +1904,7 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
 fn rename_op(op: &Op, f: &dyn Fn(&str) -> String) -> Op {
     let ps = |ps: &[Posting]| ps.iter().map(|p| Posting { account: f(&p.account), ..p.clone() }).collect();
     match op.clone() {
-        Op::Post { date, description, postings, link } => Op::Post { date, description, postings: ps(&postings), link },
+        Op::Post { date, description, postings, link, document } => Op::Post { date, description, postings: ps(&postings), link, document },
         Op::Bill { date, description, postings, document, again, more } => Op::Bill { date, description, postings: ps(&postings), document, again, more },
         Op::Pay { debt, date, amount, from, cost } => Op::Pay { debt, date, amount, from: f(&from), cost },
         Op::WriteOff { debt, date, to } => Op::WriteOff { debt, date, to: f(&to) },
@@ -1979,6 +1979,40 @@ fn names_mean_nothing(
     }
 }
 
+/// §2.11: a comment, wherever hledger reads one in a journal, is written
+/// back where it was, and changes nothing: the books with one on every
+/// entry, posting and declaration, and lines of their own about them, break
+/// the same rules and take or refuse each operation alike, the comments
+/// carried through.
+#[proptest]
+fn comments_are_kept_and_read_by_nothing(#[strategy(plan())] plan: Vec<Step>, next: Draw, #[strategy("[ -~]{0,12}")] text: String) {
+    let (m, today) = end(&plan);
+    let t = |w: &str| format!(" {w} {text}").trim_end().to_string();
+    let mut c = m.clone();
+    for id in (1..=m.entries.len()).filter(|&id| m.entry(id).is_some()) {
+        let postings = (0..m.postings(id).len()).map(|i| (i, Said { inline: Some(t("posting")), lines: vec![t("below")] })).collect();
+        c.notes.entries.insert(id, EntryNotes { before: vec![format!(";{}", t("above"))], on: Said { inline: Some(t("on")), lines: vec![t("under")] }, postings });
+        c.notes.ends.insert(m.entries[id - 1].date.year(), vec!["# the year's end".into()]);
+    }
+    let decls = m.accounts.iter().map(|a| Decl::Account(a.clone())).chain(m.commodities.keys().map(|k| Decl::Commodity(k.clone()))).chain(m.prices.keys().map(|(k, d)| Decl::Price(k.clone(), *d)));
+    for d in decls {
+        c.notes.decls.insert(d, DeclNotes { before: vec![format!(";{}", t("decl"))], inline: Some(t("its own")) });
+    }
+    c.notes.decls_end = vec!["; the end".into()];
+    let files = render(&c);
+    let back = parse(&files);
+    prop_assert_eq!(back.as_ref(), Ok(&c));
+    prop_assert_eq!(check(&c), check(&m));
+    let Some(op) = op(&next, &m, today) else { return Ok(()) };
+    let (ours, theirs) = (apply(&m, &op, today), apply(&c, &op, today));
+    prop_assert_eq!(codes(&ours), codes(&theirs), "{:?}", op);
+    if let (Ok(n), Ok(mut nc)) = (ours, theirs) {
+        prop_assert_eq!(&nc.notes.entries, &c.notes.entries);
+        nc.notes = n.notes.clone();
+        prop_assert_eq!(nc, n);
+    }
+}
+
 /// Every account the state names, declared or not.
 fn rename_collect(m: &Books) -> Vec<String> {
     let mut v: Vec<String> = m.all_postings().into_iter().map(|(_, _, p)| p.account).collect();
@@ -2049,6 +2083,7 @@ fn tidying_is_idempotent(#[strategy(plan())] plan: Vec<Step>, file: Index, edit:
 #[proptest]
 fn problems_name_lines_that_are_there(#[strategy(plan())] plan: Vec<Step>, file: Index, edit: Edit) {
     let f = edited(&last(&plan), &file, &edit);
+    for (n, t) in &f { for l in t.lines().filter(|l| l.contains('\u{60619}')) { eprintln!("DBG {n}: {l:?}"); } }
     let (_, problems) = read(&f);
     for p in problems.iter().filter(|p| p.contains(".journal:") || p.contains(".json:") || p.contains("bills/index:") || p.contains(".toml:")) {
         let (name, rest) = p.split_once(':').unwrap();
@@ -2101,15 +2136,15 @@ fn extremes_survive_hledger(#[strategy(0u32..9)] places: u32, negative: bool, #[
     let top = Decimal::from(BOUND) - unit;
     for q in [top, unit, Decimal::new(small, places)] {
         let q = if negative { -q } else { q };
-        let post = Op::Post { date: today, description: "Edge".into(), postings: vec![Posting::new("Equity:Opening", q, "ZZZ"), Posting::new("Assets:Bank", -q, "ZZZ")], link: Default::default() };
+        let post = Op::Post { date: today, description: "Edge".into(), postings: vec![Posting::new("Equity:Opening", q, "ZZZ"), Posting::new("Assets:Bank", -q, "ZZZ")], link: Default::default(), document: None };
         m = apply(&m, &post, today).map_err(|v| TestCaseError::fail(format!("{q}: {v:?}")))?;
     }
     let mut exchange = Posting::new("Equity:Opening", top, "ZZZ");
     exchange.cost = Some(eur(Decimal::from(BOUND) - Decimal::new(1, 2)));
     // Not through the bank, which holds ZZZ now (N12).
     let back = Posting { account: "Expenses:Other".into(), amount: eur(-(Decimal::from(BOUND) - Decimal::new(1, 2))), cost: None };
-    m = apply(&m, &Op::Post { date: today, description: "Exchange".into(), postings: vec![exchange, back], link: Default::default() }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
-    let over = Op::Post { date: today, description: "Over".into(), postings: vec![Posting::new("Equity:Opening", top + unit, "ZZZ"), Posting::new("Assets:Bank", -(top + unit), "ZZZ")], link: Default::default() };
+    m = apply(&m, &Op::Post { date: today, description: "Exchange".into(), postings: vec![exchange, back], link: Default::default(), document: None }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
+    let over = Op::Post { date: today, description: "Over".into(), postings: vec![Posting::new("Equity:Opening", top + unit, "ZZZ"), Posting::new("Assets:Bank", -(top + unit), "ZZZ")], link: Default::default(), document: None };
     prop_assert!(apply(&m, &over, today).is_err_and(|v| v.iter().any(|v| v.code == "I-K3")));
     prop_assert_eq!(parse(&render(&m)), Ok(m.clone()));
     hledger(&m, None).map_err(TestCaseError::fail)?;
@@ -2141,7 +2176,7 @@ fn any_text_the_rules_allow_survives(
     let account = format!("Expenses:{segment}");
     let mut m = fresh();
     m.accounts.insert(account.clone());
-    let post = Op::Post { date: today, description: description.clone(), postings: vec![Posting::new(&account, Decimal::ONE, "EUR"), Posting::new("Assets:Bank", -Decimal::ONE, "EUR")], link: Default::default() };
+    let post = Op::Post { date: today, description: description.clone(), postings: vec![Posting::new(&account, Decimal::ONE, "EUR"), Posting::new("Assets:Bank", -Decimal::ONE, "EUR")], link: Default::default(), document: None };
     let mut m = apply(&m, &post, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
     if check::lines_ok(&lines) {
         m = apply(&m, &Op::ConfigSet { key: "company.address".into(), value: lines.clone() }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
@@ -2469,7 +2504,7 @@ fn moved_accounts_take_nothing_new(#[strategy(plan())] plan: Vec<Step>, which: I
     let Some(a) = pick(&which, &m.moved.keys().cloned().collect::<Vec<_>>()) else { return Ok(()) };
     let to = m.moved[&a].clone();
     let c = m.config.company.currency.clone();
-    let post = |x: &str| Op::Post { date: today, description: "After the move".into(), postings: vec![Posting::new(x, Decimal::ONE, &c), Posting::new("Equity:Opening", -Decimal::ONE, &c)], link: Link::default() };
+    let post = |x: &str| Op::Post { date: today, description: "After the move".into(), postings: vec![Posting::new(x, Decimal::ONE, &c), Posting::new("Equity:Opening", -Decimal::ONE, &c)], link: Link::default(), document: None };
     let refused = |op: &Op| apply(&m, op, today).err().unwrap_or_default().iter().any(|v| v.code == "N15");
     prop_assert!(refused(&post(&a)), "a post to {} was not refused", a);
     prop_assert!(!refused(&post(&to)), "a post to {} was refused under N15", to);
@@ -2670,7 +2705,7 @@ fn a_bill_paid_when_it_came() {
 #[test]
 fn an_account_misnamed() {
     let m = fresh();
-    let post = |a: &str| Op::Post { date: day("2026-01-05"), description: "x".into(), postings: vec![Posting { account: a.into(), amount: eur(Decimal::ONE), cost: None }, Posting { account: "Equity:Opening".into(), amount: eur(-Decimal::ONE), cost: None }], link: Link::default() };
+    let post = |a: &str| Op::Post { date: day("2026-01-05"), description: "x".into(), postings: vec![Posting { account: a.into(), amount: eur(Decimal::ONE), cost: None }, Posting { account: "Equity:Opening".into(), amount: eur(-Decimal::ONE), cost: None }], link: Link::default(), document: None };
     for (typed, said) in [("Assets:bank", "Assets:Bank is"), ("Bank", "Assets:Bank is"), ("Assets:Bnak", "Assets:Bank is"), ("Assets:Wallet", "is not declared")] {
         let v = apply(&m, &post(typed), day("2026-02-01")).unwrap_err();
         assert!(v.iter().any(|v| v.code == "I-A1" && v.what.contains(said)), "{typed}: {v:?}");
@@ -2700,7 +2735,7 @@ fn an_account_holds_one_commodity_at_a_time() {
     let today = day("2026-02-01");
     let date = day("2026-01-05");
     let p = |a: &str, q: i64, c: &str| Posting::new(a, Decimal::new(q, 2), c);
-    m = apply(&m, &Op::Post { date, description: "Capital".into(), postings: vec![p(BANK, 100000, "EUR"), p("Equity:Opening", -100000, "EUR")], link: Link::default() }, today).unwrap();
+    m = apply(&m, &Op::Post { date, description: "Capital".into(), postings: vec![p(BANK, 100000, "EUR"), p("Equity:Opening", -100000, "EUR")], link: Link::default(), document: None }, today).unwrap();
     let bill = Op::Bill { date, description: "Hosting".into(), postings: vec![p("Expenses:Hosting", 1940, "EUR"), p(PAYABLE, -1940, "EUR")], document: None, again: false, more: BillMore::default() };
     m = apply(&m, &bill, today).unwrap();
     let id = m.entries.len();
@@ -2711,22 +2746,22 @@ fn an_account_holds_one_commodity_at_a_time() {
     m.accounts.insert("Assets:Dollars".into());
     let n = apply(&m, &pay("Assets:Dollars"), today).unwrap();
     // Once it holds USD, EUR goes to its account in EUR, declared with it.
-    let mixed = apply(&n, &Op::Post { date, description: "Mixed".into(), postings: vec![p("Assets:Dollars", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default() }, today).unwrap();
+    let mixed = apply(&n, &Op::Post { date, description: "Mixed".into(), postings: vec![p("Assets:Dollars", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert_eq!(mixed.postings(mixed.entries.len())[0].account, "Assets:Dollars:EUR");
     assert!(mixed.accounts.contains("Assets:Dollars:EUR") && mixed.postable("Assets:Dollars"));
     // Written so, it is the same: and it takes no other commodity.
-    let named = apply(&n, &Op::Post { date, description: "Named".into(), postings: vec![p("Assets:Dollars:EUR", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default() }, today).unwrap();
+    let named = apply(&n, &Op::Post { date, description: "Named".into(), postings: vec![p("Assets:Dollars:EUR", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert_eq!(named.postings(named.entries.len())[0].account, "Assets:Dollars:EUR");
-    let v = apply(&mixed, &Op::Post { date, description: "Wrong".into(), postings: vec![p("Assets:Dollars:EUR", 500, "USD"), p("Equity:Opening", -500, "USD")], link: Link::default() }, today).unwrap_err();
+    let v = apply(&mixed, &Op::Post { date, description: "Wrong".into(), postings: vec![p("Assets:Dollars:EUR", 500, "USD"), p("Equity:Opening", -500, "USD")], link: Link::default(), document: None }, today).unwrap_err();
     assert!(v.iter().any(|v| v.code == "N12" && v.what.starts_with("Assets:Dollars:EUR is named after EUR")), "{v:?}");
     // Two commodities to one account empty before, in one entry: the second to its own.
     let mut fresh_two = m.clone();
     fresh_two.accounts.insert("Assets:Wise".into());
-    let two = apply(&fresh_two, &Op::Post { date, description: "Both".into(), postings: vec![p("Assets:Wise", 100, "EUR"), p("Assets:Wise", 100, "USD"), p("Equity:Opening", -100, "EUR"), p("Equity:Opening", -100, "USD")], link: Link::default() }, today).unwrap();
+    let two = apply(&fresh_two, &Op::Post { date, description: "Both".into(), postings: vec![p("Assets:Wise", 100, "EUR"), p("Assets:Wise", 100, "USD"), p("Equity:Opening", -100, "EUR"), p("Equity:Opening", -100, "USD")], link: Link::default(), document: None }, today).unwrap();
     let accounts: Vec<String> = two.postings(two.entries.len()).into_iter().map(|p| p.account).collect();
     assert_eq!(accounts[..2], ["Assets:Wise", "Assets:Wise:USD"]);
     // The bank paying at a cost from its USD, once it holds some.
-    let with_usd = apply(&m, &Op::Post { date, description: "Dollars in".into(), postings: vec![p(BANK, 5000, "USD"), p("Equity:Opening", -5000, "USD")], link: Link::default() }, today).unwrap();
+    let with_usd = apply(&m, &Op::Post { date, description: "Dollars in".into(), postings: vec![p(BANK, 5000, "USD"), p("Equity:Opening", -5000, "USD")], link: Link::default(), document: None }, today).unwrap();
     assert!(with_usd.accounts.contains("Assets:Bank:USD"));
     let paid = apply(&with_usd, &pay(BANK), today).unwrap();
     assert!(paid.postings(paid.entries.len()).iter().any(|p| p.account == "Assets:Bank:USD" && p.amount.quantity == Decimal::new(-2100, 2)));
@@ -2741,15 +2776,15 @@ fn an_account_holds_one_commodity_at_a_time() {
     // A commodity named as an account holding another is not declared.
     let mut gbp = with_usd.clone();
     gbp.accounts.extend(["Assets:Cash".to_string(), "Assets:Cash:GBP".to_string()]);
-    gbp = apply(&gbp, &Op::Post { date, description: "Cash".into(), postings: vec![p("Assets:Cash:GBP", 100, "EUR"), p("Equity:Opening", -100, "EUR")], link: Link::default() }, today).unwrap();
+    gbp = apply(&gbp, &Op::Post { date, description: "Cash".into(), postings: vec![p("Assets:Cash:GBP", 100, "EUR"), p("Equity:Opening", -100, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert!(apply(&gbp, &Op::CommodityAdd("GBP".into(), 2), today).is_err());
     assert!(apply(&m, &Op::Pay { debt: id, date, amount: Decimal::new(1940, 2), from: BANK.into(), cost: None }, today).is_ok());
     // Emptied, the bank takes USD: the same payment at a cost goes through.
-    let emptied = apply(&m, &Op::Post { date, description: "Out".into(), postings: vec![p(BANK, -100000, "EUR"), p("Equity:Opening", 100000, "EUR")], link: Link::default() }, today).unwrap();
+    let emptied = apply(&m, &Op::Post { date, description: "Out".into(), postings: vec![p(BANK, -100000, "EUR"), p("Equity:Opening", 100000, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert!(apply(&emptied, &pay(BANK), today).is_ok());
     // Not money alone: an expense booked in EUR takes no USD, one never
     // used takes it; and a bill in USD waits while one in EUR is open.
-    let usd = |a: &str| Op::Post { date, description: "Software".into(), postings: vec![p(a, 2000, "USD"), p("Assets:Dollars", -2000, "USD")], link: Link::default() };
+    let usd = |a: &str| Op::Post { date, description: "Software".into(), postings: vec![p(a, 2000, "USD"), p("Assets:Dollars", -2000, "USD")], link: Link::default(), document: None };
     let hosting = apply(&n, &usd("Expenses:Hosting"), today).unwrap();
     assert_eq!(hosting.postings(hosting.entries.len())[0].account, "Expenses:Hosting:USD");
     let mut n2 = n.clone();
@@ -2774,7 +2809,7 @@ fn accounts_in_commodities_are_their_accounts_own() {
     let today = day("2026-02-01");
     let date = day("2026-01-05");
     let p = |a: &str, q: i64, c: &str| Posting::new(a, Decimal::new(q, 2), c);
-    let post = |m: &Books, ps: Vec<Posting>| apply(m, &Op::Post { date, description: "T".into(), postings: ps, link: Link::default() }, today);
+    let post = |m: &Books, ps: Vec<Posting>| apply(m, &Op::Post { date, description: "T".into(), postings: ps, link: Link::default(), document: None }, today);
     let last = |m: &Books| m.postings(m.entries.len()).into_iter().map(|p| p.account).collect::<Vec<_>>();
     m = post(&m, vec![p(BANK, 100000, "EUR"), p("Equity:Opening", -100000, "EUR")]).unwrap();
     // Written as the bank's account in EUR, while the bank holds EUR: the bank.
@@ -2788,7 +2823,7 @@ fn accounts_in_commodities_are_their_accounts_own() {
     assert_eq!(last(&n)[0], BANK);
     // Dated back: where it would have gone on its day. The bank held EUR
     // until it was emptied on the 20th, and USD from the 21st.
-    let on = |m: &Books, d: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(d), description: "D".into(), postings: ps, link: Link::default() }, today);
+    let on = |m: &Books, d: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(d), description: "D".into(), postings: ps, link: Link::default(), document: None }, today);
     let h = on(&m, "2026-01-20", vec![p(BANK, -100000, "EUR"), p("Equity:Opening", 100000, "EUR")]).unwrap();
     let h = on(&h, "2026-01-21", vec![p(BANK, 500, "USD"), p("Equity:Opening", -500, "USD")]).unwrap();
     assert_eq!(last(&h)[0], BANK);
@@ -2856,7 +2891,7 @@ fn exchanges_realise_by_the_cost_method() {
     let mut m = fresh();
     let today = day("2026-02-01");
     let usd = |q: i64, eur: i64| Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(q, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(eur, 0), commodity: "EUR".into() }) };
-    let post = |m: &Books, d: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(d), description: "X".into(), postings: ps, link: Link::default() }, today).unwrap();
+    let post = |m: &Books, d: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(d), description: "X".into(), postings: ps, link: Link::default(), document: None }, today).unwrap();
     m = post(&m, "2026-01-01", vec![Posting::new(BANK, Decimal::new(1000, 0), "EUR"), Posting::new("Equity:Opening", Decimal::new(-1000, 0), "EUR")]);
     m = post(&m, "2026-01-02", vec![usd(100, 90), Posting::new(BANK, Decimal::new(-90, 0), "EUR")]);
     m = post(&m, "2026-01-03", vec![usd(100, 100), Posting::new(BANK, Decimal::new(-100, 0), "EUR")]);

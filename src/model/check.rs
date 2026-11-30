@@ -569,14 +569,14 @@ pub fn check(m: &Books) -> Vec<Violation> {
         if !hash_ok(h) || !slug_ok(&d.name) || d.ext.is_empty() || !d.ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
             no!("I-B1", "{} is not a document's path", d.path(h));
         }
-        if let Some(of) = d.bill() {
+        if let Some(of) = d.entry() {
             match m.entry(of) {
-                Some(Entry { kind: Kind::Bill(..), date, .. }) if *date != d.date => no!("I-B1", "{} is dated {}, and names bill {of}, dated {date}; a bill is dated as its document", d.path(h), d.date),
-                Some(Entry { kind: Kind::Bill(..), .. }) => {}
-                _ => no!("I-B1", "{} names {of}, which is not a bill", d.path(h)),
+                Some(Entry { kind: Kind::Bill(..) | Kind::Plain(..), date, .. }) if *date != d.date => no!("I-B1", "{} is dated {}, and names entry {of}, dated {date}; an entry is dated as its document", d.path(h), d.date),
+                Some(Entry { kind: Kind::Bill(..) | Kind::Plain(..), .. }) => {}
+                _ => no!("I-B1", "{} names {of}, which is neither a bill nor an entry booked by hand", d.path(h)),
             }
             if !documented.insert(of) {
-                no!("I-B1", "two documents name bill {of}");
+                no!("I-B1", "two documents name entry {of}");
             }
         }
     }

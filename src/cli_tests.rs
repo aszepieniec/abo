@@ -421,6 +421,51 @@ fn abo_bill_paid_on_dates_the_payment() {
     assert!(!o.ok && o.json.as_ref().is_some_and(|j| j["rules"].to_string().contains("I-A1")), "{:?} {}", o.json, o.stderr);
 }
 
+/// An entry booked by hand takes a document as a bill does: booked with one
+/// filed, dated as it, or given one after; one each, and none it is not
+/// dated as.
+#[test]
+fn an_entry_booked_by_hand_takes_a_document() {
+    let (_parent, books) = opened();
+    let src = Dir::new();
+    let doc = |n: &str| {
+        let p = src.0.join(format!("{n}.pdf"));
+        std::fs::write(&p, format!("%PDF-1.4\n{n}\n%%EOF\n")).unwrap();
+        p.display().to_string()
+    };
+    let has = |id: usize| store::Store::open(&books).unwrap().books.documents.values().any(|d| d.of == Some(model::Of::Entry(id)));
+    let trade = |date: &str, doc: Option<&str>| {
+        let mut a = args(&["post", "--desc", "Kraken trade", "Assets:Bank=-10.00", "Expenses:Other"]);
+        a.extend(doc.map(|d| format!("--document={d}")));
+        a.extend(Some(date).filter(|d| !d.is_empty()).map(|d| format!("--date={d}")));
+        a
+    };
+    // Booked with one filed, and dated as it.
+    assert!(abo(&books, start(), &args(&["file", "--date", "2025-11-20", "--issuer", "Kraken", &doc("a")])).ok);
+    let filed = store::Store::open(&books).unwrap().books.documents.iter().map(|(h, d)| d.path(h)).next().unwrap();
+    let o = abo(&books, start(), &trade("", Some(&filed)));
+    assert!(o.ok, "{}", o.stderr);
+    let s = store::Store::open(&books).unwrap();
+    assert_eq!(s.books.entry(1).map(|e| e.date.to_string()), Some("2025-11-20".into()));
+    assert!(has(1));
+    assert!(std::fs::read_to_string(books.join("bills/index")).unwrap().trim_end().ends_with(" 1"));
+    // One each: not booked again, and not taken out under it.
+    assert!(!abo(&books, start(), &trade("", Some(&filed))).ok);
+    assert!(!abo(&books, start(), &args(&["unfile", &filed])).ok);
+    assert!(!abo(&books, start(), &args(&["file", "--date", "2025-11-20", "--issuer", "Kraken", "--for", "1", &doc("b")])).ok);
+    // Given one after it is booked, dated as it, and not another day's.
+    assert!(abo(&books, start(), &trade("2025-11-21", None)).ok);
+    assert!(!abo(&books, start(), &args(&["file", "--date", "2025-11-22", "--issuer", "Kraken", "--for", "2", &doc("c")])).ok);
+    let o = abo(&books, start(), &args(&["file", "--date", "2025-11-21", "--issuer", "Kraken", "--for", "2", &doc("c")]));
+    assert!(o.ok, "{}", o.stderr);
+    assert!(has(2));
+    // Reverted, its document is free for the entry booked in its place.
+    assert!(abo(&books, start(), &args(&["revert", "1"])).ok);
+    assert!(abo(&books, start(), &trade("", Some(&filed))).ok);
+    assert!(has(4));
+    assert!(abo(&books, start(), &args(&["check"])).ok);
+}
+
 /// A bill filed with its scan and paid when it came, and an agreement added
 /// or amended with its signed copy, or replacing another, are each one
 /// change, logged as the one command that makes it: run again, the log
@@ -439,7 +484,7 @@ fn a_change_of_several_operations_is_one_line_of_the_log() {
     assert_eq!(store::lines(&books).len(), before + 1);
     let s = store::Store::open(&books).unwrap();
     assert_eq!(s.books.status(1, &s.books.standing()), Some(model::Status::Settled));
-    assert!(s.books.documents.values().any(|d| d.of == Some(model::Of::Bill(1))));
+    assert!(s.books.documents.values().any(|d| d.of == Some(model::Of::Entry(1))));
     // Taken back as one, and booked again: the log, run again, agrees.
     assert!(abo(&books, start(), &args(&["undo"])).ok);
     assert!(abo(&books, start(), &bill("Stamps again", "3.00")).ok);
@@ -870,10 +915,10 @@ fn a_document_filed_for_a_bill_names_it(#[strategy(plan())] plan: Vec<Step>, bil
     let n = store::Store::open(&books).unwrap().books;
     let hash = store::sha256(bytes.as_bytes());
     if o.ok {
-        prop_assert_eq!(n.documents[&hash].bill(), Some(b));
+        prop_assert_eq!(n.documents[&hash].entry(), Some(b));
         prop_assert!(books.join(n.documents[&hash].path(&hash)).is_file());
     } else {
-        prop_assert!(m.documents.contains_key(&hash) || m.documents.values().any(|d| d.bill() == Some(b)) || model::apply(&m, &Op::File { sha256: hash, date: today, name: "acme-ag".into(), ext: "pdf".into(), of: Some(model::Of::Bill(b)) }, today).is_err(), "{}", o.stderr);
+        prop_assert!(m.documents.contains_key(&hash) || m.documents.values().any(|d| d.entry() == Some(b)) || model::apply(&m, &Op::File { sha256: hash, date: today, name: "acme-ag".into(), ext: "pdf".into(), of: Some(model::Of::Entry(b)) }, today).is_err(), "{}", o.stderr);
     }
 }
 

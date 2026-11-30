@@ -65,6 +65,87 @@ pub struct Books {
     /// Accounts moved, still declared where entries name them, each with
     /// the one it was moved to: nothing new is booked to them (N15).
     pub moved: BTreeMap<Account, Account>,
+    /// What hledger reads as a comment in a journal, kept where it was
+    /// written, and read by nothing abo does (§2.11).
+    pub notes: Notes,
+}
+
+/// The journals' comments, which abo keeps and reads nothing of (MODEL.md
+/// §2.11). Each line is held as written after its `;`, but those of a line
+/// of its own between entries or declarations, held whole.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    /// An entry's, by its id.
+    pub entries: BTreeMap<EntryId, EntryNotes>,
+    /// The lines of their own after the last entry of a year's journal.
+    pub ends: BTreeMap<i16, Vec<String>>,
+    /// A declaration's, in journal/accounts.journal.
+    pub decls: BTreeMap<Decl, DeclNotes>,
+    /// The lines of their own after the last declaration.
+    pub decls_end: Vec<String>,
+}
+
+/// An entry's comments: the lines of their own above it, its own comment,
+/// and its postings', by their place in it from 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntryNotes {
+    pub before: Vec<String>,
+    pub on: Said,
+    pub postings: BTreeMap<usize, Said>,
+}
+
+/// A comment as hledger reads one of an entry or a posting: on its line,
+/// then on the indented lines under it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub inline: Option<String>,
+    pub lines: Vec<String>,
+}
+
+impl Said {
+    pub fn is_empty(&self) -> bool {
+        self.inline.is_none() && self.lines.is_empty()
+    }
+}
+
+impl EntryNotes {
+    pub fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.on.is_empty() && self.postings.values().all(Said::is_empty)
+    }
+}
+
+/// A declaration in journal/accounts.journal.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Decl {
+    Account(Account),
+    Commodity(Commodity),
+    Price(Commodity, Date),
+}
+
+/// A declaration's comments: the lines of their own above it, and its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclNotes {
+    pub before: Vec<String>,
+    pub inline: Option<String>,
+}
+
+impl Notes {
+    /// Those of a declaration the books no longer hold, taken out with it:
+    /// its lines of their own go to the end of the file, so that none is
+    /// lost. An entry is never taken out but by undo, which gives back the
+    /// books before it, its comments with them.
+    pub fn prune(&mut self, m: &Books) {
+        let held = |d: &Decl| match d {
+            Decl::Account(a) => m.accounts.contains(a),
+            Decl::Commodity(c) => m.commodities.contains_key(c),
+            Decl::Price(c, d) => m.prices.contains_key(&(c.clone(), *d)),
+        };
+        let gone: Vec<Decl> = self.decls.keys().filter(|d| !held(d)).cloned().collect();
+        for d in gone {
+            let n = self.decls.remove(&d).unwrap_or_default();
+            self.decls_end.extend(n.before);
+        }
+    }
 }
 
 /// What someone said of a bill or an invoice: written under its entry. Who
@@ -147,7 +228,8 @@ pub struct Period {
 /// What a document is the document of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Of {
-    Bill(EntryId),
+    /// A bill, or an entry booked by hand: a receipt, a trade's record.
+    Entry(EntryId),
     /// An agreement, and the place of the version it is of, from 1.
     Version(Id, usize),
 }
@@ -755,10 +837,10 @@ impl Document {
         format!("{dir}/{}-{}-{}.{}", self.date, self.name, sha256.chars().take(8).collect::<String>(), self.ext)
     }
 
-    /// The bill it is the document of, if a bill.
-    pub fn bill(&self) -> Option<EntryId> {
+    /// The entry it is the document of, if one: a bill or a plain entry.
+    pub fn entry(&self) -> Option<EntryId> {
         match self.of {
-            Some(Of::Bill(b)) => Some(b),
+            Some(Of::Entry(b)) => Some(b),
             _ => None,
         }
     }
@@ -814,6 +896,7 @@ impl Books {
             agreements: BTreeMap::new(),
             comments: BTreeMap::new(),
             moved: BTreeMap::new(),
+            notes: Notes::default(),
         }
     }
 
@@ -1663,9 +1746,9 @@ impl Books {
         (id + 1..=self.entries.len()).find(|&r| standing[r] && self.entries[r - 1].kind.reverses() == Some(id))
     }
 
-    /// The document bill `id` has, by its hash, if one names it.
+    /// The document entry `id` has, by its hash, if one names it.
     pub fn document_of(&self, id: EntryId) -> Option<(&Hash, &Document)> {
-        self.documents.iter().find(|(_, d)| d.bill() == Some(id))
+        self.documents.iter().find(|(_, d)| d.entry() == Some(id))
     }
 
     pub fn open(&self, d: EntryId, standing: &[bool]) -> Decimal {

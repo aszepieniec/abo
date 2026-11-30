@@ -534,11 +534,15 @@ pub(crate) enum Cmd {
     /// company's, `@@ total cost` or `@ unit cost` after one exchanged for
     /// another; one may leave its amount out, to balance the others.
     Post {
-        /// Defaults to today.
+        /// Defaults to the document's date, else today.
         #[arg(long)]
         date: Option<String>,
         #[arg(long = "desc")]
         description: String,
+        /// The filed document it is booked with, by its path or hash: a
+        /// receipt, a trade's record.
+        #[arg(long)]
+        document: Option<String>,
         /// The partner it is about, by their id, as a salary paid to an
         /// employee: it is then listed on their page.
         #[arg(long)]
@@ -564,10 +568,11 @@ pub(crate) enum Cmd {
         /// Who issued it.
         #[arg(long)]
         issuer: String,
-        /// The bill it is the document of, by its id, when that is booked
-        /// already; or an agreement's version, as `acme-hosting/2`: its
-        /// contract or amendment as signed, kept under contracts/.
-        #[arg(long = "for", value_name = "BILL|AGREEMENT/N")]
+        /// The entry it is the document of, by its id, when that is booked
+        /// already: a bill, or one booked by `abo post`; or an agreement's
+        /// version, as `acme-hosting/2`: its contract or amendment as
+        /// signed, kept under contracts/.
+        #[arg(long = "for", value_name = "ENTRY|AGREEMENT/N")]
         bill: Option<String>,
         /// A PDF, JPEG, PNG or WebP.
         src: PathBuf,

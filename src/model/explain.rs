@@ -656,7 +656,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         "I-B1" => {
             let Op::File { sha256, date, name: issuer, ext, of } = op else { return vec![] };
             let bill = match of {
-                Some(Of::Bill(b)) => Some(b),
+                Some(Of::Entry(b)) => Some(b),
                 _ => None,
             };
             let mut v = vec![];
@@ -679,7 +679,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             }
             if let Some(b) = bill {
                 match m.entry(*b) {
-                    Some(Entry { kind: Kind::Bill(..), date: bd, .. }) => {
+                    Some(Entry { kind: Kind::Bill(..) | Kind::Plain(..), date: bd, .. }) => {
                         if bd != date {
                             v.push(format!("{} is dated {bd}; its document cannot be dated {date}", name(m, *b)));
                         }
@@ -687,7 +687,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                             v.push(format!("{} has a document already: {}", name(m, *b), d.path(h)));
                         }
                     }
-                    _ => v.push(format!("{} is not a bill", name(m, *b))),
+                    _ => v.push(format!("{} is neither a bill nor an entry booked by hand, which alone take a document", name(m, *b))),
                 }
             }
             v

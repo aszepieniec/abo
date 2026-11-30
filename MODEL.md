@@ -107,6 +107,7 @@ struct Books {
     agreements:  Map<Id, Agreement>,                          // contracts with partners, in versions (§2.9)
     comments:    Map<usize, Comment>,                         // what people said of bills and invoices (§2.10)
     moved:       Map<Account, Account>,                       // accounts moved, still declared, and where to (§5.1)
+    notes:       Notes,                                       // the journals' comments, which abo reads nothing of (§2.11)
 }
 ```
 
@@ -345,18 +346,21 @@ So they are not two kinds of one thing, and the model does not make them one.
 
 **A bill's document** is a file under `bills/`, kept as it came, and known by
 its hash; **an agreement's**, a contract or an amendment as signed, likewise
-under `contracts/` (§2.9):
+under `contracts/` (§2.9). **A `Plain` entry's document**, a receipt or the
+record of a trade, is kept as a bill's is, under `bills/`: its path is fixed
+when it is filed, before what books it is known. What this section says of
+a bill and its document holds of a `Plain` entry and its.
 
 ```rust
 struct Document {
     date: Date,
     name: Text,              // the issuer, as the path says it: a-z, 0-9 and '-'
     ext:  Text,              // pdf, jpg: a-z and 0-9
-    of:   Option<Of>,        // what it is the document of; none: a bill not booked yet
+    of:   Option<Of>,        // what it is the document of; none: not booked yet
 }
 
 enum Of {
-    Bill(EntryId),           // the bill it is the document of, once booked
+    Entry(EntryId),          // the Bill or Plain entry it is the document of, once booked
     Version(Id, usize),      // an agreement, and the place of the version it is of
 }
 ```
@@ -365,22 +369,23 @@ Its path follows from these and its hash:
 `bills/<year>/<date>-<name>-<first 8 digits of the hash>.<ext>`, or, of a
 version of agreement `<id>`, `contracts/<id>/<date>-<name>-<first 8 digits
 of the hash>.<ext>`. The hash is a check: the file at that path has it, or
-`parse` reports it (§8). One map holds both, so a file is filed once, as a
-bill's document or as an agreement's, not as both.
+`parse` reports it (§8). One map holds both, so a file is filed once, as an
+entry's document or as an agreement's, not as both.
 
-The document names its bill, not the bill its document: a booking and its
+The document names its entry, not the entry its document: a booking and its
 document come in either order, and the one that comes second records the link
 — on the document — so that no entry changes, as a statement names the
 postings it clears. What the set of documents says:
 
-- **Filed, not booked yet:** a document whose `of` is none, or names a bill
-  that does not stand. It may be taken out again (`unfile`), or booked; one
-  that names a standing bill may not be taken out.
-- **Booked, document missing:** a `Bill` entry no document names. An ordinary
-  state, not an error: filing the document later, for that booking, sets its
-  `of`.
-- **Booked again:** a document whose bill is reversed may name another, so
-  that a bill booked wrongly, reverted, and booked again keeps its document.
+- **Filed, not booked yet:** a document whose `of` is none, or names an
+  entry that does not stand. It may be taken out again (`unfile`), or
+  booked; one that names a standing entry may not be taken out.
+- **Booked, document missing:** a `Bill` or `Plain` entry no document names.
+  An ordinary state, not an error: filing the document later, for that
+  booking, sets its `of`.
+- **Booked again:** a document whose entry is reversed may name another, so
+  that an entry booked wrongly, reverted, and booked again keeps its
+  document.
 - **Duplicates:** filing a document whose hash is filed already is refused.
 
 An agreement's document is filed with the version it is of, in one
@@ -718,6 +723,65 @@ A comment moves nothing and is not an entry, but it is written in the
 journal, under the entry it is on (§7.2). That entry's text therefore
 changes when a comment on it is added or taken out, and only then.
 
+### 2.11 The journals' comments
+
+A **note** is a comment as hledger reads one in a year's journal or in
+`accounts.journal`, written by a person, not by abo. abo keeps each where it
+was written, and nothing abo does reads one.
+
+```rust
+struct Notes {
+    entries:   Map<EntryId, EntryNotes>,
+    ends:      Map<Year, Vec<Text>>,   // lines of their own after a year's last entry
+    decls:     Map<Decl, DeclNotes>,
+    decls_end: Vec<Text>,              // lines of their own after the last declaration
+}
+
+struct EntryNotes {
+    before:   Vec<Text>,               // lines of their own above the entry, whole
+    on:       Said,                    // the entry's comment
+    postings: Map<usize, Said>,        // a posting's, by its place in postings(e), from 0
+}
+
+struct Said {
+    inline: Option<Text>,              // after `;` on the entry's date line, or the posting's line
+    lines:  Vec<Text>,                 // after `;` on each indented line under it
+}
+
+enum Decl { Account(Account), Commodity(Commodity), Price(Commodity, Date) }
+
+struct DeclNotes {
+    before: Vec<Text>,                 // lines of their own above the declaration, whole
+    inline: Option<Text>,              // after `;` on its line; a moved account's, after the comma that ends `moved:`'s value
+}
+```
+
+The places are hledger's. An indented comment line under a date line, before
+the first posting, belongs to the entry; one under a posting, to that
+posting. A line of its own between entries, begun by `;`, `#` or `*`,
+belongs to the entry below it, past any statement between; one after the
+last entry, to the year's end. In `accounts.journal`, a comment line,
+indented or not, belongs to the declaration below it.
+
+`render` writes each note where it belongs: the entry's lines under its date
+line and above `; id:`, so that no note is read as one of abo's tags; a
+posting's lines under it; an inline note after two spaces and its `;`. A
+note's text is what follows its `;`, trailing spaces taken off, so a note
+written elsewhere in its entry, or with other spaces before its `;`, is not
+canonical, and tidying writes it in its place.
+
+**What abo reads of a note: nothing.** No rule names one, no operation takes
+or is refused for one, and no page or report shows one. hledger reads its
+tags (`doc:`, `type:`), which may change what hledger reports; that is the
+note's author's to say. Notes are written by hand, in a commit outside the
+log (G-O8). An entry never changes after it is added, so its notes stay with
+its id. A declaration taken out takes its inline note with it; its lines of
+their own go to `decls_end`, as no line a person wrote is dropped. Undo gives
+back the books before the change, their notes with them.
+
+A comment on a statement, or on a line of its own in `main.journal`, is no
+note: abo keeps none there (§8).
+
 ---
 
 ## 3. Guarantees
@@ -816,7 +880,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-B1 | Each document has a path of its own and is filed once; it keeps its bill while the bill stands, and follows it when it is booked again | I-B1 | `document_paths_are_distinct`, `documents_alike_are_refused`, `documents_keep_their_bill`, `a_document_follows_its_bill` |
+| G-B1 | Each document has a path of its own and is filed once; it keeps its entry, a bill or a plain entry, while the entry stands, and follows it when it is booked again | I-B1 | `document_paths_are_distinct`, `documents_alike_are_refused`, `documents_keep_their_bill`, `a_document_follows_its_bill`, `an_entry_booked_by_hand_takes_a_document` |
 | G-B2 | A bill is not booked twice by mistake: one owing what a standing bill owes, within a week of it or under the same number of the supplier's, is booked only when said to be another; one under a standing bill's number of the supplier's, owing the same, never; one from a partner under a number of theirs a standing bill of theirs has, never, whatever either owes | N8 | `bills_alike_are_refused_unless_another` |
 | G-B3 | What a bill says of itself besides its postings, the supplier's number, when it is due and who sent it, is read back as said, by abo and by hledger alike, and a due date is never before the bill | I-B3 | `files_say_the_state`, `hledger_reads_entries_as_written` |
 
@@ -836,6 +900,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
 | G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, through any undo, redo or tidy since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
 | G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin; behind the gateway, whoever wrote it is known by their user name, which each commit made for them says | §5 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
+| G-N4 | A comment hledger reads in a year's journal or in `accounts.journal` is written back where it was, through every operation and tidy; no rule reads it, and no operation is taken or refused for it | §2.11 | `comments_are_kept_and_read_by_nothing` |
 
 ### Corporate documents
 
@@ -999,9 +1064,9 @@ not reused: those missing below were rules about a value now derived.
 
 - **I-B1** A document's name and extension are well formed, and no two
   documents have one path — which takes two of one issuer and day whose hashes
-  share their first 32 bits. Its `of`, when a bill, names a `Bill` entry
-  dated as the document, and no two documents name the same bill; when a
-  version, one the agreement has (I-T2).
+  share their first 32 bits. Its `of`, when an entry, names a `Bill` or
+  `Plain` entry dated as the document, and no two documents name the same
+  entry; when a version, one the agreement has (I-T2).
 - **I-B2** A bill's booking credits exactly one liability account.
 - **I-B3** A bill's number of the supplier's is one line, trimmed, with nothing
   hidden and no comma — hledger ends a tag's value at a comma — and its due
@@ -1564,8 +1629,8 @@ journal/accounts.journal     # declarations, written by render
 journal/2026.journal         # the year's entries and statements
 invoices/2026/2026-0017.json # invoice 2026-0017's content and its PDF's hash, written by render
 invoices/2026/2026-0017.pdf  # made at issue, kept as made
-bills/2026/…                 # bills' documents, kept as they came; known by their hash
-bills/index                  # every bill's document: its hash, path and bill, written by render
+bills/2026/…                 # bills' and plain entries' documents, kept as they came; known by their hash
+bills/index                  # every such document: its hash, path and entry, written by render
 partners.toml                # partners, written by render
 contracts/acme-hosting.toml  # an agreement: its parties, status and versions, written by render
 contracts/acme-hosting/…     # an agreement's documents, kept as they came; known by their hash
@@ -1576,7 +1641,7 @@ corporate/…                  # the corporate documents, arranged as the compan
 
 `render` writes the text files: `abo.toml`, the journal, each invoice's and
 credit note's `.json`, `partners.toml`, each agreement's `.toml`, and the two
-indexes: `bills/index`, a line for each bill's document, `<hash> <path>
+indexes: `bills/index`, a line for each bill's or plain entry's document, `<hash> <path>
 <entry id or ->`, and `contracts/index`, a line for each agreement's, `<hash> <path>
 <agreement>/<version>`, each in the order of the hashes. An invoice's
 `.json` holds its content and its PDF's hash; a credit note's, its note and its
@@ -1855,12 +1920,12 @@ no rules of its own: it is where the two differ. One exception: a line of
   canonical by tidying, the rest by hand at the line named, and committed.
 - **`abo tidy`** rewrites what is committed canonically, as one commit, and
   says what remains that tidying cannot mend. It drops nothing a person
-  wrote. abo writes `;` in a journal only in its own tags, so a line
-  holding a comment as hledger reads one — after an amount, on a line of
-  its own in an entry, after a commodity — or a `#` comment in a TOML file,
-  that `render` does not write back, is a comment abo keeps none of. parse
-  reads past it, so the books are read and reports run, and says it as a
-  problem; tidying waits until it is taken out by hand. So for a journal
+  wrote. A comment in a year's journal or in `accounts.journal` is kept
+  (§2.11), and tidying writes it back in its place. One abo keeps none of
+  — on a statement, on a line of its own in `main.journal`, a `#` comment
+  in a TOML file — parse reads past, so the books are read and reports
+  run, and says as a problem; tidying waits until it is taken out by
+  hand. So for a journal
   abo does not write, included by hand, and an invoice's `.json` changed
   in a commit since it was issued (G-I3): tidying would take the one out
   and book the other. It writes no books that break a rule, as hledger
