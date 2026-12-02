@@ -168,22 +168,34 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
     // declared with a space before N13 is named too; else abo's `=` right
     // after it; else the first space.
     let ws = |c: char| c.is_whitespace();
-    let (account, rest) = match (text.find("  ").into_iter().chain(text.find('\t')).min(), text.find('=')) {
-        (Some(i), _) => (&text[..i], text[i..].trim_start()),
-        (None, Some(i)) if !text[..i].ends_with(ws) => (&text[..i], text[i + 1..].trim_start()),
-        _ => text.split_once(ws).map_or((text, ""), |(a, r)| (a, r.trim_start())),
+    // In a journal, as hledger reads one: the account's name ends at two
+    // spaces or tabs, one after the other, and holds all before them, one
+    // space, one tab, `=` or `;` among it. Typed, as abo post takes it.
+    let (account, rest) = match default {
+        None => match text.char_indices().zip(text.chars().skip(1)).find(|((_, a), b)| ws(*a) && ws(*b)) {
+            Some(((i, _), _)) => (&text[..i], text[i..].trim_start()),
+            None => (text, ""),
+        },
+        Some(_) => match (text.find("  ").into_iter().chain(text.find('\t')).min(), text.find('=')) {
+            (Some(i), _) => (&text[..i], text[i..].trim_start()),
+            (None, Some(i)) if !text[..i].ends_with(ws) => (&text[..i], text[i + 1..].trim_start()),
+            _ => text.split_once(ws).map_or((text, ""), |(a, r)| (a, r.trim_start())),
+        },
     };
-    // One space before an amount, and two after it or its cost: hledger
-    // reads the account's name up to the two, the amount among it.
-    if let Some((name, tail)) = account.split_once(ws) {
-        if tail.split_whitespace().any(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')) {
-            let fixed = [name, tail, rest].iter().filter(|s| !s.is_empty()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" ");
-            return Err(unreadable(format!(
-                "`{text}`: hledger reads an account's name up to two spaces or a tab, so it reads the account {account}{}. \
-                 Put two spaces between the account and the amount: `{}`",
-                if rest.is_empty() { ", with no amount".to_string() } else { format!(" and the amount {rest}") },
-                fixed.replacen(' ', "  ", 1),
-            )));
+    // An amount after one space, `=` or a tab: hledger reads the account's
+    // name up to two spaces, the amount among it.
+    let joined = account.find(|c: char| ws(c) || c == '=');
+    if let Some(at) = joined.filter(|&at| default.is_none() || ws(account[at..].chars().next().unwrap_or(' '))) {
+        let (name, tail) = (&account[..at], account[at..].trim_start_matches(|c: char| ws(c) || c == '='));
+        let amount = tail.split_whitespace().any(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+'));
+        let said = format!("`{text}`: hledger reads an account's name up to two spaces, so it reads the account {account}{}", if rest.is_empty() { ", with no amount".to_string() } else { format!(" and the amount {rest}") });
+        if amount {
+            let fixed = [tail, rest].iter().filter(|s| !s.is_empty()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" ");
+            return Err(unreadable(format!("{said}. Put two spaces between the account and the amount: `{name}  {fixed}`")));
+        }
+        if default.is_none() {
+            let what = if tail.starts_with(';') { "a comment after it begins after two spaces" } else { "an account's name holds no space" };
+            return Err(unreadable(format!("{said}: {what}")));
         }
     }
     // After the account, as hledger reads it: an account's name may hold `;`.
@@ -425,6 +437,8 @@ fn postings_as_hledger_writes_them() {
     // Left out where the others balance: nought in the company's currency;
     // as a journal is read, refused, as hledger reads it of no commodity.
     assert_eq!(read(&["Expenses:General 0", "Assets:Bank"]).unwrap()[1], "Assets:Bank|0 EUR|None");
+    // In a journal one space is no end of the account: hledger reads the line as its name.
+    assert!(postings_in(None, ["Expenses:General 4.50 CHF", "Assets:Cash  -4.50 CHF"]).unwrap_err().to_string().contains("reads the account Expenses:General 4.50 CHF, with no amount"));
     assert!(postings_in(None, ["Expenses:General  1 EUR", "Assets:Bank  -1 EUR", "Assets:Cash"]).unwrap_err().to_string().contains("Assets:Cash leaves its amount out"));
     assert!(read(&["Expenses:General", "12.50", "Assets:Bank"]).unwrap_err().to_string().contains("were given as words of their own"));
     for typed in [] as [&str; 0] {

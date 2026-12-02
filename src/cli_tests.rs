@@ -902,7 +902,7 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
     let tidy = abo(&books, today, &args(&["tidy"]));
     // A line hledger reads as a comment, say a `; next id:` edited, abo
     // keeps nowhere: tidy refuses to drop what it says, and names it.
-    let note = problems.iter().any(|p| p.contains("a comment, and abo keeps none") || p.contains("abo writes no such file"));
+    let note = problems.iter().any(|p| store::waits(p));
     let only_layout = state.as_ref().is_some_and(|s| model::check(s).is_empty()) && !note;
     if note && opens.is_ok() {
         let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
@@ -1109,7 +1109,9 @@ fn a_command_over_two_lines_is_read_whole() {
     let body = crate::repo::git_in(&books, &["log", "-1", "--format=%B"]).unwrap();
     assert!(body.contains("abo company $'--country=\\n'"), "{body}");
     let old = "Change the company's details\n\nabo company '--country=\n'\n";
-    crate::repo::git_in(&books, &["commit", "-q", "--amend", "-m", old]).unwrap();
+    // Dated as abo dated it, as a commit made before was: not remade.
+    let at = crate::repo::git_in(&books, &["log", "-1", "--format=%aI"]).unwrap().trim().to_string();
+    crate::repo::git_env(&books, &["commit", "-q", "--amend", "-m", old], &[("GIT_COMMITTER_DATE", at)]).unwrap();
     let last = store::lines(&books).pop().unwrap();
     assert_eq!(last["argv"], serde_json::json!(["company", format!("--country={country}")]));
     assert_eq!(last["what"], "Change the company's details");

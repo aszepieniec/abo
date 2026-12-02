@@ -79,7 +79,7 @@ fn m0() {
     }
 
     // balanced: commits
-    let o = abo(&dir, &["post", "--date", "2026-09-21", "--desc", "Acme Hosting", "Expenses:General=100.00", "Liabilities:Payable=-100.00"], "");
+    let o = abo(&dir, &["post", "--date", "2026-09-21", "--desc", "Acme Hosting", "Expenses:General=100.00", "Equity:Opening=-100.00"], "");
     assert!(o.status.success(), "balanced entry rejected: {}", err(&o));
     assert!(out(&o).contains("Booked entry 1: Acme Hosting"), "{}", out(&o));
     assert_eq!(commits(&dir), 2);
@@ -92,7 +92,7 @@ fn m0() {
     assert_eq!(lines[0]["argv"][0], "init");
     assert_eq!(
         lines[1]["argv"],
-        serde_json::json!(["post", "--date=2026-09-21", "--desc=Acme Hosting", "--", "Expenses:General  100.00 EUR", "Liabilities:Payable  -100.00 EUR"]),
+        serde_json::json!(["post", "--date=2026-09-21", "--desc=Acme Hosting", "--", "Expenses:General  100.00 EUR", "Equity:Opening  -100.00 EUR"]),
     );
     assert!(lines[1]["commit"].is_string(), "{log}");
 
@@ -102,7 +102,7 @@ fn m0() {
     let hook = dir.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
-    let o = abo(&dir, &["post", "--date", "2026-09-23", "--desc", "Uncommitted", "Expenses:General=5.00", "Liabilities:Payable=-5.00"], "");
+    let o = abo(&dir, &["post", "--date", "2026-09-23", "--desc", "Uncommitted", "Expenses:General=5.00", "Equity:Opening=-5.00"], "");
     std::fs::remove_file(&hook).unwrap();
     assert!(!o.status.success(), "commit refused by a hook succeeded");
     assert_eq!(std::fs::read_to_string(dir.join("journal/2026.journal")).unwrap(), journal);
@@ -114,11 +114,11 @@ fn m0() {
     // commodity or one in lower case, an amount finer than its commodity, an
     // undeclared account, and a description that is not one line
     for (postings, says) in [
-        (["Expenses:General=100.00", "Liabilities:Payable=-90.00"], "I-E1"),
-        (["Expenses:General=10 GBP", "Liabilities:Payable=-10 GBP"], "I-A1 (what is named is declared): the commodity GBP is not declared"),
-        (["Expenses:General=10 eur", "Liabilities:Payable=-10 eur"], "I-A1 (what is named is declared): the commodity eur is not declared"),
-        (["Expenses:General=1.001", "Liabilities:Payable=-1.001"], "I-K1"),
-        (["Expenses:Hostng=100.00", "Liabilities:Payable=-100.00"], "I-A1 (what is named is declared): Expenses:Hostng is not declared"),
+        (["Expenses:General=100.00", "Equity:Opening=-90.00"], "I-E1"),
+        (["Expenses:General=10 GBP", "Equity:Opening=-10 GBP"], "I-A1 (what is named is declared): the commodity GBP is not declared"),
+        (["Expenses:General=10 eur", "Equity:Opening=-10 eur"], "I-A1 (what is named is declared): the commodity eur is not declared"),
+        (["Expenses:General=1.001", "Equity:Opening=-1.001"], "I-K1"),
+        (["Expenses:Hostng=100.00", "Equity:Opening=-100.00"], "I-A1 (what is named is declared): Expenses:Hostng is not declared"),
     ] {
         let o = abo(&dir, &[&["post", "--date", "2026-09-22", "--desc", "Odd"][..], &postings].concat(), "");
         assert!(!o.status.success() && err(&o).contains(says), "{postings:?}: {}", err(&o));
@@ -127,7 +127,7 @@ fn m0() {
     // journal syntax smuggled through a string field: refused. `;` would
     // begin a comment, and a newline a second transaction.
     for desc in ["Acme ; bill: forged", "Acme\n2026-09-22 Sneaky\n  Equity:Opening  1.00 EUR"] {
-        let o = abo(&dir, &["post", "--date", "2026-09-22", "--desc", desc, "Expenses:General=100.00", "Liabilities:Payable=-100.00"], "");
+        let o = abo(&dir, &["post", "--date", "2026-09-22", "--desc", desc, "Expenses:General=100.00", "Equity:Opening=-100.00"], "");
         assert!(!o.status.success() && err(&o).contains("I-E0"), "injection not caught in {desc:?}: {}", err(&o));
     }
 
@@ -364,7 +364,7 @@ fn reconciliation() {
 
     // a back-dated entry lands in date order, so the assertion still holds
     // and hledger still loads the books
-    let o = abo(&dir, &["post", "--date", "2026-02-20", "--desc", "Late arrival", "Expenses:General=15.00", "Liabilities:Payable=-15.00"], "");
+    let o = abo(&dir, &["post", "--date", "2026-02-20", "--desc", "Late arrival", "Expenses:General=15.00", "Equity:Opening=-15.00"], "");
     assert!(o.status.success(), "back-dated entry rejected: {}", err(&o));
     let text = std::fs::read_to_string(dir.join("journal/2026.journal")).unwrap();
     let dates: Vec<&str> = text.lines().filter(|l| l.starts_with("2026")).map(|l| l.split_whitespace().next().unwrap()).collect();
@@ -417,10 +417,12 @@ fn statements() {
         let o = abo(&dir, args, "");
         assert!(o.status.success(), "{args:?}: {}", err(&o));
     };
+    // Owed outside bills and invoices: on accounts of their own (I-P3).
+    add(&["account", "add", "Liabilities:Loan"]);
     add(&["post", "--date", "2026-02-01", "--desc", "Sale",
-          "Assets:Receivable=1100.00", "Income:Sales=-1000.00", "Liabilities:VAT:Output=-100.00"]);
+          "Assets:Cash=1100.00", "Income:Sales=-1000.00", "Liabilities:VAT:Output=-100.00"]);
     add(&["post", "--date", "2026-03-01", "--desc", "Purchase",
-          "Expenses:General=200.00", "Assets:VAT:Input=20.00", "Liabilities:Payable=-220.00"]);
+          "Expenses:General=200.00", "Assets:VAT:Input=20.00", "Liabilities:Loan=-220.00"]);
 
     let pl = json(&dir, &["pl", "--period", "2026"]);
     assert_eq!(pl["sections"][0]["total"][0]["quantity"], "1000.00");

@@ -47,6 +47,7 @@ pub fn fill(command: &str) -> String {
                 "percent" => "21",
                 "number" => "2026-0001",
                 "agreement" => "acme",
+                "payable" => "Liabilities:Payable",
                 "issuer" => "Acme",
                 "cmd" => "balance",
                 "description" => "Paper",

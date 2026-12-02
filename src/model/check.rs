@@ -687,8 +687,12 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 Some(&more.number)
             }
             Kind::Reversal { of, number: Some(n) } => {
-                if !matches!(m.entry(*of).map(|e| &e.kind), Some(Kind::External(..))) {
-                    no!(@of Subject::Entry(id), "I-I6", "reversal {id} prints a credit note's number, and reverses no external invoice");
+                match m.entry(*of).map(|e| &e.kind) {
+                    Some(Kind::External(_, more)) if fold(&more.number) == fold(n) => {
+                        no!(@of Subject::Entry(id), "I-I6", "reversal {id}'s credit note prints the number of {}, which it reverses", super::explain::name(m, *of));
+                    }
+                    Some(Kind::External(..)) => {}
+                    _ => no!(@of Subject::Entry(id), "I-I6", "reversal {id} prints a credit note's number, and reverses no external invoice"),
                 }
                 Some(n)
             }
@@ -744,7 +748,11 @@ pub fn check(m: &Books) -> Vec<Violation> {
     let on: BTreeSet<Account> = (1..=m.entries.len()).filter_map(|d| m.debt(d)).map(|d| d.account).collect();
     // Its accounts in other commodities, beside it, too: `Assets:Receivable:USD`
     // by `Assets:Receivable:EUR`, before any debt is owed on it.
-    let families: BTreeSet<&str> = on.iter().map(|a| m.base_of(a)).filter(|b| on.iter().all(|a| a != b)).collect();
+    let mut families: BTreeSet<&str> = on.iter().map(|a| m.base_of(a)).filter(|b| on.iter().all(|a| a != b)).collect();
+    // The receivable and the payable, before any debt is on them: a plain
+    // entry there would close them to every debt to come.
+    let (receivable, payable) = (m.config.invoice.receivable.clone(), m.payable());
+    families.extend([Some(receivable.as_str()), payable.as_deref()].into_iter().flatten().filter(|a| m.accounts.contains(*a)));
     let on_debt = |a: &str| on.contains(a) || families.contains(m.base_of(a));
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
@@ -752,11 +760,13 @@ pub fn check(m: &Books) -> Vec<Violation> {
             Kind::Bill(..) | Kind::Invoice { .. } | Kind::External(..) => m.debt(id),
             Kind::Payment { of, .. } => m.debt(*of),
             Kind::Reversal { .. } | Kind::CreditNote { .. } | Kind::Gone => continue,
+            // Reversed, it moves nothing there with its reversal.
+            Kind::Plain(..) if !standing[id] => continue,
             Kind::Plain(..) => None,
         };
         let there: Vec<Posting> = m.postings(id).into_iter().filter(|p| on_debt(&p.account)).collect();
         if there.len() > 1 || there.iter().any(|p| own.as_ref().is_none_or(|d| d.account != p.account)) {
-            no!(@of Subject::Entry(id), "I-P3", "entry {id} posts to an account a debt is on, and is not that debt or its payment");
+            no!(@of Subject::Entry(id), "I-P3", "entry {id} posts to an account debts are on, {}, and is not a debt or its payment: what is owed is booked as a bill or an invoice", there.iter().map(|p| p.account.as_str()).collect::<Vec<_>>().join(" and "));
         }
     }
 
@@ -852,6 +862,16 @@ pub fn check(m: &Books) -> Vec<Violation> {
         Vat::Effective { input, output } => kinds.extend([(input, "Assets"), (output, "Liabilities")]),
     }
     kinds.extend(c.payment.values().map(|o| (&o.account, "Assets")));
+    // Debts are owed on the receivable and the payable, and no plain entry
+    // posts there (I-P3): not a VAT account, which invoices, bills and
+    // plain entries post to, nor one under or above one.
+    let vats: Vec<String> = m.vat_accounts().into_iter().cloned().collect();
+    let near = |a: &str, v: &str| a == v || a.strip_prefix(v).is_some_and(|r| r.starts_with(':')) || v.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
+    for (key, a) in [("invoice.receivable", Some(&c.invoice.receivable)), ("bill.payable", c.bill.payable.as_ref())] {
+        if let Some(v) = a.and_then(|a| vats.iter().find(|v| near(a, v))) {
+            no!("I-C3", "{key} names {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
+        }
+    }
     // No account moved: the settings follow a move (N15).
     for a in m.config_accounts() {
         if let Some(to) = m.moved_to(&a) {

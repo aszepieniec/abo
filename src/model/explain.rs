@@ -724,11 +724,11 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         }
         "I-B2" => {
             // The payable; else a liability declared; else one to declare.
-            let such = match m.payable().or_else(|| m.accounts.iter().find(|a| class(a) == "Liabilities" && m.postable(a)).cloned()) {
+            let such = match m.payable().or_else(|| m.accounts.iter().find(|a| m.payable_free(a)).cloned()) {
                 // No payable set: a bill paid when it came waits for one.
                 Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs, `abo config set bill.payable {a}`"),
                 Some(a) => a,
-                None => "Liabilities:Payable, declared first, `abo account add Liabilities:Payable`".into(),
+                None => format!("{0}, declared first, `abo account add {0}`", m.payable_to_declare()),
             };
             // The payable credited in more than one posting: one, with all it owes.
             if let Op::Bill { postings, .. } = op {
@@ -837,7 +837,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             let mut v = vec![];
             if added {
                 // Or one beside a debt's account, in another commodity (check.rs).
-                let families: BTreeSet<&str> = on_n.iter().map(|a| n.base_of(a)).filter(|b| on_n.iter().all(|a| a != b)).collect();
+                let mut families: BTreeSet<&str> = on_n.iter().map(|a| n.base_of(a)).filter(|b| on_n.iter().all(|a| a != b)).collect();
+                let (receivable, payable) = (n.config.invoice.receivable.clone(), n.payable());
+                families.extend([Some(receivable.as_str()), payable.as_deref()].into_iter().flatten().filter(|a| n.accounts.contains(*a)));
                 let there: Vec<Account> = n.postings(next).into_iter().map(|p| p.account).filter(|a| on_n.contains(a) || families.contains(n.base_of(a))).collect();
                 for a in there.iter().collect::<BTreeSet<_>>() {
                     v.push(match (op, n.debt(next)) {

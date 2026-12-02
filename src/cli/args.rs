@@ -599,7 +599,12 @@ pub(crate) enum Cmd {
     Uncomment { id: String },
     /// The comments on bills and invoices, with their ids, oldest first; on
     /// one, given its id or number.
-    Comments { entry: Option<String> },
+    Comments {
+        entry: Option<String>,
+        /// An invoice written elsewhere, by the number it prints.
+        #[arg(long, conflicts_with = "entry")]
+        number: Option<String>,
+    },
     /// hledger balance, of these books: `abo balance Expenses -M --period 2026`.
     #[command(alias = "bal", after_help = PASSED_HELP)]
     Balance {

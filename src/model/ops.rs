@@ -127,6 +127,7 @@ fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Re
     let a = if what.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     match n.documents.get_mut(h) {
         Some(d) if d.version().is_some() => Err(format!("{} is an agreement's document, not {a} {what}'s", d.path(h))),
+        Some(d) if d.invoice().is_some() => Err(format!("{} is the PDF of {}, not {a} {what}'s document", d.path(h), name(m, d.invoice().unwrap_or_default()))),
         Some(d) if d.date != date => Err(format!("{} is dated {}; {a} {what} is dated as its document", d.path(h), d.date)),
         Some(d) if d.entry().is_none_or(|of| !standing[of]) => Ok(d.of = Some(Of::Entry(next))),
         Some(d) => Err(format!("{} is the document of {} already; another {what}'s document is filed with `abo file` first", d.path(h), name(m, d.entry().unwrap_or_default()))),
@@ -136,12 +137,20 @@ fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Re
 
 /// A PDF filed with the entry just added to `n`, as the document `of` it:
 /// named after the number it prints.
-fn filed_with(n: &mut Books, document: Option<(Hash, String)>, date: Date, of: Of) -> Result<(), String> {
+fn filed_with(m: &Books, n: &mut Books, document: Option<(Hash, String)>, date: Date, of: Of) -> Result<(), String> {
     let Some((h, ext)) = document else { return Ok(()) };
-    if let Some(d) = n.documents.get(&h) {
+    let printed = n.entries.last().and_then(|e| e.kind.printed()).unwrap_or("credit note");
+    if let Some(d) = n.documents.get_mut(&h) {
+        // Booked again (MODEL.md §2.5): the PDF of an invoice reverted, or
+        // of its credit note, names the entry that books it again, filed
+        // where it is, under the same date and number.
+        let again = d.invoice().is_some_and(|was| !m.standing()[was]) && std::mem::discriminant(d.of.as_ref().unwrap_or(&of)) == std::mem::discriminant(&of) && d.date == date && d.name == number_name(printed);
+        if again {
+            d.of = Some(of);
+            return Ok(());
+        }
         return Err(format!("this document is filed already, as {}", d.path(&h)));
     }
-    let printed = n.entries.last().and_then(|e| e.kind.printed()).unwrap_or("credit note");
     n.documents.insert(h, Document { date, name: number_name(printed), ext, of: Some(of) });
     Ok(())
 }
@@ -162,18 +171,28 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
         }
         Op::File { sha256, date, name, ext, of } => {
-            if let Some(d) = m.documents.get(&sha256) {
+            // An external invoice's PDF, its invoice reverted, for the one
+            // that books it again under its date and number (MODEL.md §2.5).
+            let again = |d: &Document| d.invoice().is_some_and(|was| !m.standing()[was]) && of.as_ref().is_some_and(|o| d.of.as_ref().is_some_and(|x| std::mem::discriminant(x) == std::mem::discriminant(o))) && d.date == date && d.name == name;
+            if let Some(d) = m.documents.get(&sha256).filter(|d| again(d)) {
+                n.documents.insert(sha256, Document { of, ..d.clone() });
+            } else if let Some(d) = m.documents.get(&sha256) {
                 let booked = match &d.of {
                     Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
                     Some(Of::Version(a, v)) => format!(", the document of version {v} of agreement {a}"),
                     _ => String::new(),
                 };
                 return Err(format!("this document is filed already, as {}{booked}", d.path(&sha256)));
+            } else {
+                n.documents.insert(sha256, Document { date, name, ext, of });
             }
-            n.documents.insert(sha256, Document { date, name, ext, of });
         }
         Op::Unfile { sha256 } => match m.documents.get(&sha256) {
             Some(Document { of: Some(Of::Version(a, v)), .. }) => return Err(format!("this is the document of version {v} of agreement {a}; an agreement's documents are kept with it, as a record")),
+            Some(d) if d.invoice().is_some_and(|of| m.standing()[of]) => {
+                let of = d.invoice().unwrap_or_default();
+                return Err(format!("{} is the PDF of {}; revert it first", d.path(&sha256), name(m, of)));
+            }
             // As Bill: a reverted bill's document is booked by none.
             Some(d) if d.entry().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
             Some(d) => {
@@ -278,7 +297,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 };
             }
             n.entries.push(entry(date, description, Kind::External(postings, more)));
-            filed_with(&mut n, document, date, Of::External(next))?;
+            filed_with(m, &mut n, document, date, Of::External(next))?;
         }
         Op::WriteOff { debt, date, to } => {
             let standing = m.standing();
@@ -296,7 +315,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::Revert { entry: id, date, number, document } => {
             n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
-            filed_with(&mut n, document, date, Of::Reversal(next))?;
+            filed_with(m, &mut n, document, date, Of::Reversal(next))?;
         }
         Op::Record { account, commodity, date, balance, clears } => {
             // Of `Assets:Bank` in CHF: recorded on `Assets:Bank`, of it and of
@@ -681,7 +700,15 @@ fn payment(m: &Books, debt: EntryId, date: Date, amount: Decimal, from: &str, co
 /// the company's currency there still, and those in another beside it,
 /// `Assets:ReceivableUSD`: an account posted to takes none under it (I-A2).
 pub fn owed_on(m: &Books, account: &str, commodity: &str) -> Account {
-    let posted = |a: &str| (1..=m.entries.len()).any(|id| m.postings(id).iter().any(|p| p.account == a));
+    // Posted to by a debt or its payment, or by a plain entry that stands:
+    // one reversed, and its reversal, move nothing there (I-P3).
+    let standing = m.standing();
+    let counts = |id: EntryId| match m.entries[id - 1].kind {
+        Kind::Plain(..) => standing[id],
+        Kind::Reversal { of, .. } => !matches!(m.entry(of).map(|e| &e.kind), Some(Kind::Plain(..))),
+        _ => true,
+    };
+    let posted = |a: &str| (1..=m.entries.len()).any(|id| counts(id) && m.postings(id).iter().any(|p| p.account == a));
     let base = m.base_of(account);
     // Named under one that owed on itself before: as those books owe.
     if base != account && posted(base) {

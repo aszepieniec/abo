@@ -249,10 +249,11 @@ pub fn bills(b: &Books, today: model::Date) -> Vec<BillRow> {
         .collect()
 }
 
-/// The documents filed and not booked: none names a bill that stands.
+/// The documents filed and not booked: none names a bill that stands, nor
+/// is an agreement's or an external invoice's, which no bill books.
 pub fn waiting(b: &Books) -> Vec<String> {
     let standing = b.standing();
-    b.documents.iter().filter(|(_, d)| d.version().is_none() && d.entry().is_none_or(|of| !standing[of])).map(|(h, d)| d.path(h)).collect()
+    b.documents.iter().filter(|(_, d)| d.version().is_none() && d.invoice().is_none() && d.entry().is_none_or(|of| !standing[of])).map(|(h, d)| d.path(h)).collect()
 }
 
 #[derive(serde::Serialize)]

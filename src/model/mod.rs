@@ -1775,10 +1775,13 @@ impl Books {
                 // No payable set, nor one to fall back on: set one, a
                 // liability declared already where there is one.
                 None => {
-                    let to = self.accounts.iter().find(|a| class(a) == "Liabilities" && self.postable(a)).cloned();
+                    let to = self.accounts.iter().find(|a| self.payable_free(a)).cloned();
                     return Err(match to {
                         Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: `abo config set bill.payable {a}`, or the liability it is owed on"),
-                        None => "a bill paid when it came is owed on the payable, then paid from the money account, and no liability is declared to be it: `abo account add Liabilities:Payable`, then `abo config set bill.payable Liabilities:Payable`".to_string(),
+                        None => {
+                            let a = self.payable_to_declare();
+                            format!("a bill paid when it came is owed on the payable, then paid from the money account, and no liability is declared to be it: `abo account add {a}`, then `abo config set bill.payable {a}`")
+                        }
                     });
                 }
             },
@@ -1810,6 +1813,23 @@ impl Books {
         postings.push(Posting { account: owes, amount: total, cost: None });
         let from = ps.iter().find(|p| money(p)).map_or(from, |p| as_typed(p).account);
         Ok(Some(PaidAtOnce { postings, from, amount: -amount.quantity, cost }))
+    }
+
+    /// Whether `a` may be set as the payable: a liability declared, no VAT
+    /// account, and no plain entry that stands posts to it or under it
+    /// (I-C3, I-P3).
+    pub fn payable_free(&self, a: &str) -> bool {
+        let standing = self.standing();
+        class(a) == "Liabilities"
+            && self.postable(a)
+            && !self.vat_accounts().iter().any(|v| v.as_str() == a)
+            && !(1..=self.entries.len()).any(|id| standing[id] && matches!(self.entries[id - 1].kind, Kind::Plain(..)) && self.postings(id).iter().any(|p| self.base_of(&p.account) == a))
+    }
+
+    /// A liability to declare and set as the payable, where none declared
+    /// may be: `Liabilities:Payable`, or another name where that is taken.
+    pub fn payable_to_declare(&self) -> &'static str {
+        ["Liabilities:Payable", "Liabilities:Bills", "Liabilities:Suppliers"].into_iter().find(|a| !self.accounts.contains(*a)).unwrap_or("Liabilities:Creditors")
     }
 
     /// Where a bill paid when it came is owed: `bill.payable`; in books

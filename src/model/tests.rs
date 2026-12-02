@@ -1071,7 +1071,7 @@ fn refusals_speak_of_the_books_before(#[strategy(plan())] plan: Vec<Step>) {
                 for t in numbers_after(w, word) {
                     // abo's number, or the one an external invoice prints.
                     let numbered = t.len() == 9 && t.as_bytes()[4] == b'-' && !t[5..].contains('-');
-                    let printed = (1..=m.entries.len()).any(|id| m.entries[id - 1].kind.printed() == Some(&t[..]));
+                    let printed = (1..=m.entries.len()).any(|id| m.entries[id - 1].kind.printed().is_some_and(|p| p == t || w.contains(&format!("{word}{p}"))));
                     prop_assert!(numbered || printed, "{} names {}{} by its id: {:?}", x, word, t, op);
                 }
             }
@@ -1618,11 +1618,12 @@ fn hledger_catches_what_check_catches(#[strategy(plan())] plan: Vec<Step>, tampe
     prop_assert!(hledger_runs(&m, &[&["check", "accounts", "commodities", "balanced"]]).is_err(), "hledger reads what was tampered");
 }
 
-/// Accounts a removal must leave declared: every one posted to, stated, or
-/// named by the configuration.
+/// Accounts a removal must leave declared: every one posted to, stated,
+/// moved to (I-A4), or named by the configuration.
 fn in_use(m: &Books) -> BTreeSet<Account> {
     let mut a: BTreeSet<Account> = m.all_postings().into_iter().map(|(_, _, p)| p.account).collect();
     a.extend(m.statements.keys().map(|k| k.0.clone()));
+    a.extend(m.moved.values().cloned());
     a.extend(m.config_accounts());
     a
 }
@@ -1670,8 +1671,9 @@ fn declaring_under_a_posted_account_is_refused(#[strategy(plan())] plan: Vec<Ste
     let (m, today) = end(&plan);
     let a = pick(&account, &in_use(&m).into_iter().collect::<Vec<_>>()).unwrap();
     let under = apply(&m, &Op::AccountAdd(format!("{a}:Sub")), today);
-    // Under an account in a commodity, which takes none: said by I-A3.
-    prop_assert!(under.as_ref().is_err_and(|v| v.iter().any(|v| v.code == "I-A2" || v.code == "I-A3")), "{}: {:?}", a, under.map(|_| ()));
+    // Under an account in a commodity, which takes none: said by I-A3;
+    // under one moved to, which takes the postings moved: by I-A4.
+    prop_assert!(under.as_ref().is_err_and(|v| v.iter().any(|v| ["I-A2", "I-A3", "I-A4"].contains(&v.code))), "{}: {:?}", a, under.map(|_| ()));
 }
 
 /// N2 and N6: once a period is closed, an entry or a statement dated in it is
@@ -3028,7 +3030,9 @@ fn exchanges_realise_by_the_cost_method() {
     m = apply(&m, &at(110, "USD", "2026-01-06"), today).unwrap();
     assert_eq!(m.not_realised(None), Decimal::new(5, 0));
     let p = |a: &str, q: i64, c: &str| Posting::new(a, Decimal::new(q, 0), c);
-    let owed = |q: i64, eur: i64| Posting { account: "Liabilities:Payable".into(), amount: Amount { quantity: Decimal::new(q, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(eur, 0), commodity: "EUR".into() }) };
+    // Owed on a liability of its own: plain entries post to no payable (I-P3).
+    m.accounts.insert("Liabilities:Loan".into());
+    let owed = |q: i64, eur: i64| Posting { account: "Liabilities:Loan".into(), amount: Amount { quantity: Decimal::new(q, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(eur, 0), commodity: "EUR".into() }) };
     // A bill of 30 USD booked at 31 EUR, while USD is held: nothing given out.
     let before = m.realised(None, None);
     m = post(&m, "2026-01-07", vec![p("Expenses:Other", 31, "EUR"), owed(-30, -31)]);

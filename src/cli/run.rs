@@ -122,7 +122,9 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
             // An invoice written elsewhere, or its credit note: its PDF, named
             // after the number it prints, and dated as it.
-            let printed = bill.as_deref().and_then(|b| b.parse::<usize>().ok()).and_then(|id| {
+            // `06` is no id, as abo writes none so (MODEL.md §2.7).
+            let id_of = |b: &str| b.parse::<usize>().ok().filter(|_| !b.starts_with('0'));
+            let printed = bill.as_deref().and_then(id_of).and_then(|id| {
                 let e = s.books.entry(id)?;
                 let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if matches!(s.books.entry(of).map(|x| &x.kind), Some(model::Kind::External(..))));
                 match &e.kind {
@@ -149,7 +151,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let of = match bill.as_deref().map(|b| b.rsplit_once('/')) {
                 None => None,
                 Some(Some((a, n))) => Some(model::Of::Version(a.to_string(), n.parse().map_err(|_| anyhow::anyhow!("--for {a}/{n}: {n} is not a version's number, such as 1"))?)),
-                Some(None) => Some(model::Of::Entry(bill.as_deref().unwrap().parse().map_err(|_| input::Unreadable(format!("--for {} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
+                Some(None) => Some(model::Of::Entry(bill.as_deref().and_then(id_of).ok_or_else(|| input::Unreadable(format!("--for {} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
             };
             let doc = model::Document { date: input::day(Some(&date))?, name, ext, of };
             let path = doc.path(&sha256);
@@ -172,13 +174,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let id = id.trim().parse().map_err(|_| input::not_found(format!("there is no comment {id}: give its id, as `abo comments` shows it")))?;
             changed(&mut s, &Op::Uncomment { id }, &[], cli.json)
         }
-        Cmd::Comments { entry } => {
+        Cmd::Comments { entry, number } => {
             let s = Store::open(&here)?;
             still(&s);
-            let of = entry.map(|e| input::debt(&s.books, &e)).transpose()?;
+            let of = (entry.is_some() || number.is_some()).then(|| input::debt_or_number(&s.books, entry.as_deref(), number.as_deref())).transpose()?;
             if let Some(o) = of {
                 match s.books.entry(o).map(|e| &e.kind) {
-                    Some(model::Kind::Bill(..) | model::Kind::Invoice { .. }) => {}
+                    Some(model::Kind::Bill(..) | model::Kind::Invoice { .. } | model::Kind::External(..)) => {}
                     Some(_) => anyhow::bail!("{} is neither a bill nor an invoice, which alone hold comments", model::name(&s.books, o)),
                     None => return Err(input::not_found(format!("there is no entry {o}"))),
                 }
@@ -461,7 +463,8 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     lines.join("\n")
                 };
                 if !waiting.is_empty() {
-                    out += &format!("\n\nFiled, not booked yet; `abo bill --document <path> --desc <description> 'Expenses:General <amount>' Liabilities:Payable` books one:\n  {}", waiting.join("\n  "));
+                    let payable = s.books.payable().unwrap_or("Liabilities:Payable".into());
+                    out += &format!("\n\nFiled, not booked yet; `abo bill --document <path> --desc <description> 'Expenses:General <amount>' {payable}` books one:\n  {}", waiting.join("\n  "));
                 }
                 out
             })
@@ -1308,12 +1311,19 @@ fn mending(s: &Store) -> String {
     let broken = model::check(&s.books);
     // Mended by a command: what lacks a declaration, what is only not as
     // abo writes it; by hand, the rest.
-    let note = |p: &String| p.contains("a comment, and abo keeps none") || p.contains("abo writes no such file") || p.contains("an issued invoice never changes");
+    let note = |p: &String| store::waits(p);
     let mut by_hand = s.problems.iter().filter(|p| !p.contains(": not as abo writes it") || note(p)).count();
-    // abo changes nothing while an entry typed by hand is there: what it
-    // breaks is mended by hand too.
-    if s.problems.iter().any(|p| p.contains("is an entry abo did not write")) && !broken.is_empty() {
-        return format!("To mend them:\n  {}", store::by_hand_first(&broken));
+    // A line tidy waits on holds every change up: mended by hand, and what
+    // the books break with it.
+    if s.problems.iter().any(note) {
+        let rest = if broken.is_empty() { String::new() } else { format!("\n  {}", store::by_hand_first(&s.books, &broken)) };
+        return format!("To mend them:\n  by hand, at the line named, as each says, then committed yourself; abo changes nothing until then{rest}");
+    }
+    // abo changes nothing while text is not as abo writes it, an entry
+    // typed by hand among it, and tidy writes no books that break a rule:
+    // what they break is mended by hand.
+    if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !broken.is_empty() {
+        return format!("To mend them:\n  {}", store::by_hand_first(&s.books, &broken));
     }
     for v in &broken {
         let line = match (&v.of, v.code) {
@@ -1323,6 +1333,19 @@ fn mending(s: &Store) -> String {
             (model::Subject::Account(_), "I-A1") => continue,
             (model::Subject::Commodity(c), "I-A1") if c.to_uppercase() != *c => format!("`abo commodity add {} <places>`, and {c} written {0}", c.to_uppercase()),
             (model::Subject::Commodity(c), "I-A1") => format!("`abo commodity add {c} <places>`"),
+            // A plain entry to the receivable or payable: reverted, it moves nothing there.
+            (model::Subject::Entry(id), "I-P3") if matches!(s.books.entry(*id).map(|e| &e.kind), Some(model::Kind::Plain(..))) => {
+                // Reverted where a change may move it; where N9 refuses,
+                // as a statement shows it, its posting moved by hand to an
+                // account of its own.
+                let revert = model::Op::Revert { entry: *id, date: store::today().unwrap_or(s.books.entries[*id - 1].date), number: None, document: None };
+                match model::apply(&s.books, &revert, store::today().unwrap_or(s.books.entries[*id - 1].date)) {
+                    Err(v) if v.iter().any(|v| v.code == "N9") => format!(
+                        "by hand: a statement shows entry {id}, so `abo revert {id}` is refused (N9); at its line, post what it posts to the receivable or payable to an account of its own, such as Equity:Opening, declared in journal/accounts.journal, and commit that; then what is owed booked as a bill or an invoice"
+                    ),
+                    _ => format!("`abo revert {id}`, and what is owed booked as a bill or an invoice"),
+                }
+            }
             _ => continue,
         };
         by_hand = by_hand.saturating_sub(1);
@@ -1330,8 +1353,14 @@ fn mending(s: &Store) -> String {
             how.push(line);
         }
     }
-    // abo tidy takes in no entry typed by hand while a rule is broken.
+    // abo tidy takes in no entry typed by hand while a rule is broken, nor
+    // one abo would not book: that is mended by hand, as tidy would say.
     let typed = s.problems.iter().any(|p| p.contains("is an entry abo did not write"));
+    if typed && broken.is_empty() {
+        if let Ok(Err(why)) = s.taken_in() {
+            return format!("To mend them:\n  {}", why.replace('\n', "\n  "));
+        }
+    }
     if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !(typed && !broken.is_empty()) && !s.problems.iter().any(note) {
         how.push("`abo tidy`, for what is only not as abo writes it".into());
     }
@@ -1344,7 +1373,11 @@ fn mending(s: &Store) -> String {
 
 /// Whether `abo account add a` would be taken by `books`, if known.
 fn addable(books: Option<&model::Books>, a: &str) -> bool {
-    books.is_none_or(|m| store::today().is_ok_and(|t| model::apply(m, &model::Op::AccountAdd(a.into()), t).is_ok()))
+    // Taken by the model, and on books that break a rule, mending one (MODEL.md §8).
+    books.is_none_or(|m| {
+        let held = model::check(m).len();
+        store::today().is_ok_and(|t| model::apply(m, &model::Op::AccountAdd(a.into()), t).is_ok_and(|n| held == 0 || model::check(&n).len() < held))
+    })
 }
 
 /// What to type to get past a refusal, where what it is of says: the
@@ -1451,6 +1484,16 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
         if !v.contains(&h) {
             v.push(h);
         }
+    }
+    // Books that break a rule take only a change that mends one: no other
+    // command is offered, but a declaration that mends (`addable`), and
+    // what they hold is mended first.
+    if books.is_some_and(|m| !model::check(m).is_empty()) {
+        let (cmd, add) = (format!("\u{60}abo "), format!("\u{60}abo {} ", "account add"));
+        v.retain(|h| !h.contains(&cmd) || h.contains(&add));
+    }
+    if v.is_empty() && books.is_some_and(|m| !model::check(m).is_empty()) {
+        v.push("the books hold a problem already, which abo mends first: `abo check` says how".into());
     }
     v
 }

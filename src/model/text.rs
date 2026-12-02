@@ -365,12 +365,13 @@ fn uncommented(s: &str) -> (&str, bool) {
 fn blocks(text: &str) -> Vec<Vec<(usize, &str)>> {
     let mut all = vec![];
     let mut block: Vec<(usize, &str)> = vec![];
+    let c = commented(text);
     for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() || comment_line(line) || !line.starts_with(char::is_whitespace) {
+        if line.trim().is_empty() || c[i] || !line.starts_with(char::is_whitespace) {
             if !block.is_empty() {
                 all.push(std::mem::take(&mut block));
             }
-            if line.trim().is_empty() || comment_line(line) {
+            if line.trim().is_empty() || c[i] {
                 continue;
             }
         }
@@ -387,18 +388,20 @@ fn blocks(text: &str) -> Vec<Vec<(usize, &str)>> {
 /// them on to the next. Those after the last entry, apart.
 fn comments_above(text: &str) -> (BTreeMap<usize, Vec<String>>, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
+    let c = commented(text);
+    let note = |from: usize, to: usize| (from..to).filter(|&i| c[i]).map(|i| lines[i].trim_end().to_string()).collect::<Vec<_>>();
     let mut by = BTreeMap::new();
     let mut pending: Vec<String> = vec![];
     let mut from = 0;
     for block in blocks(text) {
         let start = block[0].0;
-        pending.extend(lines[from..start - 1].iter().filter(|l| comment_line(l)).map(|l| l.trim_end().to_string()));
+        pending.extend(note(from, start - 1));
         from = block.last().map_or(start, |(at, _)| *at);
         if !block.iter().any(|(_, l)| l.starts_with("    ; statement: ")) && !pending.is_empty() {
             by.insert(start, std::mem::take(&mut pending));
         }
     }
-    pending.extend(lines[from.min(lines.len())..].iter().filter(|l| comment_line(l)).map(|l| l.trim_end().to_string()));
+    pending.extend(note(from.min(lines.len()), lines.len()));
     (by, pending)
 }
 
@@ -432,8 +435,10 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
     // A comment on a line of its own, indented or not, is kept above the
     // declaration that follows it; one after a declaration, as its own.
     let mut above: Vec<String> = vec![];
-    for (i, raw) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or("").lines().enumerate() {
-        if comment_line(raw) || raw.trim_start().starts_with(';') {
+    let accounts = f.get("journal/accounts.journal").map(String::as_str).unwrap_or("");
+    let c = commented(accounts);
+    for (i, raw) in accounts.lines().enumerate() {
+        if c[i] || raw.trim_start().starts_with(';') {
             above.push(raw.trim_end().into());
             continue;
         }
@@ -520,7 +525,7 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
     let mut entries: BTreeMap<EntryId, Entry> = BTreeMap::new();
     for (name, text) in f.range("journal/".to_string()..).take_while(|(k, _)| k.starts_with("journal/")) {
         let year = name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).filter(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
-        if year.is_none() {
+        if year.is_none() || !included(f, name) {
             continue;
         }
         let (mut over, end) = comments_above(text);
@@ -560,7 +565,7 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
     }
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
-    let over: BTreeMap<&String, BTreeMap<usize, Vec<String>>> = f.iter().filter(|(k, _)| is_year(k)).map(|(k, t)| (k, comments_above(t).0)).collect();
+    let over: BTreeMap<&String, BTreeMap<usize, Vec<String>>> = f.iter().filter(|(k, _)| read_year(f, k)).map(|(k, t)| (k, comments_above(t).0)).collect();
     for (name, at, block) in hand_entries(f) {
         let before = over.get(&name).and_then(|o| o.get(&at)).cloned().unwrap_or_default();
         match parse_hand(&block, before) {
@@ -629,6 +634,9 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
 
 /// A block of a year's journal that abo did not write: no `; id:` and no
 /// statement, which every block abo writes has.
+/// The tags abo writes.
+const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
+
 fn by_hand(block: &[(usize, &str)]) -> bool {
     !block.iter().any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
 }
@@ -640,7 +648,7 @@ fn by_hand(block: &[(usize, &str)]) -> bool {
 fn hand_entries(f: &Files) -> Vec<(String, usize, Vec<(usize, &str)>)> {
     let mut found = vec![];
     for (name, text) in f.range("journal/".to_string()..).take_while(|(k, _)| k.starts_with("journal/")) {
-        let year = name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
+        let year = read_year(f, name);
         let main = name == "journal/main.journal";
         if !year && !main {
             continue;
@@ -650,7 +658,12 @@ fn hand_entries(f: &Files) -> Vec<(String, usize, Vec<(usize, &str)>)> {
             continue;
         }
         let mut block: Vec<(usize, &str)> = vec![];
+        let c = commented(text);
         for (i, line) in text.lines().chain([""]).enumerate() {
+            // A comment, a block's line too, is said by `hand_comments`.
+            if c.get(i).copied().unwrap_or(false) {
+                continue;
+            }
             let starts = main && !line.is_empty() && !line.starts_with(char::is_whitespace);
             let ends = line.trim().is_empty() || starts;
             if ends && !block.is_empty() && (main || by_hand(&block)) && !block.iter().all(|(_, l)| comment_line(l)) {
@@ -660,7 +673,7 @@ fn hand_entries(f: &Files) -> Vec<(String, usize, Vec<(usize, &str)>)> {
                 block.clear();
             }
             match main {
-                true if starts && !line.starts_with("include ") && !comment_line(line) => block.push((i + 1, line)),
+                true if starts && !is_include(line) && !comment_line(line) => block.push((i + 1, line)),
                 true if !block.is_empty() && !line.trim().is_empty() => block.push((i + 1, line)),
                 false if !line.trim().is_empty() => block.push((i + 1, line)),
                 _ => {}
@@ -675,6 +688,32 @@ fn comment_line(l: &str) -> bool {
     l.starts_with([';', '#', '*'])
 }
 
+/// Which lines of `text` hledger reads as comments: each on a line of its
+/// own, and those from a `comment` line to an `end comment` line, those two
+/// included. One never ended, or ended by a line hledger cannot read, `end
+/// comment ; x`, is none: hledger would read the rest of the file as one,
+/// abo's entries in it, or not at all; abo reads the lines, and says what
+/// it cannot read.
+fn commented(text: &str) -> Vec<bool> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut c: Vec<bool> = lines.iter().map(|l| comment_line(l)).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim_end() == "comment" {
+            if let Some(e) = (i + 1..lines.len()).find(|&j| lines[j].starts_with("end comment")) {
+                if lines[e].trim_end() == "end comment" {
+                    c[i..=e].iter_mut().for_each(|x| *x = true);
+                }
+                i = e;
+            } else {
+                break;
+            }
+        }
+        i += 1;
+    }
+    c
+}
+
 /// Every comment typed by hand into main.journal, which keeps none: a line
 /// hledger reads as one, but for the next id abo writes there. Each with its
 /// file and line.
@@ -686,7 +725,10 @@ fn hand_comments(f: &Files) -> Vec<(String, usize, &str)> {
         // entry's or a statement's date line: a description holds no `;`.
         // On a line of its own, or after an `include`: an entry typed there
         // keeps its own, as one in a year's journal does.
-        .flat_map(|(name, text)| text.lines().enumerate().filter(|(_, l)| (comment_line(l) && !l.starts_with("; next id: ")) || (l.starts_with("include ") && l.contains(';'))).map(move |(i, l)| (name.clone(), i + 1, l)))
+        .flat_map(|(name, text)| {
+            let c = commented(text);
+            text.lines().enumerate().filter(move |(i, l)| (c[*i] && !l.starts_with("; next id: ")) || (is_include(l) && l.contains(';'))).map(move |(i, l)| (name.clone(), i + 1, l))
+        })
         .collect()
 }
 
@@ -708,8 +750,13 @@ fn parse_hand(block: &[(usize, &str)], before: Vec<String>) -> Result<(Entry, En
             }
             continue;
         }
-        let (line, comment) = match l.split_once(';') {
-            Some((line, c)) => (line.trim_end(), Some(c.trim_end().to_string())),
+        // A posting's comment begins after its account, which hledger ends
+        // at two spaces: a `;` before them is the account's, and refused.
+        let t = l.trim_start();
+        let end = t.char_indices().zip(t.chars().skip(1)).find(|((_, a), b)| hs_space(*a) && hs_space(*b)).map(|((i, _), _)| l.len() - t.len() + i);
+        let cut = l.find(';').filter(|&i| k == 0 || end.is_some_and(|e| i >= e));
+        let (line, comment) = match cut {
+            Some(i) => (l[..i].trim_end(), Some(l[i + 1..].trim_end().to_string())),
             None => (l.trim_end(), None),
         };
         match k {
@@ -723,6 +770,12 @@ fn parse_hand(block: &[(usize, &str)], before: Vec<String>) -> Result<(Entry, En
     }
     let block = kept;
     let head = block[0].1;
+    // A comment hledger reads a tag of abo's in: written back as the
+    // entry's, abo would read it as its own.
+    let notes = said.on.inline.iter().chain(&said.on.lines).chain(said.postings.values().flat_map(|p| p.inline.iter().chain(&p.lines)));
+    if let Some(t) = notes.flat_map(|c| tags(c)).map(|(k, _)| k).find(|k| TAGS.contains(k)) {
+        return Err(format!("{head:?}: a comment holds `{t}:`, which abo reads as a tag of its own; write it otherwise, without the colon"));
+    }
     let (d, description) = head.split_once(char::is_whitespace).map_or((head, ""), |(d, r)| (d, r.trim()));
     let date = super::ymd(&d.replace(['/', '.'], "-")).ok_or(format!("{d:?} is not a date, such as 2026-01-05"))?;
     // A mark, cleared or pending, is dropped: abo clears a posting by the
@@ -774,7 +827,6 @@ fn parse_block<'a>(
     // A tag abo writes: its key one of these, before the postings and the
     // comments abo keeps. Any other line hledger reads as a comment is one
     // abo keeps none of, read past.
-    const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
     for (at, line) in &block[1..] {
         ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
@@ -926,6 +978,32 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
     for (name, at, line) in &read_past {
         problems.push(format!("{name}:{at}: not as abo writes it: {line:?} holds a comment, and abo keeps none on a statement; take it out by hand"));
     }
+    // An invoice abo issued keeps the number it was issued with (G-I3).
+    // abo's numbers follow from the claims external invoices make: one
+    // mended by hand that claims an issued number, or frees one an earlier
+    // issued invoice skipped, would number issued ones anew. Said, and not
+    // what follows from numbering them anew, which tidy would write.
+    let mut renumbered = false;
+    for (name, text) in f.iter().filter(|(k, _)| read_year(f, k)) {
+        for block in blocks(text) {
+            let said: Vec<(usize, &str, &str)> = block.iter().filter_map(|(at, l)| l.trim_start().strip_prefix(';').map(|c| (*at, c))).flat_map(|(at, c)| tags(c).into_iter().map(move |(k, v)| (at, k, v))).collect();
+            let (Some(id), Some(&(at, _, issued))) = (said.iter().find(|t| t.1 == "id").and_then(|t| t.2.parse::<usize>().ok()), said.iter().find(|t| t.1 == "invoice")) else { continue };
+            let Some(now) = m.number_text(id).filter(|n| n != issued) else { continue };
+            renumbered = true;
+            let claims = issued.split_once('-').and_then(|(y, n)| Some((y.parse::<i16>().ok()?, n.parse::<usize>().ok()?)));
+            match (claims, (1..=m.entries.len()).find(|&o| claims.is_some() && m.claims(o) == claims)) {
+                (Some((y, n)), Some(other)) => problems.push(format!(
+                    "{name}:{at}: I-I7 ({}): {} claims number {n} of {y}, which entry {id} was issued with, as {issued}; abo would number it {now}, but an issued invoice never changes: mend the number of {} by hand, and commit that",
+                    super::check::rule("I-I7"),
+                    super::explain::name(&m, other),
+                    super::explain::name(&m, other),
+                )),
+                _ => problems.push(format!(
+                    "{name}:{at}: entry {id} was issued as invoice {issued}, and abo would number it {now} now, as an external invoice's number was changed by hand; an issued invoice never changes: put that number back by hand (git log -p -- {name} shows it), and commit that"
+                )),
+            }
+        }
+    }
     let canonical = render(&m);
     // The rule for every comment, wherever it stands (MODEL.md §8): what
     // parse read past is said above; any other line that holds what
@@ -946,7 +1024,7 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
             }
         }
     }
-    if dropped || !hand.is_empty() || !notes.is_empty() || !read_past.is_empty() {
+    if renumbered || dropped || !hand.is_empty() || !notes.is_empty() || !read_past.is_empty() {
         return (Some(m), problems);
     }
     for name in canonical.keys().chain(f.keys().filter(|k| !canonical.contains_key(*k))) {
@@ -966,6 +1044,7 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
             // it out, and what it says with it.
             // (A year's abo reads whole: an entry there is taken in where
             // its date puts it, and what is left is space.)
+            (Some(t), None) if is_year(name) && !t.trim().is_empty() && !included(f, name) => problems.push(format!("{name}: not as abo writes it: journal/main.journal does not include it, so neither abo nor hledger reads it, and `abo tidy` waits, as it would take it out with all it says: add `include {}` to journal/main.journal by hand, and commit it", name.strip_prefix("journal/").unwrap_or(name))),
             (Some(t), None) if name.starts_with("journal/") && !t.trim().is_empty() && !is_year(name) => problems.push(format!("{name}: abo writes no such file, and `abo tidy` waits, as it would take it out with all it says: type its entries into journal/<year>.journal, or take it out by hand")),
             (_, None) => problems.push(format!("{name}: says nothing abo would write")),
         }
@@ -1082,6 +1161,49 @@ fn derived(text: &str, at: usize) -> &'static str {
 /// Whether `name` is a year's journal, `journal/2026.journal`.
 fn is_year(name: &str) -> bool {
     name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `name`, a year's journal, is read: as hledger reads it, through
+/// an `include` in main.journal.
+fn included(f: &Files, name: &str) -> bool {
+    let file = name.strip_prefix("journal/").unwrap_or(name);
+    let c = f.get("journal/main.journal").map(|t| commented(t)).unwrap_or_default();
+    f.get("journal/main.journal").is_some_and(|t| {
+        t.lines().enumerate().filter(|(i, _)| !c[*i]).filter_map(|(_, l)| l.strip_prefix("include")).filter(|r| r.starts_with(hs_space)).any(|r| {
+            // As hledger reads the path: from main.journal's directory, `./`
+            // or not, a glob's `*` and `?` matching within a name.
+            let mut path = r.split(';').next().unwrap_or_default().trim_matches(hs_space);
+            while let Some(p) = path.strip_prefix("./") {
+                path = p;
+            }
+            glob(path, file)
+        })
+    })
+}
+
+/// Whether `line` is an `include`, the word and a space or tab after it.
+fn is_include(line: &str) -> bool {
+    line.strip_prefix("include").is_some_and(|r| r.starts_with(hs_space))
+}
+
+/// Whether `name` matches `pattern`: `*` any run of characters, `?` one.
+fn glob(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // ponytail: the textbook backtracking match; names here are short.
+    fn at(p: &[char], n: &[char]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some('*') => (0..=n.len()).any(|k| at(&p[1..], &n[k..])),
+            Some('?') => !n.is_empty() && at(&p[1..], &n[1..]),
+            Some(c) => n.first() == Some(c) && at(&p[1..], &n[1..]),
+        }
+    }
+    at(&p, &n)
+}
+
+/// A year's journal that is read: one main.journal includes.
+fn read_year(f: &Files, name: &str) -> bool {
+    is_year(name) && included(f, name)
 }
 
 /// Whether TOML reads a comment in `line`: a `#` outside a string.

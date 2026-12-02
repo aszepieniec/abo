@@ -3056,7 +3056,7 @@ fn tidy_drops_no_comment_wherever_it_stands() {
 fn a_link_in_the_books_holds_every_command_up() {
     let dir = books("any-link", &[]);
     std::fs::hard_link(dir.join("abo.toml"), dir.join("copy.toml")).unwrap();
-    refused(&dir, &["check"], "copy.toml has another name, a hard link");
+    refused(&dir, &["check"], "has another name, a hard link");
     std::fs::remove_file(dir.join("copy.toml")).unwrap();
     std::fs::create_dir_all(dir.join("notes")).unwrap();
     std::os::unix::fs::symlink("/etc", dir.join("notes/etc")).unwrap();
@@ -3457,4 +3457,325 @@ fn corporate_advice_keeps_what_was_written() {
     refused(&dir, &["corporate", "rm", "corporate/A/Statuten.pdf/"], "not a directory");
     std::fs::write(dir.join("../COM¹.pdf"), "c\n").unwrap();
     refused(&dir, &["corporate", "add", dir.join("../COM¹.pdf").to_str().unwrap(), "corporate/A"], "device");
+}
+
+// ---- found by the twelfth swarm, of careless users, 2026-12-02 ----
+
+/// An external invoice's PDF was listed as filed and not booked; `abo bill
+/// --document` then took it for a bill and committed broken books, and
+/// `abo unfile` took it out while its invoice stood.
+#[test]
+fn an_external_invoices_pdf_is_no_bills_document() {
+    let dir = books("ext-pdf", &[]);
+    std::fs::write(dir.join("../a.pdf"), "%PDF-1.4\nexternal\n%%EOF\n").unwrap();
+    ok(&dir, &["book-invoice", "--number", "2027-001", "--desc", "Old", "--date", "2027-01-05", "--document", "../a.pdf", "Assets:Receivable 100", "Income:Sales"]);
+    let pdf = String::from_utf8_lossy(&Command::new("sh").arg("-c").arg("ls invoices/2027/*.pdf").current_dir(&dir).output().unwrap().stdout).trim().to_string();
+    assert!(!ok(&dir, &["bills"]).contains(&pdf));
+    refused(&dir, &["bill", "--document", &pdf, "--desc", "oops", "Expenses:General 100", "Liabilities:Payable"], "is the PDF of invoice 2027-001");
+    refused(&dir, &["post", "--document", &pdf, "--desc", "oops", "Expenses:General 100", "Assets:Bank"], "is the PDF of invoice 2027-001");
+    refused(&dir, &["unfile", &pdf], "revert it first");
+}
+
+/// A credit note could print the number of the invoice it reverses, which
+/// then could never be booked again under its number (I-I6).
+#[test]
+fn a_credit_note_prints_a_number_of_its_own() {
+    let dir = books("ext-credit-number", &[]);
+    ok(&dir, &["book-invoice", "--number", "2027-001", "--desc", "N", "--date", "2027-01-05", "Assets:Receivable 500", "Income:Sales"]);
+    refused(&dir, &["revert", "1", "--number", "2027-001", "--date", "2027-01-10"], "I-I6");
+    ok(&dir, &["revert", "1", "--number", "GS-2027-002", "--date", "2027-01-10"]);
+    ok(&dir, &["book-invoice", "--number", "2027-001", "--desc", "corrected", "--date", "2027-01-05", "Assets:Receivable 400", "Income:Sales"]);
+}
+
+/// The comments on one external invoice could not be shown: by its id it
+/// was neither a bill nor an invoice, and comments took no --number.
+#[test]
+fn comments_show_an_external_invoices() {
+    let dir = books("ext-comments", &[]);
+    ok(&dir, &["book-invoice", "--number", "INV-77", "--desc", "N", "--date", "2027-01-05", "Assets:Receivable 500", "Income:Sales"]);
+    ok(&dir, &["comment", "--number", "INV-77", "Reminder sent"]);
+    assert!(ok(&dir, &["comments", "1"]).contains("Reminder sent"));
+    assert!(ok(&dir, &["comments", "--number", "INV-77"]).contains("Reminder sent"));
+}
+
+/// `abo file --for 06` took 06 for entry 6, where every other command
+/// refuses an id with a 0 first.
+#[test]
+fn file_for_takes_no_id_with_a_0_first() {
+    let dir = books("file-for-0", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Ink", "Expenses:General 3", "Assets:Cash"]);
+    std::fs::write(dir.join("../r.pdf"), "%PDF-1.4\nreceipt\n%%EOF\n").unwrap();
+    refused(&dir, &["file", "../r.pdf", "--for", "01", "--issuer", "Pelikan", "--date", "2027-01-05"], "neither an entry's id");
+}
+
+/// After the payable was moved, `abo bills` still said to book a filed
+/// document to Liabilities:Payable, which is then refused.
+#[test]
+fn bills_names_the_payable_as_moved() {
+    let dir = books("bills-payable", &[]);
+    ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Kreditoren", "--date", "2027-01-05"]);
+    std::fs::write(dir.join("../r.pdf"), "%PDF-1.4\nreceipt\n%%EOF\n").unwrap();
+    ok(&dir, &["file", "../r.pdf", "--issuer", "Lidl", "--date", "2027-01-05"]);
+    let said = ok(&dir, &["bills"]);
+    assert!(said.contains("Liabilities:Kreditoren` books one") && !said.contains("Liabilities:Payable`"), "{said}");
+}
+
+/// A posting typed with one space before its amount, and no two spaces
+/// after: hledger reads the line as the account's name, abo read an amount.
+#[test]
+fn a_posting_with_one_space_is_read_as_hledger_reads_it() {
+    let dir = books("one-space", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Open", "Assets:Cash 500", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-01-06 Kaffee\n    Expenses:General 4.50 EUR\n    Assets:Cash  -4.50 EUR\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["check"], "so it reads the account Expenses:General 4.50 EUR, with no amount");
+}
+
+/// An hledger block comment, `comment` to `end comment`, made the books
+/// unreadable to abo; it is a comment, kept where it was written.
+#[test]
+fn a_block_comment_is_a_comment() {
+    let dir = books("block-comment", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "comment\nold draft\n2027-01-01 x\nend comment\n").unwrap();
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal") + "comment\nnotes\nend comment\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    ok(&dir, &["tidy"]);
+    ok(&dir, &["post", "--date", "2027-01-06", "--desc", "More", "Expenses:General 5", "Assets:Cash"]);
+    assert!(read(&dir, "journal/2027.journal").contains("comment\nold draft\n2027-01-01 x\nend comment\n"));
+    assert!(read(&dir, "journal/accounts.journal").contains("comment\nnotes\nend comment\n"));
+    ok(&dir, &["check"]);
+}
+
+/// tidy took in a hand entry posting dollars to an account holding euros,
+/// as typed, where `abo post` books them to the account's own in dollars.
+#[test]
+fn tidy_takes_in_a_hand_entry_only_as_post_books_it() {
+    let dir = books("tidy-n12", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Open", "Assets:Bank 10000", "Equity:Opening"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-01-06 FX\n    Assets:Bank  100.00 USD\n    Assets:Cash  -100.00 USD\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["tidy"], "which `abo post` books to Assets:Bank:USD");
+}
+
+/// An external invoice's number mended by hand to claim one abo had
+/// issued: check derived a new number for the issued invoice, and tidy
+/// wrote it, where an issued invoice never changes (G-I3, I-I7).
+#[test]
+fn an_issued_invoice_keeps_its_number_when_an_external_claims_it() {
+    let dir = books("ext-claims-issued", &[]);
+    ok(&dir, &["book-invoice", "--number", "001", "--desc", "Old", "--date", "2027-01-05", "Assets:Receivable 100", "Income:Sales"]);
+    ok(&dir, &["invoice", "--to", "Nordlicht AG", "--item", "1|50|Work", "--date", "2027-02-01"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("external-invoice: 001", "external-invoice: 2027-001")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let o = abo(&dir, &["check"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("claims number 1 of 2027, which entry 2 was issued with"), "{}", String::from_utf8_lossy(&o.stdout));
+    refused(&dir, &["tidy"], "an issued invoice never changes");
+    assert!(dir.join("invoices/2027/2027-0001.json").exists() && !dir.join("invoices/2027/2027-0002.json").exists());
+}
+
+/// check offered `abo tidy` for a hand entry tidy then refused, posting to
+/// an account moved (N15) or wanting a price (N14), whose `abo price add`
+/// was refused in turn: no command abo offered got out.
+#[test]
+fn check_offers_no_tidy_that_refuses_a_hand_entry() {
+    let dir = books("tidy-refuses", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Open", "Assets:Cash 50", "Equity:Opening"]);
+    ok(&dir, &["account", "add", "Assets:Cash:USD"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-01-06 Hotel\n    Expenses:General  180.00 USD\n    Assets:Cash:USD  -180.00 USD\n").unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let o = abo(&dir, &["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!said.contains("`abo tidy`, for") && !said.contains("`abo price add") && said.contains("`P 2027-01-06 USD <price> EUR`"), "{said}");
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal") + "P 2027-01-06 USD 0.90 EUR\n").unwrap();
+    git(&dir, &["commit", "-qam", "price"]);
+    ok(&dir, &["tidy"]);
+    ok(&dir, &["check"]);
+}
+
+/// check offered `abo account add` and `abo tidy` together, where each was
+/// refused for the other's problem; post offered `abo account add` on books
+/// holding a problem it did not mend.
+#[test]
+fn no_account_add_is_offered_that_is_refused() {
+    let dir = books("two-refused", &[]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("country = \"\"", "country = 'CH'").replace("income = \"Income:Sales\"", "income = \"Income:Consulting\"")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let o = abo(&dir, &["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!said.contains("`abo account add") && !said.contains("`abo tidy`, for") && said.contains("the line `account Income:Consulting`"), "{said}");
+    let dir = books("post-refused", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "o", "Assets:Bank 100", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General ; Buero\n")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let said = refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Bank"], "I-A1");
+    assert!(!said.contains("`abo account add") && said.contains("`abo check` says how"), "{said}");
+}
+
+/// A plain entry to the payable was booked, and every bill after it was
+/// refused under I-P3, `abo bills` still offering one; revert did not help.
+#[test]
+fn no_plain_entry_closes_the_payable_to_bills() {
+    let dir = books("payable-plain", &[]);
+    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 39", "Liabilities:Payable"], "I-P3");
+    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "Y", "Assets:Receivable 39", "Income:Sales"], "I-P3");
+    ok(&dir, &["bill", "--date", "2027-01-06", "--desc", "S", "Expenses:General 39", "Liabilities:Payable"]);
+}
+
+/// A hand commit with abo's message, `git commit --amend --reset-author`
+/// or `git commit -C HEAD` in the same second, was taken for abo's: undo
+/// took the hand change back with it.
+#[test]
+fn a_commit_with_another_tree_than_abo_named_is_not_abos() {
+    let dir = books("retreed", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("address = \"\"", "address = \"Hauptstr 1\"")).unwrap();
+    git(&dir, &["commit", "-qa", "--amend", "--no-edit", "--reset-author"]);
+    refused(&dir, &["undo"], "is not a change abo made");
+    assert!(read(&dir, "abo.toml").contains("Hauptstr 1"));
+}
+
+/// A year's journal committed that main.journal did not include was read
+/// by abo and not by hledger: reports mixed the two, the balance sheet not
+/// nil. It is read as hledger reads it, not at all, and said.
+#[test]
+fn a_year_not_included_is_not_read() {
+    let dir = books("stray-year", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    std::fs::write(dir.join("journal/2026.journal"), "2026-06-01 Draft\n    Expenses:General  9.00 EUR\n    Assets:Bank  -9.00 EUR\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "hand"]);
+    let o = abo(&dir, &["check"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("journal/main.journal does not include it"), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(ok(&dir, &["bs", "2027-06-30"]).contains("Difference (should be nil)                                0.00 EUR"));
+    refused(&dir, &["tidy"], "neither abo nor hledger reads it");
+    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Bank"], "neither abo nor hledger reads it");
+    assert!(dir.join("journal/2026.journal").exists());
+}
+
+// ---- found by the thirteenth swarm, of careless users, 2026-12-02 ----
+
+/// `include ./2027.journal` and `include<TAB>2027.journal`, which hledger
+/// reads, left the year unread by abo.
+#[test]
+fn an_include_is_read_as_hledger_reads_it() {
+    for (name, how) in [("dot", "include ./2027.journal"), ("tab", "include\t2027.journal")] {
+        let dir = books(&format!("include-{name}"), &[]);
+        ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+        std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal").replace("include 2027.journal", how)).unwrap();
+        git(&dir, &["commit", "-qam", "hand"]);
+        let o = abo(&dir, &["check"]);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("does not include it"), "{how}: {}", String::from_utf8_lossy(&o.stdout));
+    }
+}
+
+/// An empty commit with abo's message was taken for abo's, and the log
+/// listed the change twice; `commit.cleanup=strip` dropped the tree line.
+#[test]
+fn an_empty_commit_with_abos_message_is_not_abos() {
+    let dir = books("empty-commit", &[]);
+    git(&dir, &["config", "commit.cleanup", "strip"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    ok(&dir, &["undo"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-C", "HEAD", "--reset-author"]);
+    assert_eq!(ok(&dir, &["log"]).matches("abo post").count(), 2);
+    refused(&dir, &["undo"], "is not a change abo made");
+}
+
+/// The PDF of an external invoice reverted was refused for the one that
+/// books it again, under its number and date (MODEL §2.5).
+#[test]
+fn an_external_invoice_booked_again_takes_back_its_pdf() {
+    let dir = books("ext-again", &[]);
+    let pdf = dir.parent().unwrap().join(format!("ext-again-{}.pdf", std::process::id()));
+    std::fs::write(&pdf, "%PDF-1.4\nagain\n%%EOF\n").unwrap();
+    let p = pdf.to_str().unwrap();
+    ok(&dir, &["book-invoice", "--number", "2027-080", "--desc", "E", "--date", "2027-03-01", "--document", p, "Assets:Receivable 100", "Income:Sales"]);
+    ok(&dir, &["revert", "1", "--number", "2027-081", "--date", "2027-03-02"]);
+    ok(&dir, &["book-invoice", "--number", "2027-080", "--desc", "E", "--date", "2027-03-01", "--document", p, "Assets:Receivable 90", "Income:Sales"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An external invoice's number changed by hand renumbered an issued
+/// invoice; check offered tidy, which would write the new number.
+#[test]
+fn an_issued_invoice_renumbered_by_hand_is_said() {
+    let dir = books("renumbered", &[]);
+    ok(&dir, &["book-invoice", "--number", "2027-003", "--desc", "E", "--date", "2027-03-01", "Assets:Receivable 100", "Income:Sales"]);
+    for i in 1..=3 {
+        ok(&dir, &["invoice", "--to", &format!("C{i}"), "--item", "1|50|W", "--date", &format!("2027-03-0{}", i + 1)]);
+    }
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("2027-003", "2027-030")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("was issued as invoice 2027-0004") && !said.contains("missing") && !said.contains("`abo tidy`"), "{said}");
+}
+
+/// A VAT account was taken as the payable, and plain entries post there.
+#[test]
+fn no_vat_account_is_the_payable() {
+    let dir = books("vat-payable", &[]);
+    refused(&dir, &["config", "set", "bill.payable", "Liabilities:VAT:Output"], "VAT account");
+}
+
+/// An edit staged, then put back on disk: check offered a `git commit`,
+/// which git refuses, as nothing differs from the last commit on disk.
+#[test]
+fn a_change_only_staged_is_restored_not_committed() {
+    let dir = books("staged-only", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    let was = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), was.replace("Pens", "Pens and toner")).unwrap();
+    git(&dir, &["add", "journal/2027.journal"]);
+    std::fs::write(dir.join("journal/2027.journal"), was).unwrap();
+    let o = abo(&dir, &["check"]);
+    let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+    assert!(said.contains("git restore") && !said.contains("git commit"), "{said}");
+}
+
+/// A plain entry to the payable that a statement shows, written by an
+/// older abo: check offered `abo revert`, which N9 refuses.
+#[test]
+fn i_p3_on_an_entry_a_statement_shows_is_mended_by_hand() {
+    let dir = books("p3-stated", &[]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    // As an older abo wrote it: posted, then stated, then the payable.
+    ok(&dir, &["account", "add", "Liabilities:Lender1"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Paid old", "Liabilities:Lender1 200", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "800", "--all"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("Liabilities:Lender1", "Liabilities:Payable")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("is refused (N9)") && !said.contains("To mend them:\n  `abo revert"), "{said}");
+}
+
+/// A year included twice: hledger read it twice, abo once, and reports
+/// printed the two side by side, the balance sheet not nil.
+#[test]
+fn reports_refuse_a_year_included_twice() {
+    let dir = books("include-twice", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    std::fs::write(dir.join("journal/main.journal"), format!("{}include 2027.journal\n", read(&dir, "journal/main.journal"))).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["bs", "2027-06-30"], "includes 2027.journal twice");
+    ok(&dir, &["tidy"]);
+    ok(&dir, &["bs", "2027-06-30"]);
+}
+
+/// The last entries taken out by hand, with the next id: their ids were
+/// given again (G-O12).
+#[test]
+fn an_id_taken_out_by_hand_is_not_given_again() {
+    let dir = books("freed-id", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Cash"]);
+    ok(&dir, &["post", "--date", "2026-12-01", "--desc", "Old", "Expenses:General 5", "Assets:Cash"]);
+    git(&dir, &["rm", "-q", "journal/2026.journal"]);
+    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal").replace("include 2026.journal\n", "")).unwrap();
+    git(&dir, &["commit", "-qam", "hand"]);
+    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"], "ids up to 2 were given");
+    ok(&dir, &["tidy"]);
+    assert!(ok(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"]).contains("entry 3"));
 }

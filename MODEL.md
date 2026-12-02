@@ -983,7 +983,7 @@ does, and that the books do not depend on the tree.
 | G-O8 | Every commit abo makes holds the command of each of its operations, or of a change of several the one command that makes them all (§5.4), whoever made it, a terminal or a form: every part of the operation written out, a document named where it is filed. The commands of all of them, run in order in an empty directory, `abo init` first, on any later day, each document read from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. Commits abo did not make, and books from before commits held their commands, are outside it. One function writes an operation as its command, another as its commit's subject. A command is one line of its commit, a newline in a word written `\n`; one over two lines, as commits made before that hold, is read back whole | §5 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `abo-web::the_web_is_the_model`, `a_command_over_two_lines_is_read_whole` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
-| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
+| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does taking the last entries out by hand, as the highest id the commits' journals ever held is kept; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
@@ -1137,7 +1137,7 @@ not reused: those missing below were rules about a value now derived.
   letters and digits in lower case; its due date, if it has one, is on or
   after its own. Among standing ones only, so that one reversed and booked
   again keeps its number. Only the reversal of an external invoice prints a
-  number.
+  number, and not the number of the invoice it reverses.
 - **I-I7** No number of a year is taken twice: a number claimed by a
   standing external invoice or by an external credit note is claimed by no
   other, and is no number abo gave. Since abo takes the lowest number free,
@@ -1149,10 +1149,12 @@ not reused: those missing below were rules about a value now derived.
   posting to the debt's account: in the debt's commodity, taking something
   off it. Paid in another commodity, that posting carries the cost.
 - **I-P2** `paid(d) ≤ owed(d)`, at every debt that stands.
-- **I-P3** An account a debt is on — `account(d)` of any debt `d` — is posted
-  to only by a debt's own posting there, by a payment's posting to its debt's
-  account, and by their reversals: an entry has at most one posting to such an
-  account. So on each of them, the balance is what the debts there have open
+- **I-P3** An account a debt is on — `account(d)` of any debt `d` — and,
+  before any debt is, the configured receivable and payable and their
+  accounts in a commodity, is posted to only by a debt's own posting there,
+  by a payment's posting to its debt's account, and by their reversals; a
+  plain entry reversed moves nothing there with its reversal, and does not
+  count. An entry has at most one posting to such an account. So on each of them, the balance is what the debts there have open
   — what Bills and Invoices show open and the books agree. What was owed
   before abo — an opening balance — goes to a leaf of its own, beside the
   receivable, such as `Assets:OpeningReceivable`, which no debt is on, and is
@@ -1193,7 +1195,9 @@ not reused: those missing below were rules about a value now derived.
   asset, a payment option's account neither the receivable nor input VAT
   nor under either, output and flat-rate VAT are liabilities, the payable is a
   liability, and not an account in a commodity, since it owes in one for
-  each under it; and none is an account moved (§5.1), as the settings
+  each under it; neither the receivable nor the payable is a VAT account,
+  nor under or above one, as plain entries post to those (I-P3); and none
+  is an account moved (§5.1), as the settings
   follow a move. A flat rate is above nought; terms and the VAT rate are
   not below it.
 
@@ -1330,8 +1334,8 @@ undo, while nothing has happened since.
 
 ### 4.11 Comments
 
-- **I-N1** A comment is on a `Bill` or an `Invoice` entry; its text is not
-  blank, holds nothing hidden but newlines, no U+A789, which the journal
+- **I-N1** A comment is on a `Bill`, an `Invoice` or an `External` entry;
+  its text is not blank, holds nothing hidden but newlines, no U+A789, which the journal
   writes for a colon (§7.2), and at most 10 000 characters, so that its
   command fits in its commit's message (§5.4).
 
@@ -1569,7 +1573,11 @@ Each operation writes its line into the message of the commit it makes: the
 command as it would be typed, and the stamp as the commit's author and date.
 A document is named where it is filed, so the bytes the command reads are in
 the commit beside it. The log is a record of what was done, not a source of
-the state: the state is read from the files alone. Replayed, it makes the
+the state: the state is read from the files alone. After its commands,
+the message names the commit's tree, `: abo-tree <id>`, a line the shell
+that runs them does nothing with and git keeps: a commit with abo's message
+and another tree, amended by hand or made again with its message, is not
+abo's, and undo does not take it back. Replayed, it makes the
 same state (G-O8), but for what no command holds: an invoice PDF made again,
 and what a commit abo did not make changed. So the git history, not the log,
 is what restores a state.
@@ -2006,7 +2014,8 @@ no rules of its own: it is where the two differ. One exception: a line of
   in a TOML file — parse reads past, so the books are read and reports
   run, and says as a problem; tidying waits until it is taken out by
   hand. So for a journal
-  abo does not write, included by hand, and an invoice's `.json` changed
+  abo does not write, included by hand; for a year's journal main.journal
+  does not include, which abo reads as hledger does, not at all; and an invoice's `.json` changed
   in a commit since it was issued (G-I3): tidying would take the one out
   and book the other. It writes no books that break a rule, as hledger
   might then read them no longer; and it takes in an entry typed by hand

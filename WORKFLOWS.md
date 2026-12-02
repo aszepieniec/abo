@@ -823,6 +823,139 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Careless-user swarm of 2026-12-02: found and fixed
+
+Five testers played careless users of what the commits of 2026-11-27 to
+30 brought: bills paid when they came, the rules tidy and check keep,
+hledger's comments, documents on plain entries, invoices written
+elsewhere. Links were out of scope (MODEL §10). Fixed, with the tests
+under "found by the twelfth swarm" in `tests/regressions.rs`: an external
+invoice's PDF listed as filed and not booked, booked as a bill's by `abo
+bill` or `abo post --document`, and taken out by `abo unfile` while its
+invoice stood; a credit note printing the number of the invoice it
+reverses, which could then never be booked again (I-I6); `abo comments`
+unable to show an external invoice's, now also by `--number`; `abo file
+--for 06` taken for entry 6; `abo bills` naming the payable as it was
+before a move; a posting in a journal with one space before its amount
+and no two after, which hledger reads as the account's name; an hledger
+block comment, `comment` to `end comment`, making the books unreadable;
+tidy taking in a hand entry as typed where `abo post` books it to an
+account of its own for its commodity (N12).
+
+Decided with the user, one by one, and fixed: an external invoice's number
+mended by hand to claim one abo had issued is an I-I7 problem, mended by
+hand, and tidy never gives an issued invoice a number anew (G-I3). The rule
+that nothing changes until `abo tidy` stays; each deadlock around it is
+mended where it is, so that abo offers no command that is refused: check
+says why tidy would not take a hand entry in (N12, N14, N15) and the mend
+by hand, a price as a `P` line; while text is not as abo writes it and a
+rule is broken, check gives the declaration to write by hand, not `abo
+account add`; on books that break a rule, `abo account add` is offered
+only where it mends one, else `abo check`. A plain entry to the
+receivable or the payable is refused before any debt is on it (I-P3),
+where it closed them to every bill to come; one booked before is mended by
+`abo revert`, which check offers. A commit with abo's message and
+another tree, `git commit --amend --reset-author` or `git commit -C HEAD`
+within the second, was taken for abo's, and undo took the hand change
+back: each commit of abo's now names its tree, `: abo-tree <id>`, after
+its commands, and one whose tree is not that is not abo's. A year's
+journal main.journal does not include was read by abo and not by hledger,
+and reports mixed the two; abo reads it as hledger does, not at all, and
+says so, every change and tidy waiting until it is included or taken out
+by hand. Found by the property tests
+meanwhile: a hand entry's comment that hledger reads a tag of abo's in,
+`; id: 4`, was written back as the entry's and read as abo's; it is
+refused, to be written without the colon.
+
+A second swarm, on these fixes, found and had mended: a posting with one
+space or tab before its amount, or a comment after one space, is read as
+hledger reads it, the account's name ending at two spaces or tabs; a
+block comment is one only from a line `comment` to a line `end comment`,
+in main.journal too; `include ./2027.journal`, `include` before a tab and
+a glob are read as hledger reads them, and a year not included is mended
+by including it, not by taking it out, which would free its ids; an
+issued invoice numbered anew by any external number changed by hand is
+said, without the PDFs and the tidy that follow from the new number; the
+PDF of an external invoice reverted is taken back by the one that books it
+again, under its number and date (§2.5); the commit's tree is named on a
+line `: abo-tree <id>`, which `commit.cleanup=strip` keeps, and a commit
+made again by hand with `-c`, or with nothing in it, is not abo's, nor
+listed twice in the log; a change only staged, put back on disk, is
+restored, not offered to `git commit`; while tidy waits on a line, check
+gives only its mend by hand; on books that break a rule, no command is
+offered that the rule refuses; the hand advice names no account I-A2
+refuses, and for a posting whose amount is left out, in two commodities,
+the line to write; I-P3 counts no plain entry reversed; neither the
+receivable nor the payable is a VAT account (I-C3), and no payable is
+offered that `config set` refuses. Decided with the user: a plain entry
+to the receivable or payable stays a problem of the books (I-P3) where an
+older abo wrote it; where a statement shows it, and N9 refuses `abo
+revert`, check gives the mend by hand, its posting moved to an account of
+its own. While main.journal includes a file twice, which hledger reads
+twice and abo once, reports are refused until `abo tidy` writes it once.
+The last entries taken out by hand, with the next id, freed their ids;
+abo keeps the highest id the commits' journals ever held, and tidy writes
+the next id after it (G-O12).
+
+Wording, recorded, not mended:
+- **A `comment` line never ended** makes each line after it "not a
+  date"; hledger reads it as a comment to the end of the file.
+- **A bare external number** in pay, write-off or comment is "no invoice
+  X: `abo invoices` lists those issued", which lists it; `--number` is
+  not offered.
+- **`partner remove`** refused over an external invoice names no subject.
+- **An external invoice with its signs swapped** gets three I-P3 lines
+  before the I-I5 reason.
+- **`abo invoices --json`** is in entry order, not in the order of the
+  numbers its help says, and marks no invoice as external.
+- **I-I5 and `book-invoice --help`** name `Assets:Receivable:Acme`, an
+  account under the receivable, which I-A2 does not let be declared.
+- **I-I7's tail** and `revert --document` on a bill, which names an entry
+  and path not there yet, are unclear.
+- **A note under `; id:`** starting with one of abo's tag words is read
+  as the tag, and said so unhelpfully; a hand note under an issued
+  invoice's `; id:` is said to change nothing and to break the books,
+  though tidy keeps it.
+- **A note at column 0 between postings** is `"" is not a date`.
+- **`abo file --for`** an id not there runs two messages together; it asks
+  for --date and --issuer together when one is missing, and does not take
+  the entry's date; I-B1's label is used for a document dated otherwise
+  than its entry.
+- **Help and listings** speak of documents as bills' only, now that a
+  plain entry takes one.
+- **check's hand advice** for an undeclared account named after a
+  commodity leads to an I-A3 problem; an NFD name's offer prints as typed;
+  I-A0's offer for a declaration with a one-space comment glues the
+  comment into the name; an account in an edited abo entry gets no "write
+  it as".
+- **A document copied into bills/ or contracts/ by hand** is said to have
+  had "its line taken out by hand"; an empty bills/index is put "by hand",
+  though tidy mends it; an index renamed with `git mv` is offered "commit
+  it yourself".
+- **An invoice .json changed by hand** blames the journal line; an
+  unreadable one is said at a journal line.
+- **A date typo in abo.toml** gives the raw parser error.
+- **The invoice notice** shows `()` for a missing company tax number.
+- **An id-tagged hand entry with an amount left out** is "not a posting",
+  at its date line.
+- **`abo revert 03`** advises an invoice number, which revert refuses.
+- **MODEL G-O14** still says books with a badly formed account from
+  before "stay as they are".
+- **An unpaid bill booked with --scan** is said without its id.
+- **pay's default --from** does not say which account it took.
+- **`config get
+  bill.payable`** says "not set" while bills are owed on the payable abo
+  falls back to; a bill paid when it came says the payable "is booked as"
+  its commodity's account, unasked.
+- **An asset bought and paid when it came** is refused with a hint to do
+  what was done; a bill paid in two postings at a cost does not name the
+  payable.
+- **`agreement add --scan` without --signed**, --from after today, does
+  not say the copy was dated --from.
+- **`abo bill --scan` without --issuer** shows --date as required.
+- **tidy writes a moved account's mark twice** when the declaration's note
+  holds it.
+
 ## Careless-user swarm of 2026-11-27: found and fixed
 
 Five testers played ordinary but error-prone users: account names typed
@@ -893,8 +1026,6 @@ Wording, recorded, not mended:
   tracks.
 - **Undo refused over an unrelated edit** offers `git restore`, which drops
   it, and not `git stash`.
-- **An amended commit made within the same second** as abo's is still taken
-  for abo's: abo tells its own by the commit date matching the author date.
 - **Smaller oddities** in check's labels and messages, seen in passing.
 
 ## Web swarm of 2026-11-22: found and fixed
