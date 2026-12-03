@@ -69,4 +69,15 @@ jobs:
           typst --version
 
       - name: Test
-        run: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee test.log
+
+      # Each failure as an annotation, readable without signing in.
+      - name: Annotate failures
+        if: failure()
+        shell: bash
+        run: |
+          grep -A4 "panicked at" test.log | grep -v '^--$' | paste -sd'|' | sed 's/|thread /\nthread /g' | head -20 | while IFS= read -r l; do echo "::error::${l//|/ }"; done
+          grep -E "^test .* FAILED$|^error" test.log | head -10 | while IFS= read -r l; do echo "::error::$l"; done

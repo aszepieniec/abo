@@ -40,7 +40,7 @@ fn build() -> Result<PathBuf, String> {
     // target/<profile>/deps/<this test>, or deeper in cargo's newer layout,
     // target/<profile>/build/abo/<hash>/…: the binary is in target/<profile> in both.
     let profile = me.ancestors().find(|p| p.file_name().is_some_and(|n| n == "release" || n == "debug")).unwrap();
-    let abo = profile.join("abo");
+    let abo = profile.join(format!("abo{}", std::env::consts::EXE_SUFFIX));
     let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // Files compiled into the tests alone do not make the binary stale.
