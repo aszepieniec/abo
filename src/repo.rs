@@ -165,7 +165,13 @@ pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
 /// out of the books or into another file. Every command is refused until
 /// it is gone (MODEL.md §10).
 pub fn no_links(root: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt as _;
+    // Its names, where the system says: on Windows stable Rust does not.
+    // ponytail: no hard link found on Windows; GetFileInformationByHandle's
+    // nNumberOfLinks, through windows-sys, if one is to be.
+    #[cfg(unix)]
+    let names = |m: &std::fs::Metadata| std::os::unix::fs::MetadataExt::nlink(m);
+    #[cfg(not(unix))]
+    let names = |_: &std::fs::Metadata| 1u64;
     // A git repository of their own, too: books copied without their .git
     // into another's would be committed there, in part, and undo take out
     // what that never held.
@@ -186,7 +192,7 @@ pub fn no_links(root: &Path) -> Result<()> {
                 bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out (with git rm, if it is committed)");
             } else if m.is_dir() {
                 todo.push(path);
-            } else if m.nlink() > 1 {
+            } else if names(&m) > 1 {
                 bail!("{rel} has another name, a hard link, and a change to either changes both; abo works only on books that hold none: make it a file of its own (cp {rel} {rel}.copy && mv {rel}.copy {rel})");
             }
         }

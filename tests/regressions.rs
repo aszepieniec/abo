@@ -70,6 +70,18 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(dir).env("ABO_TODAY", TODAY).stdin(Stdio::null()).output().unwrap()
 }
 
+/// `from` copied to `to`, files and directories, as abo tries a command.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
 /// Every command abo tells a test to type, typed, in a copy of its books:
 /// each reads as a command abo takes (2 is a usage or unreadable error),
 /// and runs without a panic. Whether the books then take the change is
@@ -79,7 +91,7 @@ fn typed(dir: &Path, o: &Output) {
     for argv in suggested::suggested(&said) {
         let copy = dir.with_extension(format!("typed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&copy);
-        assert!(Command::new("cp").arg("-a").arg(dir).arg(&copy).status().unwrap().success());
+        copy_dir(dir, &copy);
         let words: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
         let t = run(&copy, &words);
         let _ = std::fs::remove_dir_all(&copy);
@@ -2761,6 +2773,7 @@ fn joiners_print_as_they_are() {
 /// cut short where the disk was full; a remove that failed was passed over,
 /// so a move became a copy. Each file now goes aside and comes back whole,
 /// and a remove that fails fails the change.
+#[cfg(unix)]
 #[test]
 fn a_change_that_fails_puts_back_each_file_as_it_was() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2829,6 +2842,7 @@ fn an_amount_too_large_is_refused_before_anything_computes_with_it() {
 /// its message, which ran the hook: refused, it left a bare revert, no line
 /// of the log, and every undo after refused it as not abo's. Undo is now
 /// one commit, called off whole if the hook refuses.
+#[cfg(unix)]
 #[test]
 fn undo_refused_by_a_hook_leaves_nothing() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2885,6 +2899,7 @@ fn a_blank_piped_address_keeps_it() {
 /// mode; `.abo` not writable, or on another file system, failed every
 /// change, and a rollback then took out files never moved aside; files an
 /// abo killed half way left aside stayed for good.
+#[cfg(unix)]
 #[test]
 fn a_change_keeps_modes_and_needs_no_writable_abo() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2920,6 +2935,7 @@ fn a_problem_the_books_hold_is_said_as_theirs() {
 /// Undo where git cannot write: in a directory not writable it committed a
 /// file taken out that stayed on disk, or failed half way and left what it
 /// had done. It now refuses first; and a revert that fails is taken back.
+#[cfg(unix)]
 #[test]
 fn undo_refuses_where_it_cannot_write() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -3055,6 +3071,7 @@ fn tidy_drops_no_comment_wherever_it_stands() {
 
 /// A link anywhere in the books, symbolic or hard, committed or not: every
 /// command is refused, reading ones too, until it is gone (MODEL.md §10).
+#[cfg(unix)]
 #[test]
 fn a_link_in_the_books_holds_every_command_up() {
     let dir = books("any-link", &[]);
@@ -3072,6 +3089,7 @@ fn a_link_in_the_books_holds_every_command_up() {
 /// that `rm` refused; every command is refused until it goes, by hand.
 /// A git repository committed by hand under corporate/ was not seen:
 /// `mv` left it behind; it is refused by name.
+#[cfg(unix)]
 #[test]
 fn links_and_repositories_committed_by_hand() {
     let dir = books("link-keep", &[]);
@@ -3113,6 +3131,7 @@ fn the_books_are_taken_back_before_they_are_read() {
 /// A change taken back took out every empty directory above what it wrote,
 /// those there before it too; and a number too large was said once for
 /// each place it is in.
+#[cfg(unix)]
 #[test]
 fn taking_a_change_back_keeps_what_was_there() {
     let dir = books("keeps-empty", &[]);
@@ -3156,6 +3175,7 @@ fn keeps_that_differ_are_not_moved_as_one() {
 /// Undo opened the books again while its own change was recorded, which
 /// took the undo back; and an undo taken back left each file it touched
 /// with git's mode, not its own.
+#[cfg(unix)]
 #[test]
 fn undo_keeps_itself_and_each_mode() {
     use std::os::unix::fs::PermissionsExt as _;

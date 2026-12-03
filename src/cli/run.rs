@@ -1393,7 +1393,7 @@ fn mending(s: &Store) -> String {
 /// taken out. A line that begins with none, or with one that holds a
 /// placeholder, is not tried, and runs.
 // ponytail: a copy and a run of abo per command offered, on a refusal or
-// a check alone; and `cp -a`, which Windows lacks.
+// a check alone.
 pub(crate) fn runs(root: &std::path::Path, line: &str) -> bool {
     let Some(cmd) = line.trim_start().strip_prefix('`').and_then(|r| r.split_once('`')).map(|(c, _)| c) else { return true };
     let Some(argv) = cmd.starts_with("abo ").then(|| crate::command::unshell(cmd)).flatten() else { return true };
@@ -1404,6 +1404,25 @@ pub(crate) fn runs(root: &std::path::Path, line: &str) -> bool {
     tried(root, &argv)
 }
 
+/// `from`, a directory of files and directories, copied to `to`, made new;
+/// each file's permissions with it. A link, which books hold none of, is
+/// not copied: an error.
+pub(crate) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (kind, target) = (e.file_type()?, to.join(e.file_name()));
+        if kind.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(e.path(), target)?;
+        } else {
+            return Err(std::io::Error::other(format!("{} is a link", e.path().display())));
+        }
+    }
+    Ok(())
+}
+
 /// Whether abo, given `argv`, runs on a copy of the books at `root`; and
 /// so, where they cannot be copied, or abo is trying already.
 pub(crate) fn tried(root: &std::path::Path, argv: &[String]) -> bool {
@@ -1412,7 +1431,7 @@ pub(crate) fn tried(root: &std::path::Path, argv: &[String]) -> bool {
     }
     let Ok(exe) = std::env::current_exe() else { return true };
     let copy = std::env::temp_dir().join(format!("abo-try-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
-    let copied = std::process::Command::new("cp").arg("-a").arg(root).arg(&copy).status().is_ok_and(|s| s.success());
+    let copied = copy_dir(root, &copy).is_ok();
     let ran = copied
         && std::process::Command::new(exe)
             .arg("--dir")

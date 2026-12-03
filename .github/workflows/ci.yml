@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      HLEDGER: "1.50.3"
+    steps:
+      # Before checkout: abo writes and reads its files with \n, as git keeps them.
+      - name: Configure git
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global user.name "abo CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch master
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install hledger (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL "https://github.com/hledgerorg/hledger/releases/download/$HLEDGER/hledger-linux-x64.tar.gz" | tar xz -C "$HOME/.local/bin" hledger
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install hledger (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          arch=$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)
+          curl -sSfL "https://github.com/hledgerorg/hledger/releases/download/$HLEDGER/hledger-mac-$arch.tar.gz" | tar xz -C "$HOME/.local/bin" hledger
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install hledger (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\hledger"
+          Invoke-WebRequest "https://github.com/hledgerorg/hledger/releases/download/$env:HLEDGER/hledger-windows-x64.zip" -OutFile "$dir.zip"
+          Expand-Archive "$dir.zip" -DestinationPath $dir
+          Add-Content $env:GITHUB_PATH $dir
+          # sh, ls and false, which some tests run, from Git for Windows.
+          Add-Content $env:GITHUB_PATH "C:\Program Files\Git\usr\bin"
+
+      - uses: typst-community/setup-typst@v4
+        with:
+          typst-version: "0.15.1"
+
+      - name: Versions
+        shell: bash
+        run: |
+          git --version
+          hledger --version
+          typst --version
+
+      - name: Test
+        run: cargo test

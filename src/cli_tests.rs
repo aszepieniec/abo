@@ -942,7 +942,7 @@ fn every_command_check_offers_runs(#[strategy(plan())] plan: Vec<Step>, file: pr
         }
         let copy = books.with_extension("try");
         let _ = std::fs::remove_dir_all(&copy);
-        prop_assert!(Command::new("cp").arg("-a").arg(&books).arg(&copy).status().unwrap().success());
+        prop_assert!(crate::cli::copy_dir(&books, &copy).is_ok());
         let r = run(&copy, &argv);
         let _ = std::fs::remove_dir_all(&copy);
         prop_assert!(r.status.success(), "check offered `{}`, which is refused: {}\n{}", cmd, String::from_utf8_lossy(&r.stderr), said);
@@ -1428,10 +1428,14 @@ fn corporate_paths_stay_inside(#[strategy(vec((0usize..4, corporate_path(), corp
     let ok = abo(&books, start(), &args(&["corporate", "mkdir", "corporate/a"]));
     prop_assert!(ok.ok, "{}", ok.stderr);
     // A link in the books: every command refused until it is gone (MODEL.md §10).
-    std::os::unix::fs::symlink(&parent.0, books.join("corporate/evil")).unwrap();
-    let o = abo(&books, start(), &args(&["corporate", "mkdir", "corporate/b"]));
-    prop_assert!(!o.ok && format!("{:?}{}", o.json, o.stderr).contains("corporate/evil is a symbolic link"), "{:?} {}", o.json, o.stderr);
-    std::fs::remove_file(books.join("corporate/evil")).unwrap();
+    // Made where a link is made without rights an administrator gives.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&parent.0, books.join("corporate/evil")).unwrap();
+        let o = abo(&books, start(), &args(&["corporate", "mkdir", "corporate/b"]));
+        prop_assert!(!o.ok && format!("{:?}{}", o.json, o.stderr).contains("corporate/evil is a symbolic link"), "{:?} {}", o.json, o.stderr);
+        std::fs::remove_file(books.join("corporate/evil")).unwrap();
+    }
     let (kept, around) = (outside_corporate(&books), everything(&parent.0).into_iter().filter(|p| !p.starts_with(&books)).collect::<BTreeSet<_>>());
     for (kind, a, b, hidden) in &steps {
         let given = match kind {
@@ -1584,12 +1588,16 @@ fn corporate_commands_change_only_their_tree() {
     std::fs::create_dir_all(books.join("corporate/hand/deep")).unwrap();
     std::fs::write(books.join("corporate/hand/deep/a.pdf"), "a").unwrap();
     std::fs::write(books.join("corporate/hand/bad."), "b").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("../../abo.toml", books.join("corporate/hand/link")).unwrap();
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand"]).unwrap();
-    refuse(&["corporate", "rm", "corporate/hand/bad."]);
-    crate::repo::git_in(&books, &["rm", "-q", "corporate/hand/link"]).unwrap();
-    crate::repo::git_in(&books, &["commit", "-q", "-m", "Link out"]).unwrap();
+    #[cfg(unix)]
+    {
+        refuse(&["corporate", "rm", "corporate/hand/bad."]);
+        crate::repo::git_in(&books, &["rm", "-q", "corporate/hand/link"]).unwrap();
+        crate::repo::git_in(&books, &["commit", "-q", "-m", "Link out"]).unwrap();
+    }
     let o = abo(&books, start(), &args(&["corporate", "rm", "corporate/hand/bad."]));
     assert!(o.ok, "{}", o.stderr);
     assert!(books.join("abo.toml").is_file());

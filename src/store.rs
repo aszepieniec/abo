@@ -761,12 +761,16 @@ impl Store {
                 put(&self.root, rel, bytes)?;
                 // Its mode as the file it replaces had it; executable where
                 // `exec` says, as one moved from such a file.
-                use std::os::unix::fs::PermissionsExt as _;
                 let was = aside.iter().find(|(at, _)| *at == self.root.join(rel)).and_then(|(_, to)| std::fs::symlink_metadata(to).ok()).filter(|m| m.is_file());
                 if let Some(m) = was {
                     std::fs::set_permissions(self.root.join(rel), m.permissions())?;
                 }
+                // Windows has no such mode: nothing to set.
+                #[cfg(not(unix))]
+                let _ = exec;
+                #[cfg(unix)]
                 if exec.iter().any(|e| e == rel) {
+                    use std::os::unix::fs::PermissionsExt as _;
                     std::fs::set_permissions(self.root.join(rel), std::fs::Permissions::from_mode(0o755))?;
                 }
             }
@@ -837,7 +841,11 @@ impl Store {
             // out that it could not take out, or fail half way.
             for p in &touched {
                 if let Some(d) = Path::new(p).ancestors().skip(1).map(|a| self.root.join(a)).find(|a| a.is_dir()) {
-                    if nix::unistd::access(&d, nix::unistd::AccessFlags::W_OK).is_err() {
+                    #[cfg(unix)]
+                    let unwritable = nix::unistd::access(&d, nix::unistd::AccessFlags::W_OK).is_err();
+                    #[cfg(not(unix))]
+                    let unwritable = std::fs::metadata(&d).is_ok_and(|m| m.permissions().readonly());
+                    if unwritable {
                         return Ok(Some(format!("{} is not writable, and `abo undo` would change what is in it: make it writable first", d.strip_prefix(&self.root).unwrap_or(&d).display())));
                     }
                 }
