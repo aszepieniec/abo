@@ -22,7 +22,7 @@ pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name};
 pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES};
-pub use text::{parse, read, render, Files};
+pub use text::{parse, read, read_as_hledger_includes, render, Files};
 
 pub use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -1775,7 +1775,9 @@ impl Books {
                 // No payable set, nor one to fall back on: set one, a
                 // liability declared already where there is one.
                 None => {
-                    let to = self.accounts.iter().find(|a| self.payable_free(a)).cloned();
+                    // Liabilities:Payable, declared or to declare: no other
+                    // liability, whose role its name does not say.
+                    let to = Some("Liabilities:Payable".to_string()).filter(|a| self.payable_free(a));
                     return Err(match to {
                         Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: `abo config set bill.payable {a}`, or the liability it is owed on"),
                         None => {

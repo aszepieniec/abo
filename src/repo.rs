@@ -69,6 +69,18 @@ fn author_env() -> Vec<(&'static str, String)> {
     env
 }
 
+/// git, with the settings abo reads its output and writes its messages by
+/// fixed, whatever the user's config says: no colour, no signatures in the
+/// log, and `#` the comment character, so that a line of
+/// a message abo writes is not stripped as a comment.
+pub fn git() -> Command {
+    let mut c = Command::new("git");
+    for kv in ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true"] {
+        c.args(["-c", kv]);
+    }
+    c
+}
+
 pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     git_env(dir, args, &[])
 }
@@ -76,13 +88,13 @@ pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
 /// What git holds at `spec`, `HEAD~1:corporate/x.pdf`, as bytes, as it holds
 /// them: a document is not text.
 pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
-    let out = Command::new("git").current_dir(dir).args(["show", spec]).output().context("running git")?;
+    let out = git().current_dir(dir).args(["show", spec]).output().context("running git")?;
     anyhow::ensure!(out.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(out.stdout)
 }
 
 pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
-    let out = Command::new("git")
+    let out = git()
         .current_dir(dir)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))

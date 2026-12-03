@@ -872,6 +872,11 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!("I-C3", "{key} names {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
         }
     }
+    // Nor one a debt is owed on already, a payable set before.
+    let standing = m.standing();
+    if let Some((v, a)) = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).find_map(|d| vats.iter().find(|v| near(&d.account, v)).map(|v| (v.clone(), d.account))) {
+        no!("I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
+    }
     // No account moved: the settings follow a move (N15).
     for a in m.config_accounts() {
         if let Some(to) = m.moved_to(&a) {

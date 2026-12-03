@@ -823,6 +823,35 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Careless-user swarm of 2026-12-03: found and fixed
+
+A third swarm on the fixes of 2026-12-02 found 27 issues, ten of them
+brought by those fixes. Most came from abo copying how hledger reads, from
+advice written apart from the rules that judge it, and from reading git's
+output as the user's settings shaped it; so three changes were made for
+each kind, not for each finding. abo asks hledger which files it reads,
+and where text is not as abo writes it compares hledger's reading of it
+with its reading of abo's, without the comments abo keeps: a difference,
+a `; date:` tag say, is mended by hand (§8). Each command abo offers, and
+each account offered in place of one typed, is tried on a copy of the books
+first, and offered only if it runs. abo runs git with the settings it
+reads by fixed: no colour, no signatures in the log, `#` the comment
+character.
+
+Mended besides: an account in a declared commodity is declared by hand as
+advised; a credit note's PDF is taken out and the right one filed; an
+external invoice booked again with its number or date put right takes its
+PDF, moved; an id written by hand above abo's is none of abo's, its entry
+one typed by hand; the log marks a commit amended by hand; a deletion only
+staged is restored; no VAT account is one a debt is owed on, and the
+payable offered is Liabilities:Payable alone; undoing a tidy that wrote
+only the next id says there is nothing to take back; the I-P3 mend by hand
+names an account in the entry's commodity, and the statements to move with
+it. Decided with the user, one by one: an invoice abo's last commit held,
+taken out by hand (`git revert`), a commit of abo's reset away while the
+reflog holds it, and a closed date moved back by hand are each a problem
+every change waits on until put back.
+
 ## Careless-user swarm of 2026-12-02: found and fixed
 
 Five testers played careless users of what the commits of 2026-11-27 to

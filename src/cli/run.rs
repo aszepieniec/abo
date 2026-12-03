@@ -639,13 +639,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                         let argv: Vec<&str> = l["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
                         // Who made it, as the commit names them: the question a log is asked first.
                         format!(
-                            "{:>4}  {}  {:<9} {}\n      by {}: {}",
+                            "{:>4}  {}  {:<9} {}\n      by {}: {}{}",
                             l["line"].as_u64().unwrap_or_default(),
                             l["at"].as_str().unwrap_or_default().get(..16).unwrap_or_default().replace('T', " "),
                             l["commit"].as_str().unwrap_or_default(),
                             l["what"].as_str().unwrap_or_default(),
                             l["who"].as_str().filter(|w| !w.is_empty()).unwrap_or("someone unnamed"),
                             crate::command::shell(&argv),
+                            if l["changed_by_hand"] == true { "\n      and its commit changed by hand since: it holds more than this made" } else { "" },
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1338,12 +1339,25 @@ fn mending(s: &Store) -> String {
                 // Reverted where a change may move it; where N9 refuses,
                 // as a statement shows it, its posting moved by hand to an
                 // account of its own.
-                let revert = model::Op::Revert { entry: *id, date: store::today().unwrap_or(s.books.entries[*id - 1].date), number: None, document: None };
-                match model::apply(&s.books, &revert, store::today().unwrap_or(s.books.entries[*id - 1].date)) {
-                    Err(v) if v.iter().any(|v| v.code == "N9") => format!(
-                        "by hand: a statement shows entry {id}, so `abo revert {id}` is refused (N9); at its line, post what it posts to the receivable or payable to an account of its own, such as Equity:Opening, declared in journal/accounts.journal, and commit that; then what is owed booked as a bill or an invoice"
-                    ),
-                    _ => format!("`abo revert {id}`, and what is owed booked as a bill or an invoice"),
+                let revert = format!("`abo revert {id}`, and what is owed booked as a bill or an invoice");
+                if runs(&s.root, &revert) {
+                    revert
+                } else {
+                    // Refused, as a statement shows it or a closed period
+                    // holds it: its posting there moved by hand, to an
+                    // account of its own in its commodity, and a statement
+                    // of that account, which shows it, with it.
+                    let debts = [Some(s.books.config.invoice.receivable.clone()), s.books.payable()];
+                    let all = s.books.postings(*id);
+                    let on: Vec<&model::Posting> = all.iter().filter(|p| debts.iter().flatten().any(|d| s.books.base_of(&p.account) == d.as_str())).collect();
+                    let to: Vec<String> = on.iter().map(|p| if p.amount.commodity == s.books.config.company.currency { "Equity:Opening".to_string() } else { format!("Equity:Opening:{}", p.amount.commodity) }).collect();
+                    let stated: Vec<String> = on.iter().filter(|p| s.books.statements.keys().any(|k| k.0 == p.account)).map(|p| p.account.clone()).collect();
+                    let with = if stated.is_empty() { String::new() } else { format!(", and the statements of {} with it, as they show it", stated.join(", ")) };
+                    format!(
+                        "by hand, as `abo revert {id}` is refused: at its line, post what it posts to {} to {} in its place, declared in journal/accounts.journal{with}, and commit that; then what is owed booked as a bill or an invoice",
+                        on.iter().map(|p| p.account.as_str()).collect::<Vec<_>>().join(" and "),
+                        to.join(" and "),
+                    )
                 }
             }
             _ => continue,
@@ -1364,11 +1378,54 @@ fn mending(s: &Store) -> String {
     if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !(typed && !broken.is_empty()) && !s.problems.iter().any(note) {
         how.push("`abo tidy`, for what is only not as abo writes it".into());
     }
-    if by_hand > 0 {
+    // Each command offered, tried first: one refused is not offered.
+    let offered = how.len();
+    how.retain(|h| runs(&s.root, h));
+    if by_hand > 0 || how.len() < offered {
         let rest = if how.is_empty() { "" } else { ", for the rest" };
         how.push(format!("by hand, at the line named{rest}, then committed yourself; git log -p shows what changed there"));
     }
     format!("To mend them:\n  {}", how.join("\n  "))
+}
+
+/// Whether the abo command `line` begins with, in backticks, runs on the
+/// books at `root` as they are: tried on a copy of them, which is then
+/// taken out. A line that begins with none, or with one that holds a
+/// placeholder, is not tried, and runs.
+// ponytail: a copy and a run of abo per command offered, on a refusal or
+// a check alone; and `cp -a`, which Windows lacks.
+pub(crate) fn runs(root: &std::path::Path, line: &str) -> bool {
+    let Some(cmd) = line.trim_start().strip_prefix('`').and_then(|r| r.split_once('`')).map(|(c, _)| c) else { return true };
+    let Some(argv) = cmd.starts_with("abo ").then(|| crate::command::unshell(cmd)).flatten() else { return true };
+    // Tried within a try: not again.
+    if cmd.contains('<') || cmd.contains("...") || std::env::var_os("ABO_TRYING").is_some() {
+        return true;
+    }
+    tried(root, &argv)
+}
+
+/// Whether abo, given `argv`, runs on a copy of the books at `root`; and
+/// so, where they cannot be copied, or abo is trying already.
+pub(crate) fn tried(root: &std::path::Path, argv: &[String]) -> bool {
+    if std::env::var_os("ABO_TRYING").is_some() {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else { return true };
+    let copy = std::env::temp_dir().join(format!("abo-try-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+    let copied = std::process::Command::new("cp").arg("-a").arg(root).arg(&copy).status().is_ok_and(|s| s.success());
+    let ran = copied
+        && std::process::Command::new(exe)
+            .arg("--dir")
+            .arg(&copy)
+            .args(argv)
+            .env("ABO_TRYING", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_dir_all(&copy);
+    ran || !copied
 }
 
 /// Whether `abo account add a` would be taken by `books`, if known.
@@ -1433,9 +1490,14 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             ("N12", _) if x.what.contains(" would hold ") => continue,
             // A reversal, which moves what its entry moved, where: the
             // opposite as an entry of its own goes to the account in it.
-            ("N12", Subject::Account(a)) => {
+            ("N12", Subject::Account(a)) if x.what.contains("a reversal moves") => {
                 let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("USD");
                 format!("the opposite as an entry of its own, `abo post`, which books {c} to {a}:{c}, its account in {c}; or this, once {a} holds {c} again")
+            }
+            // Any other change: to the account in its commodity, declared.
+            ("N12", Subject::Account(a)) => {
+                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("USD");
+                format!("`abo account add {a}:{c}`, then {a}:{c} in place of {a}; or this, once {a} holds {c} again")
             }
             // Of `Assets:Bank in CHF`, as the refusal names it.
             ("N7", Subject::Account(a)) => match x.what.split(" has a statement on ").next().and_then(|n| n.split_once(" in ")) {

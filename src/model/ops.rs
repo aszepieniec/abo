@@ -144,9 +144,13 @@ fn filed_with(m: &Books, n: &mut Books, document: Option<(Hash, String)>, date: 
         // Booked again (MODEL.md §2.5): the PDF of an invoice reverted, or
         // of its credit note, names the entry that books it again, filed
         // where it is, under the same date and number.
-        let again = d.invoice().is_some_and(|was| !m.standing()[was]) && std::mem::discriminant(d.of.as_ref().unwrap_or(&of)) == std::mem::discriminant(&of) && d.date == date && d.name == number_name(printed);
+        // Under its date and number as booked again, which may be put
+        // right: the PDF moves with them.
+        let again = d.invoice().is_some_and(|was| !m.standing()[was]) && std::mem::discriminant(d.of.as_ref().unwrap_or(&of)) == std::mem::discriminant(&of);
         if again {
             d.of = Some(of);
+            d.date = date;
+            d.name = number_name(printed);
             return Ok(());
         }
         return Err(format!("this document is filed already, as {}", d.path(&h)));
@@ -173,9 +177,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         Op::File { sha256, date, name, ext, of } => {
             // An external invoice's PDF, its invoice reverted, for the one
             // that books it again under its date and number (MODEL.md §2.5).
-            let again = |d: &Document| d.invoice().is_some_and(|was| !m.standing()[was]) && of.as_ref().is_some_and(|o| d.of.as_ref().is_some_and(|x| std::mem::discriminant(x) == std::mem::discriminant(o))) && d.date == date && d.name == name;
+            let again = |d: &Document| d.invoice().is_some_and(|was| !m.standing()[was]) && of.as_ref().is_some_and(|o| d.of.as_ref().is_some_and(|x| std::mem::discriminant(x) == std::mem::discriminant(o)));
             if let Some(d) = m.documents.get(&sha256).filter(|d| again(d)) {
-                n.documents.insert(sha256, Document { of, ..d.clone() });
+                n.documents.insert(sha256, Document { of, date, name, ext: d.ext.clone() });
             } else if let Some(d) = m.documents.get(&sha256) {
                 let booked = match &d.of {
                     Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
@@ -189,10 +193,13 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::Unfile { sha256 } => match m.documents.get(&sha256) {
             Some(Document { of: Some(Of::Version(a, v)), .. }) => return Err(format!("this is the document of version {v} of agreement {a}; an agreement's documents are kept with it, as a record")),
-            Some(d) if d.invoice().is_some_and(|of| m.standing()[of]) => {
-                let of = d.invoice().unwrap_or_default();
-                return Err(format!("{} is the PDF of {}; revert it first", d.path(&sha256), name(m, of)));
+            // An external invoice's, taken back with it, and booked again
+            // with the right one (§2.5); a credit note's, which nothing
+            // reverts (I-R1), taken out, and the right one filed for it.
+            Some(Document { of: Some(Of::External(of)), .. }) if m.standing()[*of] => {
+                return Err(format!("{} is the PDF of {}; revert it first, and book it again with the right one", m.documents[&sha256].path(&sha256), name(m, *of)));
             }
+            Some(Document { of: Some(Of::Reversal(_)), .. }) => drop(n.documents.remove(&sha256)),
             // As Bill: a reverted bill's document is booked by none.
             Some(d) if d.entry().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
             Some(d) => {

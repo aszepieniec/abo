@@ -412,13 +412,16 @@ postings it clears. What the set of documents says:
 
 - **Filed, not booked yet:** a document whose `of` is none, or names an
   entry that does not stand. It may be taken out again (`unfile`), or
-  booked; one that names a standing entry may not be taken out.
+  booked; one that names a standing entry may not be taken out, but for a
+  credit note's, as nothing reverts a credit note (I-R1): taken out, the
+  right one is filed for it.
 - **Booked, document missing:** a `Bill` or `Plain` entry no document names.
   An ordinary state, not an error: filing the document later, for that
   booking, sets its `of`.
 - **Booked again:** a document whose entry is reversed may name another, so
   that an entry booked wrongly, reverted, and booked again keeps its
-  document.
+  document. An external invoice's PDF is then filed under the date and
+  number of the one that books it again, which may put either right.
 - **Duplicates:** filing a document whose hash is filed already is refused.
 
 An agreement's document is filed with the version it is of, in one
@@ -874,7 +877,7 @@ not in the books.
 | G-F2 | An edit to the files is never read as the same state with no problem | §7, §8 | `edits_are_noticed` |
 | G-F3 | Reading never fails, whatever the text: it gives a state, or problems | §8 | `edits_are_noticed` |
 | G-F4 | `abo tidy`, which is `render(parse(f))`, gives text read as the same state, and tidying it again changes nothing | §7, §8 | `tidying_is_idempotent` |
-| G-F5 | Books holding a problem — a hand edit, a file changed — are read; while they break a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and `abo tidy` mends what is only not as abo writes it | §8 | `hand_edits_are_checked_and_tidied` |
+| G-F5 | Books holding a problem — a hand edit, a file changed — are read; while they break a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs; `abo tidy` mends what is only not as abo writes it | §8 | `hand_edits_are_checked_and_tidied`, `every_command_check_offers_runs` |
 | G-F6 | `abo.toml` changes format only on purpose: what fresh books get is frozen, and books an older abo wrote read in a newer one as written, with no problem | §7.5 | `abo_toml_keeps_its_format`, `abo_toml_reads_across_versions` |
 | G-F7 | A key or value of `abo.toml` that abo does not know is refused, and said to be perhaps a newer abo's | §7.5 | `abo_toml_reads_across_versions` |
 
@@ -1196,7 +1199,9 @@ not reused: those missing below were rules about a value now derived.
   nor under either, output and flat-rate VAT are liabilities, the payable is a
   liability, and not an account in a commodity, since it owes in one for
   each under it; neither the receivable nor the payable is a VAT account,
-  nor under or above one, as plain entries post to those (I-P3); and none
+  nor under or above one, as plain entries post to those (I-P3), and no
+  VAT account is an account a standing debt is owed on, nor beside one;
+  and none
   is an account moved (§5.1), as the settings
   follow a move. A flat rate is above nought; terms and the VAT rate are
   not below it.
@@ -1983,6 +1988,27 @@ no rules of its own: it is where the two differ. One exception: a line of
 `abo.toml` that holds a key at its default and that `render` does not write
 (§7.5).
 
+Where files are not canonical, hledger's reading of them is compared with
+its reading of `render(parse(files))` without the comments abo keeps (§2.11):
+for each entry, its date, its description, and each posting's account,
+dates, amounts, costs and balance assertion. A difference is a problem,
+mended by hand, as tidy would change what hledger reads; files hledger
+cannot read at all are said, and tidy writes them as abo reads them.
+Whether a year's journal is included is hledger's answer, `hledger files`,
+not abo's reading of include paths.
+
+- **An invoice taken out by hand is put back.** An invoice number abo's
+  last commit held, issued by abo or claimed by an invoice written
+  elsewhere, and no longer held, was taken out by hand, as with `git
+  revert`: a problem every change, tidy too, waits on until it is put back
+  as it was (G-I3). So is a commit of abo's that HEAD was moved back over,
+  as by `git reset --hard`, while git's reflog holds it: one that gave an
+  id above those the books hold, or an invoice number they lack. And a
+  `company.closed_through` earlier than abo's last commit held, moved
+  back by hand: put back (N6, G-P1).
+- **What abo offers is tried first.** A command `abo check` or a refusal
+  offers, at the head of its line, or an account offered in place of one
+  typed, is run on a copy of the books first, and offered only if it runs.
 - **Reading never stops on a problem.** Pages and reports show the books, and
   every page says that the books hold problems, with a link to the list.
 - **On books that break a rule, an operation is made only if it mends.** It

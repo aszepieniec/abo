@@ -897,12 +897,16 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
     if post.ok {
         let now = model::check(&store::Store::open(&books).unwrap().books);
         prop_assert!(now.is_empty(), "a change on top of {:?} brought {:?}", problems, now);
+        // Taken back as the test made it, leaving git nothing of it, as a
+        // reset abo would see in the reflog is a problem of its own.
         crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+        crate::repo::git_in(&books, &["reflog", "expire", "--expire-unreachable=now", "--all"]).unwrap();
     }
     let tidy = abo(&books, today, &args(&["tidy"]));
     // A line hledger reads as a comment, say a `; next id:` edited, abo
     // keeps nowhere: tidy refuses to drop what it says, and names it.
-    let note = problems.iter().any(|p| store::waits(p));
+    // Or one the store finds from git: an invoice taken out by hand, say.
+    let note = problems.iter().any(|p| store::waits(p)) || opens.as_ref().is_ok_and(|s| s.problems.iter().any(|p| store::waits(p)));
     let only_layout = state.as_ref().is_some_and(|s| model::check(s).is_empty()) && !note;
     if note && opens.is_ok() {
         let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
@@ -914,6 +918,34 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
         let left = store::Store::open(&books).unwrap().problems;
         prop_assert_eq!(after.ok, left.is_empty(), "{:?}", left);
         prop_assert!(left.iter().all(|p| !p.contains("not as abo writes it")), "{:?}", left);
+    }
+}
+
+/// §8: what `abo check` offers to mend a hand edit with, each command at
+/// the head of a line, runs: none is refused.
+#[proptest(cases(16))]
+fn every_command_check_offers_runs(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
+    let (_parent, books, today) = after(&plan);
+    let m = store::Store::open(&books).unwrap().books;
+    for (rel, text) in &mt::edited(&m, &file, &edit) {
+        std::fs::write(books.join(rel), text).unwrap();
+    }
+    crate::repo::git_in(&books, &["commit", "-qam", "A hand edit"]).unwrap();
+    let run = |dir: &Path, a: &[String]| Command::new(exe()).args(a).current_dir(dir).env("ABO_TODAY", today.to_string()).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.invalid").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.invalid").output().unwrap();
+    let o = run(&books, &args(&["check"]));
+    let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+    for line in said.lines() {
+        let Some(cmd) = line.trim_start().strip_prefix('`').and_then(|r| r.split_once('`')).map(|(c, _)| c) else { continue };
+        let Some(argv) = cmd.starts_with("abo ").then(|| crate::command::unshell(cmd)).flatten() else { continue };
+        if cmd.contains('<') || cmd.contains("...") {
+            continue;
+        }
+        let copy = books.with_extension("try");
+        let _ = std::fs::remove_dir_all(&copy);
+        prop_assert!(Command::new("cp").arg("-a").arg(&books).arg(&copy).status().unwrap().success());
+        let r = run(&copy, &argv);
+        let _ = std::fs::remove_dir_all(&copy);
+        prop_assert!(r.status.success(), "check offered `{}`, which is refused: {}\n{}", cmd, String::from_utf8_lossy(&r.stderr), said);
     }
 }
 
@@ -1108,10 +1140,11 @@ fn a_command_over_two_lines_is_read_whole() {
     assert!(o.ok, "{}", o.stderr);
     let body = crate::repo::git_in(&books, &["log", "-1", "--format=%B"]).unwrap();
     assert!(body.contains("abo company $'--country=\\n'"), "{body}");
-    let old = "Change the company's details\n\nabo company '--country=\n'\n";
+    let tree = crate::repo::git_in(&books, &["rev-parse", "HEAD^{tree}"]).unwrap();
+    let old = format!("Change the company's details\n\nabo company '--country=\n'\n: abo-tree {}\n", tree.trim());
     // Dated as abo dated it, as a commit made before was: not remade.
     let at = crate::repo::git_in(&books, &["log", "-1", "--format=%aI"]).unwrap().trim().to_string();
-    crate::repo::git_env(&books, &["commit", "-q", "--amend", "-m", old], &[("GIT_COMMITTER_DATE", at)]).unwrap();
+    crate::repo::git_env(&books, &["commit", "-q", "--amend", "-m", &old], &[("GIT_COMMITTER_DATE", at)]).unwrap();
     let last = store::lines(&books).pop().unwrap();
     assert_eq!(last["argv"], serde_json::json!(["company", format!("--country={country}")]));
     assert_eq!(last["what"], "Change the company's details");

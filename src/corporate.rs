@@ -747,7 +747,7 @@ fn blobs(root: &Path, paths: &[String]) -> Result<Vec<Vec<u8>>> {
     if let Some(p) = paths.iter().find(|p| p.contains('\n')) {
         anyhow::bail!("{}: a name with a newline, which abo does not move: take it out with git", crate::model::answer::printed(p));
     }
-    let mut child = std::process::Command::new("git").current_dir(root).args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
+    let mut child = crate::repo::git().current_dir(root).args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().unwrap();
     let asked: String = paths.iter().map(|p| format!("HEAD:{p}\n")).collect();
     let writer = std::thread::spawn(move || stdin.write_all(asked.as_bytes()));

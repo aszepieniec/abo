@@ -999,7 +999,7 @@ pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
                     super::explain::name(&m, other),
                 )),
                 _ => problems.push(format!(
-                    "{name}:{at}: entry {id} was issued as invoice {issued}, and abo would number it {now} now, as an external invoice's number was changed by hand; an issued invoice never changes: put that number back by hand (git log -p -- {name} shows it), and commit that"
+                    "{name}:{at}: entry {id} says it was issued as invoice {issued}, and abo numbers it {now}; an issued invoice never changes, so one was changed by hand: this invoice's number and files, or an external invoice's number or date; put back what changed (git log -p shows it), and commit that"
                 )),
             }
         }
@@ -1163,9 +1163,28 @@ fn is_year(name: &str) -> bool {
     name.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
 }
 
+thread_local! {
+    /// The files hledger reads from main.journal, as `hledger files` lists
+    /// them, where the store asked it: whether a year is included is then
+    /// hledger's answer, not abo's reading of include paths.
+    static HLEDGER_READS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `read`, with whether a year is included taken from `files`, the paths
+/// hledger reads, `journal/2026.journal` for each year.
+pub fn read_as_hledger_includes(f: &Files, files: Option<Vec<String>>) -> (Option<Books>, Vec<String>) {
+    HLEDGER_READS.with(|h| *h.borrow_mut() = files);
+    let r = read(f);
+    HLEDGER_READS.with(|h| *h.borrow_mut() = None);
+    r
+}
+
 /// Whether `name`, a year's journal, is read: as hledger reads it, through
 /// an `include` in main.journal.
 fn included(f: &Files, name: &str) -> bool {
+    if let Some(listed) = HLEDGER_READS.with(|h| h.borrow().as_ref().map(|l| l.iter().any(|x| x == name))) {
+        return listed;
+    }
     let file = name.strip_prefix("journal/").unwrap_or(name);
     let c = f.get("journal/main.journal").map(|t| commented(t)).unwrap_or_default();
     f.get("journal/main.journal").is_some_and(|t| {

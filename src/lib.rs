@@ -130,7 +130,17 @@ pub fn cli_main() -> std::process::ExitCode {
                         eprintln!("{}", model::answer::printed(&r.to_string()));
                         // The books as they stand, to offer no command they would refuse.
                         let books = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.books);
-                        let try_ = cli::hints(r, books.as_ref());
+                        let mut try_ = cli::hints(r, books.as_ref());
+                        // Each tried first, on a copy: none offered that is refused.
+                        if let Some(root) = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.root) {
+                            try_.retain(|h| cli::runs(&root, h));
+                            // `X in place of Y`: what was typed, so, tried too.
+                            let typed: Vec<String> = std::env::args().skip(1).collect();
+                            try_.retain(|h| match h.split_once(" in place of ") {
+                                Some((x, y)) if !x.contains(' ') && !y.contains(' ') => cli::tried(&root, &typed.iter().map(|a| a.replace(y, x)).collect::<Vec<_>>()),
+                                _ => true,
+                            });
+                        }
                         if !try_.is_empty() {
                             eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));
                         }

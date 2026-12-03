@@ -724,7 +724,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         }
         "I-B2" => {
             // The payable; else a liability declared; else one to declare.
-            let such = match m.payable().or_else(|| m.accounts.iter().find(|a| m.payable_free(a)).cloned()) {
+            let such = match m.payable().or_else(|| Some("Liabilities:Payable".to_string()).filter(|a| m.payable_free(a))) {
                 // No payable set: a bill paid when it came waits for one.
                 Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs, `abo config set bill.payable {a}`"),
                 Some(a) => a,
