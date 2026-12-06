@@ -136,10 +136,27 @@ pub fn cli_main() -> std::process::ExitCode {
                             try_.retain(|h| cli::runs(&root, h));
                             // `X in place of Y`: what was typed, so, tried too.
                             let typed: Vec<String> = std::env::args().skip(1).collect();
-                            try_.retain(|h| match h.split_once(" in place of ") {
-                                Some((x, y)) if !x.contains(' ') && !y.contains(' ') => cli::tried(&root, &typed.iter().map(|a| a.replace(y, x)).collect::<Vec<_>>()),
-                                _ => true,
-                            });
+                            // `else `abo account add Y``: that, then what was typed, tried too;
+                            // each side kept only if it runs.
+                            try_ = try_
+                                .into_iter()
+                                .filter_map(|h| {
+                                    let Some((x, rest)) = h.split_once(" in place of ") else { return Some(h) };
+                                    let (y, add) = rest.split_once(", if that is what was meant; else ").map_or((rest, None), |(y, a)| (y, Some(a)));
+                                    if x.contains(' ') || y.contains(' ') {
+                                        return Some(h);
+                                    }
+                                    let x_runs = cli::tried(&root, &typed.iter().map(|a| a.replace(y, x)).collect::<Vec<_>>());
+                                    let add_argv = add.and_then(|a| a.strip_prefix('`')?.strip_suffix('`')).and_then(crate::command::unshell);
+                                    let add_runs = add_argv.is_some_and(|a| cli::tried_all(&root, &[a, typed.clone()]));
+                                    match (x_runs, add_runs) {
+                                        (true, true) => Some(h.clone()),
+                                        (true, false) => Some(format!("{x} in place of {y}")),
+                                        (false, true) => add.map(String::from),
+                                        (false, false) => None,
+                                    }
+                                })
+                                .collect();
                         }
                         if !try_.is_empty() {
                             eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));

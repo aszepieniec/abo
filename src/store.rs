@@ -214,20 +214,45 @@ impl Store {
         // Ids abo gave, up to its last change: one above them, written by
         // hand, is no id of abo's, and its entry one typed by hand, taken in
         // only as `abo post` would book it (§8).
-        let abo_head = lines(&root).last().and_then(|l| l["commit"].as_str().map(String::from));
+        // Not one changed by hand since abo made it: that is none of abo's (§5.4).
+        let ours = lines(&root);
+        let abo_head = ours.iter().rev().find(|l| l["changed_by_hand"] != true).and_then(|l| l["commit"].as_str().map(String::from));
         // Committed by hand since: what follows reads the history. Not
         // since, the books are as abo's last change left them, and none of
         // it can differ.
         let since = abo_head.as_deref().filter(|h| repo::git_in(&root, &["rev-parse", "HEAD", h]).is_ok_and(|o| o.lines().map(str::trim).collect::<std::collections::BTreeSet<_>>().len() == 2));
-        let by_abo = since.map(|h| given_ids(&root, Some(h)));
+        let by_abo = since.map(|h| given_ids(&root, Some(h), &ours));
         // The lines set aside, by file, to name each problem at its line.
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
+            // An entry abo alone writes keeps its id, whoever committed it,
+            // as a commit of abo's reworded or amended by hand holds it: one
+            // with a tag of a bill, a payment, a reversal or an external
+            // invoice, or an invoice's with its .json there.
+            let jsons: std::collections::BTreeSet<String> = files.keys().filter(|k| k.starts_with("invoices/") && k.ends_with(".json")).cloned().collect();
+            let abos = |block: &[&str]| {
+                block.iter().filter_map(|l| l.trim_start().strip_prefix("; ")?.split_once(':')).any(|(k, v)| match k {
+                    "invoice" => jsons.contains(&model::invoice_path(v.trim(), "json")),
+                    _ => ["bill", "pays", "reverses", "external-invoice"].contains(&k),
+                })
+            };
             for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
-                let typed = |l: &str| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g);
-                let at: Vec<usize> = text.lines().enumerate().filter(|(_, l)| typed(l)).map(|(i, _)| i + 1).collect();
+                let lines: Vec<&str> = text.lines().collect();
+                // Each line's block, between blank lines: abo's alone, or not.
+                let mut kept = vec![false; lines.len()];
+                let mut start = 0;
+                for i in 0..=lines.len() {
+                    if i == lines.len() || lines[i].trim().is_empty() {
+                        let mine = abos(&lines[start..i]);
+                        kept[start..i].iter_mut().for_each(|x| *x = mine);
+                        start = i + 1;
+                    }
+                }
+                let typed = |i: usize| !kept[i] && lines[i].starts_with([' ', '\t']) && lines[i].trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g);
+                let at: Vec<usize> = (0..lines.len()).filter(|&i| typed(i)).map(|i| i + 1).collect();
                 if !at.is_empty() {
-                    *text = text.split_inclusive('\n').filter(|l| !typed(l.trim_end_matches('\n'))).collect();
+                    let new: String = text.split_inclusive('\n').enumerate().filter(|(i, _)| !typed(*i)).map(|(_, l)| l).collect();
+                    *text = new;
                     aside.push((k.clone(), at));
                 }
             }
@@ -260,36 +285,9 @@ impl Store {
             ));
             books.entries.resize_with(given, model::Entry::gone);
         }
-        // An invoice number abo's last change held, issued or claimed, gone
-        // since: taken out by hand, and put back (G-I3, G-O12).
+        // An invoice taken out, a closed date moved back, since abo's last change.
         if let Some(h) = since {
-            let then: std::collections::BTreeSet<String> = repo::git_in(&root, &["ls-tree", "--name-only", h, "journal/"])
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|p| repo::git_in(&root, &["show", &format!("{h}:{p}")]).ok())
-                .flat_map(|t| invoice_numbers(&t))
-                .collect();
-            let now: std::collections::BTreeSet<String> = files.iter().filter(|(k, _)| k.starts_with("journal/")).flat_map(|(_, t)| invoice_numbers(t)).collect();
-            for n in then.difference(&now) {
-                problems.push(format!("journal/: invoice {n}, which abo's last change held, was taken out by hand; an issued invoice never changes: put it back as it was (git log -p -- journal/ shows it), and commit that"));
-            }
-        }
-        // A closed date moved back by hand since abo's last change: the
-        // period stays closed (N6, G-P1), the date put back.
-        if let Some(h) = since {
-            let then = repo::git_in(&root, &["show", &format!("{h}:abo.toml")]).ok().and_then(|t| {
-                t.lines().find_map(|l| l.trim().strip_prefix("closed_through").map(|r| r.trim_start().trim_start_matches('=').trim().trim_matches('"').to_string())).and_then(|d| d.parse::<model::Date>().ok())
-            });
-            if let Some(then) = then.filter(|t| books.config.company.closed_through.is_none_or(|now| now < *t)) {
-                let now = books.config.company.closed_through.map_or("nothing".to_string(), |d| d.to_string());
-                problems.push(format!("abo.toml: company.closed_through says {now}, where abo's last change held {then}; a closed period stays closed (N6): put {then} back by hand, and commit that"));
-            }
-        }
-        // A change of abo's HEAD was moved back over, `git reset --hard`,
-        // which git's reflog still holds: the ids and numbers it gave are
-        // given again by nothing, and it is put back (G-O12, G-I3).
-        if let Some(p) = reset_over(&root, &books, &files) {
-            problems.push(p);
+            problems.extend(taken_back(&root, h, &files, &books));
         }
         // What hledger reads, where the text is not as abo writes it: as abo
         // reads it, or said, and mended by hand (MODEL.md §8).
@@ -563,6 +561,10 @@ impl Store {
         // A change typed into what abo derives changes nothing: committing
         // it is no way to settle it.
         broken.extend(self.problems.iter().filter(|p| p.contains("a change typed here changes nothing")).cloned());
+        // What the last commit held that is to be put back, committed.
+        if let Ok(files) = text_files(&self.root) {
+            broken.extend(taken_back(&self.root, "HEAD", &files, &self.books).into_iter().filter(|p| !self.problems.contains(p)));
+        }
         Ok(broken)
     }
 
@@ -1287,39 +1289,41 @@ pub(crate) fn message(subject: &str, changes: &[(&[String], &str)]) -> String {
     m
 }
 
-/// Of the commits git's reflog holds and HEAD does not reach, the newest
-/// of abo's own that holds an id above the books' or an invoice number
-/// they lack: said, as HEAD was moved back over it.
-fn reset_over(root: &Path, books: &Books, files: &Files) -> Option<String> {
-    let lost = repo::git_in(root, &["rev-list", "--reflog", "^HEAD"]).ok()?;
+/// What abo's change `h` held that was taken out by hand since, and is put
+/// back: an invoice number, issued or claimed (G-I3, G-O12); a closed date,
+/// moved back (N6, G-P1). `files` and `books` as they are now.
+fn taken_back(root: &Path, h: &str, files: &Files, books: &Books) -> Vec<String> {
+    let mut problems = vec![];
+    let then: std::collections::BTreeSet<String> = repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|p| repo::git_in(root, &["show", &format!("{h}:{p}")]).ok())
+        .flat_map(|t| invoice_numbers(&t))
+        .collect();
     let now: std::collections::BTreeSet<String> = files.iter().filter(|(k, _)| k.starts_with("journal/")).flat_map(|(_, t)| invoice_numbers(t)).collect();
-    for c in lost.lines().map(str::trim).filter(|c| !c.is_empty()) {
-        let body = repo::git_in(root, &["log", "-1", "--format=%B", c]).ok()?;
-        let tree = repo::git_in(root, &["log", "-1", "--format=%T", c]).ok()?;
-        if !body.lines().any(|l| l.starts_with(": abo-tree ")) || retreed(&body, tree.trim()) {
-            continue;
-        }
-        let texts: Vec<String> = repo::git_in(root, &["ls-tree", "--name-only", c, "journal/"]).unwrap_or_default().lines().filter_map(|p| repo::git_in(root, &["show", &format!("{c}:{p}")]).ok()).collect();
-        let id = texts
-            .iter()
-            .flat_map(|t| t.lines())
-            .filter_map(|l| {
-                let l = l.trim_start();
-                l.strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).or_else(|| l.strip_prefix("; next id: ").and_then(|n| n.trim().parse::<usize>().ok()).map(|n| n.saturating_sub(1)))
-            })
-            .max()
-            .unwrap_or(0);
-        let gone: Vec<String> = texts.iter().flat_map(|t| invoice_numbers(t)).filter(|n| !now.contains(n)).collect();
-        if id > books.entries.len() || !gone.is_empty() {
-            let short = &c[..c.len().min(7)];
-            let subject = body.lines().next().unwrap_or_default();
-            let numbers = if gone.is_empty() { String::new() } else { format!(" and invoice {}", gone.join(", ")) };
-            return Some(format!(
-                "journal/: abo's change {short}, \"{subject}\", which gave ids up to {id}{numbers}, was taken out by hand, as by `git reset --hard`; an issued invoice never changes, and no id is given twice: put it back (git log -g shows it; `git reset --hard {short}` where nothing was committed since), and commit what else was made by hand again"
-            ));
+    let short = repo::git_in(root, &["rev-parse", "--short", h]).map_or(h.to_string(), |s| s.trim().to_string());
+    // Its date changed: what was issued printed the other (G-I3).
+    let dated = |texts: &mut dyn Iterator<Item = String>| -> std::collections::BTreeMap<String, String> {
+        texts.flat_map(|t| t.split("\n\n").filter_map(|b| Some((b.trim_start().split_whitespace().next()?.to_string(), invoice_numbers(b)))).flat_map(|(d, ns)| ns.into_iter().map(move |n| (n, d.clone()))).collect::<Vec<_>>()).collect()
+    };
+    let was = dated(&mut repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"]).unwrap_or_default().lines().filter_map(|p| repo::git_in(root, &["show", &format!("{h}:{p}")]).ok()));
+    let is = dated(&mut files.iter().filter(|(k, _)| k.starts_with("journal/")).map(|(_, t)| t.clone()));
+    for (n, d) in &was {
+        if let Some(now) = is.get(n).filter(|now| *now != d) {
+            problems.push(format!("journal/: invoice {n}, which abo's last change held dated {d}, is dated {now}, changed by hand; an issued invoice never changes: put {d} back by hand, and commit that"));
         }
     }
-    None
+    for n in then.difference(&now) {
+        problems.push(format!("journal/: invoice {n}, which abo's last change held, was taken out by hand; an issued invoice never changes: put it back as it was, its entry and its files under invoices/ with it (`git checkout {short} -- journal invoices` puts both as abo's last change left them), and commit that"));
+    }
+    let then = repo::git_in(root, &["show", &format!("{h}:abo.toml")]).ok().and_then(|t| {
+        t.lines().find_map(|l| l.trim().strip_prefix("closed_through").map(|r| r.trim_start().trim_start_matches('=').trim().trim_matches('"').to_string())).and_then(|d| d.parse::<model::Date>().ok())
+    });
+    if let Some(then) = then.filter(|t| books.config.company.closed_through.is_none_or(|now| now < *t)) {
+        let now = books.config.company.closed_through.map_or("nothing".to_string(), |d| d.to_string());
+        problems.push(format!("abo.toml: company.closed_through says {now}, where abo's last change held {then}; a closed period stays closed (N6): put {then} back by hand, and commit that"));
+    }
+    problems
 }
 
 /// The invoice numbers a journal's text holds: an invoice's abo issued, or
@@ -1340,19 +1344,27 @@ fn invoice_numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The highest id any commit's journals gave: an entry's, or one below a
-/// next id main.journal gave.
+/// The highest id abo's commits gave, of those `lines` names, as abo made
+/// them: an entry's they wrote, or one below a next id main.journal took.
+/// An id a commit by hand wrote, or one of abo's amended by hand, is none
+/// of abo's (§8, §5.4), nor one abo's took out.
 // ponytail: reads every commit's journal diff, on each open after a commit
 // made by hand; a cached highest id per commit if that grows slow.
-fn given_ids(root: &Path, upto: Option<&str>) -> usize {
-    let out = repo::git_in(root, &["log", "--no-ext-diff", "--format=", "-p", "-G", "id: ", upto.unwrap_or("HEAD"), "--", "journal/"]).unwrap_or_default();
-    out.lines()
-        .filter_map(|l| {
-            let l = l.get(1..)?.trim_start();
-            l.strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).or_else(|| l.strip_prefix("; next id: ").and_then(|n| n.trim().parse::<usize>().ok()).map(|n| n.saturating_sub(1)))
-        })
-        .max()
-        .unwrap_or(0)
+fn given_ids(root: &Path, upto: Option<&str>, lines: &[serde_json::Value]) -> usize {
+    let ours: std::collections::BTreeSet<&str> = lines.iter().filter(|l| l["changed_by_hand"] != true).filter_map(|l| l["commit"].as_str()).collect();
+    let out = repo::git_in(root, &["log", "--no-ext-diff", "--format=commit %H", "-p", "-G", "id: ", upto.unwrap_or("HEAD"), "--", "journal/"]).unwrap_or_default();
+    let mut abos = false;
+    let mut most = 0;
+    for l in out.lines() {
+        if let Some(h) = l.strip_prefix("commit ") {
+            abos = ours.iter().any(|o| !o.is_empty() && h.starts_with(o));
+            continue;
+        }
+        let Some(l) = l.strip_prefix('+').filter(|_| abos).map(str::trim_start) else { continue };
+        let n = l.strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).or_else(|| l.strip_prefix("; next id: ").and_then(|n| n.trim().parse::<usize>().ok()).map(|n| n.saturating_sub(1)));
+        most = most.max(n.unwrap_or(0));
+    }
+    most
 }
 
 /// The files hledger reads from main.journal, in the order it reads them,
@@ -1396,12 +1408,6 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
     if journals(files) == journals(&rendered) {
         return None;
     }
-    // A file included twice is said on its own, and refuses reports.
-    let reads = hledger_reads(root);
-    let mut seen = std::collections::BTreeSet::new();
-    if reads.iter().flatten().any(|f| !seen.insert(f)) {
-        return None;
-    }
     let print = |main: &Path| -> std::result::Result<serde_json::Value, String> {
         let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(main).args(["print", "-O", "json"]).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
@@ -1409,14 +1415,19 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
         }
         serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())
     };
-    let theirs = match print(&root.join("journal/main.journal")) {
+    // A file included twice is said on its own, and refuses reports: what
+    // hledger reads of each is compared, read once.
+    let reads = hledger_reads(root);
+    let mut seen = std::collections::BTreeSet::new();
+    let once = reads.iter().flatten().any(|f| !seen.insert(f)).then(|| once_each(root, reads.iter().flatten())).flatten();
+    let theirs = match print(once.as_deref().unwrap_or(&root.join("journal/main.journal"))) {
         Ok(v) => v,
         // Read by hledger not at all: nothing it reads is lost by tidy,
         // which writes it as abo reads it.
-        Err(e) => return Some(format!("journal/main.journal: hledger cannot read it: {}", e.lines().take(6).collect::<Vec<_>>().join(" "))),
+        Err(e) => return Some(hledger_cannot(&e)),
     };
     // As abo writes them, where git keeps nothing: in .git.
-    let dir = root.join(".git/abo-as-written");
+    let dir = in_git(root, "abo-as-written")?;
     let _ = std::fs::remove_dir_all(&dir);
     for (k, v) in journals(&rendered) {
         let path = dir.join(&k);
@@ -1425,6 +1436,9 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
     }
     let ours = print(&dir.join("journal/main.journal"));
     let _ = std::fs::remove_dir_all(&dir);
+    if let Some(once) = &once {
+        let _ = std::fs::remove_dir_all(once.parent()?);
+    }
     let ours = ours.ok()?;
     let amount = |a: &serde_json::Value| -> Option<(rust_decimal::Decimal, String)> {
         let q = &a["aquantity"];
@@ -1467,8 +1481,15 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
         let id = t["tcomment"].as_str().unwrap_or_default().lines().find_map(|l| l.trim().strip_prefix("id: ")).and_then(|n| n.trim().parse::<usize>().ok());
         id.and_then(|id| books.entry(id)).is_some_and(|e| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. }))
     };
-    let mut left: Vec<String> = ours.as_array().into_iter().flatten().filter(|t| !derived(t)).map(key).collect();
-    for t in theirs.as_array().into_iter().flatten().filter(|t| !derived(t)) {
+    // Of those, what tidy does not write back: its dates and its postings'.
+    let dates = |t: &serde_json::Value| -> String {
+        let mut ps: Vec<String> = t["tpostings"].as_array().into_iter().flatten().map(|p| format!("{} on {}{}", p["paccount"].as_str().unwrap_or_default(), p["pdate"].as_str().unwrap_or("its date"), p["pdate2"].as_str().map(|d| format!("={d}")).unwrap_or_default())).collect();
+        ps.sort();
+        format!("{}{} {:?}: {}", t["tdate"].as_str().unwrap_or_default(), t["tdate2"].as_str().map(|d| format!("={d}")).unwrap_or_default(), t["tdescription"].as_str().unwrap_or_default(), ps.join("; "))
+    };
+    let key = |t: &serde_json::Value| if derived(t) { dates(t) } else { key(t) };
+    let mut left: Vec<String> = ours.as_array().into_iter().flatten().map(key).collect();
+    for t in theirs.as_array().into_iter().flatten() {
         let k = key(t);
         match left.iter().position(|o| *o == k) {
             Some(i) => {
@@ -1491,6 +1512,61 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
         (None, Some(a)) => format!("journal/main.journal: hledger reads it otherwise than abo: abo reads {a}, which hledger does not"),
     };
     Some(format!("{said}; abo changes nothing, `abo tidy` included, until it is written by hand so that both read it alike, and committed"))
+}
+
+/// `name` in the books' git directory, as git finds it: in a worktree's
+/// too, where `.git` is a file.
+fn in_git(root: &Path, name: &str) -> Option<std::path::PathBuf> {
+    let p = repo::git_in(root, &["rev-parse", "--path-format=absolute", "--git-path", name]).ok()?;
+    Some(std::path::PathBuf::from(p.trim()))
+}
+
+/// A main.journal that includes each of `files` once, in the order hledger
+/// reads them, and declares what main.journal does, in a directory of its
+/// own in .git, where git keeps nothing: hledger's reading of the books
+/// with a file included twice read once.
+fn once_each<'a>(root: &Path, files: impl Iterator<Item = &'a String>) -> Option<std::path::PathBuf> {
+    let main = std::fs::read_to_string(root.join("journal/main.journal")).ok()?;
+    let mut seen = std::collections::BTreeSet::new();
+    let includes: String = files.filter(|f| *f != "journal/main.journal" && seen.insert(f.as_str())).map(|f| format!("include {}\n", root.join(f).display())).collect();
+    let mut text = String::new();
+    let mut put = false;
+    for l in main.lines() {
+        if l.trim_start().starts_with("include") {
+            if !std::mem::replace(&mut put, true) {
+                text.push_str(&includes);
+            }
+        } else {
+            text.push_str(l);
+            text.push('\n');
+        }
+    }
+    let dir = in_git(root, "abo-as-read")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(dir.join("main.journal"), text).ok()?;
+    Some(dir.join("main.journal"))
+}
+
+/// hledger's error, as a problem: at the line it names, in the books'
+/// terms, `journal/2026.journal:15`, with the reason it gives, the lines of
+/// text it shows and its advice on troubleshooting left out.
+fn hledger_cannot(e: &str) -> String {
+    let e = e.strip_prefix("hledger: Error: ").unwrap_or(e);
+    let (first, rest) = e.split_once('\n').unwrap_or((e, ""));
+    // `/…/journal/2026.journal:15:62:`, or a reason on that line.
+    let place = first.trim_end_matches(':').rsplit_once("/journal/").and_then(|(_, f)| {
+        let mut p = f.split(':');
+        let (name, line) = (p.next()?, p.next()?.parse::<usize>().ok()?);
+        Some(format!("journal/{name}:{line}"))
+    });
+    let shown = |l: &str| l.split_once('|').is_some_and(|(n, _)| n.trim().bytes().all(|b| b.is_ascii_digit()));
+    let reason: Vec<&str> = if place.is_some() { rest.lines() } else { e.lines() }
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !shown(l))
+        .take_while(|l| !l.starts_with("To troubleshoot"))
+        .collect();
+    format!("{}: hledger cannot read it: {}", place.unwrap_or_else(|| "journal/main.journal".into()), reason.join(" ").split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Whether `abo tidy` waits on problem `p`, mended by hand first: what it
@@ -1795,7 +1871,9 @@ impl Store {
         // no report mixes the two.
         let mut seen = std::collections::BTreeSet::new();
         if let Some(f) = hledger_reads(&self.root).into_iter().flatten().find(|f| !seen.insert(f.clone())) {
-            return Err(amiss(AmissKind::Unreportable, format!("journal/main.journal includes {} twice, which hledger reads twice and abo once: `abo tidy` writes it once", f.strip_prefix("journal/").unwrap_or(&f))));
+            // tidy, where it runs; where it waits, what it waits on first.
+            let mend = if self.problems.iter().any(|p| waits(p)) { "`abo tidy` writes it once, run after what `abo check` says to mend by hand" } else { "`abo tidy` writes it once" };
+            return Err(amiss(AmissKind::Unreportable, format!("journal/main.journal includes {} twice, which hledger reads twice and abo once: {mend}", f.strip_prefix("journal/").unwrap_or(&f))));
         }
         let out = std::process::Command::new("hledger")
             .arg("--no-conf")
@@ -1831,7 +1909,9 @@ pub fn by_hand_first(m: &Books, broken: &[model::Violation]) -> String {
         .iter()
         .filter_map(|v| match (&v.of, v.code) {
             (model::Subject::Account(a), "I-A1") if model::account_ok(a) && above(a).is_none() => Some(format!("account {a}")),
-            (model::Subject::Commodity(c), "I-A1") => Some(format!("commodity 1000.00 {c}")),
+            // One not as a commodity is named, in capitals, as `usd` is USD.
+            (model::Subject::Commodity(c), "I-A1") if model::commodity_ok(c) => Some(format!("commodity 1000.00 {c}")),
+            (model::Subject::Commodity(c), "I-A1") if model::commodity_ok(&c.to_uppercase()) && !m.commodities.contains_key(&c.to_uppercase()) => Some(format!("commodity 1000.00 {}", c.to_uppercase())),
             _ => None,
         })
         .collect();
@@ -1846,6 +1926,7 @@ pub fn by_hand_first(m: &Books, broken: &[model::Violation]) -> String {
     // it is posted to: `expenses:general` as Expenses:General.
     let misnamed: Vec<String> = broken.iter().filter_map(|v| match (&v.of, v.code) {
         (model::Subject::Account(a), "I-A1") if !model::account_ok(a) => Some(format!("{a} as {}", model::canonical_account(a))),
+        (model::Subject::Commodity(c), "I-A1") if !model::commodity_ok(c) && model::commodity_ok(&c.to_uppercase()) => Some(format!("{c} as {}", c.to_uppercase())),
         _ => None,
     }).collect();
     let rename = if misnamed.is_empty() { String::new() } else { format!("write {} where it is posted to; ", misnamed.join(", ")) };

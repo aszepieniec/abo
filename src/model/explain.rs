@@ -832,8 +832,8 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 .collect(),
         },
         "I-P3" => {
-            let on_n: BTreeSet<Account> = (1..=n.entries.len()).filter_map(|d| n.debt(d)).map(|d| d.account).collect();
-            let on_m: BTreeSet<Account> = (1..=m.entries.len()).filter_map(|d| m.debt(d)).map(|d| d.account).collect();
+            let on_n: BTreeSet<Account> = (1..=n.entries.len()).filter(|&d| n_standing[d]).filter_map(|d| n.debt(d)).map(|d| d.account).collect();
+            let on_m: BTreeSet<Account> = (1..=m.entries.len()).filter(|&d| m_standing[d]).filter_map(|d| m.debt(d)).map(|d| d.account).collect();
             let mut v = vec![];
             if added {
                 // Or one beside a debt's account, in another commodity (check.rs).
@@ -844,7 +844,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 for a in there.iter().collect::<BTreeSet<_>>() {
                     v.push(match (op, n.debt(next)) {
                         (Op::WriteOff { .. }, _) => format!("{a} is an account bills and invoices owe on; write off to another, an expense or income"),
-                        (_, Some(d)) if d.account == **a && there.len() > 1 => format!("{a} is this debt's own account; the entry posts to it once"),
+                        (_, Some(d)) if d.account == **a && there.iter().filter(|x| **x == *a).count() > 1 => format!("{a} is this debt's own account; the entry posts to it once"),
                         (_, Some(d)) if d.account == **a => continue,
                         _ => format!("{a} is an account bills and invoices owe on: only they and their payments post to it"),
                     });

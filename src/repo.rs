@@ -71,12 +71,19 @@ fn author_env() -> Vec<(&'static str, String)> {
 
 /// git, with the settings abo reads its output and writes its messages by
 /// fixed, whatever the user's config says: no colour, no signatures in the
-/// log, and `#` the comment character, so that a line of
-/// a message abo writes is not stripped as a comment.
+/// log, `#` the comment character, so that a line of a message abo
+/// writes is not stripped as a comment, and files checked out as they are
+/// committed, their line ends LF.
 pub fn git() -> Command {
     let mut c = Command::new("git");
-    for kv in ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true"] {
+    for kv in ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true", "core.autocrlf=false"] {
         c.args(["-c", kv]);
+    }
+    // On a copy of the books, tried: no hook of theirs run, nothing signed.
+    if let Some(copy) = std::env::var_os("ABO_TRYING") {
+        let hooks = std::path::Path::new(&copy).join(".git").join("abo-no-hooks");
+        c.arg("-c").arg(format!("core.hooksPath={}", hooks.display()));
+        c.args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
     }
     c
 }

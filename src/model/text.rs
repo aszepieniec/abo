@@ -495,7 +495,9 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
                 }
             } else if let Some(c) = line.strip_prefix("commodity ") {
                 let (q, c) = c.split_once(' ').ok_or("not a commodity")?;
-                let (_, places) = q.split_once('.').ok_or("no point")?;
+                // The decimal mark, as hledger takes it: the last of a
+                // point or a comma; `1.000,00` has 2 places, as has `1000.00`.
+                let (_, places) = q.rsplit_once(['.', ',']).ok_or("no point")?;
                 m.commodities.insert(c.into(), places.len() as u32);
                 decl = Some((Decl::Commodity(c.into()), inline.clone()));
             } else if let Some(p) = line.strip_prefix("P ") {
@@ -861,11 +863,32 @@ fn parse_block<'a>(
                 None => rest,
             };
             let rest = rest.trim();
-            // The assertion is what `whole` says; render writes it back.
-            let rest = rest.split_once(" =* ").or_else(|| rest.split_once(" = ")).map_or(rest, |(r, _)| r);
-            let (a, cost) = match rest.split_once(" @@ ") {
-                Some((a, c)) => (amt(a)?, Some(amt(c)?)),
-                None => (amt(rest)?, None),
+            // The assertion, in any of hledger's forms (`=`, `==`, `=*`,
+            // `==*`), is what `whole` says; render writes it back.
+            let rest = rest.split_once('=').map_or(rest, |(r, _)| r);
+            // A lot's price or date, `{…}` or `[…]`, hledger reads past.
+            let mut plain = String::new();
+            let mut depth = 0;
+            for c in rest.chars() {
+                match c {
+                    '{' | '[' => depth += 1,
+                    '}' | ']' if depth > 0 => depth -= 1,
+                    _ if depth == 0 => plain.push(c),
+                    _ => {}
+                }
+            }
+            // A cost, `@@` its total or `@` each unit's, with a space or none.
+            let (a, cost) = match plain.split_once('@') {
+                Some((a, c)) => {
+                    let a = amt(a.trim())?;
+                    let (total, c) = match c.strip_prefix('@') {
+                        Some(c) => (true, amt(c.trim())?),
+                        None => (false, amt(c.trim())?),
+                    };
+                    let q = if total { c.quantity } else { c.quantity * a.quantity.abs() };
+                    (a, Some(Amount { quantity: q, ..c }))
+                }
+                None => (amt(plain.trim())?, None),
             };
             let cost = cost.map(|c| Amount { quantity: if a.quantity < Decimal::ZERO { -c.quantity } else { c.quantity }, ..c });
             postings.push(Posting { account: account.into(), amount: a, cost });

@@ -725,7 +725,9 @@ fn open_debts_are_the_balances(#[strategy(plan())] plan: Vec<Step>) {
         let standing = n.standing();
         let mut open: BTreeMap<(Account, Commodity), Decimal> = BTreeMap::new();
         for d in 1..=n.entries.len() {
-            if let Some(debt) = n.debt(d) {
+            // On the accounts a debt stands on: one whose debts are all
+            // reverted takes plain entries again (I-P3).
+            if let Some(debt) = n.debt(d).filter(|_| standing[d]) {
                 *open.entry((debt.account, debt.owed.commodity)).or_default() += debt.sign * n.open(d, &standing);
             }
         }

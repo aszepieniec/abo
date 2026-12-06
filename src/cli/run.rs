@@ -1326,8 +1326,31 @@ fn mending(s: &Store) -> String {
     if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !broken.is_empty() {
         return format!("To mend them:\n  {}", store::by_hand_first(&s.books, &broken));
     }
+    // The receivable or payable a VAT account, as a setting says: set to
+    // another, of its kind and no VAT account, where that runs; what it
+    // breaks besides, an invoice's postings to both, is mended with it.
+    let vats: Vec<String> = s.books.vat_accounts().into_iter().cloned().collect();
+    let resettable = |v: &model::Violation| {
+        let (key, class, word) = if v.what.starts_with("invoice.receivable names ") {
+            ("invoice.receivable", "Assets", "receivable")
+        } else if v.what.starts_with("bill.payable ") {
+            ("bill.payable", "Liabilities", "payable")
+        } else {
+            return None;
+        };
+        (v.code == "I-C3" && v.what.contains(", which is the VAT account ")).then_some(())?;
+        let near = |a: &str| vats.iter().any(|x| a == x || a.starts_with(&format!("{x}:")) || x.starts_with(&format!("{a}:")));
+        let to = s.books.accounts.iter().find(|a| model::class(a) == class && a.to_lowercase().contains(word) && s.books.base_of(a) == a.as_str() && !near(a))?;
+        Some(format!("`abo config set {key} {to}`"))
+    };
+    let reset: Vec<String> = broken.iter().filter_map(resettable).filter(|l| runs(&s.root, l)).collect();
     for v in &broken {
         let line = match (&v.of, v.code) {
+            (_, "I-C3") if resettable(v).is_some_and(|l| reset.contains(&l)) => resettable(v).unwrap_or_default(),
+            (model::Subject::Entry(id), "I-P3") if !reset.is_empty() && !matches!(s.books.entry(*id).map(|e| &e.kind), Some(model::Kind::Plain(..))) => {
+                by_hand = by_hand.saturating_sub(1);
+                continue;
+            }
             // A name no account takes (N13): nothing to declare; mended by hand.
             (model::Subject::Account(a), "I-A1") if !model::account_canonical(a) => continue,
             (model::Subject::Account(a), "I-A1") if addable(Some(&s.books), a) => format!("`abo account add {a}`"),
@@ -1404,47 +1427,101 @@ pub(crate) fn runs(root: &std::path::Path, line: &str) -> bool {
     tried(root, &argv)
 }
 
-/// `from`, a directory of files and directories, copied to `to`, made new;
-/// each file's permissions with it. A link, which books hold none of, is
-/// not copied: an error.
-pub(crate) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir(to)?;
+/// What `from` holds, copied into `to`, which is there, over what it holds;
+/// the names in `skip` left out at the top. A file or directory that cannot
+/// be read is made, empty, with its permissions, as abo would find it; a
+/// fifo or a socket is left out, as nothing abo reads.
+fn copy_into(from: &std::path::Path, to: &std::path::Path, skip: &[&str]) -> std::io::Result<()> {
     for e in std::fs::read_dir(from)? {
         let e = e?;
+        if skip.iter().any(|s| e.file_name() == *s) {
+            continue;
+        }
         let (kind, target) = (e.file_type()?, to.join(e.file_name()));
         if kind.is_dir() {
-            copy_dir(&e.path(), &target)?;
+            if !target.is_dir() {
+                std::fs::create_dir(&target)?;
+            }
+            if let Err(err) = copy_into(&e.path(), &target, &[]) {
+                if err.kind() != std::io::ErrorKind::PermissionDenied {
+                    return Err(err);
+                }
+            }
+            std::fs::set_permissions(&target, e.metadata()?.permissions())?;
         } else if kind.is_file() {
-            std::fs::copy(e.path(), target)?;
-        } else {
+            if std::fs::copy(e.path(), &target).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
+                std::fs::File::create(&target)?;
+                std::fs::set_permissions(&target, e.metadata()?.permissions())?;
+            }
+        } else if kind.is_symlink() {
             return Err(std::io::Error::other(format!("{} is a link", e.path().display())));
         }
     }
     Ok(())
 }
 
+/// The books at `root` copied to `to`, made new and private, with a git
+/// repository of their own: where `.git` names one elsewhere, as a
+/// worktree's does, that one is copied, so that nothing done to the copy
+/// reaches the books' history.
+pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(to)?;
+    copy_into(root, to, &[".git"])?;
+    let at = |flag: &str| crate::repo::git_in(root, &["rev-parse", "--path-format=absolute", flag]).map(|p| std::path::PathBuf::from(p.trim())).map_err(std::io::Error::other);
+    let (own, common) = (at("--git-dir")?, at("--git-common-dir")?);
+    let git = to.join(".git");
+    std::fs::create_dir(&git)?;
+    // The other worktrees are none of the copy's.
+    copy_into(&common, &git, &["worktrees"])?;
+    if own != common {
+        copy_into(&own, &git, &["commondir", "gitdir"])?;
+    }
+    Ok(())
+}
+
 /// Whether abo, given `argv`, runs on a copy of the books at `root`; and
-/// so, where they cannot be copied, or abo is trying already.
+/// so, where abo is trying already. Books that cannot be copied are not
+/// tried: what is offered on them is offered by hand.
 pub(crate) fn tried(root: &std::path::Path, argv: &[String]) -> bool {
+    tried_all(root, &[argv.to_vec()])
+}
+
+/// Whether abo, given each of `argvs` in turn, runs each on one copy of the
+/// books at `root`, as `tried` says.
+pub(crate) fn tried_all(root: &std::path::Path, argvs: &[Vec<String>]) -> bool {
     if std::env::var_os("ABO_TRYING").is_some() {
         return true;
     }
-    let Ok(exe) = std::env::current_exe() else { return true };
+    let Ok(exe) = std::env::current_exe() else { return false };
     let copy = std::env::temp_dir().join(format!("abo-try-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
-    let copied = copy_dir(root, &copy).is_ok();
-    let ran = copied
-        && std::process::Command::new(exe)
+    // The books are the copy, whatever --dir was typed, before the command or after it.
+    let run = |argv: &Vec<String>| {
+        let mut args = vec![];
+        let mut it = argv.iter();
+        while let Some(a) = it.next() {
+            if a == "--dir" {
+                it.next();
+            } else if !a.starts_with("--dir=") {
+                args.push(a);
+            }
+        }
+        std::process::Command::new(&exe)
             .arg("--dir")
             .arg(&copy)
-            .args(argv)
-            .env("ABO_TRYING", "1")
+            .args(args)
+            .env("ABO_TRYING", &copy)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .is_ok_and(|s| s.success());
+            .is_ok_and(|s| s.success())
+    };
+    let ran = copy_books(root, &copy).is_ok() && argvs.iter().all(run);
     let _ = std::fs::remove_dir_all(&copy);
-    ran || !copied
+    ran
 }
 
 /// Whether `abo account add a` would be taken by `books`, if known.

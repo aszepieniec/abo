@@ -823,6 +823,62 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Careless-user swarm of 2026-12-06: found, decided and fixed
+
+A fourth swarm, on the fixes of 2026-12-03 and the Rust copy of the books,
+found 26 issues, ten of them brought by those changes; each fixed has a
+test under "found by the careless-user swarm of 2026-12-06" in
+`tests/regressions.rs`. The trial of a command on a copy of the books
+reached past the copy: a `--dir` typed after the command ran it on the
+books themselves; in a worktree the copy shared the books' git directory;
+the books' hooks and commit signing ran. The copy is now private, has a
+git directory of its own, runs no hook and signs nothing, and books that
+cannot be copied are not tried, so nothing is offered untried; a file the
+copy cannot read is made there, empty. An account offered in place of a
+typo, with `abo account add` as the other way, is tried both ways.
+
+Mended besides: hledger's `@` unit cost, `@@95.00` without a space, a lot's
+`{…}`, and an assertion in any of its forms (`==`, `=*`, `==*`) are read as
+hledger reads them, not as part of a commodity's name; a commodity
+declared with a decimal comma has the places hledger reads; an invoice's
+or credit note's dates are compared with hledger's reading too; the
+comparison runs while a file is included twice, on each read once, so
+tidy drops no hand assertion then; hledger's error is said at the line it
+names, with its reason; a report refused for a file included twice offers
+`abo tidy` only after what tidy waits on; a commodity in lower case is
+declared in capitals; an invoice taken out by `git revert` is put back
+with its files; an id written by hand counts as given by no commit but
+abo's own, and only as a commit adds it; a change not committed that
+takes out an invoice, moves the closed date back or redates an issued
+invoice breaks the books, mended by hand; an issued invoice's date changed
+by hand is a problem; git runs with `core.autocrlf=false`, so undo writes
+LF; the payable abo takes with `bill.payable` unset is no VAT account, and
+bill.payable set to one by hand is set back by `abo config set`, which
+check offers.
+
+Decided with the user, one by one:
+- **An entry only abo writes keeps its id**, whoever committed it: one with
+  a bill's, a payment's, a reversal's or an external invoice's tag, or an
+  invoice's with its `.json` there. So abo's commit reworded, amended or
+  made again by hand leaves the books as abo wrote them; they had become
+  unreadable. And a commit of abo's amended by hand is not abo's (§5.4):
+  an id it wrote is one typed by hand, which tidy books with the next id.
+- **abo reads git's reflog for nothing, nor another branch.** The check of
+  2026-12-03 for a commit of abo's reset away while the reflog holds it is
+  taken out: who resets the books past abo's changes loses abo's guarantees
+  on the ids, invoice numbers and closed date they gave. So an invoice
+  number kept only on another branch can be given again.
+- **An account whose debts are all reverted takes plain entries again**
+  (I-P3), so it may become a VAT account; reverting the reversal is then
+  refused. I-C3 counted only standing debts and I-P3 every debt, so every
+  invoice with VAT was refused, and check said nothing.
+- **Where hledger reads an account otherwise than abo, a report is
+  hledger's throughout**: its figure and the totals made of it, which had
+  been abo's and contradicted the rows.
+
+The trial copy, in the temp directory, readable by any user, is private
+now (refuted by the swarm as outside MODEL, mended as uncontroversial).
+
 ## Careless-user swarm of 2026-12-03: found and fixed
 
 A third swarm on the fixes of 2026-12-02 found 27 issues, ten of them

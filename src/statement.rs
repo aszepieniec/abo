@@ -190,10 +190,14 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     // its day: as what exchanges realise takes them (Books::worth). One with
     // none, in its own commodity.
     let mut booked: BTreeMap<String, Bag> = BTreeMap::new();
+    // And what abo reads there, each in its own commodity, to tell where
+    // hledger reads the books otherwise (MODEL.md §8).
+    let mut read: BTreeMap<String, Bag> = BTreeMap::new();
     for (r, d, p) in s.books.all_postings() {
         if begin.is_some_and(|b| d < b) || end.is_some_and(|e| d > e) || !own.contains_key(&p.account) {
             continue;
         }
+        *read.entry(p.account.clone()).or_default().entry(p.amount.commodity.clone()).or_default() += p.amount.quantity;
         let bag = booked.entry(p.account.clone()).or_default();
         match exchanged.costed.get(&r).copied().or_else(|| s.books.worth(&p, d)) {
             Some(v) => *bag.entry(home.clone()).or_default() += v,
@@ -224,6 +228,12 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
         None => in_home(at_price.get(a)),
     };
     let nought = |b: &Bag| b.values().all(|q| q.is_zero());
+    // Where hledger reads an account otherwise than abo, a report is
+    // hledger's throughout: its balance there valued, in the company's
+    // currency as it is, else at what it cost (`-B`), never abo's postings.
+    let same = |a: &Bag, b: &Bag| a.iter().chain(b.iter()).all(|(c, _)| a.get(c).copied().unwrap_or_default() == b.get(c).copied().unwrap_or_default());
+    let otherwise: Vec<&String> = own.iter().filter(|(a, bag)| booked.contains_key(*a) || !nought(bag)).filter(|(a, bag)| !same(bag, read.get(*a).unwrap_or(&Bag::new()))).map(|(a, _)| a).collect();
+    let at_cost = if flows && otherwise.iter().any(|a| !in_home(own.get(*a))) { with(&["-B"])? } else { at_cost };
     Ok(own
         .iter()
         .map(|(a, bag)| {
@@ -231,6 +241,8 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
                 "Assets" | "Liabilities" if priced(a) => at_price.get(a).cloned(),
                 "Assets" | "Liabilities" => at_lot_cost(a, bag).or_else(|| at_cost.get(a).cloned()),
                 _ if pair(a).is_some() => if priced(a) { at_price.get(a) } else { at_cost.get(a) }.cloned(),
+                _ if otherwise.contains(&a) && in_home(Some(bag)) => Some(bag.clone()),
+                _ if otherwise.contains(&a) => at_cost.get(a).cloned(),
                 _ => booked.get(a).cloned(),
             };
             (a.clone(), bag.clone(), valued.unwrap_or_default())

@@ -744,8 +744,9 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
     }
 
-    // An account a debt is on moves only through debts and their payments.
-    let on: BTreeSet<Account> = (1..=m.entries.len()).filter_map(|d| m.debt(d)).map(|d| d.account).collect();
+    // An account a debt stands on moves only through debts and their
+    // payments: one whose debts are all reverted is free again.
+    let on: BTreeSet<Account> = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).map(|d| d.account).collect();
     // Its accounts in other commodities, beside it, too: `Assets:Receivable:USD`
     // by `Assets:Receivable:EUR`, before any debt is owed on it.
     let mut families: BTreeSet<&str> = on.iter().map(|a| m.base_of(a)).filter(|b| on.iter().all(|a| a != b)).collect();
@@ -867,9 +868,12 @@ pub fn check(m: &Books) -> Vec<Violation> {
     // plain entries post to, nor one under or above one.
     let vats: Vec<String> = m.vat_accounts().into_iter().cloned().collect();
     let near = |a: &str, v: &str| a == v || a.strip_prefix(v).is_some_and(|r| r.starts_with(':')) || v.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
-    for (key, a) in [("invoice.receivable", Some(&c.invoice.receivable)), ("bill.payable", c.bill.payable.as_ref())] {
+    // The payable bill.payable names, or, unset, the one abo takes (§7.5).
+    let payable = m.payable();
+    let payable_key = if c.bill.payable.is_some() { "bill.payable names" } else { "bill.payable is not set, and the payable abo takes is" };
+    for (key, a) in [("invoice.receivable names", Some(&c.invoice.receivable)), (payable_key, payable.as_ref())] {
         if let Some(v) = a.and_then(|a| vats.iter().find(|v| near(a, v))) {
-            no!("I-C3", "{key} names {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
+            no!("I-C3", "{key} {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
         }
     }
     // Nor one a debt is owed on already, a payable set before.

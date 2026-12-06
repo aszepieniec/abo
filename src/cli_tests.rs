@@ -897,10 +897,8 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
     if post.ok {
         let now = model::check(&store::Store::open(&books).unwrap().books);
         prop_assert!(now.is_empty(), "a change on top of {:?} brought {:?}", problems, now);
-        // Taken back as the test made it, leaving git nothing of it, as a
-        // reset abo would see in the reflog is a problem of its own.
+        // Taken back as the test made it.
         crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
-        crate::repo::git_in(&books, &["reflog", "expire", "--expire-unreachable=now", "--all"]).unwrap();
     }
     let tidy = abo(&books, today, &args(&["tidy"]));
     // A line hledger reads as a comment, say a `; next id:` edited, abo
@@ -942,7 +940,7 @@ fn every_command_check_offers_runs(#[strategy(plan())] plan: Vec<Step>, file: pr
         }
         let copy = books.with_extension("try");
         let _ = std::fs::remove_dir_all(&copy);
-        prop_assert!(crate::cli::copy_dir(&books, &copy).is_ok());
+        prop_assert!(crate::cli::copy_books(&books, &copy).is_ok());
         let r = run(&copy, &argv);
         let _ = std::fs::remove_dir_all(&copy);
         prop_assert!(r.status.success(), "check offered `{}`, which is refused: {}\n{}", cmd, String::from_utf8_lossy(&r.stderr), said);

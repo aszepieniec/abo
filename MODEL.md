@@ -986,7 +986,7 @@ does, and that the books do not depend on the tree.
 | G-O8 | Every commit abo makes holds the command of each of its operations, or of a change of several the one command that makes them all (§5.4), whoever made it, a terminal or a form: every part of the operation written out, a document named where it is filed. The commands of all of them, run in order in an empty directory, `abo init` first, on any later day, each document read from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. Commits abo did not make, and books from before commits held their commands, are outside it. One function writes an operation as its command, another as its commit's subject. A command is one line of its commit, a newline in a word written `\n`; one over two lines, as commits made before that hold, is read back whole | §5 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `abo-web::the_web_is_the_model`, `a_command_over_two_lines_is_read_whole` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
-| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does taking the last entries out by hand, as the highest id the commits' journals ever held is kept; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
+| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does taking the last entries out by hand, as the highest id abo's commits' journals ever held is kept; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
@@ -1152,7 +1152,8 @@ not reused: those missing below were rules about a value now derived.
   posting to the debt's account: in the debt's commodity, taking something
   off it. Paid in another commodity, that posting carries the cost.
 - **I-P2** `paid(d) ≤ owed(d)`, at every debt that stands.
-- **I-P3** An account a debt is on — `account(d)` of any debt `d` — and,
+- **I-P3** An account a debt is on — `account(d)` of any debt `d` that
+  stands; one whose debts are all reverted takes plain entries again — and,
   before any debt is, the configured receivable and payable and their
   accounts in a commodity, is posted to only by a debt's own posting there,
   by a payment's posting to its debt's account, and by their reversals; a
@@ -1582,7 +1583,13 @@ the state: the state is read from the files alone. After its commands,
 the message names the commit's tree, `: abo-tree <id>`, a line the shell
 that runs them does nothing with and git keeps: a commit with abo's message
 and another tree, amended by hand or made again with its message, is not
-abo's, and undo does not take it back. Replayed, it makes the
+abo's, and undo does not take it back. An id such a commit, or any commit
+by hand, writes above the highest abo's own commits gave is none of
+abo's: its entry is one typed by hand, which `abo tidy` books with the
+next id. But an entry only abo writes keeps its id whoever committed it,
+so that abo's commit reworded, amended or made again by hand leaves the
+books as abo wrote them: one with a bill's, a payment's, a reversal's or
+an external invoice's tag, or an invoice's with its `.json` there. Replayed, it makes the
 same state (G-O8), but for what no command holds: an invoice PDF made again,
 and what a commit abo did not make changed. So the git history, not the log,
 is what restores a state.
@@ -1850,7 +1857,10 @@ it is added, but for the comments under it (§2.10).
 - A year's entries and statements are in date order; on one date, entries by
   id, then statements by account and commodity.
 - A commodity is declared with a decimal point, and its places after it:
-  `commodity 1000.00 EUR`, `commodity 1000. JPY`. hledger reads no other.
+  `commodity 1000.00 EUR`, `commodity 1000. JPY`. hledger takes the last
+  point or comma as the decimal mark, so `commodity 1.000,00 EUR` has 2
+  places, as abo reads it too, and makes hledger read every amount with a
+  comma: written otherwise than abo writes it, mended by hand.
 - Years are written with four digits.
 - Every posting's amount is written. Today one may be left off and hledger
   infers it; then abo's reading of an amount and hledger's could differ.
@@ -2001,16 +2011,22 @@ not abo's reading of include paths.
   last commit held, issued by abo or claimed by an invoice written
   elsewhere, and no longer held, was taken out by hand, as with `git
   revert`: a problem every change, tidy too, waits on until it is put back
-  as it was (G-I3). So is a commit of abo's that HEAD was moved back over,
-  as by `git reset --hard`, while git's reflog holds it: one that gave an
-  id above those the books hold, or an invoice number they lack. And a
+  as it was (G-I3). So is an issued invoice's date changed by hand. And a
   `company.closed_through` earlier than abo's last commit held, moved
-  back by hand: put back (N6, G-P1).
+  back by hand: put back (N6, G-P1). A change not committed that does any
+  of these breaks the books, and is mended by hand, not committed as it
+  is. abo reads its last commit on the branch, never git's reflog or
+  another branch: a commit of abo's moved back over, as by `git reset
+  --hard`, or kept on another branch alone, is gone as far as abo knows,
+  and the ids, invoice numbers and closed date it gave can be given again.
+  Who resets the books past abo's changes loses these guarantees.
 - **What abo offers is tried first.** A command `abo check` or a refusal
   offers, at the head of its line, or an account offered in place of one
   typed, is run on a copy of the books first, and offered only if it runs.
 - **Reading never stops on a problem.** Pages and reports show the books, and
   every page says that the books hold problems, with a link to the list.
+  Where hledger reads an account otherwise than abo, a report is hledger's
+  throughout: its figure there, and the totals made of it.
 - **On books that break a rule, an operation is made only if it mends.** It
   is refused for a violation the books after it hold and the books before it
   did not; and while the books before it hold a violation, it is made only
