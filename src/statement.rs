@@ -114,7 +114,7 @@ pub fn money(a: &[Amount]) -> String {
 /// `bag`, each amount to its commodity's places: as a line shows it, so that
 /// lines add up to the total under them.
 pub fn rounded(b: &crate::model::Books, bag: &Bag) -> Bag {
-    bag.iter().map(|(c, q)| (c.clone(), crate::model::round(*q, b.places(c)))).collect()
+    bag.iter().map(|(c, q)| (c.clone(), if b.commodities.contains_key(c) { crate::model::round(*q, b.places(c)) } else { *q })).collect()
 }
 
 fn add(into: &mut Bag, from: &Bag, sign: Decimal) {
@@ -233,7 +233,10 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     // currency as it is, else at what it cost (`-B`), never abo's postings.
     let same = |a: &Bag, b: &Bag| a.iter().chain(b.iter()).all(|(c, _)| a.get(c).copied().unwrap_or_default() == b.get(c).copied().unwrap_or_default());
     let otherwise: Vec<&String> = own.iter().filter(|(a, bag)| booked.contains_key(*a) || !nought(bag)).filter(|(a, bag)| !same(bag, read.get(*a).unwrap_or(&Bag::new()))).map(|(a, _)| a).collect();
-    let at_cost = if flows && otherwise.iter().any(|a| !in_home(own.get(*a))) { with(&["-B"])? } else { at_cost };
+    // Of those, income, expenses and equity at what they cost, else at the
+    // price of their day, as abo values its own.
+    let then = format!("--value=then,{home}");
+    let at_then = if otherwise.iter().any(|a| !in_home(own.get(*a))) { with(&["-B", &then])? } else { BTreeMap::new() };
     Ok(own
         .iter()
         .map(|(a, bag)| {
@@ -242,7 +245,7 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
                 "Assets" | "Liabilities" => at_lot_cost(a, bag).or_else(|| at_cost.get(a).cloned()),
                 _ if pair(a).is_some() => if priced(a) { at_price.get(a) } else { at_cost.get(a) }.cloned(),
                 _ if otherwise.contains(&a) && in_home(Some(bag)) => Some(bag.clone()),
-                _ if otherwise.contains(&a) => at_cost.get(a).cloned(),
+                _ if otherwise.contains(&a) => at_then.get(a).cloned(),
                 _ => booked.get(a).cloned(),
             };
             (a.clone(), bag.clone(), valued.unwrap_or_default())

@@ -314,7 +314,7 @@ fn under(m: &Books, a: &str) -> Option<String> {
 
 /// The declared account `a` was likely meant to be: the same but for case,
 /// the same last part (`Bank` for `Assets:Bank`), or two letters off.
-fn near(m: &Books, a: &str) -> Option<String> {
+pub fn near(m: &Books, a: &str) -> Option<String> {
     let lower = a.to_lowercase();
     let last = |b: &str| b.rsplit(':').next().unwrap_or(b).to_lowercase();
     let off = |b: &str| distance(&lower, &b.to_lowercase());

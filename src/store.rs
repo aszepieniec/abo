@@ -259,7 +259,7 @@ impl Store {
             }
         }
         let reads = hledger_reads(&root);
-        let (books, mut problems) = model::read_as_hledger_includes(&files, reads.clone());
+        let (books, mut problems) = read_files(&root, &files, reads.clone());
         // A line after one set aside: its number in the file as it is.
         for p in problems.iter_mut() {
             for (k, at) in &aside {
@@ -337,7 +337,18 @@ impl Store {
             match std::fs::read(root.join(&rel)) {
                 Ok(bytes) if sha256(&bytes) == hash => {}
                 Ok(_) => problems.push(format!("{rel}: changed since it was filed: its hash is not the one the books hold")),
-                Err(_) => problems.push(format!("{rel}: missing")),
+                Err(_) => {
+                    // Where git holds it as filed: the last commit, or the
+                    // one before that which took it out, abbreviated.
+                    let last = repo::git_in(&root, &["rev-list", "-1", "HEAD", "--", &rel]).unwrap_or_default();
+                    let last = last.trim();
+                    let filed = |r: &str| repo::git_bytes(&root, &format!("{r}:{rel}")).is_ok_and(|b| sha256(&b) == hash);
+                    problems.push(match () {
+                        _ if filed("HEAD") => format!("{rel}: missing: put it back (git restore --source=HEAD -- {rel})"),
+                        _ if !last.is_empty() && filed(&format!("{last}~1")) => format!("{rel}: missing: put it back (git restore --source={}~1 -- {rel}) and commit that", &last[..last.len().min(10)]),
+                        _ => format!("{rel}: missing"),
+                    });
+                }
             }
         }
         let mut s = Store { root, books, problems };
@@ -550,7 +561,7 @@ impl Store {
     /// The problems a hand edit not committed brings: those the books hold
     /// that the last commit did not, each with its place.
     pub fn broken_by_hand(&self) -> Result<Vec<String>> {
-        let (before, _) = model::read(&head_files(&self.root)?);
+        let (before, _) = read_files(&self.root, &head_files(&self.root)?, None);
         let before = before.map(|b| model::check(&b)).unwrap_or_default();
         let mut broken: Vec<String> = model::check(&self.books)
             .iter()
@@ -906,7 +917,7 @@ impl Store {
             return Ok(Some("the last change opened the books; there is nothing before it to go back to".into()));
         }
         // What the model's undo refuses: an issued invoice taken back.
-        if let (Some(before), _) = model::read(&files_at(&self.root, "HEAD~1")?) {
+        if let (Some(before), _) = read_files(&self.root, &files_at(&self.root, "HEAD~1")?, None) {
             if let Err(why) = model::undo(&self.books, &before) {
                 return Ok(Some(why));
             }
@@ -1073,7 +1084,7 @@ impl Store {
             // main.journal records when it is the last (MODEL.md §2.3).
             // Read as it is, not opened: opening takes back a change
             // recorded, this one.
-            let back = model::read(&text_files(&self.root)?).0.context("the books as they were cannot be read")?;
+            let back = read_files(&self.root, &text_files(&self.root)?, None).0.context("the books as they were cannot be read")?;
             let undone = model::undo(&after, &back).map_err(anyhow::Error::msg)?;
             if undone.entries.len() > back.entries.len() {
                 let main = "journal/main.journal";
@@ -1535,6 +1546,49 @@ fn read_otherwise(root: &Path, files: &Files, books: &Books, stopped: &mut Optio
     Some(format!("{said}; abo changes nothing, `abo tidy` included, until it is written by hand so that both read it alike, and committed"))
 }
 
+/// hledger's reading of `files`, `hledger print -O json`, balance
+/// assertions read past (the comparison says one that fails): written where
+/// git keeps nothing, in .git, as abo holds them, a file set aside or one at
+/// a commit's, and each transaction's place named as the books name files.
+fn hledger_entries(root: &Path, files: &Files) -> std::result::Result<serde_json::Value, String> {
+    let dir = in_git(root, "abo-as-held").ok_or("journal/main.journal: hledger cannot read it: no place to put the books for it")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let r = (|| {
+        // What main.journal includes that abo holds no text of, `extra.ledger`, as it is on disk.
+        for e in std::fs::read_dir(root.join("journal")).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
+            std::fs::create_dir_all(dir.join("journal")).map_err(|e| e.to_string())?;
+            std::fs::copy(e.path(), dir.join("journal").join(e.file_name())).map_err(|e| e.to_string())?;
+        }
+        for (k, v) in files {
+            let path = dir.join(k);
+            std::fs::create_dir_all(path.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
+            std::fs::write(&path, v).map_err(|e| e.to_string())?;
+        }
+        let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(dir.join("journal/main.journal")).args(["print", "-I", "-O", "json"]).output().map_err(|e| format!("hledger cannot be run: {e}"))?;
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())?;
+        let prefixes: Vec<String> = [Some(dir.clone()), std::fs::canonicalize(&dir).ok()].into_iter().flatten().map(|d| format!("{}/", d.display())).collect();
+        for t in v.as_array_mut().into_iter().flatten() {
+            for at in t["tsourcepos"].as_array_mut().into_iter().flatten() {
+                if let Some(n) = at["sourceName"].as_str().and_then(|n| prefixes.iter().find_map(|p| n.strip_prefix(p.as_str()))) {
+                    at["sourceName"] = n.to_string().into();
+                }
+            }
+        }
+        Ok(v)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    // Its error names the books where they are.
+    r.map_err(|e| hledger_cannot(&[dir.clone()].into_iter().chain(std::fs::canonicalize(&dir).ok()).fold(e, |e, d| e.replace(&d.display().to_string(), &root.display().to_string()))))
+}
+
+/// `files` read, an entry typed by hand as hledger reads it.
+fn read_files(root: &Path, files: &Files, reads: Option<Vec<String>>) -> (Option<Books>, Vec<String>) {
+    model::read_as_hledger_includes(files, reads, &|| hledger_entries(root, files))
+}
+
 /// `name` in the books' git directory, as git finds it: in a worktree's
 /// too, where `.git` is a file.
 fn in_git(root: &Path, name: &str) -> Option<std::path::PathBuf> {
@@ -1578,7 +1632,8 @@ fn hledger_cannot(e: &str) -> String {
     // `/…/journal/2026.journal:15:62:`, or a reason on that line.
     let place = first.trim_end_matches(':').rsplit_once("/journal/").and_then(|(_, f)| {
         let mut p = f.split(':');
-        let (name, line) = (p.next()?, p.next()?.parse::<usize>().ok()?);
+        // A line, or the first of a range of them, `4-6`.
+        let (name, line) = (p.next()?, p.next()?.split('-').next()?.parse::<usize>().ok()?);
         Some(format!("journal/{name}:{line}"))
     });
     let shown = |l: &str| l.split_once('|').is_some_and(|(n, _)| n.trim().bytes().all(|b| b.is_ascii_digit()));

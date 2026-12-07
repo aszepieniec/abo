@@ -1301,6 +1301,22 @@ pub(crate) fn emit<T: serde::Serialize>(json: bool, value: &T, human: impl FnOnc
 }
 
 
+/// `abo config set` of the setting that names account `a`, to the declared
+/// account `a` is a typo of, where that runs.
+fn setting_meant(s: &Store, a: &str) -> Option<String> {
+    fn key(v: &toml::Value, a: &str, at: String) -> Option<String> {
+        match v {
+            toml::Value::String(x) if x == a => Some(at),
+            toml::Value::Table(t) => t.iter().find_map(|(k, v)| key(v, a, if at.is_empty() { k.clone() } else { format!("{at}.{k}") })),
+            _ => None,
+        }
+    }
+    let key = key(&toml::Value::try_from(&s.books.config).ok()?, a, String::new())?;
+    let to = model::near(&s.books, a)?;
+    let line = format!("`abo config set {key} {to}`");
+    runs(&s.root, &line).then_some(line)
+}
+
 /// How the problems `abo check` lists are mended, from what each is of.
 fn mending(s: &Store) -> String {
     // Changes abo did not make come first: abo changes nothing while they
@@ -1353,6 +1369,8 @@ fn mending(s: &Store) -> String {
             }
             // A name no account takes (N13): nothing to declare; mended by hand.
             (model::Subject::Account(a), "I-A1") if !model::account_canonical(a) => continue,
+            // A setting that names it, mistyped: set to the account meant.
+            (model::Subject::Account(a), "I-A1") if setting_meant(s, a).is_some() => setting_meant(s, a).unwrap_or_default(),
             (model::Subject::Account(a), "I-A1") if addable(Some(&s.books), a) => format!("`abo account add {a}`"),
             (model::Subject::Account(_), "I-A1") => continue,
             (model::Subject::Commodity(c), "I-A1") if c.to_uppercase() != *c => format!("`abo commodity add {} <places>`, and {c} written {0}", c.to_uppercase()),
@@ -1623,7 +1641,14 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             // The money moved as booked: what was wrong is the other side.
             ("N9", Subject::Account(a)) => {
                 let commodity = x.what.split(" on ").next().and_then(|w| w.rsplit_once(" in ")).map_or("", |(_, c)| c);
-                format!("an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`; or `abo unrecord --account {a} --commodity {commodity}`, if the statement was wrong")
+                // unrecord takes out the latest: the one that shows it, and each after it.
+                let on = x.what.split(" on ").nth(1).and_then(|r| r.split(' ').next()).and_then(model::ymd);
+                let after = books.zip(on).map_or(0, |(m, d)| m.statements.keys().filter(|k| k.0 == *a && k.1 == commodity && k.2 > d).count());
+                let times = match (after, on) {
+                    (n, Some(d)) if n > 0 => format!(" once for each statement from {d} on, {} in all", n + 1),
+                    _ => String::new(),
+                };
+                format!("an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`; or `abo unrecord --account {a} --commodity {commodity}`{times}, if the statement was wrong")
             }
             // A name retired by a move: the one it was moved to, wherever
             // the command took the old one from.
@@ -1632,6 +1657,18 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             ("N15", Subject::Account(a)) => {
                 let to = x.what.split(" was moved to ").nth(1).and_then(|r| r.split(':').next().map(|_| r.split(": ").next().unwrap_or(r))).unwrap_or("its new name");
                 format!("{to} in place of {a}, wherever this takes {a} from: a posting or flag given (`--income`, `--from`, `--to`), an invoice copied by `--like`, an agreement's invoice template (amended to name {to}), or a setting")
+            }
+            // A VAT setting typed with a debt account, the receivable or the
+            // payable: the VAT account likely meant in its place, the one
+            // set now, else one declared of its kind with VAT in its name.
+            ("I-C3", _) if x.what.contains("the VAT account ") => {
+                let v = x.what.split("the VAT account ").nth(1).and_then(|r| r.split([',', ' ']).next()).unwrap_or_default();
+                let Some(m) = books.filter(|m| !m.vat_accounts().iter().any(|a| a.as_str() == v)) else { continue };
+                let debt = |a: &str| a == v || a.starts_with(&format!("{v}:")) || v.starts_with(&format!("{a}:"));
+                let fits = |a: &&String| model::class(a) == model::class(v) && m.postable(a) && !debt(a);
+                let set = m.vat_accounts().into_iter().find(fits).cloned();
+                let Some(meant) = set.or_else(|| m.accounts.iter().filter(fits).find(|a| a.to_lowercase().contains("vat")).cloned()) else { continue };
+                format!("{meant} in place of {v}")
             }
             // Under the same number it is that bill: no flag makes it another.
             ("N8", Subject::Field("number")) => continue,

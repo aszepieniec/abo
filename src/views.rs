@@ -15,7 +15,8 @@ pub struct Amount {
 
 impl Amount {
     pub fn new(b: &Books, q: Decimal, commodity: &str) -> Amount {
-        let places = b.places(commodity);
+        // One not declared, which check says, as it is: not to none.
+        let places = if b.commodities.contains_key(commodity) { b.places(commodity) } else { q.normalize().scale() };
         let mut v = crate::model::round(if q.is_zero() { Decimal::ZERO } else { q }, places);
         v.rescale(places);
         Amount { quantity: v.to_string(), commodity: commodity.into() }

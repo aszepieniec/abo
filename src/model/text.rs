@@ -341,7 +341,7 @@ fn toml_line(text: &str, e: &toml::de::Error) -> usize {
 
 /// The state the files say, or every place they cannot be read.
 pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
-    parse_noting(f).map(|(m, _)| m)
+    parse_noting(f, &unasked).map(|(m, _)| m)
 }
 
 /// A comment abo keeps none of, a statement's, read past: its file, line and
@@ -405,7 +405,7 @@ fn comments_above(text: &str) -> (BTreeMap<usize, Vec<String>>, Vec<String>) {
     (by, pending)
 }
 
-fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
+fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<String>> {
     // A byte-order mark an editor put first is no part of the text: read
     // past, and not as abo writes it.
     let f = &f.iter().map(|(k, v)| (k.clone(), v.strip_prefix('\u{feff}').unwrap_or(v).to_string())).collect::<Files>();
@@ -568,9 +568,27 @@ fn parse_noting(f: &Files) -> Result<(Books, Vec<Note>), Vec<String>> {
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
     let over: BTreeMap<&String, BTreeMap<usize, Vec<String>>> = f.iter().filter(|(k, _)| read_year(f, k)).map(|(k, t)| (k, comments_above(t).0)).collect();
-    for (name, at, block) in hand_entries(f) {
+    let hand = hand_entries(f);
+    // hledger's transactions, by the file and line each begins on: one in a
+    // file included twice, read once.
+    let reading = if hand.is_empty() { Ok(serde_json::Value::Null) } else { hledger() };
+    let mut theirs: BTreeMap<(String, u64), &serde_json::Value> = BTreeMap::new();
+    match &reading {
+        Ok(v) => {
+            for t in v.as_array().into_iter().flatten() {
+                let at = &t["tsourcepos"][0];
+                if let (Some(n), Some(l)) = (at["sourceName"].as_str(), at["sourceLine"].as_u64()) {
+                    theirs.entry((n.to_string(), l)).or_insert(t);
+                }
+            }
+        }
+        Err(e) => errs.push(e.clone()),
+    }
+    for (name, at, block) in hand.into_iter().filter(|_| reading.is_ok()) {
         let before = over.get(&name).and_then(|o| o.get(&at)).cloned().unwrap_or_default();
-        match parse_hand(&block, before) {
+        let head = block[0].1;
+        let t = theirs.get(&(name.clone(), at as u64)).ok_or(format!("{head:?} is not an entry as hledger reads one: a date, such as 2026-01-05, and a description, the postings indented under it"));
+        match t.and_then(|t| json_hand(t, head, before)) {
             Ok((e, said)) => {
                 m.entries.push(e);
                 if !said.is_empty() {
@@ -734,70 +752,89 @@ fn hand_comments(f: &Files) -> Vec<(String, usize, &str)> {
         .collect()
 }
 
-/// An entry typed by hand: a date, as hledger writes one, a description,
-/// and its postings, as `abo post` takes them, every commodity written.
-/// What abo keeps elsewhere, or not at all, is said, not dropped.
-fn parse_hand(block: &[(usize, &str)], before: Vec<String>) -> Result<(Entry, EntryNotes), String> {
-    // Its comments, kept as hledger reads them: the entry's on its date line
-    // and the lines under it; a posting's after its amount and under it.
-    let mut said = EntryNotes { before, ..Default::default() };
-    let mut kept: Vec<(usize, &str)> = vec![];
-    for (k, (at, l)) in block.iter().enumerate() {
-        let n = kept.len().saturating_sub(1);
-        if k > 0 && l.trim_start().starts_with(';') {
-            let t = l.trim_start()[1..].trim_end().to_string();
-            match n {
-                0 => said.on.lines.push(t),
-                _ => said.postings.entry(n - 1).or_default().lines.push(t),
-            }
-            continue;
-        }
-        // A posting's comment begins after its account, which hledger ends
-        // at two spaces: a `;` before them is the account's, and refused.
-        let t = l.trim_start();
-        let end = t.char_indices().zip(t.chars().skip(1)).find(|((_, a), b)| hs_space(*a) && hs_space(*b)).map(|((i, _), _)| l.len() - t.len() + i);
-        let cut = l.find(';').filter(|&i| k == 0 || end.is_some_and(|e| i >= e));
-        let (line, comment) = match cut {
-            Some(i) => (l[..i].trim_end(), Some(l[i + 1..].trim_end().to_string())),
-            None => (l.trim_end(), None),
-        };
-        match k {
-            0 => said.on.inline = comment,
-            _ if comment.is_some() => said.postings.entry(n).or_default().inline = comment,
-            _ => {}
-        }
-        if k == 0 || !line.trim().is_empty() {
-            kept.push((*at, line));
-        }
-    }
-    let block = kept;
-    let head = block[0].1;
+/// hledger's reading of the books' journals, `hledger print -O json`, its
+/// transactions' places named as the books name files, `journal/2026.journal`;
+/// or why it cannot read them, as a problem.
+pub type Hledger<'a> = &'a dyn Fn() -> Result<serde_json::Value, String>;
+
+/// No reading of hledger's: books with an entry typed by hand are not read.
+fn unasked() -> Result<serde_json::Value, String> {
+    Err("journal/main.journal: an entry typed by hand is read as hledger reads it, and hledger was not asked".into())
+}
+
+/// An amount in hledger's JSON.
+fn json_amount(a: &serde_json::Value) -> Option<Amount> {
+    let q = &a["aquantity"];
+    let quantity = Decimal::try_from_i128_with_scale(q["decimalMantissa"].as_i64()? as i128, q["decimalPlaces"].as_u64()? as u32).ok()?;
+    Some(Amount { quantity, commodity: a["acommodity"].as_str()?.into() })
+}
+
+/// A comment as hledger reads one, its first line on the line it is on,
+/// empty if none: kept as abo writes one, after `; `.
+fn json_said(c: &serde_json::Value) -> Said {
+    let c = c.as_str().unwrap_or_default();
+    let mut lines = c.lines().map(|l| format!(" {l}").trim_end().to_string());
+    let inline = lines.next().filter(|l| !l.is_empty());
+    Said { inline, lines: lines.collect() }
+}
+
+/// An entry typed by hand, `head` its date line, as hledger reads it: its
+/// meaning is hledger's, transaction `t` of `hledger print -O json`, so that
+/// abo and hledger read it alike (MODEL.md §8). What abo keeps elsewhere, or
+/// not at all, is refused, not dropped.
+fn json_hand(t: &serde_json::Value, head: &str, before: Vec<String>) -> Result<(Entry, EntryNotes), String> {
+    let tags = t["ttags"].as_array().into_iter().flatten().chain(t["tpostings"].as_array().into_iter().flatten().flat_map(|p| p["ptags"].as_array().into_iter().flatten()));
     // A comment hledger reads a tag of abo's in: written back as the
     // entry's, abo would read it as its own.
-    let notes = said.on.inline.iter().chain(&said.on.lines).chain(said.postings.values().flat_map(|p| p.inline.iter().chain(&p.lines)));
-    if let Some(t) = notes.flat_map(|c| tags(c)).map(|(k, _)| k).find(|k| TAGS.contains(k)) {
-        return Err(format!("{head:?}: a comment holds `{t}:`, which abo reads as a tag of its own; write it otherwise, without the colon"));
+    if let Some(k) = tags.filter_map(|g| g[0].as_str()).find(|k| TAGS.contains(k)) {
+        return Err(format!("{head:?}: a comment holds `{k}:`, which abo reads as a tag of its own; write it otherwise, without the colon"));
     }
-    let (d, description) = head.split_once(char::is_whitespace).map_or((head, ""), |(d, r)| (d, r.trim()));
-    let date = super::ymd(&d.replace(['/', '.'], "-")).ok_or(format!("{d:?} is not a date, such as 2026-01-05"))?;
-    // A mark, cleared or pending, is dropped: abo clears a posting by the
-    // statement that shows it, which `abo record` records.
-    let description = description.strip_prefix(['*', '!']).map_or(description, str::trim_start);
-    if description.starts_with('(') {
+    let date = t["tdate"].as_str().and_then(super::ymd).ok_or(format!("{head:?} has no date hledger reads"))?;
+    if let Some(d) = t["tdate2"].as_str() {
+        return Err(format!("{head:?}: abo keeps one date of an entry; take the second, ={d}, out"));
+    }
+    if t["tcode"].as_str().is_some_and(|c| !c.is_empty()) {
         return Err(format!("{head:?}: abo gives an entry no code; take the code out"));
     }
-    if block[1..].iter().any(|(_, l)| !l.starts_with(char::is_whitespace)) {
-        return Err(format!("{head:?}: a posting is indented"));
+    let mut said = EntryNotes { before, on: json_said(&t["tcomment"]), postings: BTreeMap::new() };
+    let mut postings = vec![];
+    for p in t["tpostings"].as_array().into_iter().flatten() {
+        let account = p["paccount"].as_str().unwrap_or_default();
+        if p["ptype"] != "RegularPosting" {
+            return Err(format!("{head:?}: {account}: abo books no virtual posting; every posting is real, and the entry balances"));
+        }
+        if !p["pbalanceassertion"].is_null() {
+            return Err(format!("{head:?}: {account}: abo takes no balance assertion or assignment; write the amount the posting moves, and record a statement's balance with `abo record`"));
+        }
+        // A name hledger read an amount or a space into: said as abo post says it.
+        if account.contains(|c: char| hs_space(c) || c == '=') {
+            crate::input::postings_in(None, [account]).map_err(|e| format!("{head:?}: {e}"))?;
+        }
+        let amounts = p["pamount"].as_array().cloned().unwrap_or_default();
+        let note = json_said(&p["pcomment"]);
+        if !note.is_empty() {
+            said.postings.insert(postings.len(), note);
+        }
+        let mut read = 0;
+        for a in &amounts {
+            let amount = json_amount(a).ok_or(format!("{head:?}: {account}: an amount hledger reads that abo cannot hold"))?;
+            if amount.commodity.is_empty() {
+                return Err(format!("{head:?}: {account}: {} names no commodity, and hledger reads it as an amount of none: write it with its commodity, such as {} EUR", amount.quantity, amount.quantity));
+            }
+            // A cost, its total signed as the amount, `@` or `@@`.
+            let cost = a["acost"].as_object().map(|k| -> Result<Amount, String> {
+                let c = json_amount(&k["contents"]).ok_or(format!("{head:?}: {account}: a cost hledger reads that abo cannot hold"))?;
+                let total = if k["tag"] == "UnitCost" { c.quantity.abs() * amount.quantity.abs() } else { c.quantity.abs() };
+                Ok(Amount { quantity: if amount.quantity < Decimal::ZERO { -total } else { total }, ..c })
+            });
+            postings.push(Posting { account: account.into(), amount, cost: cost.transpose()? });
+            read += 1;
+        }
+        if read == 0 {
+            return Err(format!("{head:?}: {account} leaves its amount out, and the other postings balance without it, so it moves nothing: take it out, or write its amount with its commodity"));
+        }
     }
-    let lines: Vec<&str> = block[1..].iter().map(|(_, l)| l.trim().strip_prefix(['*', '!']).map_or(l.trim(), str::trim_start)).collect();
-    let postings = crate::input::postings_in(None, lines.iter().copied()).map_err(|e| format!("{head:?}: {e}"))?;
-    // A posting left out is given one for each commodity that does not come
-    // to nought: the comments of those after it move down by the more.
-    if let Some(at) = lines.iter().position(|l| !l.contains(char::is_whitespace) && !l.contains('=')).filter(|_| postings.len() > lines.len()) {
-        let more = postings.len() - lines.len();
-        said.postings = std::mem::take(&mut said.postings).into_iter().map(|(i, s)| (if i > at { i + more } else { i }, s)).collect();
-    }
-    Ok((Entry { date, description: description.into(), kind: Kind::Plain(postings, Link::default()) }, said))
+    Ok((Entry { date, description: t["tdescription"].as_str().unwrap_or_default().into(), kind: Kind::Plain(postings, Link::default()) }, said))
 }
 
 fn parse_block<'a>(
@@ -968,7 +1005,12 @@ fn parse_block<'a>(
 /// What the files say, and every problem with them: a place they cannot be
 /// read, an invariant they break, or a file not as `render` writes it.
 pub fn read(f: &Files) -> (Option<Books>, Vec<String>) {
-    let (m, read_past) = match parse_noting(f) {
+    read_with(f, &unasked)
+}
+
+/// `read`, an entry typed by hand read as `hledger` reads it.
+pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
+    let (m, read_past) = match parse_noting(f, hledger) {
         Ok(m) => m,
         Err(e) => return (None, e),
     };
@@ -1195,9 +1237,9 @@ thread_local! {
 
 /// `read`, with whether a year is included taken from `files`, the paths
 /// hledger reads, `journal/2026.journal` for each year.
-pub fn read_as_hledger_includes(f: &Files, files: Option<Vec<String>>) -> (Option<Books>, Vec<String>) {
+pub fn read_as_hledger_includes(f: &Files, files: Option<Vec<String>>, hledger: Hledger) -> (Option<Books>, Vec<String>) {
     HLEDGER_READS.with(|h| *h.borrow_mut() = files);
-    let r = read(f);
+    let r = read_with(f, hledger);
     HLEDGER_READS.with(|h| *h.borrow_mut() = None);
     r
 }

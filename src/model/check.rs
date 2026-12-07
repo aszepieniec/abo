@@ -163,10 +163,13 @@ fn hledger_reads(field: &str, s: &str) -> bool {
 /// more than itself: no space, which with another ends the name; no `;`, a
 /// comment; no `,`, the end of a tag's value; no `:`, between segments. And
 /// no part begun by a small letter, so that one account is written one way.
+/// Or a currency's sign alone, `€`: a commodity's, which names the account
+/// that holds it beside another's, `Assets:Bank:€`.
 /// Read and written alike (I-A0, N13).
 pub fn segment_ok(s: &str) -> bool {
     let mut c = s.chars();
-    c.next().is_some_and(|f| f.is_alphanumeric() && !f.is_lowercase()) && c.all(|x| x.is_alphanumeric() || x == '-')
+    let sign = s.chars().count() == 1 && commodity_ok(s);
+    sign || c.next().is_some_and(|f| f.is_alphanumeric() && !f.is_lowercase()) && c.all(|x| x.is_alphanumeric() || x == '-')
 }
 
 /// Every segment as `segment_ok` has it, the class aside.

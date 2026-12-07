@@ -126,7 +126,9 @@ hledger, git or a shell: no space, which with another ends the name; no
 `:`, which separates segments. And none is begun by a small letter, so that
 `Assets:Bank` has no second spelling `Assets:bank`. One rule, read and
 written alike: an account in the books not so written is a problem
-(I-A0), and none is declared (N13). `Commodity` is three or more capital letters, A to
+(I-A0), and none is declared (N13). A segment may also be a currency's sign
+alone, `€`: a commodity's, which names an account's account in it,
+`Assets:Bank:€` (§2.6). `Commodity` is three or more capital letters, A to
 Z: EUR, CHF, BTC; or a currency's sign alone, `$`, `€`, which hledger takes
 as a commodity of its own, not as USD or EUR. `Places` is the digits after the point, 0 to 8:
 `commodity 1000.00 EUR` declares 2, BTC has 8. A price `P 2026-09-30 BTC
@@ -2003,6 +2005,17 @@ canonical exactly when `render(parse(files)) = files`, so that last list needs
 no rules of its own: it is where the two differ. One exception: a line of
 `abo.toml` that holds a key at its default and that `render` does not write
 (§7.5).
+
+An entry typed by hand — a block of a year's journal with no `; id:` and
+no statement's tag, or an entry in `main.journal` — is read as hledger reads
+it, `hledger print -O json` of the files, and only so: its date,
+description, postings, amounts and costs are hledger's, its comments
+hledger's too. abo has no reader of its own for text it did not write, so
+the two cannot read it apart. What hledger reads that abo keeps nowhere —
+a code, a second date, a virtual posting, a balance assertion, a tag of
+abo's own — is refused at its line; an entry hledger cannot read, one that
+does not balance say, is so read by abo neither: the books cannot be read,
+and the problem is hledger's reason at its line.
 
 Where files are not canonical, hledger's reading of them is compared with
 its reading of `render(parse(files))` without the comments abo keeps (§2.11):

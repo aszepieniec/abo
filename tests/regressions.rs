@@ -2396,8 +2396,8 @@ fn a_typst_error_is_ascii() {
 /// An entry typed by hand into main.journal was not read: `abo check` called
 /// the file only not as abo writes it, and `abo tidy`, which it pointed to,
 /// took the entry out. Now one typed anywhere is read as hledger reads it,
-/// named, and taken in by tidy; one that breaks a rule, said at its line,
-/// and left where it is.
+/// named, and taken in by tidy; one hledger cannot read, said at its line
+/// with hledger's reason, and left where it is.
 #[test]
 fn an_entry_typed_by_hand_is_taken_in() {
     let dir = books("by-hand", &[]);
@@ -2419,10 +2419,10 @@ fn an_entry_typed_by_hand_is_taken_in() {
     let main = read(&dir, "journal/main.journal");
     std::fs::write(dir.join("journal/main.journal"), format!("{main}\n2026-03-04 Unbalanced\n    Expenses:General  4.00 EUR\n    Assets:Bank  -3.00 EUR\n")).unwrap();
     by_hand(&dir, "By hand again");
-    let o = abo(&dir, &["check"]);
-    let said = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(!o.status.success() && said.contains("journal/main.journal:4: I-E1 (an entry balances): entry 4 does not balance: its postings sum to 1.00 EUR") && !said.contains("`abo tidy`, for"), "{said}");
-    refused(&dir, &["tidy"], "writes no books that break a rule");
+    // An entry typed by hand is read as hledger reads it alone: one hledger
+    // cannot read, the books cannot be, at its line, with hledger's reason.
+    refused(&dir, &["check"], "journal/main.journal:4: hledger cannot read it: This transaction is unbalanced. The real postings' sum should be 0 but is: 1.00 EUR");
+    refused(&dir, &["tidy"], "the books cannot be read");
     assert!(read(&dir, "journal/main.journal").contains("Unbalanced"));
 }
 
@@ -4497,4 +4497,126 @@ fn a_debt_paid_in_the_companys_currency_realises_nothing() {
     ok(&dir, &["pay", v["number"].as_str().unwrap(), "--date", "2027-03-03", "--cost", "900 EUR"]);
     let pl = ok(&dir, &["pl", "--period", "2027-03"]);
     assert!(!pl.contains("realised") && pl.contains("900.00 EUR"), "{pl}");
+}
+
+// ---- mended after the careless-user swarm of 2026-12-07 ----
+
+/// A posting typed by hand indented with a tab made the books unreadable to
+/// abo, which read the entry with a parser of its own; hledger reads it.
+/// An entry typed by hand is read as hledger reads it, and only so.
+#[test]
+fn an_entry_typed_by_hand_is_read_as_hledger_reads_it() {
+    let dir = books("hand-as-hledger", &[]);
+    let main = read(&dir, "journal/main.journal");
+    std::fs::write(dir.join("journal/main.journal"), format!("{main}\n2027-03-04 Tabbed  ; a note\n\tExpenses:General  4,00 EUR\n\tAssets:Bank  ; paid\n")).unwrap();
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("commodity 1000.00 EUR", "commodity 1.000,00 EUR")).unwrap();
+    by_hand(&dir, "By hand");
+    ok(&dir, &["tidy"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("2027-03-04 Tabbed  ; a note\n    ; id: 1") && j.contains("-4") && j.contains("; paid"), "{j}");
+}
+
+/// A second commodity on an account is booked on its account in it, named
+/// after it: `Assets:Bank:$`, which N13 refused, though `$` is a commodity.
+#[test]
+fn an_account_in_a_currency_sign_is_booked() {
+    let dir = books("sign-account", &[]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "Open", "Assets:Bank 100", "Equity:Opening"]);
+    ok(&dir, &["commodity", "add", "$", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "$", "0.9", "EUR"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Lunch", "Expenses:General 20 $", "Assets:Bank"]);
+    assert!(read(&dir, "journal/accounts.journal").contains("account Assets:Bank:$"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A commodity not declared, in a file abo does not write, was shown to none
+/// of its places: `0.01 BTC` as `0 BTC`.
+#[test]
+fn a_commodity_not_declared_is_shown_as_it_is() {
+    let dir = books("btc-undeclared", &[]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "Open", "Assets:Bank 1000", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include extra.journal\n").unwrap();
+    std::fs::write(dir.join("journal/extra.journal"), "2027-02-01 Coin\n    Assets:Crypto  0.01 BTC @@ 500 EUR\n    Assets:Bank\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "By hand");
+    let bs = String::from_utf8_lossy(&abo(&dir, &["bs"]).stdout).into_owned();
+    assert!(bs.contains("0.01 BTC"), "{bs}");
+}
+
+/// Income in another commodity, in a file abo does not write, with no cost:
+/// the P&L showed it unvalued, and the balance sheet a difference.
+#[test]
+fn income_hledger_reads_otherwise_is_valued_at_its_days_price() {
+    let dir = books("usd-income-otherwise", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.95", "EUR"]);
+    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include extra.journal\n").unwrap();
+    std::fs::write(dir.join("journal/extra.journal"), "2027-02-01 Fee\n    Assets:Bank  100 USD\n    Income:Sales\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "By hand");
+    let pl = String::from_utf8_lossy(&abo(&dir, &["pl"]).stdout).into_owned();
+    assert!(pl.contains("100.00 USD (95.00 EUR)") && pl.contains("Profit for the period                                    95.00 EUR"), "{pl}");
+    let bs = String::from_utf8_lossy(&abo(&dir, &["bs"]).stdout).into_owned();
+    assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
+}
+
+/// An account in use typo'd in abo.toml was offered `abo account add` of the
+/// typo, not the setting set to the account meant; and the account a typo
+/// was offered for was swapped into every argument by substring.
+#[test]
+fn a_mistyped_setting_is_offered_set_to_the_account_meant() {
+    let dir = books("payable-typo", &[]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("payable = \"Liabilities:Payable\"", "payable = \"Liabilities:Payabel\"")).unwrap();
+    by_hand(&dir, "Typo");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("`abo config set bill.payable Liabilities:Payable`") && !said.contains("account add"), "{said}");
+}
+
+/// An entry a statement shows, with a later statement after it: `abo
+/// unrecord` was offered once, which takes out the later one only.
+#[test]
+fn unrecord_is_offered_for_each_statement_from_the_one_that_shows_it() {
+    let dir = books("unrecord-each", &[]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "Open", "Assets:Bank 100", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-10", "--balance", "90", "1.0", "2.1"]);
+    ok(&dir, &["post", "--date", "2027-01-15", "--desc", "Ink", "Expenses:General 5", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-20", "--balance", "85", "3.1"]);
+    refused(&dir, &["revert", "2"], "`abo unrecord --account Assets:Bank --commodity EUR` once for each statement from 2027-01-10 on, 2 in all");
+}
+
+/// A bill's PDF taken out and committed: said missing, with no way to put
+/// it back.
+#[test]
+fn a_document_taken_out_and_committed_is_put_back_from_git() {
+    let dir = books("pdf-committed-out", &[]);
+    let pdf = dir.with_extension("scan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
+    ok(&dir, &["bill", "--scan", pdf.to_str().unwrap(), "--issuer", "Acme", "--desc", "Paper", "--date", "2027-03-01", "Expenses:General 10", "Liabilities:Payable"]);
+    let kept = String::from_utf8_lossy(&Command::new("git").args(["ls-files", "bills"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let f = kept.lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    git(&dir, &["rm", "-q", &f]);
+    by_hand(&dir, "Out");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    let cmd = said.split("(git ").nth(1).and_then(|r| r.split(')').next()).unwrap_or_else(|| panic!("{said}"));
+    git(&dir, &cmd.split(' ').collect::<Vec<_>>());
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "Back");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// `config set vat.output` naming the payable abo takes, a bill owed on
+/// it: refused, with nothing offered. The VAT account meant is offered;
+/// a payable typed as the VAT account is offered none.
+#[test]
+fn a_vat_setting_typed_as_a_debt_account_is_offered_the_vat_account() {
+    let dir = books("vat-typed-as-payable", &[]);
+    ok(&dir, &["config", "unset", "bill.payable"]);
+    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "a", "Expenses:General 10", "Liabilities:Payable"]);
+    let said = refused(&dir, &["config", "set", "vat.output", "Liabilities:Payable"], "which a debt is owed on");
+    assert!(said.contains("Liabilities:VAT:Output in place of Liabilities:Payable"), "{said}");
+    let said = refused(&dir, &["config", "set", "vat.input", "Assets:Receivable"], "I-C3");
+    assert!(said.contains("Assets:VAT:Input in place of Assets:Receivable"), "{said}");
+    let said = refused(&dir, &["config", "set", "bill.payable", "Liabilities:VAT:Output"], "I-C3");
+    assert!(!said.contains("Try:"), "{said}");
 }

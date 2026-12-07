@@ -696,6 +696,73 @@ Listed so the list is complete; each has its trigger in DESIGN.md.
 
 ---
 
+## Swarm testing: when a swarm is done, and how progress is judged
+
+Decided with the user on 2026-12-07.
+
+**A round** is five testers, each playing a careless user (typos, wrong
+flags, careless hand edits, git carelessness; no planted links, MODEL
+§10), on one commit, each with the same budget of turns. Counts are
+compared only between rounds of the same budget.
+
+**Each finding is of one class.**
+- **Wrong:** after commands and hand edits a careless user might make, the
+  books, or what abo reports of them, are not what MODEL says; or abo
+  changed or lost something committed without being asked; or a guarantee
+  of MODEL's (ids, invoice numbers, the closed date) fails without abo
+  saying so.
+- **Stuck:** the books are in a state from which no command abo offers and
+  no step it names leads to books abo accepts; or a command abo offers is
+  refused.
+- **Rough:** any other finding: wording, a suggestion missing or less apt
+  than it could be. Recorded in the round's section, not chased.
+
+**A finding is of a family:** the mechanism in abo that produced it,
+stated as "abo does X where Y". Before a wrong or stuck finding is
+mended, its family is named. Where a change to the mechanism takes away
+the whole family, that change is made, or put to the user where it is
+a decision; a patch for the one finding is made only where the mechanism
+stays, and the reason it stays is recorded. Families are listed below.
+
+**The stopping rule.** A swarm ends at the first round that finds nothing
+wrong and nothing stuck on the commit it runs on. Until then, the findings
+are mended and another round runs on the mended commit, since a mend
+can bring a finding of its own. Rough findings never keep a swarm going.
+
+**Progress** is judged from round to round on four numbers, each of which
+should fall to nought:
+1. wrong and stuck findings;
+2. of those, the share brought by the mends of the round before; a share
+   that rises says the mends bring more than they take away;
+3. families never seen before;
+4. findings in a family recorded as closed; each reopens its family.
+
+The rough count is no measure of progress: testers report rough edges
+without end.
+
+**As recorded so far** (rounds before this rule; their counts mix the
+classes and their budgets differ, so they give only a direction):
+
+| Round | Findings | Brought by the mends before |
+|---|---|---|
+| 2026-12-03 | 27 | 10 (37%) |
+| 2026-12-06 | 26 | 10 (38%) |
+| 2026-12-07 | 13 | 7 (54%) |
+
+Findings fell, and the share the mends brought rose.
+
+**Families**, as of 2026-12-07:
+
+| Family | Status |
+|---|---|
+| abo and hledger read the same text apart | Closed for hand text by the one reader (§8, 2026-12-07); abo's own text is still read by abo, and compared with hledger's reading |
+| What abo's commits gave is read from a history a person rewrites | Closed by `refs/abo/last` (2026-12-07) |
+| Advice is written apart from the rule that judges it | Narrowed by trying each command on a copy (2026-12-03); open, since a hint is made by reading the refusal's wording |
+| The trial copy reaches past itself | Brought by the copy (2026-12-03); patched 2026-12-06 and 07; open |
+| git's output is read as the user's settings shape it | Closed by running git with fixed settings (2026-12-03) |
+| A hand change waits on tidy, which refuses it | Kept by decision: each deadlock is mended where it is |
+| An amount in a commodity other than the company's is shown or valued otherwise than booked | Open (2026-12-07: BTC shown to no places, USD income not valued) |
+
 ## CLI swarms of 2026-11-26 and 27: wording still to mend
 
 The six swarms that tested paying on another day, one log line per change,
@@ -863,26 +930,34 @@ debt in another commodity paid in the company's currency took the cost of
 that commodity the company held, and realised a difference: a
 receivable's lots are kept apart from what is held (G-H6).
 
-Found, not yet mended:
-- **Income in another commodity typed by hand with no cost**, in a file
-  included: the P&L shows it unvalued and the balance sheet's difference
-  is not nil, though hledger's `bs -X` is consistent.
-- **A currency sign as a commodity**, `€` or `$`: `abo commodity add` and
-  check's advice take it, and N13 refuses every posting in it.
-- **A posting indented with a tab** makes the books unreadable to abo;
-  hledger reads it.
-- **An account offered for a typo** is swapped into every argument by
-  substring, so `Assets:Savings` typed elsewhere becomes `Assets:Savingss`
-  and the offer is dropped.
-- **`bill.payable` with a typo in abo.toml** is offered `abo account add`
-  of the typo, not `abo config set` of the account meant.
-- **`abo unrecord` offered** for a revert a statement holds up takes out
-  the latest statement, not the one that shows the entry.
-- **A PDF taken out and committed** gets no `git checkout` to put it back;
-  `config set vat.output` refused for the payable abo takes does not offer
-  `config set bill.payable`.
-- **An undeclared commodity in an included file**, `0.01 BTC @@ 500 EUR`,
-  shows as `0 BTC` in `abo bs` and `abo balance`.
+Decided with the user after: **an entry typed by hand is read as hledger
+reads it, and only so** (MODEL §8). abo's own reader of hand text is gone:
+the entry's date, description, postings, amounts and costs are those of
+`hledger print -O json`, so the two cannot read it apart. A posting
+indented with a tab, which abo could not read, is read. An entry hledger
+cannot read, one that does not balance, leaves the books unreadable, with
+hledger's reason at its line, where abo read it and said I-E1. Each fixed
+has a test under "mended after the careless-user swarm of 2026-12-07".
+
+Mended with it: a currency's sign is a segment of an account's name, so
+that the account a second commodity is booked on, `Assets:Bank:€`, passes
+N13. A commodity not declared is shown as it is, not to none of its places:
+`0.01 BTC`, not `0 BTC`. Income in another commodity that hledger reads
+otherwise is valued at its cost, else at its day's price, as abo values its
+own, so that the balance sheet's difference is nil. An account a setting in
+abo.toml names, mistyped, is offered `abo config set` of the account meant,
+not `abo account add` of the typo. The account offered for a typo is
+swapped into an argument only as a whole name. `abo unrecord`, offered for
+an entry a statement shows, is offered once for each statement from that
+one on. A document taken out and committed is offered `git restore` from
+the commit before.
+
+`abo config set vat.output` of the payable abo takes is refused, and
+offered no `config set bill.payable`: where a debt is owed on it, as there
+was, moving the payable leaves the refusal standing, and the likelier
+mistake is the VAT account typed. A VAT setting refused as it names the
+receivable or the payable is now offered the VAT account meant in its
+place: the one set, else one declared of its kind with VAT in its name.
 
 Wording, recorded, not mended:
 - I-E3 on the squash said "names 2, which is not an earlier entry", 2
@@ -893,8 +968,9 @@ Wording, recorded, not mended:
   messages; I-P3 says an invoice "is not a debt or its payment"; tidy says
   "abo writes `` after it"; an I-P3 refusal lists a reverted bill.
 - An uncommitted PDF taken out shows its binary diff.
-- hledger's error at a range, `2026.journal:12-14:`, or "in file included
-  from", is placed at main.journal with absolute paths.
+- hledger's error "in file included from" is placed at main.journal with
+  absolute paths. (One at a range, `2026.journal:12-14:`, is placed at its
+  first line since the one reader.)
 - `* Assets:Bank` on abo's posting is said as an account not declared; a
   `*` or a code on abo's date line is I-E0.
 - `commodity 1 000,00 EUR` and `commodity EUR 1000.00` are "no point"; a

@@ -146,7 +146,7 @@ pub fn cli_main() -> std::process::ExitCode {
                                     if x.contains(' ') || y.contains(' ') {
                                         return Some(h);
                                     }
-                                    let x_runs = cli::tried(&root, &typed.iter().map(|a| a.replace(y, x)).collect::<Vec<_>>());
+                                    let x_runs = cli::tried(&root, &typed.iter().map(|a| swapped(a, y, x)).collect::<Vec<_>>());
                                     let add_argv = add.and_then(|a| a.strip_prefix('`')?.strip_suffix('`')).and_then(crate::command::unshell);
                                     let add_runs = add_argv.is_some_and(|a| cli::tried_all(&root, &[a, typed.clone()]));
                                     match (x_runs, add_runs) {
@@ -170,8 +170,30 @@ pub fn cli_main() -> std::process::ExitCode {
     }
 }
 
+/// `arg` with the account `y` in it, as a whole name, `x`: not where `y`
+/// is part of another's, `Assets:Saving` of `Assets:Savings`.
+fn swapped(arg: &str, y: &str, x: &str) -> String {
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == '=');
+    let mut out = String::new();
+    let mut rest = arg;
+    while let Some(i) = rest.find(y) {
+        let whole = edge(rest[..i].chars().next_back()) && edge(rest[i + y.len()..].chars().next());
+        out.push_str(&rest[..i]);
+        out.push_str(if whole { x } else { y });
+        rest = &rest[i + y.len()..];
+    }
+    out + rest
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_account_is_swapped_as_a_whole_name() {
+        assert_eq!(super::swapped("Assets:Savings 5", "Assets:Saving", "Assets:Savingz"), "Assets:Savings 5");
+        assert_eq!(super::swapped("Assets:Saving 5", "Assets:Saving", "Assets:Savings"), "Assets:Savings 5");
+        assert_eq!(super::swapped("Assets:Saving", "Assets:Saving", "Assets:Savings"), "Assets:Savings");
+    }
+
     #[test]
     fn dependency_probe() {
         // the two that must be there for the test suite itself to pass
