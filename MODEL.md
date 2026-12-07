@@ -723,8 +723,9 @@ otherwise, to terminate it.
 period, else its date. An invoice under an agreement is under the version
 in force on that day: November's, invoiced in arrears on 3 December, is
 under November's terms, even if new terms began on 1 December. For the
-same reason it may be dated after the agreement's last day, provided its
-period begins by then (I-T4).
+same reason it may be dated after the agreement's last day; so may any
+invoice under it (I-T4). One for a day before the first version is under
+none.
 
 **What was issued keeps its version.** The version an invoice was issued
 under is derived — the version in force on the day it is for — so it must
@@ -933,7 +934,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 |---|---|---|---|
 | G-T1 | Whatever names a partner or an agreement — an invoice, a bill, an entry, an agreement, a document — names one there is; one is removed exactly when nothing names it, an agreement's own signed copies aside, which go with it | I-T1, I-T2 | `a_partner_is_removable_iff_unnamed`, `an_agreement_is_removable_iff_unnamed` |
 | G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo, or with its agreement, removed while nothing else names it; one terminated or subsumed stays so and takes no new version, and no agreement is subsumed, through others, by itself | I-T3, I-T5, N11 | `versions_are_kept`, `ended_agreements_stay_ended` |
-| G-T3 | An invoice under an agreement is to one of its parties, and one standing is for a day on or after the agreement begins, its period, if any, beginning by its last day; the version in force on the day it is for stays the one it was issued under, while it stands | I-T4, N10 | `invoices_under_an_agreement_are_to_its_parties_while_in_force`, `what_is_issued_keeps_its_version` |
+| G-T3 | An invoice under an agreement is to one of its parties, on any day; the version in force on the day it is for stays the one it was issued under, while it stands | I-T4, N10 | `invoices_under_an_agreement_are_to_its_parties`, `what_is_issued_keeps_its_version` |
 | G-T4 | What a partner owes, and is owed, in each commodity, is what their debts have open | I-T2, I-P1 | `partners_owe_what_their_debts_have_open` |
 
 ### Comments
@@ -1328,11 +1329,9 @@ undo, while nothing has happened since.
   ended agreement's day is on or after the day before its first version's
   `from`. A version's invoice template holds nothing I-C1 refuses in a
   text, and no field but the invoice form's.
-- **I-T4** An invoice under an agreement is to one of its parties, and one
-  standing is for a day (§2.9) on or after its first version's `from`. One
-  for a period has its period begin on or before the agreement's last day;
-  it may be dated after, as the last month's is, invoiced in arrears. So an
-  agreement is not ended before a period invoiced under it begins. A plain entry linked to
+- **I-T4** An invoice under an agreement is to one of its parties, on any
+  day: the agreement's period limits no invoice, as one may come before its
+  first version's `from` or after its last day. A plain entry linked to
   an agreement and a partner names one of its parties; on any day, as a
   salary is paid after the contract ends.
 - **I-T5** An agreement is not subsumed by itself, nor by one subsumed,

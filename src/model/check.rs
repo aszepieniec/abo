@@ -1021,14 +1021,12 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
             }
         }
     }
-    // I-T4: an invoice under an agreement is to one of its parties; a
-    // standing one is for a day on or after it begins, and its period, if
-    // it has one, begins on or before its last day. It may be dated after:
-    // the last month's, invoiced in arrears.
-    for (id, &stands) in standing.iter().enumerate().skip(1) {
-        let (a, to, period) = match m.entry(id).map(|e| &e.kind) {
-            Some(Kind::Invoice { content, .. }) => (&content.agreement, &content.to, content.period.is_some()),
-            Some(Kind::External(_, more)) => (&more.agreement, &more.partner, false),
+    // I-T4: an invoice under an agreement is to one of its parties, on
+    // any day: the agreement's period limits none.
+    for id in 1..standing.len() {
+        let (a, to) = match m.entry(id).map(|e| &e.kind) {
+            Some(Kind::Invoice { content, .. }) => (&content.agreement, &content.to),
+            Some(Kind::External(_, more)) => (&more.agreement, &more.partner),
             _ => continue,
         };
         let Some(a) = a else { continue };
@@ -1037,16 +1035,6 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
             None => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, and to no partner; it is to one of its parties", who(id)),
             Some(p) if !ag.parties.contains(p) => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, to {p}, who is not a party to it: {}", who(id), ag.parties.join(", ")),
             _ => {}
-        }
-        let Some(day) = m.invoice_day(id) else { continue };
-        let first = ag.versions.first().map(|v| v.from);
-        if stands && first.is_some_and(|f| day < f) {
-            no!(@of Subject::Entry(id), "I-T4", "{} is for {day}, under agreement {a}, which begins on {}", who(id), first.unwrap());
-        }
-        if let (true, true, Some(l)) = (stands, period, ag.last_day()) {
-            if day > l {
-                no!(@of Subject::Entry(id), "I-T4", "{} is for a period from {day}, under agreement {a}, whose last day is {l}", who(id));
-            }
         }
     }
     // I-T4, of an entry booked by hand: about an agreement, and a partner

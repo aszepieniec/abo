@@ -2300,8 +2300,7 @@ fn an_entry_names_its_partner_and_agreement() {
 
 /// Invoiced in arrears: an invoice for a period is under the version in
 /// force on its first day, whatever day it is dated; dated after the
-/// agreement's last day, it is issued under it still, for a period that
-/// begins by then.
+/// agreement's last day, it is issued under it still, whatever its period.
 #[test]
 fn an_invoice_in_arrears_is_under_the_terms_of_its_period() {
     let dir = books("arrears", &[]);
@@ -2319,7 +2318,7 @@ fn an_invoice_in_arrears_is_under_the_terms_of_its_period() {
     let v = json(&dir, &invoice("2027-06-02", "2027-05-01..2027-05-31"));
     let may = read(&dir, &format!("invoices/2027/{}.json", v["number"].as_str().unwrap()));
     assert!(may.contains("\"1800\""), "{may}");
-    refused(&dir, &invoice("2027-06-02", "2027-06-01..2027-06-30"), "whose last day is 2027-05-31");
+    ok(&dir, &invoice("2027-06-02", "2027-06-01..2027-06-30"));
     let said = ok(&dir, &["agreement", "show", "retainer"]);
     assert!(said.contains("2027-06-02  invoice 2027-0003  to nordlicht  version 2") && said.contains("2027-05-04  invoice 2027-0002  to nordlicht  version 1"), "{said}");
 }

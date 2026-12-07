@@ -1062,19 +1062,6 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             let (names, an) = (if by.len() > 1 { "name" } else { "names" }, if what == "agreement" { "an" } else { "a" });
             vec![format!("{} {names} {what} {id}; {an} {what} is removed only while nothing names {them}", and(&by))]
         }
-        // Ended before an invoice issued under it.
-        "I-T4" if matches!(op, Op::AgreementEnd { .. }) => {
-            let Op::AgreementEnd { id, status } = op else { unreachable!() };
-            let on = match status {
-                AgreementStatus::Terminated { on } | AgreementStatus::Subsumed { on, .. } => *on,
-                AgreementStatus::Active => return vec![],
-            };
-            // Those for a period beginning after its last day would be.
-            let late: Vec<EntryId> = m.invoices_under(id, &m_standing).into_iter().filter(|&e| matches!(&m.entries[e - 1].kind, Kind::Invoice { content, .. } if content.period.is_some_and(|p| p.from > on))).collect();
-            let Some(day) = late.iter().filter_map(|&e| m.invoice_day(e)).max() else { return vec![] };
-            let them: Vec<String> = late.iter().map(|&e| name(m, e)).collect();
-            vec![format!("{} {} for a period beginning after {on}, under agreement {id}: end it on {day} or after", and(&them), if them.len() == 1 { "is" } else { "are" })]
-        }
         "I-T1" | "I-T2" | "I-T3" | "I-T4" | "I-T5" => {
             // As `check` says them, the entry being added called by its kind.
             let this = |id: EntryId| match n.entry(id).map(|e| &e.kind) {

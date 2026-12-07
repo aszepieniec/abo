@@ -2700,25 +2700,20 @@ fn ended_agreements_stay_ended(#[strategy(plan())] plan: Vec<Step>) {
     }
 }
 
-/// G-T3: an invoice under an agreement is to one of its parties, and one
-/// standing is for a day on or after it begins; one for a period, a period
-/// beginning on or before its last day.
+/// G-T3: an invoice under an agreement is to one of its parties, on any
+/// day.
 #[proptest]
-fn invoices_under_an_agreement_are_to_its_parties_while_in_force(#[strategy(plan())] plan: Vec<Step>, which: Index, stranger: Index) {
+fn invoices_under_an_agreement_are_to_its_parties(#[strategy(plan())] plan: Vec<Step>, which: Index, stranger: Index) {
     walk(&plan, |_, _, n| {
         let standing = n.standing();
         for (id, a) in &n.agreements {
             for e in n.invoices_under(id, &standing) {
                 prop_assert!(n.partner_of(e).is_some_and(|p| a.parties.contains(p)), "{} under {} is to no party of it", e, id);
-                let day = n.invoice_day(e).unwrap();
-                prop_assert!(a.versions[0].from <= day, "{} under {} is for {}, before it begins", e, id, day);
-                let period = matches!(&n.entries[e - 1].kind, Kind::Invoice { content, .. } if content.period.is_some());
-                prop_assert!(!period || a.last_day().is_none_or(|l| day <= l), "{} under {} is for a period after its last day", e, id);
             }
         }
         Ok(())
     })?;
-    // To one not a party, or dated before it begins: refused, by I-T4.
+    // To one not a party: refused, by I-T4.
     let (m, today) = end(&plan);
     let Some(id) = pick(&which, &m.agreements.keys().cloned().collect::<Vec<_>>()) else { return Ok(()) };
     let a = &m.agreements[&id];
@@ -2728,12 +2723,6 @@ fn invoices_under_an_agreement_are_to_its_parties_while_in_force(#[strategy(plan
     let others: Vec<Id> = m.partners.keys().filter(|p| !a.parties.contains(p)).cloned().collect();
     if let Some(p) = pick(&stranger, &others) {
         prop_assert!(i_t4(&apply(&m, &invoice(&p, today), today)), "an invoice under {} to {}, no party of it, was issued", id, p);
-    }
-    let first = a.versions[0].from;
-    if let (Ok(before), Some(p)) = (first.yesterday(), a.parties.iter().find(|p| m.partners.contains_key(*p))) {
-        if before <= today {
-            prop_assert!(i_t4(&apply(&m, &invoice(p, before), today)), "an invoice under {} dated {}, before it began, was issued", id, before);
-        }
     }
 }
 

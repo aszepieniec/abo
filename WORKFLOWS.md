@@ -482,8 +482,8 @@ period, from and to, may be printed on it. **Invoice** on an agreement's
 page opens the form under it, to that party, filled in from the invoice
 template of the version in force today; what is different this time is
 changed there. An invoice under an agreement is to one of its parties;
-one dated after the agreement has ended is booked too, a last invoice for
-what was done under it, from the template of its last version. CLI: `abo invoice --partner <id>
+the agreement's period limits none: one dated after it has ended is
+booked too, a last invoice for what was done under it. CLI: `abo invoice --partner <id>
 [--agreement <id>] ...`, what is not given taken from the template; the
 log writes out what it copied and what was left blank, so the command run
 again issues the same invoice.
@@ -845,9 +845,9 @@ made the books unreadable. Each is now a hand change against abo's last
 commit. A reset past abo's commits keeps what they gave too, which
 2026-12-06 had given up; books cloned have no such ref.
 
-Decided with the user besides: **an invoice under an agreement ended is
-booked**, dated after its end: a last invoice comes after it. I-T4 still
-refuses one whose period the agreement no longer covers.
+Decided with the user besides: **an agreement's period limits no
+invoice** under it: one dated, or for a period, before it begins or after
+it ends is booked, a last invoice coming after its end (I-T4, G-T3).
 
 Mended besides: a trial of a command run from a git hook, with
 `GIT_INDEX_FILE` or `GIT_DIR` set, reached the books' own repository and
@@ -901,6 +901,8 @@ Wording, recorded, not mended:
   `P`, `Y` or `alias` line in a year is "not a date".
 - `account Assets:Bank  ; type: L` is no problem, and hledger's `bs` then
   lists the bank as a liability.
+- `abo agreement show` lists an invoice for a day before the first version
+  as under "version 0".
 - "It brings in 50.0 EUR more" has one place; `abo init` asks "vAT
   method"; `abo entries` says "reversed" where `abo invoices` says
   "cancelled"; `abo bill --document` and `--scan` say a booking two ways.
