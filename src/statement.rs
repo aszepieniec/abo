@@ -213,6 +213,9 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
                 *v.entry(home.clone()).or_default() += q;
                 continue;
             }
+            if exchanged.unvalued.contains(&(c.clone(), owed)) {
+                return None;
+            }
             let (held, cost) = lots.get(&(c.clone(), owed))?.iter().fold((Decimal::ZERO, Decimal::ZERO), |(h, k), l| (h + l.0, k + l.1));
             if held.is_zero() {
                 return None;

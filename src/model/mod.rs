@@ -482,6 +482,11 @@ pub struct Exchanged {
     /// Income, expenses and equity booked with no price by their day: in
     /// the company's currency, what was given for them cost.
     pub costed: BTreeMap<PostingRef, Decimal>,
+    /// Of `lots`, those taken in with no cost known, nor anything given for
+    /// them: left in their own commodity, as hledger leaves them.
+    // ponytail: by commodity and side, not by lot; a lot's own mark if one
+    // known and one not are held together.
+    pub unvalued: BTreeSet<(Commodity, bool)>,
 }
 
 /// Of a commodity taken in at different costs, which is given out first:
@@ -1195,9 +1200,17 @@ impl Books {
         match a.rsplit_once(':') {
             // A commodity declared: `Assets:Bank:ZKB`, ZKB none, is an
             // account of its own.
-            Some((x, c)) if (self.commodities.contains_key(c) || c == self.config.company.currency) && self.accounts.contains(x) => x,
+            // Nor one beside an account of the parent's own, `Assets:Bank:Savings`:
+            // the parent is then posted to nowhere (I-A2), and this is a leaf.
+            Some((x, c)) if (self.commodities.contains_key(c) || c == self.config.company.currency) && self.accounts.contains(x) && self.in_commodities_only(x) => x,
             _ => a,
         }
+    }
+
+    /// Whether every account under `x` is `x` in a commodity.
+    fn in_commodities_only(&self, x: &str) -> bool {
+        let from = format!("{x}:");
+        self.accounts.range(from.clone()..).take_while(|b| b.starts_with(&from)).all(|b| b[from.len()..].split(':').next().is_some_and(|c| !b[from.len()..].contains(':') && (self.commodities.contains_key(c) || c == self.config.company.currency)))
     }
 
     /// Whether debts may be owed on `a`, or under it, per commodity: it is
@@ -1338,13 +1351,14 @@ impl Books {
             Some(k + rest * (lot.1 / lot.0))
         };
         let sign = |d: Decimal| if d.is_sign_negative() { Decimal::NEGATIVE_ONE } else { Decimal::ONE };
-        // Held (0), owed (1), and owing to the company (2): a receivable's
+        // Held (0), owed (1), and owing to the company (2 and on, one for each debt): a receivable's
         // lots apart from what it holds, so that a debt paid in the company's
         // currency is paid at what it was booked at, and realises nothing.
         let mut lots: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
         let owing: std::collections::BTreeSet<Account> = (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).filter(|a| class(a) == "Assets").collect();
         let mut gain = Decimal::ZERO;
         let mut costed: BTreeMap<PostingRef, Decimal> = BTreeMap::new();
+        let mut unvalued: BTreeSet<(Commodity, bool)> = BTreeSet::new();
         let gone = self.taken_back(to);
         let mut order: Vec<EntryId> = (1..=self.entries.len()).filter(|id| !gone.contains(id)).collect();
         order.sort_by_key(|&id| self.entries[id - 1].date);
@@ -1354,6 +1368,10 @@ impl Books {
                 break;
             }
             let counts = from.is_none_or(|f| date >= f);
+            // Each debt owed to the company its own lots: the invoice's own,
+            // or the one a payment or credit note names (G-H6).
+            let debt = self.entries[id - 1].kind.names().unwrap_or(id);
+            let side_of = |side: usize| if side == 2 { 2 + debt } else { side };
             let spot = |c: &str, q: Decimal| self.rate(c, date).map(|r| r * q);
             // Each commodity's flow: onto assets, onto liabilities; and from
             // elsewhere, income, expenses, equity or an exchange, with what
@@ -1410,7 +1428,7 @@ impl Books {
             let mut given: BTreeMap<Commodity, Decimal> = BTreeMap::new();
             let mut taken: Vec<(Commodity, usize, Decimal)> = vec![];
             for (c, ([mut a, mut l, mut r], _, worth)) in flows {
-                let key = |side: usize| (c.clone(), side);
+                let key = |side: usize| (c.clone(), side_of(side));
                 // A debt in the commodity paid in it: at what the debt was booked at.
                 if !a.is_zero() && a.is_sign_positive() != l.is_sign_positive() && !l.is_zero() {
                     let qa = sign(a) * a.abs().min(l.abs());
@@ -1472,8 +1490,10 @@ impl Books {
                 // commodity, where the balance sheet shows it, for a price to be set.
                 if !k.is_zero() {
                     *given.entry(c.clone()).or_default() += k;
+                } else {
+                    unvalued.insert((c.clone(), side == 1));
                 }
-                let g = event(lots.entry((c, side)).or_default(), q, k);
+                let g = event(lots.entry((c, side_of(side))).or_default(), q, k);
                 if counts {
                     gain += g;
                 }
@@ -1497,7 +1517,8 @@ impl Books {
             held.entry((c, side == 1)).or_default().extend(l);
         }
         held.retain(|_, l| l.iter().any(|x| !x.0.is_zero()));
-        Exchanged { gain, lots: held, costed }
+        unvalued.retain(|k| held.contains_key(k));
+        Exchanged { gain, lots: held, costed, unvalued }
     }
 
     /// Entries reverted, with what reverts them, by `to`: to exchanges, as

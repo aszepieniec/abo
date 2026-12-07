@@ -751,17 +751,25 @@ classes and their budgets differ, so they give only a direction):
 
 Findings fell, and the share the mends brought rose.
 
+**Measured under the rule** (five testers, about 80 tool calls each; only
+wrong and stuck findings, each verified before it is counted):
+
+| Round, on | Wrong or stuck | Brought by the mends before | New families | In a family closed |
+|---|---|---|---|---|
+| 1, 58ca23e | 13 | 4 (31%) | 1 | 7 |
+
 **Families**, as of 2026-12-07:
 
 | Family | Status |
 |---|---|
-| abo and hledger read the same text apart | Closed for hand text by the one reader (§8, 2026-12-07); abo's own text is still read by abo, and compared with hledger's reading |
-| What abo's commits gave is read from a history a person rewrites | Closed by `refs/abo/last` (2026-12-07) |
-| Advice is written apart from the rule that judges it | Narrowed by trying each command on a copy (2026-12-03); open, since a hint is made by reading the refusal's wording |
+| abo and hledger read the same text apart | Reopened by round 1: an account's `type:` tag, and the reports' hledger not told to read past a failed assertion. Closed for hand entries by the one reader (§8, 2026-12-07); a declaration's tags and the flags of each run of hledger are what remain |
+| What abo's commits gave is read from a history a person rewrites | Reopened by round 1, five findings: undo, an invoice replaced in a merge, an entry in a closed period changed, a document squashed out, a checkout of HEAD offered. Each now compares with `refs/abo/last`; open until a round finds none |
+| Advice is written apart from the rule that judges it | Open: round 1 found an offer that escaped the trial by its wording, a count of commands the trial cannot try, and advice by hand that is never tried. Narrowed by trying each command on a copy (2026-12-03); a hint is made by reading the refusal's wording |
 | The trial copy reaches past itself | Brought by the copy (2026-12-03); patched 2026-12-06 and 07; open |
 | git's output is read as the user's settings shape it | Closed by running git with fixed settings (2026-12-03) |
 | A hand change waits on tidy, which refuses it | Kept by decision: each deadlock is mended where it is |
-| An amount in a commodity other than the company's is shown or valued otherwise than booked | Open (2026-12-07: BTC shown to no places, USD income not valued) |
+| An amount in a commodity other than the company's is shown or valued otherwise than booked | Open (2026-12-07: BTC shown to no places, USD income not valued; round 1: what has no cost valued at nought, a receivable's lots shared between its debts) |
+| An account named after a commodity is read as its parent's in it | New in round 1: so read where the parent has an account of its own under it, and takes no postings (I-A2); now only where every account under the parent is in a commodity. Open |
 
 ## CLI swarms of 2026-11-26 and 27: wording still to mend
 
@@ -891,6 +899,64 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Swarm round 1 of 2026-12-07, on 58ca23e: found and mended
+
+The first round measured by the standard above. Thirteen findings wrong or
+stuck, each verified and mended, with a test under "found by the
+careless-user swarm on 58ca23e" in `tests/regressions.rs`:
+- `abo undo` took back a change that was not abo's last, after a reset or
+  on another branch: undo now refuses unless HEAD is `refs/abo/last`.
+- An issued invoice replaced by another of its number in a merge: its
+  `.json` is compared with abo's last change.
+- An entry in a closed period changed or taken out by hand and committed:
+  each entry abo's last change held in the closed period is compared.
+- A document squashed out of history is offered `git restore` from
+  `refs/abo/last`; an invoice taken out is offered a checkout of abo's last
+  change alone, not of HEAD as well.
+- `abo unrecord` was offered for a statement in a closed period.
+- An offer worded "X in its place" escaped the trial; it is "X in place of
+  Y" now, and tried.
+- check advised declaring `€` as a commodity, which broke every posting to
+  `Assets:Bank:€`: it advises the amount in EUR.
+- A hand entry in a commodity with no price nor cost was valued at nought
+  on the balance sheet: it is left in its commodity, as hledger leaves it.
+- A debt paid at its own cost realised a difference, from another debt's
+  lot: each debt owed to the company keeps its own lots (G-H6).
+- Reports were refused while a balance assertion failed: they read past it,
+  as abo does.
+- An account's `type:` tag, which hledger reads and abo not, is refused at
+  its line.
+- `Assets:Bank:USD` beside `Assets:Bank:Savings` was read as Assets:Bank in
+  USD, and took no statement: it is an account of its own, and still holds
+  USD alone (I-A3, N12).
+
+Rough, recorded, not mended:
+- `abo log` refuses on unreadable books, where git could still show it.
+- Two entries with one id after a merge name no way to mend them.
+- A typo of an account moved is offered `account add` of the typo; one in
+  an agreement's template likewise; a lowercase account in a setting gets
+  "by hand", where `config set` runs.
+- "By hand, at the line named" where no line is named (a document missing
+  or changed, an I-C3 problem in abo.toml).
+- A document renamed with `git mv` is "its line taken out by hand".
+- `abo init` and `config set bill.payable` naming a VAT account offer
+  nothing; `Assets:Bnk:EUR` is offered `account add Assets:Bnk`;
+  `reconcile` of a typo offers no near name.
+- A posting date (`; date:`, `[2026-04-09]`) is said as read otherwise, not
+  refused; `P`, `D`, `alias` lines in a year are "not an entry".
+- `4,50 EUR` is 450 EUR, as hledger reads it, unwarned.
+- `abo post --help` shows `Assets:Bank:USD`, which the default accounts
+  refuse.
+- Valuation rounds half away from nought where hledger rounds half to even.
+- `abo record --balance '2637.50 USD'` is refused as no decimal.
+- `@` on a BTC amount is refused by I-K1 with no hint of `@@`.
+- `$` is no sign of USD in an account's name, as `€` is of EUR.
+- `closed_through` after today is taken without a word.
+- External invoices: `pay 2026-0005` says no invoice; one numbered out of
+  date order is taken unsaid.
+- `abo agreement show` says a version of a terminated agreement is in
+  force.
+
 ## Careless-user swarm of 2026-12-07: found, decided and fixed
 
 A fifth swarm, on c8905bc, found 13 issues, seven of them brought by the
@@ -975,8 +1041,6 @@ Wording, recorded, not mended:
   `*` or a code on abo's date line is I-E0.
 - `commodity 1 000,00 EUR` and `commodity EUR 1000.00` are "no point"; a
   `P`, `Y` or `alias` line in a year is "not a date".
-- `account Assets:Bank  ; type: L` is no problem, and hledger's `bs` then
-  lists the bank as a liability.
 - `abo agreement show` lists an invoice for a day before the first version
   as under "version 0".
 - "It brings in 50.0 EUR more" has one place; `abo init` asks "vAT

@@ -1143,6 +1143,8 @@ fn a_command_over_two_lines_is_read_whole() {
     // Dated as abo dated it, as a commit made before was: not remade.
     let at = crate::repo::git_in(&books, &["log", "-1", "--format=%aI"]).unwrap().trim().to_string();
     crate::repo::git_env(&books, &["commit", "-q", "--amend", "-m", &old], &[("GIT_COMMITTER_DATE", at)]).unwrap();
+    // Books from before, which kept no refs/abo/last.
+    crate::repo::git_in(&books, &["update-ref", "-d", store::LAST]).unwrap();
     let last = store::lines(&books).pop().unwrap();
     assert_eq!(last["argv"], serde_json::json!(["company", format!("--country={country}")]));
     assert_eq!(last["what"], "Change the company's details");

@@ -2651,6 +2651,8 @@ fn a_debt_is_owed_under_the_account_named_per_commodity() {
     // As issued so: in the invoice's own commit, an issued .json never
     // changing after (G-I3).
     git(&old, &["commit", "-qa", "--amend", "--no-edit"]);
+    // Books from before, which kept no refs/abo/last.
+    git(&old, &["update-ref", "-d", "refs/abo/last"]);
     ok(&old, &["check"]);
     ok(&old, &["invoice", "--to", "C", "--item", "1|10|More", "--date", "2026-03-01"]);
     ok(&old, &["invoice", "--to", "Hudson", "--item", "1|1500|Consulting", "--currency", "USD", "--date", "2026-03-02", "--vat-rate", "0", "--vat-reason", "Export"]);
@@ -4619,4 +4621,188 @@ fn a_vat_setting_typed_as_a_debt_account_is_offered_the_vat_account() {
     assert!(said.contains("Assets:VAT:Input in place of Assets:Receivable"), "{said}");
     let said = refused(&dir, &["config", "set", "bill.payable", "Liabilities:VAT:Output"], "I-C3");
     assert!(!said.contains("Try:"), "{said}");
+}
+
+// ---- found by the careless-user swarm on 58ca23e (2026-12-07, the first round under the standard) ----
+
+/// abo's last change reset away by hand: undo took back the one before,
+/// which was not abo's last.
+#[test]
+fn undo_takes_back_abos_last_change_alone() {
+    let dir = books("undo-past-last", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Ink", "Expenses:General 3", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-01-06", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    refused(&dir, &["undo"], "is not a change abo made");
+}
+
+/// An issued invoice replaced by another of its number in a merge: check
+/// said nothing.
+#[test]
+fn an_invoice_replaced_in_a_merge_is_a_problem() {
+    let dir = books("invoice-merged-over", &[]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    let other = dir.with_extension("clone");
+    let _ = std::fs::remove_dir_all(&other);
+    copy_dir(&dir, &other);
+    invoice(&other, "2027-0002", "2027-02-02", "7");
+    invoice(&dir, "2027-0002", "2027-02-02", "50");
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:theirs"]);
+    let _ = Command::new("git").args(["merge", "-q", "-X", "theirs", "--no-edit", "theirs"]).current_dir(&dir).output();
+    git(&dir, &["checkout", "-q", "--theirs", "."]);
+    git(&dir, &["add", "-A"]);
+    let _ = Command::new("git").args(["commit", "-qm", "merge"]).current_dir(&dir).output();
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("invoice 2027-0002, which abo's last change held, was changed by hand"), "{said}");
+}
+
+/// A statement in a closed period: unrecord was offered once for each from
+/// it on, and the second was refused.
+#[test]
+fn unrecord_is_not_offered_into_a_closed_period() {
+    let dir = books("unrecord-closed", &[]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 50", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "-50", "--all"]);
+    ok(&dir, &["post", "--date", "2027-02-05", "--desc", "Ink", "Expenses:General 10", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-02-28", "--balance", "-60", "--all"]);
+    close(&dir, "2027-02-10");
+    let said = refused(&dir, &["revert", "1"], "N9");
+    assert!(!said.contains("unrecord"), "{said}");
+}
+
+/// An invoice's .json taken out by hand and committed, its entry then taken
+/// out: check offered both abo's last change and HEAD to check out.
+#[test]
+fn an_invoice_taken_out_is_put_back_from_abos_last_change_alone() {
+    let dir = books("invoice-out-twice", &[]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    git(&dir, &["rm", "-q", "invoices/2027/2027-0001.json"]);
+    by_hand(&dir, "rm json");
+    let j = read(&dir, "journal/2027.journal");
+    let kept: Vec<&str> = j.split("\n\n").filter(|b| !b.contains("Invoice 2027-0001")).collect();
+    std::fs::write(dir.join("journal/2027.journal"), kept.join("\n\n")).unwrap();
+    let o = abo(&dir, &["check"]);
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+    let offers: std::collections::BTreeSet<&str> = said.match_indices("git checkout ").map(|(i, _)| &said[i..i + 21]).collect();
+    assert_eq!(offers.len(), 1, "{said}");
+}
+
+/// A bill and its document squashed into one commit by hand, the document
+/// left out: said missing, with no way back.
+#[test]
+fn a_document_squashed_out_is_put_back_from_abos_last_change() {
+    let dir = books("pdf-squashed-out", &[]);
+    let pdf = dir.with_extension("scan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
+    ok(&dir, &["bill", "--scan", pdf.to_str().unwrap(), "--issuer", "Acme", "--desc", "Paper", "--date", "2027-03-01", "Expenses:General 10", "Liabilities:Payable"]);
+    let kept = String::from_utf8_lossy(&Command::new("git").args(["ls-files", "bills"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let f = kept.lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    git(&dir, &["reset", "-q", "--soft", "HEAD~1"]);
+    git(&dir, &["rm", "-q", "--cached", &f]);
+    std::fs::remove_file(dir.join(&f)).unwrap();
+    by_hand(&dir, "Paper bill");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains(&format!("git restore --source=refs/abo/last -- {f}")), "{said}");
+}
+
+/// A hand entry in a commodity with no price: the balance sheet valued
+/// what it left on an asset at nought, and its difference was not nil.
+#[test]
+fn what_has_no_price_nor_cost_is_left_in_its_commodity() {
+    let dir = books("no-price-no-cost", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    std::fs::write(dir.join("journal/2027.journal"), "2027-04-01 Paid in dollars\n    Expenses:General  5.00 USD\n    Assets:Cash  -5.00 USD\n").unwrap();
+    let main = read(&dir, "journal/main.journal");
+    if !main.contains("2027.journal") {
+        std::fs::write(dir.join("journal/main.journal"), format!("{main}include 2027.journal\n")).unwrap();
+    }
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "Dollars");
+    let bs = String::from_utf8_lossy(&abo(&dir, &["bs", "2027-06-30"]).stdout).into_owned();
+    assert!(!bs.contains("(0.00 EUR)") && bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
+}
+
+/// hledger's `type:` tag on an account declaration: hledger's reports read
+/// the account as of another class, abo's not, and check said nothing.
+#[test]
+fn an_accounts_type_tag_is_refused() {
+    let dir = books("type-tag", &[]);
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General  ; type: A\n")).unwrap();
+    by_hand(&dir, "Type");
+    refused(&dir, &["check"], "`type:` tag");
+}
+
+/// A hand entry that fails a statement's balance assertion: every report
+/// was refused, where hledger reads past it.
+#[test]
+fn a_report_reads_past_a_balance_assertion_that_fails() {
+    let dir = books("report-past-assertion", &[]);
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-03-31", "--balance", "1000", "--all"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-15 Forgot\n    Expenses:General  5 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "Forgot");
+    ok(&dir, &["pl"]);
+}
+
+/// Two invoices in EUR booked at different prices, one paid at its own
+/// cost: it realised a difference, from the other's lot (G-H6).
+#[test]
+fn a_debt_paid_at_its_own_cost_realises_nothing() {
+    let dir = books("lots-per-debt", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.95", "EUR"]);
+    ok(&dir, &["price", "add", "2027-03-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["invoice", "--to", "Customer", "--currency", "USD", "--date", "2027-02-10", "--item", "10|100|C"]);
+    ok(&dir, &["invoice", "--to", "Customer", "--currency", "USD", "--date", "2027-03-10", "--item", "10|100|D"]);
+    ok(&dir, &["pay", "2027-0002", "--cost", "900 EUR", "--date", "2027-03-15"]);
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+}
+
+/// An account named after a commodity beside one of its parent's own: it
+/// was taken for the parent's in that commodity, and no statement could be
+/// recorded of it.
+#[test]
+fn an_account_in_a_commodity_beside_another_takes_a_statement() {
+    let dir = books("usd-beside-savings", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Bank:Savings"]);
+    ok(&dir, &["account", "add", "Assets:Bank:USD"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank:USD 100 USD @@ 90", "Equity:Opening"]);
+    ok(&dir, &["record", "--account", "Assets:Bank:USD", "--date", "2027-01-31", "--balance", "100", "--all"]);
+    refused(&dir, &["post", "--date", "2027-02-01", "--desc", "x", "Assets:Bank:USD 10", "Assets:Bank:Savings"], "Refused");
+}
+
+/// An entry in a closed period changed by hand and committed: check said
+/// nothing.
+#[test]
+fn an_entry_in_a_closed_period_changed_by_hand_is_a_problem() {
+    let dir = books("closed-edited", &[]);
+    ok(&dir, &["post", "--date", "2027-02-02", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-05-02", "--desc", "Ink", "Expenses:General 1", "Assets:Bank"]);
+    close(&dir, "2027-03-31");
+    let j = read(&dir, "journal/2027.journal").replace(" 10.00 EUR", " 99.00 EUR").replace(" -10.00 EUR", " -99.00 EUR").replace(" 1.00 EUR", " 2.00 EUR").replace(" -1.00 EUR", " -2.00 EUR");
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    by_hand(&dir, "Fix");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("entry 1, dated 2027-02-02, in the period abo's last change held closed") && !said.contains("entry 2,"), "{said}");
+}
+
+/// `€20.00` typed by hand: check advised declaring `€` a commodity, which
+/// then broke every posting to `Assets:Bank:€`.
+#[test]
+fn an_amount_in_a_currency_sign_is_advised_in_its_code() {
+    let dir = books("sign-amount", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Assets:Bank:€"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-02-01 Pens\n    Expenses:General    €20.00\n    Assets:Bank:€\n")).unwrap();
+    let main = read(&dir, "journal/main.journal");
+    if !main.contains("2027.journal") {
+        std::fs::write(dir.join("journal/main.journal"), format!("{main}include 2027.journal\n")).unwrap();
+    }
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "Pens");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(!said.contains("commodity 1000.00 €") && said.contains("20.00 EUR"), "{said}");
 }

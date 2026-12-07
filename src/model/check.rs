@@ -450,7 +450,9 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!(@of Subject::Mark(a.clone()), "I-A4", "{why}");
         }
     }
-    let named = |a: &str| a.rsplit_once(':').map(|(_, c)| c.to_string()).filter(|c| m.is_commodity(c) && m.base_of(a) != a);
+    // Named after a commodity, under an account declared: whether or not
+    // that account is the one it is in that commodity of (base_of).
+    let named = |a: &str| a.rsplit_once(':').filter(|(x, c)| m.is_commodity(c) && m.accounts.contains(*x)).map(|(_, c)| c.to_string());
     for (r, _, p) in &postings {
         if let Some(c) = named(&p.account).filter(|c| *c != p.amount.commodity) {
             no!(@of Subject::Entry(r.entry), "I-A3", "{}, named after {c}, holds {c} alone; entry {} posts {} to it", p.account, r.entry, p.amount.commodity);

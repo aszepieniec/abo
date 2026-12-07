@@ -475,6 +475,11 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
                 decl = Some((Decl::Account(a.into()), kept.flatten()));
                 match comment.strip_prefix(';') {
                     Some(c) => {
+                        // hledger takes an account's type from this tag, abo
+                        // from its name's first part: kept nowhere, refused (§8).
+                        if tags(c).iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
+                            return Err(format!("{a} is given a type by its `type:` tag, which hledger reads and abo does not: abo takes an account's type from its name's first part; take the tag out by hand"));
+                        }
                         let mut to: Vec<&str> = tags(c).into_iter().filter(|(k, v)| *k == "moved" && !v.is_empty()).map(|(_, v)| v).collect();
                         to.dedup();
                         // Declared twice, marked apart: no more readable than

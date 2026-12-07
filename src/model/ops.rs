@@ -1255,11 +1255,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if added.is_some() {
         for p in n.postings(n.entries.len()) {
             if let Some((parent, named)) = p.account.rsplit_once(':').filter(|(_, c)| m.commodities.contains_key(*c) || *c == m.config.company.currency) {
-                if *named != p.amount.commodity && n.base_of(&p.account) == parent {
+                if *named != p.amount.commodity && n.accounts.contains(parent) {
                     let c = &p.amount.commodity;
+                    // Its parent where that takes postings in other commodities; else one apart.
+                    let to = if n.base_of(&p.account) == parent { parent } else { "an account of its own" };
                     v.push(Violation {
                         code: "N12",
-                        what: format!("{} is named after {named}, and this posts {} {c} to it; an account named after a commodity holds that one alone: post {c} to {parent}", p.account, p.amount.quantity.abs()),
+                        what: format!("{} is named after {named}, and this posts {} {c} to it; an account named after a commodity holds that one alone: post {c} to {to}", p.account, p.amount.quantity.abs()),
                         of: Subject::Account(p.account.clone()),
                     });
                     continue;

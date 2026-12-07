@@ -346,6 +346,8 @@ impl Store {
                     problems.push(match () {
                         _ if filed("HEAD") => format!("{rel}: missing: put it back (git restore --source=HEAD -- {rel})"),
                         _ if !last.is_empty() && filed(&format!("{last}~1")) => format!("{rel}: missing: put it back (git restore --source={}~1 -- {rel}) and commit that", &last[..last.len().min(10)]),
+                        // A squash by hand leaves no commit that took it out: abo's last holds it.
+                        _ if filed(LAST) => format!("{rel}: missing: put it back (git restore --source={LAST} -- {rel}) and commit that"),
                         _ => format!("{rel}: missing"),
                     });
                 }
@@ -573,7 +575,9 @@ impl Store {
         broken.extend(self.problems.iter().filter(|p| p.contains("a change typed here changes nothing")).cloned());
         // What the last commit held that is to be put back, committed.
         if let Ok(files) = text_files(&self.root) {
-            broken.extend(taken_back(&self.root, "HEAD", &files, &self.books).into_iter().filter(|p| !self.problems.contains(p)));
+            // Not what abo's last change says of the same invoice already.
+            let of = |p: &str| p.split(", which abo's last change held").next().map(str::to_string);
+            broken.extend(taken_back(&self.root, "HEAD", &files, &self.books).into_iter().filter(|p| !self.problems.iter().any(|q| q == p || of(q) == of(p))));
         }
         Ok(broken)
     }
@@ -899,7 +903,12 @@ impl Store {
         // Or it names no tree where an earlier commit of abo's did: its line
         // stripped, by a hand commit with abo's words.
         let unmarked = !body.lines().any(|l| l.starts_with(": abo-tree ")) && repo::git_in(&self.root, &["log", "-1", "--format=%h", "--grep=^: abo-tree ", "HEAD~1"]).is_ok_and(|h| !h.trim().is_empty());
-        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) || retreed(&body, tree.trim()) || empty || unmarked;
+        // Or it is not abo's last commit, as `LAST` names it: a reset or a
+        // branch checked out past it (§5.4). Books with no `LAST`, cloned,
+        // go by the log.
+        let full = repo::git_in(&self.root, &["rev-parse", "HEAD"])?;
+        let passed = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).is_ok_and(|m| m.trim() != full.trim());
+        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) || retreed(&body, tree.trim()) || empty || unmarked || passed;
         if last.as_deref() != Some(head.as_str()) || remade {
             // While the books hold a problem, revert waits on it too.
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };
@@ -1325,12 +1334,50 @@ fn taken_back(root: &Path, h: &str, files: &Files, books: &Books) -> Vec<String>
             problems.push(format!("journal/: invoice {n}, which abo's last change held dated {d}, is dated {now}, changed by hand; an issued invoice never changes: put {d} back by hand, and commit that"));
         }
     }
+    // Its .json, which abo writes once: another in its place, by a merge
+    // say, is an issued invoice changed by hand (G-I3).
+    let said = |b: Option<Vec<u8>>| b.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    for n in then.intersection(&now) {
+        let json = model::invoice_path(n, "json");
+        let (was, is) = (said(repo::git_bytes(root, &format!("{h}:{json}")).ok()), said(std::fs::read(root.join(&json)).ok()));
+        if was.is_some() && is.is_some() && was != is {
+            problems.push(format!("{json}: invoice {n}, which abo's last change held, was changed by hand; an issued invoice never changes: put it back as it was, its entry and its files under invoices/ with it (`git checkout {short} -- journal invoices` puts both as abo's last change left them), and commit that"));
+        }
+    }
     for n in then.difference(&now) {
         problems.push(format!("journal/: invoice {n}, which abo's last change held, was taken out by hand; an issued invoice never changes: put it back as it was, its entry and its files under invoices/ with it (`git checkout {short} -- journal invoices` puts both as abo's last change left them), and commit that"));
     }
     let then = repo::git_in(root, &["show", &format!("{h}:abo.toml")]).ok().and_then(|t| {
         t.lines().find_map(|l| l.trim().strip_prefix("closed_through").map(|r| r.trim_start().trim_start_matches('=').trim().trim_matches('"').to_string())).and_then(|d| d.parse::<model::Date>().ok())
     });
+    // An entry in the period abo's last change held closed, changed or taken
+    // out by hand since: a closed period stays as it is (N6). What hledger
+    // reads compared, a comment apart.
+    if let Some(closed) = then {
+        let read = |t: &str| -> std::collections::BTreeMap<String, (String, String)> {
+            t.split("\n\n")
+                .filter_map(|b| {
+                    let b = b.trim_matches('\n');
+                    let date = b.split_whitespace().next()?.parse::<model::Date>().ok().filter(|d| *d <= closed)?;
+                    let id = b.lines().find_map(|l| l.trim().strip_prefix("; id: "))?.trim().to_string();
+                    let said: Vec<&str> = b.lines().map(|l| l.split(';').next().unwrap_or_default().trim_end()).filter(|l| !l.trim().is_empty()).collect();
+                    Some((id, (date.to_string(), said.join("\n"))))
+                })
+                .collect()
+        };
+        for p in repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"]).unwrap_or_default().lines() {
+            let was = read(&repo::git_in(root, &["show", &format!("{h}:{p}")]).unwrap_or_default());
+            let is = read(files.get(p).map(String::as_str).unwrap_or_default());
+            for (id, (d, text)) in &was {
+                let how = match is.get(id) {
+                    Some((_, now)) if now == text => continue,
+                    Some(_) => "changed",
+                    None => "taken out",
+                };
+                problems.push(format!("{p}: entry {id}, dated {d}, in the period abo's last change held closed through {closed}, was {how} by hand; a closed period stays as it is (N6): put it back as it was (git diff {short} -- {p} shows what changed), and commit that"));
+            }
+        }
+    }
     if let Some(then) = then.filter(|t| books.config.company.closed_through.is_none_or(|now| now < *t)) {
         let now = books.config.company.closed_through.map_or("nothing".to_string(), |d| d.to_string());
         problems.push(format!("abo.toml: company.closed_through says {now}, where abo's last change held {then}; a closed period stays closed (N6): put {then} back by hand, and commit that"));
@@ -1983,6 +2030,9 @@ impl Store {
             .arg("--no-conf")
             .arg("-f")
             .arg(self.root.join("journal/main.journal"))
+            // A balance assertion that fails is read past, as abo reads it,
+            // and said by check: no report stops on it.
+            .arg("-I")
             .args(args)
             .output()
             .context("running hledger")?;
@@ -2014,6 +2064,8 @@ pub fn by_hand_first(m: &Books, broken: &[model::Violation]) -> String {
         .filter_map(|v| match (&v.of, v.code) {
             (model::Subject::Account(a), "I-A1") if model::account_ok(a) && above(a).is_none() => Some(format!("account {a}")),
             // One not as a commodity is named, in capitals, as `usd` is USD.
+            // A currency's sign, `€`: written as its code, not declared apart.
+            (model::Subject::Commodity(c), "I-A1") if crate::input::sign_code(c).is_some() => None,
             (model::Subject::Commodity(c), "I-A1") if model::commodity_ok(c) => Some(format!("commodity 1000.00 {c}")),
             (model::Subject::Commodity(c), "I-A1") if model::commodity_ok(&c.to_uppercase()) && !m.commodities.contains_key(&c.to_uppercase()) => Some(format!("commodity 1000.00 {}", c.to_uppercase())),
             _ => None,
@@ -2030,6 +2082,7 @@ pub fn by_hand_first(m: &Books, broken: &[model::Violation]) -> String {
     // it is posted to: `expenses:general` as Expenses:General.
     let misnamed: Vec<String> = broken.iter().filter_map(|v| match (&v.of, v.code) {
         (model::Subject::Account(a), "I-A1") if !model::account_ok(a) => Some(format!("{a} as {}", model::canonical_account(a))),
+        (model::Subject::Commodity(c), "I-A1") if crate::input::sign_code(c).is_some() => Some(format!("an amount in {c} as one in {}, `20.00 {0}`", crate::input::sign_code(c).unwrap_or_default())),
         (model::Subject::Commodity(c), "I-A1") if !model::commodity_ok(c) && model::commodity_ok(&c.to_uppercase()) => Some(format!("{c} as {}", c.to_uppercase())),
         _ => None,
     }).collect();

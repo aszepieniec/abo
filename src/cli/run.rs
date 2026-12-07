@@ -1615,9 +1615,11 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                 let there = x.what.split(" itself or in ").nth(1).and_then(|r| r.split(", to pay").next()).unwrap_or("the account in the cost's commodity");
                 format!("the payment in the debt's own commodity, at no cost; or {there} funded first, by an entry of the money that came in")
             }
-            ("N12", Subject::Account(_)) if x.what.contains(" is named after ") => {
+            // As `X in place of Y`, so that it is tried, and offered only if it runs.
+            ("N12", Subject::Account(_)) if x.what.ends_with(" to an account of its own") => continue,
+            ("N12", Subject::Account(a)) if x.what.contains(" is named after ") => {
                 let to = x.what.rsplit(" to ").next().unwrap_or_default();
-                format!("{to} in its place")
+                format!("{to} in place of {a}")
             }
             // Dated back into another commodity's days: the refusal says when.
             ("N12", _) if x.what.contains(" would hold ") && x.what.contains("a reversal moves") => "the opposite as an entry of its own, `abo post`".into(),
@@ -1648,7 +1650,14 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                     (n, Some(d)) if n > 0 => format!(" once for each statement from {d} on, {} in all", n + 1),
                     _ => String::new(),
                 };
-                format!("an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`; or `abo unrecord --account {a} --commodity {commodity}`{times}, if the statement was wrong")
+                let post = "an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`";
+                // A statement in a closed period stays (N2): unrecord never reaches it.
+                let closed = books.and_then(|m| m.config.company.closed_through).zip(on).is_some_and(|(c, d)| d <= c);
+                if closed {
+                    post.to_string()
+                } else {
+                    format!("{post}; or `abo unrecord --account {a} --commodity {commodity}`{times}, if the statement was wrong")
+                }
             }
             // A name retired by a move: the one it was moved to, wherever
             // the command took the old one from.
