@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Compare books brought into abo with the hledger journal they came from.
+
+    scripts/compare-books.py OLD NEW [--alias OLD=NEW]... [--currency C]
+
+OLD is an hledger journal. NEW is abo's books, a directory holding abo.toml,
+or another hledger journal. Both are read by hledger, as it reads them.
+
+The balance of an account in a commodity at a month end is the sum of the
+quantities of that commodity posted to the account up to and including that
+day. An account `A:C` in NEW, where C is a commodity NEW uses, is counted as
+`A` (MODEL.md §2.2). Each `--alias OLD=NEW` is passed to hledger as it
+reads OLD, one for each account renamed in NEW, and renames the accounts
+under it too: `--alias Assets:Receivables:Acme=Assets:Receivable`.
+
+For every month end from the first entry of either to the last, the script
+prints each account and commodity whose balance in OLD and NEW differ, and
+the difference. A difference smaller than the commodity's smallest unit in
+NEW (0.01 for `1000.00 EUR`) is marked rounding. Then, apart, each balance's
+value in the company's currency at cost, where the two differ: the quantity
+itself in that currency, else its cost where every posting gives one. An
+account with a posting in another commodity that gives no cost, as abo books
+a debt paid in its own commodity, has no value here: such accounts are
+listed once, at the end, and `abo bs` gives their value.
+
+The exit status is 1 if any difference is at least the commodity's smallest
+unit, and 0 otherwise. A difference of value alone does not set it: the
+procedure in IMPORT.md expects some, and has each explained.
+
+    scripts/compare-books.py --self-test
+
+runs the script's own check.
+"""
+
+import argparse
+import calendar
+import json
+import subprocess
+import sys
+import tempfile
+import tomllib
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+
+def dec(q):
+    return Decimal(q["decimalMantissa"]).scaleb(-q["decimalPlaces"])
+
+
+def read(journal, aliases=()):
+    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, and each commodity's places."""
+    args = ["hledger", "-f", str(journal), "print", "-O", "json"]
+    for a in aliases:
+        args += ["--alias", a]
+    out = subprocess.run(args, capture_output=True, text=True)
+    if out.returncode:
+        sys.exit(f"hledger cannot read {journal}:\n{out.stderr}")
+    postings, places = [], {}
+    for t in json.loads(out.stdout):
+        for p in t["tpostings"]:
+            day = date.fromisoformat(p["pdate"] or t["tdate"])
+            for a in p["pamount"]:
+                q, c = dec(a["aquantity"]), a["acommodity"]
+                places[c] = max(places.get(c, 0), a["astyle"]["asprecision"])
+                cost = None
+                if a["acost"]:
+                    k = a["acost"]["contents"]
+                    v = dec(k["aquantity"])
+                    v = abs(v * q) if a["acost"]["tag"] == "UnitCost" else abs(v)
+                    cost = (k["acommodity"], v.copy_sign(q))
+                postings.append((day, p["paccount"], c, q, cost))
+    return postings, places
+
+
+def unsplit(postings, commodities):
+    """`A:C` counted as `A`, C a commodity."""
+    out = []
+    for day, acct, c, q, cost in postings:
+        head, _, last = acct.rpartition(":")
+        out.append((day, head if head and last in commodities else acct, c, q, cost))
+    return out
+
+
+def month_ends(first, last):
+    y, m = first.year, first.month
+    while (y, m) <= (last.year, last.month):
+        yield date(y, m, calendar.monthrange(y, m)[1])
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def balances(postings, currency, ends):
+    """At each month end: {(account, commodity): quantity} and {account: value in currency, or None}."""
+    postings = sorted(postings, key=lambda p: p[0])
+    qty, val, out, i = defaultdict(Decimal), defaultdict(Decimal), [], 0
+    for end in ends:
+        while i < len(postings) and postings[i][0] <= end:
+            _, acct, c, q, cost = postings[i]
+            qty[(acct, c)] += q
+            if val[acct] is not None:
+                if c == currency:
+                    val[acct] += q
+                elif cost and cost[0] == currency:
+                    val[acct] += cost[1]
+                else:
+                    val[acct] = None
+            i += 1
+        out.append((end, dict(qty), dict(val)))
+    return out
+
+
+def compare(old, new, currency, places):
+    """Lines to print, and whether any difference is at least a smallest unit."""
+    days = [p[0] for p in old + new]
+    ends = list(month_ends(min(days), max(days)))
+    lines, failed = [], False
+    both = list(zip(balances(old, currency, ends), balances(new, currency, ends)))
+    for (end, oq, _), (_, nq, _) in both:
+        for key in sorted(set(oq) | set(nq)):
+            d = nq.get(key, Decimal(0)) - oq.get(key, Decimal(0))
+            if d:
+                unit = Decimal(1).scaleb(-places.get(key[1], 0))
+                rounding = abs(d) < unit
+                failed |= not rounding
+                lines.append(f"{end} {key[0]} {key[1]}: OLD {oq.get(key, 0)}, NEW {nq.get(key, 0)}, difference {d}" + (" (rounding)" if rounding else ""))
+    unit = Decimal(1).scaleb(-places.get(currency, 2))
+    unknown = {"OLD": set(), "NEW": set()}
+    for (end, _, ov), (_, _, nv) in both:
+        for acct in sorted(set(ov) | set(nv)):
+            o, n = ov.get(acct, Decimal(0)), nv.get(acct, Decimal(0))
+            if o is None or n is None:
+                for side, v in (("OLD", o), ("NEW", n)):
+                    if v is None:
+                        unknown[side].add(acct)
+            elif abs(n - o) >= unit:
+                lines.append(f"value {end} {acct}: OLD {o} {currency}, NEW {n} {currency}")
+    for side, accts in unknown.items():
+        if accts:
+            lines.append(f"value not known in {side}, a posting in another commodity having no cost: " + ", ".join(sorted(accts)))
+    return lines, failed
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("old")
+    ap.add_argument("new")
+    ap.add_argument("--alias", action="append", default=[])
+    ap.add_argument("--currency", help="the company's; read from NEW's abo.toml when NEW is abo's books")
+    a = ap.parse_args(argv)
+    new = Path(a.new)
+    currency = a.currency
+    if new.is_dir():
+        currency = currency or tomllib.loads((new / "abo.toml").read_text())["company"]["currency"]
+        new = new / "journal" / "main.journal"
+    if not currency:
+        sys.exit("--currency is needed when NEW is a journal")
+    old_p, _ = read(a.old, a.alias)
+    new_p, places = read(new)
+    commodities = set(places)
+    lines, failed = compare(unsplit(old_p, commodities), unsplit(new_p, commodities), currency, places)
+    print("\n".join(lines) if lines else "The books agree at every month end.")
+    return 1 if failed else 0
+
+
+def self_test():
+    old = """2026-01-05 a
+    Assets:Bank  100.004 EUR
+    Equity:Capital
+2026-02-10 b
+    Assets:Wallet  10 USD @@ 9.00 EUR
+    Assets:Bank
+2026-03-01 c
+    Assets:Receivables:Acme  5 USD @ 0.9 EUR
+    Income:Sales
+2026-03-02 d
+    Assets:Savings  10 USD @@ 9.00 EUR
+    Assets:Wallet  -10 USD @@ 9.00 EUR
+2026-03-03 e
+    Assets:Gift  1 USD
+    Income:Other  -1 USD
+"""
+    new = """commodity 1000.00 EUR
+commodity 1000.00 USD
+2026-01-05 a
+    Assets:Bank  100.00 EUR
+    Equity:Capital
+2026-02-10 b
+    Assets:Wallet:USD  10.00 USD @@ 9.00 EUR
+    Assets:Bank
+2026-03-01 c
+    Assets:Receivable  5.00 USD @@ 4.50 EUR
+    Income:Sales
+2026-03-02 d
+    Assets:Savings  10.00 USD @@ 9.10 EUR
+    Assets:Wallet:USD  -10.00 USD @@ 9.10 EUR
+2026-03-03 e
+    Assets:Gift  1.00 USD
+    Income:Other  -1.00 USD
+"""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "old.journal").write_text(old)
+        (Path(d) / "new.journal").write_text(new)
+        o, _ = read(Path(d) / "old.journal", ["Assets:Receivables:Acme=Assets:Receivable"])
+        n, places = read(Path(d) / "new.journal")
+    c = set(places)
+    o, n = unsplit(o, c), unsplit(n, c)
+    lines, failed = compare(o, n, "EUR", places)
+    text = "\n".join(lines)
+    assert not failed, text  # 0.004 EUR is rounding; Wallet:USD is Wallet; the alias renames
+    assert "2026-01-31 Assets:Bank EUR: OLD 100.004, NEW 100.00, difference -0.004 (rounding)" in text, text
+    assert "value 2026-03-31 Assets:Savings: OLD 9 EUR, NEW 9.1 EUR" in text, text
+    assert "Receivable" not in text, text
+    assert "value not known in OLD, a posting in another commodity having no cost: Assets:Gift, Income:Other" in text, text
+    # a smallest unit of difference fails
+    n = [(day, acct, cm, q + Decimal("0.01") if acct == "Assets:Receivable" else q, cost) for day, acct, cm, q, cost in n]
+    lines, failed = compare(o, n, "EUR", places)
+    assert failed and "2026-03-31 Assets:Receivable USD: OLD 5, NEW 5.01, difference 0.01" in "\n".join(lines), lines
+    print("self-test passed")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        sys.exit(main(sys.argv[1:]))
