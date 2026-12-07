@@ -4076,7 +4076,7 @@ fn an_unreadable_file_leaves_advice_tried() {
     by_hand(&dir, "receivable");
     let junk = dir.join("junk");
     std::fs::write(&junk, "").unwrap();
-    std::fs::set_permissions(&junk, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    std::fs::set_permissions(&junk, std::os::unix::fs::PermissionsExt::from_mode(0o0)).unwrap();
     // Run, not typed: the copy `typed` makes reads every file.
     let said = String::from_utf8_lossy(&run(&dir, &["check"]).stdout).into_owned();
     std::fs::set_permissions(&junk, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
@@ -4145,7 +4145,7 @@ fn tidy_drops_no_assertion_while_a_file_is_included_twice() {
 /// which waited on the stray file.
 #[test]
 fn a_report_refused_for_a_file_included_twice_offers_no_tidy_that_waits() {
-    let dir = books("twice-glob", &[]);
+    let dir = books("twice-glob-once", &[]);
     std::fs::write(dir.join("journal/notes.journal"), "; my notes\n").unwrap();
     std::fs::write(dir.join("journal/main.journal"), "include accounts.journal\ninclude *.journal\n").unwrap();
     git(&dir, &["add", "-A"]);

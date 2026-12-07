@@ -481,8 +481,9 @@ keeps them as printed. A
 period, from and to, may be printed on it. **Invoice** on an agreement's
 page opens the form under it, to that party, filled in from the invoice
 template of the version in force today; what is different this time is
-changed there. An invoice under an agreement is to one of its parties, and
-dated while the agreement is in force. CLI: `abo invoice --partner <id>
+changed there. An invoice under an agreement is to one of its parties;
+one dated after the agreement has ended is booked too, a last invoice for
+what was done under it, from the template of its last version. CLI: `abo invoice --partner <id>
 [--agreement <id>] ...`, what is not given taken from the template; the
 log writes out what it copied and what was left blank, so the command run
 again issues the same invoice.
@@ -844,6 +845,10 @@ made the books unreadable. Each is now a hand change against abo's last
 commit. A reset past abo's commits keeps what they gave too, which
 2026-12-06 had given up; books cloned have no such ref.
 
+Decided with the user besides: **an invoice under an agreement ended is
+booked**, dated after its end: a last invoice comes after it. I-T4 still
+refuses one whose period the agreement no longer covers.
+
 Mended besides: a trial of a command run from a git hook, with
 `GIT_INDEX_FILE` or `GIT_DIR` set, reached the books' own repository and
 committed tidy there; the trial now runs with no `GIT_` variable. Books
@@ -864,8 +869,6 @@ Found, not yet mended:
   is not nil, though hledger's `bs -X` is consistent.
 - **A currency sign as a commodity**, `€` or `$`: `abo commodity add` and
   check's advice take it, and N13 refuses every posting in it.
-- **An invoice under an agreement ended, with no `--period`**, is issued:
-  I-T4 limits only an invoice with a period. Waiting on the user.
 - **A posting indented with a tab** makes the books unreadable to abo;
   hledger reads it.
 - **An account offered for a typo** is swapped into every argument by
