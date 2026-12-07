@@ -867,7 +867,7 @@ not in the books.
 | G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
 | G-H5 | The balance sheet comes out nil, whatever the books hold: an exchange at a cost is equity's conversion | I-E1, I-E2 | `the_balance_sheet_comes_out_nil` |
-| G-H6 | A commodity given out realises what it fetched less what it cost, by `company.cost_method`: the earliest taken in first, or at their average cost; held and owed apart, a debt paid in its commodity at what it was booked at | I-E2 | `exchanges_realise_by_the_cost_method` |
+| G-H6 | A commodity given out realises what it fetched less what it cost, by `company.cost_method`: the earliest taken in first, or at their average cost; held, owed and owing on a receivable apart, a debt paid in its commodity, or in the company's currency, at what it was booked at | I-E2 | `exchanges_realise_by_the_cost_method` |
 
 ### The files
 
@@ -1589,7 +1589,14 @@ abo's: its entry is one typed by hand, which `abo tidy` books with the
 next id. But an entry only abo writes keeps its id whoever committed it,
 so that abo's commit reworded, amended or made again by hand leaves the
 books as abo wrote them: one with a bill's, a payment's, a reversal's or
-an external invoice's tag, or an invoice's with its `.json` there. Replayed, it makes the
+an external invoice's tag, or an invoice's with its `.json` there. abo
+records its last commit as `refs/abo/last`, in `.git` alone, and reads
+what its commits gave — the highest id, the invoice numbers, the closed
+date — from that commit and those before it, not from HEAD's history:
+abo's commit amended, reworded, squashed or reset away by hand is still
+what abo gave. Books cloned, which have no such ref, read abo's last
+commit from HEAD's history, as do books where a later commit of abo's
+than the ref names is there. Replayed, it makes the
 same state (G-O8), but for what no command holds: an invoice PDF made again,
 and what a commit abo did not make changed. So the git history, not the log,
 is what restores a state.
@@ -2015,11 +2022,12 @@ not abo's reading of include paths.
   `company.closed_through` earlier than abo's last commit held, moved
   back by hand: put back (N6, G-P1). A change not committed that does any
   of these breaks the books, and is mended by hand, not committed as it
-  is. abo reads its last commit on the branch, never git's reflog or
-  another branch: a commit of abo's moved back over, as by `git reset
-  --hard`, or kept on another branch alone, is gone as far as abo knows,
-  and the ids, invoice numbers and closed date it gave can be given again.
-  Who resets the books past abo's changes loses these guarantees.
+  is. abo's last commit is the one `refs/abo/last` names (§5.4), never
+  git's reflog: a commit of abo's amended, squashed or moved back over by
+  hand, as by `git reset --hard`, still holds what it gave, and what it
+  held is put back. Books checked out at another branch are compared with
+  abo's last commit all the same. Books cloned lose the ref, and with it
+  what a commit of abo's that HEAD's history no longer holds gave.
 - **What abo offers is tried first.** A command `abo check` or a refusal
   offers, at the head of its line, or an account offered in place of one
   typed, is run on a copy of the books first, and offered only if it runs.

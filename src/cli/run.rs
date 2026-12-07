@@ -1479,7 +1479,22 @@ pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::i
     if own != common {
         copy_into(&own, &git, &["commondir", "gitdir"])?;
     }
+    // A submodule's names its work tree elsewhere: the copy is its own.
+    let _ = std::process::Command::new("git").args(["config", "--file"]).arg(git.join("config")).args(["--unset", "core.worktree"]).status();
     Ok(())
+}
+
+/// Every directory under `dir` made writable, so that the copy, made with
+/// the books' modes, can be taken out.
+fn writable(dir: &std::path::Path) {
+    #[cfg(unix)]
+    if let Some(m) = std::fs::symlink_metadata(dir).ok().filter(|m| m.is_dir()) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            writable(&e.path());
+        }
+    }
 }
 
 /// Whether abo, given `argv`, runs on a copy of the books at `root`; and
@@ -1508,8 +1523,12 @@ pub(crate) fn tried_all(root: &std::path::Path, argvs: &[Vec<String>]) -> bool {
                 args.push(a);
             }
         }
-        std::process::Command::new(&exe)
-            .arg("--dir")
+        let mut c = std::process::Command::new(&exe);
+        // A hook's GIT_DIR, GIT_INDEX_FILE and the like name the books' own.
+        for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_")) {
+            c.env_remove(k);
+        }
+        c.arg("--dir")
             .arg(&copy)
             .args(args)
             .env("ABO_TRYING", &copy)
@@ -1520,6 +1539,7 @@ pub(crate) fn tried_all(root: &std::path::Path, argvs: &[Vec<String>]) -> bool {
             .is_ok_and(|s| s.success())
     };
     let ran = copy_books(root, &copy).is_ok() && argvs.iter().all(run);
+    writable(&copy);
     let _ = std::fs::remove_dir_all(&copy);
     ran
 }

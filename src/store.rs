@@ -215,13 +215,14 @@ impl Store {
         // hand, is no id of abo's, and its entry one typed by hand, taken in
         // only as `abo post` would book it (§8).
         // Not one changed by hand since abo made it: that is none of abo's (§5.4).
-        let ours = lines(&root);
-        let abo_head = ours.iter().rev().find(|l| l["changed_by_hand"] != true).and_then(|l| l["commit"].as_str().map(String::from));
+        // Kept by `LAST`, not read from HEAD alone: a commit of abo's amended,
+        // reworded, squashed or reset away by hand is still what abo gave.
+        let abo_head = abo_head(&root);
         // Committed by hand since: what follows reads the history. Not
         // since, the books are as abo's last change left them, and none of
         // it can differ.
         let since = abo_head.as_deref().filter(|h| repo::git_in(&root, &["rev-parse", "HEAD", h]).is_ok_and(|o| o.lines().map(str::trim).collect::<std::collections::BTreeSet<_>>().len() == 2));
-        let by_abo = since.map(|h| given_ids(&root, Some(h), &ours));
+        let by_abo = since.map(|h| given_ids(&root, Some(h), &lines_at(&root, h)));
         // The lines set aside, by file, to name each problem at its line.
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
@@ -291,9 +292,7 @@ impl Store {
         }
         // What hledger reads, where the text is not as abo writes it: as abo
         // reads it, or said, and mended by hand (MODEL.md §8).
-        if let Some(p) = hledger_differs(&root, &files, &books) {
-            problems.push(p);
-        }
+        problems.extend(hledger_differs(&root, &files, &books));
         // The hashes the books hold are checks: the files must have them.
         let mut binaries: Vec<(String, String)> = books.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
         // A document committed that no line of its index names: filed once,
@@ -792,6 +791,7 @@ impl Store {
             let mut commit = vec!["--literal-pathspecs", "commit", "-q", "-m", &msg, "--"];
             commit.extend(paths.iter().map(String::as_str));
             repo::git_env(&self.root, &commit, &stamp.env())?;
+            mark(&self.root)?;
             Ok(repo::git_in(&self.root, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
         })();
         let commit = match r {
@@ -1085,6 +1085,7 @@ impl Store {
                 bail!("the last change, {head}, wrote only what stays, the next id, as an id given is not given again (G-O12): there is nothing to take back");
             }
             repo::git_env(&self.root, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(&self.root, &["write-tree"])?)], &stamp.env())?;
+            mark(&self.root)?;
             Ok(())
         })();
         if let Err(e) = r {
@@ -1400,7 +1401,15 @@ fn hledger_reads(root: &Path) -> Option<Vec<String>> {
 /// and reads nothing of: a comment hledger reads a date or an amount in is
 /// one abo does not. Asked only of text not so written, as text abo wrote
 /// hledger reads as abo does (tested).
-fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> {
+fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Vec<String> {
+    let mut stopped = None;
+    let differs = read_otherwise(root, files, books, &mut stopped);
+    stopped.into_iter().chain(differs).collect()
+}
+
+/// What `hledger_differs` says of a reading, hledger's reason it stopped,
+/// where it read on past a balance assertion that fails, in `stopped`.
+fn read_otherwise(root: &Path, files: &Files, books: &Books, stopped: &mut Option<String>) -> Option<String> {
     let mut bare = books.clone();
     bare.notes = Default::default();
     let rendered = model::render(&bare);
@@ -1408,23 +1417,34 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
     if journals(files) == journals(&rendered) {
         return None;
     }
-    let print = |main: &Path| -> std::result::Result<serde_json::Value, String> {
-        let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(main).args(["print", "-O", "json"]).output().map_err(|e| e.to_string())?;
+    let print_as = |main: &Path, more: &[&str]| -> std::result::Result<serde_json::Value, String> {
+        let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(main).args(["print", "-O", "json"]).args(more).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
         }
         serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())
     };
+    let print = |main: &Path| print_as(main, &[]);
     // A file included twice is said on its own, and refuses reports: what
     // hledger reads of each is compared, read once.
     let reads = hledger_reads(root);
     let mut seen = std::collections::BTreeSet::new();
     let once = reads.iter().flatten().any(|f| !seen.insert(f)).then(|| once_each(root, reads.iter().flatten())).flatten();
-    let theirs = match print(once.as_deref().unwrap_or(&root.join("journal/main.journal"))) {
+    let main = once.as_deref().unwrap_or(&root.join("journal/main.journal")).to_path_buf();
+    let theirs = match print(&main) {
         Ok(v) => v,
-        // Read by hledger not at all: nothing it reads is lost by tidy,
-        // which writes it as abo reads it.
-        Err(e) => return Some(hledger_cannot(&e)),
+        // Stopped by a balance assertion that fails: read past it, so that
+        // the assertion, which abo does not write, is said as read
+        // otherwise, and tidy waits rather than drop it.
+        Err(e) => match print_as(&main, &["--ignore-assertions"]) {
+            Ok(v) => {
+                *stopped = Some(hledger_cannot(&e));
+                v
+            }
+            // Read by hledger not at all: nothing it reads is lost by tidy,
+            // which writes it as abo reads it.
+            Err(_) => return Some(hledger_cannot(&e)),
+        },
     };
     // As abo writes them, where git keeps nothing: in .git.
     let dir = in_git(root, "abo-as-written")?;
@@ -1457,10 +1477,11 @@ fn hledger_differs(root: &Path, files: &Files, books: &Books) -> Option<String> 
                     .flatten()
                     .filter_map(|a| {
                         let (q, c) = amount(a)?;
-                        // A cost, as the total it is, `@` or `@@`.
+                        // A cost, as the total it is, `@` or `@@`, unsigned:
+                        // hledger signs a `@@` total as its amount, not a `@` unit.
                         let cost = a["acost"].as_object().and_then(|k| {
                             let (u, cc) = amount(&k["contents"])?;
-                            Some(format!(" @@ {} {cc}", if k["tag"] == "UnitCost" { (u * q.abs()).normalize() } else { u }))
+                            Some(format!(" @@ {} {cc}", if k["tag"] == "UnitCost" { (u * q.abs()).normalize() } else { u.abs() }))
                         });
                         Some(format!("{q} {c}{}", cost.unwrap_or_default()))
                     })
@@ -1617,10 +1638,37 @@ fn retreed(body: &str, tree: &str) -> bool {
 /// wherever they go. A record of what was done, not a source of the books
 /// (MODEL.md §5.4).
 pub fn lines(root: &Path) -> Vec<serde_json::Value> {
+    lines_at(root, "HEAD")
+}
+
+/// abo's last commit, kept where git keeps a branch, in `.git` alone: HEAD
+/// amended, reset or rebased by hand past it, it is kept, and what it gave
+/// with it (MODEL.md §5.4).
+pub const LAST: &str = "refs/abo/last";
+
+/// HEAD recorded as abo's last commit, once abo has made it.
+fn mark(root: &Path) -> Result<()> {
+    repo::git_in(root, &["update-ref", LAST, "HEAD"]).map(drop)
+}
+
+/// abo's last commit: the one `LAST` names, or a later one of abo's the
+/// log of HEAD reads, as where `LAST` was not yet moved, or is not there,
+/// in books cloned or older than it.
+fn abo_head(root: &Path) -> Option<String> {
+    let marked = repo::git_in(root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).ok().map(|h| h.trim().to_string());
+    let logged = lines(root).iter().rev().find(|l| l["changed_by_hand"] != true).and_then(|l| l["commit"].as_str().map(String::from));
+    match (marked, logged) {
+        (Some(m), Some(l)) if repo::git_in(root, &["merge-base", "--is-ancestor", &m, &l]).is_ok() => Some(l),
+        (m, l) => m.or(l),
+    }
+}
+
+/// The log's lines of the history up to `rev`, as `lines` reads HEAD's.
+pub fn lines_at(root: &Path, rev: &str) -> Vec<serde_json::Value> {
     // ponytail: books from before commits carried their lines kept them in
     // .abo/log.jsonl; read first, as every one is older than any commit's.
     let mut all: Vec<serde_json::Value> = std::fs::read_to_string(root.join(".abo/log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%T%x1f%B%x1e"]).unwrap_or_default();
+    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%T%x1f%B%x1e", rev, "--"]).unwrap_or_default();
     let mut before: Option<(String, String)> = None;
     for c in out.split('\x1e') {
         let [commit, who, email, at, committed, tree, body] = c.trim_start().splitn(7, '\x1f').collect::<Vec<_>>()[..] else { continue };
@@ -1701,6 +1749,7 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         repo::git_in(dir, &["add", "-A"])?;
         let what = format!("Open the books for {}", b.config.company.name);
         repo::git_env(dir, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(dir, &["write-tree"])?)], &stamp.env())?;
+        mark(dir)?;
         Ok(repo::git_in(dir, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
     })();
     if r.is_err() {

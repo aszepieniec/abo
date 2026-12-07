@@ -823,6 +823,85 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Careless-user swarm of 2026-12-07: found, decided and fixed
+
+A fifth swarm, on c8905bc, found 13 issues, seven of them brought by the
+fixes of 2026-12-06 or by the trial copy of 2026-12-03; each fixed has a
+test under "found by the careless-user swarm of 2026-12-07" in
+`tests/regressions.rs`. The issues fall into the kinds the swarms of
+2026-12-02 to 06 found: abo's reading of hledger's text and hledger's own,
+which differ; what abo's commits gave, read from a history a person
+rewrites; and advice written apart from the rule that judges it.
+
+Decided with the user: **abo's last commit is kept as `refs/abo/last`**,
+and what its commits gave, the highest id, the invoice numbers and the
+closed date, is read from it, not from HEAD's history (MODEL §5.4, §8).
+A commit of abo's reworded and then reverted gave its id, and an
+invoice's number, again; an amend that redated an invoice or moved the
+closed date back was compared with the commit before it, and said
+nothing; abo's entry and its reversal squashed into one commit by hand
+made the books unreadable. Each is now a hand change against abo's last
+commit. A reset past abo's commits keeps what they gave too, which
+2026-12-06 had given up; books cloned have no such ref.
+
+Mended besides: a trial of a command run from a git hook, with
+`GIT_INDEX_FILE` or `GIT_DIR` set, reached the books' own repository and
+committed tidy there; the trial now runs with no `GIT_` variable. Books
+kept as a submodule were offered nothing, as the copy's `core.worktree`
+named a path out of it. A read-only directory left its copy in the temp
+directory. A balance assertion that fails stopped hledger, and tidy,
+offered, dropped it: abo reads past it with `--ignore-assertions`, says
+it as read otherwise, with hledger's reason, and tidy waits. A unit cost
+on a negative amount, `-50.00 USD @ 0.95 EUR`, was compared as a total of
+`-47.5`: hledger signs a `@@` total as its amount and a `@` unit not. A
+debt in another commodity paid in the company's currency took the cost of
+that commodity the company held, and realised a difference: a
+receivable's lots are kept apart from what is held (G-H6).
+
+Found, not yet mended:
+- **Income in another commodity typed by hand with no cost**, in a file
+  included: the P&L shows it unvalued and the balance sheet's difference
+  is not nil, though hledger's `bs -X` is consistent.
+- **A currency sign as a commodity**, `€` or `$`: `abo commodity add` and
+  check's advice take it, and N13 refuses every posting in it.
+- **An invoice under an agreement ended, with no `--period`**, is issued:
+  I-T4 limits only an invoice with a period. Waiting on the user.
+- **A posting indented with a tab** makes the books unreadable to abo;
+  hledger reads it.
+- **An account offered for a typo** is swapped into every argument by
+  substring, so `Assets:Savings` typed elsewhere becomes `Assets:Savingss`
+  and the offer is dropped.
+- **`bill.payable` with a typo in abo.toml** is offered `abo account add`
+  of the typo, not `abo config set` of the account meant.
+- **`abo unrecord` offered** for a revert a statement holds up takes out
+  the latest statement, not the one that shows the entry.
+- **A PDF taken out and committed** gets no `git checkout` to put it back;
+  `config set vat.output` refused for the payable abo takes does not offer
+  `config set bill.payable`.
+- **An undeclared commodity in an included file**, `0.01 BTC @@ 500 EUR`,
+  shows as `0 BTC` in `abo bs` and `abo balance`.
+
+Wording, recorded, not mended:
+- I-E3 on the squash said "names 2, which is not an earlier entry", 2
+  being there.
+- WORKFLOWS 2026-12-03 says "the log marks a commit amended by hand"; it
+  leaves it out.
+- A credit note is "invoice 2026-0002" in the taken-out and redated
+  messages; I-P3 says an invoice "is not a debt or its payment"; tidy says
+  "abo writes `` after it"; an I-P3 refusal lists a reverted bill.
+- An uncommitted PDF taken out shows its binary diff.
+- hledger's error at a range, `2026.journal:12-14:`, or "in file included
+  from", is placed at main.journal with absolute paths.
+- `* Assets:Bank` on abo's posting is said as an account not declared; a
+  `*` or a code on abo's date line is I-E0.
+- `commodity 1 000,00 EUR` and `commodity EUR 1000.00` are "no point"; a
+  `P`, `Y` or `alias` line in a year is "not a date".
+- `account Assets:Bank  ; type: L` is no problem, and hledger's `bs` then
+  lists the bank as a liability.
+- "It brings in 50.0 EUR more" has one place; `abo init` asks "vAT
+  method"; `abo entries` says "reversed" where `abo invoices` says
+  "cancelled"; `abo bill --document` and `--scan` say a booking two ways.
+
 ## Careless-user swarm of 2026-12-06: found, decided and fixed
 
 A fourth swarm, on the fixes of 2026-12-03 and the Rust copy of the books,
