@@ -580,7 +580,7 @@ same.
 | `owed(d)` | what the debt's entry put on `account(d)`: the credit, the total, or the debit |
 | `paid(d)` | the sum, over standing payments of `d`, of what each took off `account(d)` |
 | `open(d)` | nought if `d` is reversed, else `owed − paid` |
-| `settled(d)` | `d` stands, and `open(d)` is nought |
+| `settled(d)` | `d` stands, and `open(d)` is nought, exactly: less than a unit shown open leaves it part paid |
 | `cleared(p)` | some statement clears posting `p` |
 | `whole(s)` | every posting to the statement's account, in its commodity, dated on or before it, is cleared by it or an earlier statement: its balance is then the account's, and hledger checks it too (§7.3) |
 | `partner(e)` | of a bill or an external invoice, its `partner`; of an invoice, its `to`; of a plain entry, its link's partner; of a credit note, a payment or a reversal, that of the entry it names; else none |
@@ -1108,7 +1108,8 @@ not reused: those missing below were rules about a value now derived.
   hledger reads as written where it stands (§2.3).
 - **I-E1** Every entry has two postings or more, and balances: for each
   commodity, the amounts of its postings without a cost and the costs of those
-  with one sum to nought. This is how hledger checks it.
+  with one sum to nought, exactly. hledger checks it to the places shown; a
+  difference below them is a posting of its own (§2.3).
 - **I-E2** A posting's cost is in another commodity than its amount, and both
   are above nought or both below.
 - **I-E3** An entry that names another names one with a smaller id, and is
@@ -1787,8 +1788,8 @@ operation that writes it: an agreement's `.toml` and its documents under
   own (below), each name in lower case.
 - Then the postings — for every kind, those it holds and those it derives —
   four spaces in, the amount ending at column 60 or two spaces after a longer
-  account, every amount written to its commodity's places, the commodity after
-  it.
+  account, every amount written to its commodity's places at least, with
+  every digit it has (I-K1), the commodity after it.
 - A posting with a cost has it after the amount, unsigned: `-250.00 USD @@
   230.00 EUR`.
 - One blank line after each entry.
@@ -1888,6 +1889,10 @@ it is added, but for the comments under it (§2.10).
   point or comma as the decimal mark, so `commodity 1.000,00 EUR` has 2
   places, as abo reads it too, and makes hledger read every amount with a
   comma: written otherwise than abo writes it, mended by hand.
+- An amount is shown — in reports, pages and lists, and their JSON — rounded
+  half away from nought to its commodity's places; a refusal says it with
+  every digit it has, and the journal writes it padded to them, never rounded
+  (I-K1).
 - Years are written with four digits.
 - Every posting's amount is written. Today one may be left off and hledger
   infers it; then abo's reading of an amount and hledger's could differ.

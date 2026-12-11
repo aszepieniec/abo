@@ -61,7 +61,7 @@ pub fn rule(code: &str) -> &'static str {
         "I-A3" => "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone",
         "I-A4" => "an account moved names where it went: another account of its class, declared, taking postings, not moved itself",
         "I-K0" => "a commodity's name and places",
-        "I-K1" => "no more places after the point than the commodity has",
+        "I-K1" => "no more than 8 places after the point",
         "I-K2" => "a price is above nought, in another commodity",
         "I-K3" => "amounts below a million millions",
         "I-D1" => "dates in the years 1 to 9999",
@@ -393,7 +393,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     }
     let standing = m.standing();
     let postings = m.all_postings();
-    let fits = |q: Decimal, c: &str| round(q, m.places(c)) == q;
+    let fits = |q: Decimal| round(q, 8) == q;
 
     // 3.1 Accounts and commodities.
     for a in &m.accounts {
@@ -491,21 +491,20 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!("I-K0", "{c} {p}: a commodity is three or more capital letters, or a currency's sign such as $, with 0 to 8 places");
         }
     }
-    // A price may take more: one yen is worth 0.0061 EUR.
-    let prices: Vec<&Amount> = m.prices.values().collect();
-    for p in &prices {
-        if round(p.quantity, 8) != p.quantity {
+    // Eight places, whatever the commodity's: one yen is worth 0.0061 EUR.
+    for p in m.prices.values() {
+        if !fits(p.quantity) {
             no!("I-K1", "a price of {} {} has more than 8 places", p.quantity.normalize(), p.commodity);
         }
     }
-    for a in amounts.into_iter().filter(|a| !prices.iter().any(|p| std::ptr::eq(*p, *a))) {
-        if !fits(a.quantity, &a.commodity) {
-            no!("I-K1", "{} {} has more places than {} has", a.quantity.normalize(), a.commodity, a.commodity);
+    for a in amounts.into_iter().filter(|a| !m.prices.values().any(|p| std::ptr::eq(p, *a))) {
+        if !fits(a.quantity) {
+            no!("I-K1", "{} {} has more than 8 places", a.quantity.normalize(), a.commodity);
         }
     }
     for (key, s) in &m.statements {
-        if !fits(s.balance, &key.1) {
-            no!("I-K1", "the statement of {} on {} has more places than {} has", key.0, key.2, key.1);
+        if !fits(s.balance) {
+            no!("I-K1", "the statement of {} on {} has more than 8 places", key.0, key.2);
         }
     }
     for ((c, d), p) in &m.prices {
@@ -542,13 +541,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
             let off: Vec<String> = sums
                 .iter()
                 .filter(|(_, s)| !s.is_zero())
-                .map(|(c, s)| {
-                    let mut q = s.normalize();
-                    if q.scale() < m.places(c) {
-                        q.rescale(m.places(c));
-                    }
-                    format!("{q} {c}")
-                })
+                .map(|(c, s)| format!("{} {c}", super::padded(*s, m.places(c))))
                 .collect();
             no!(@of Subject::Entry(id), "I-E1", "entry {id} does not balance: its postings sum to {}, not nought", off.join(" and "));
         }

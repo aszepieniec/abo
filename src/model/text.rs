@@ -121,11 +121,7 @@ fn short(d: &mut Decimal) {
 /// Padded to its commodity's places, never rounded: a state that breaks
 /// I-K1 or I-A1 is written as it is, for `read` to report and `tidy` to keep.
 fn amount(m: &Books, a: &Amount) -> String {
-    let mut q = if a.quantity.is_zero() { Decimal::ZERO } else { a.quantity.normalize() };
-    if q.scale() < m.places(&a.commodity) {
-        q.rescale(m.places(&a.commodity));
-    }
-    format!("{q} {}", a.commodity)
+    format!("{} {}", super::padded(a.quantity, m.places(&a.commodity)), a.commodity)
 }
 
 /// The amount ends at column 60, or two spaces after a long account.

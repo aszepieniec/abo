@@ -111,13 +111,13 @@ fn m0() {
     assert!(!String::from_utf8_lossy(&status.stdout).contains("journal"), "journal left staged or modified");
 
     // what the rules refuse, each by its rule: unbalanced, an undeclared
-    // commodity or one in lower case, an amount finer than its commodity, an
+    // commodity or one in lower case, an amount to more than 8 places, an
     // undeclared account, and a description that is not one line
     for (postings, says) in [
         (["Expenses:General=100.00", "Equity:Opening=-90.00"], "I-E1"),
         (["Expenses:General=10 GBP", "Equity:Opening=-10 GBP"], "I-A1 (what is named is declared): the commodity GBP is not declared"),
         (["Expenses:General=10 eur", "Equity:Opening=-10 eur"], "I-A1 (what is named is declared): the commodity eur is not declared"),
-        (["Expenses:General=1.001", "Equity:Opening=-1.001"], "I-K1"),
+        (["Expenses:General=1.000000001", "Equity:Opening=-1.000000001"], "I-K1"),
         (["Expenses:Hostng=100.00", "Equity:Opening=-100.00"], "I-A1 (what is named is declared): Expenses:Hostng is not declared"),
     ] {
         let o = abo(&dir, &[&["post", "--date", "2026-09-22", "--desc", "Odd"][..], &postings].concat(), "");

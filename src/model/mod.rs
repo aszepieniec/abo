@@ -775,6 +775,16 @@ pub fn round(d: Decimal, places: u32) -> Decimal {
     d.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// `q` written to `places` at least, every digit it has kept: padded,
+/// never rounded (I-K1).
+pub fn padded(q: Decimal, places: u32) -> Decimal {
+    let mut q = if q.is_zero() { Decimal::ZERO } else { q.normalize() };
+    if q.scale() < places {
+        q.rescale(places);
+    }
+    q
+}
+
 /// `q` as people read it: rounded to `places` and written to them, its
 /// thousands set apart by an apostrophe in CHF, as the Swiss write it, and
 /// otherwise by `space` — a page passes one that does not break. Never a
@@ -1693,13 +1703,10 @@ impl Books {
     }
 
     /// What a payment of debt `d` takes unless said: what is open, to its
-    /// commodity's places.
+    /// commodity's places at least.
     pub fn to_pay(&self, d: EntryId) -> Decimal {
-        let mut open = self.open(d, &self.standing());
-        if let Some(debt) = self.debt(d) {
-            open.rescale(self.places(&debt.owed.commodity));
-        }
-        open
+        let open = self.open(d, &self.standing());
+        self.debt(d).map_or(open, |debt| padded(open, self.places(&debt.owed.commodity)))
     }
 
     /// Where a debt in `commodity` is paid from, or into, by default: the
@@ -1971,7 +1978,10 @@ impl Books {
                 }
             }
             let Some(share) = c.quantity.abs().checked_mul(covered).and_then(|x| x.checked_div(own.amount.quantity.abs())) else { continue };
-            let difference = (took - round(share, self.places(&c.commodity))) * -d.sign;
+            // All of it covered: the cost itself, every digit it has; a part,
+            // its share to the places a payment books it at (`booked`).
+            let share = if covered == own.amount.quantity.abs() { c.quantity.abs() } else { round(share, self.places(&c.commodity)) };
+            let difference = (took - share) * -d.sign;
             if !difference.is_zero() && !at_cost.is_empty() {
                 out.push((debt, at_cost, Amount { quantity: took, commodity: c.commodity.clone() }, Amount { quantity: difference, commodity: c.commodity }));
             }
