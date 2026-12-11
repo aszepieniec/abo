@@ -116,9 +116,12 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             }
             a.extend(named(m, *d));
         }
-        Op::WriteOff { debt: d, date, to, amount } => {
+        Op::WriteOff { debt: d, date, to, amount, credit } => {
             a = vec![s("write-off"), flag("to", to), flag("date", date)];
             a.extend(amount.iter().map(|q| flag("amount", q)));
+            if *credit {
+                a.push(s("--credit"));
+            }
             a.extend(named(m, *d));
         }
         Op::Revert { entry, date, number, document } => {

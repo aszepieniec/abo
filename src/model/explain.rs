@@ -834,6 +834,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             Op::Pay { amount, .. } if *amount < Decimal::ZERO => vec!["the amount must be above nought".into()],
             Op::Pay { debt, .. } if m.debt(*debt).is_some() && m.open(*debt, &m_standing).is_zero() => vec![format!("{} is {} already: nothing is open on it", name(m, *debt), m.status(*debt, &m_standing).map_or("settled", |s| s.word()))],
             Op::Pay { .. } => vec!["the amount must be above nought".into()],
+            Op::WriteOff { amount: Some(_), .. } => vec!["the amount must be above nought".into()],
             _ => vec![],
         },
         "I-P2" => match op {

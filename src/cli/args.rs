@@ -860,6 +860,11 @@ pub(crate) enum Cmd {
         /// be left out: `400.00`, `1,250.00` or `400.00 USD`.
         #[arg(long, allow_hyphen_values = true)]
         amount: Option<String>,
+        /// A credit, a price reduced, not a debt never paid: the VAT the
+        /// debt booked is taken back in proportion, input VAT on a bill,
+        /// output VAT on an invoice.
+        #[arg(long)]
+        credit: bool,
         /// The account it is written off to: an expense account for an
         /// invoice; for a bill, an income account (forgiven, as other income),
         /// or the expense account it was booked to (the cost taken back).

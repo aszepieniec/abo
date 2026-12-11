@@ -182,8 +182,9 @@ this file proposes first.
 - **A credit set off against a debt.** An entry that takes part of a bill
   or an invoice down, but is no payment of it: a supplier's credit for a
   fault, say. It is written off on the credit's date, `abo write-off ID
-  --amount A --to ACCOUNT`: for a bill, against the expense it was booked
-  to, or to income; for an invoice, to an expense. The debt keeps its
+  --amount A --credit --to ACCOUNT`: for a bill, against the expense it was
+  booked to, or to income; for an invoice, to an expense. `--credit` takes
+  back the VAT the debt booked, in proportion. The debt keeps its
   date, due date, number and document, and a payment before or after the
   credit stands. The credit's own document, if any, is filed with the
   write-off, `abo file --for`. An entry that moves the receivable

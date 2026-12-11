@@ -5140,6 +5140,28 @@ fn a_credit_after_a_payment_writes_off_part_of_a_bill() {
     assert!(paid.contains("Paid 50.00 EUR"), "{paid}");
 }
 
+/// A supplier's credit against a bill under effective VAT: the write-off
+/// took it all from the expense, and the input VAT the bill booked was
+/// reclaimed whole. As a credit it takes back VAT in proportion, and
+/// credits of the whole take it back exactly, in thirds too (N3).
+#[test]
+fn a_credit_takes_back_its_share_of_vat() {
+    let dir = books("credit-vat", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let b = entry(&dir, &["bill", "--date", "2027-01-10", "--desc", "Hosting", "Expenses:General 100", "Assets:VAT:Input 10", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", &b, "--amount", "55", "--credit", "--to", "Expenses:General", "--date", "2027-01-15"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("Expenses:General                              -50.00 EUR") && j.contains("Assets:VAT:Input                               -5.00 EUR"), "{j}");
+    // Without --credit, as before: no VAT moves.
+    refused(&dir, &["write-off", &b, "--amount", "5", "--to", "Assets:VAT:Input"], "");
+    let c = entry(&dir, &["bill", "--date", "2027-01-11", "--desc", "Paper", "Expenses:General 1.00", "Assets:VAT:Input 0.10", "Liabilities:Payable"]);
+    for d in ["2027-01-16", "2027-01-17"] {
+        ok(&dir, &["write-off", &c, "--amount", "0.37", "--credit", "--to", "Expenses:General", "--date", d]);
+    }
+    ok(&dir, &["write-off", &c, "--credit", "--to", "Expenses:General", "--date", "2027-01-18"]);
+    let left = ok(&dir, &["balance", "Assets:VAT:Input"]);
+    assert!(left.contains("5.00 EUR"), "{left}");
+}
+
 /// A bill in USD booked with no cost and paid in EUR, then a price added
 /// on the bill's day: the payment realised a difference the price made up,
 /// as the bill was valued at the latest price by its day. The bill is booked

@@ -25,7 +25,7 @@ pub enum Op {
     /// `cost`: what was paid, when in another commodity than the debt's.
     Pay { debt: EntryId, date: Date, amount: Decimal, from: Account, cost: Option<Amount> },
     /// `amount`: of what is open, in the debt's commodity; all of it when none.
-    WriteOff { debt: EntryId, date: Date, to: Account, amount: Option<Decimal> },
+    WriteOff { debt: EntryId, date: Date, to: Account, amount: Option<Decimal>, credit: bool },
     /// Of an external invoice, its credit note's printed number and PDF,
     /// each if given: the PDF's hash and extension, filed with it.
     Revert { entry: EntryId, date: Date, number: Option<String>, document: Option<(Hash, String)> },
@@ -313,7 +313,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             n.entries.push(entry(date, description, Kind::External(postings, more)));
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
-        Op::WriteOff { debt, date, to, amount } => {
+        Op::WriteOff { debt, date, to, amount, credit } => {
             let standing = m.standing();
             let open = m.open(debt, &standing);
             if m.debt(debt).is_some() && open <= Decimal::ZERO {
@@ -327,7 +327,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // currency (I-E4). More than is open, I-P2 refuses it.
             let amount = amount.unwrap_or(open);
             let cost = (amount <= open).then(|| booked(m, debt, amount)).flatten();
-            n.entries.push(payment(m, debt, date, amount, &to, cost, "Write off")?);
+            let mut e = payment(m, debt, date, amount, &to, cost.clone(), "Write off")?;
+            if credit {
+                credited(m, debt, amount, cost.is_some(), &mut e)?;
+            }
+            n.entries.push(e);
         }
         Op::Revert { entry: id, date, number, document } => {
             n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
@@ -673,6 +677,46 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
 }
 
 /// One posting taking `amount` off the debt, the other from `from`.
+/// A write-off as a credit: the VAT the debt booked taken back from `to`'s
+/// posting, in proportion to what is credited of the debt's total, worked
+/// out to the commodity's places over every credit of it so far, so that
+/// credits of the whole take back its VAT exactly (N3, I-K1).
+fn credited(m: &Books, debt: EntryId, amount: Decimal, costed: bool, e: &mut Entry) -> Result<(), String> {
+    let d = m.debt(debt).ok_or_else(|| format!("{} is not a bill or an invoice", name(m, debt)))?;
+    let vat = m.vat_accounts();
+    let booked: Vec<Posting> = m.postings(debt).into_iter().filter(|p| vat.contains(&&p.account)).collect();
+    if booked.is_empty() {
+        return Ok(());
+    }
+    // ponytail: a debt in another commodity than its VAT's would need the
+    // VAT valued at the debt's cost; refused until a bill like it is met.
+    if costed || booked.iter().any(|p| p.amount.commodity != d.owed.commodity) {
+        return Err(format!("{} owes in another commodity than its VAT: write it off without --credit, and take back its VAT by a plain entry", name(m, debt)));
+    }
+    let total = d.owed.quantity.abs();
+    let standing = m.standing();
+    // Its earlier credits: what writes it off and takes back VAT.
+    let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, .. } if *of == debt) && m.postings(i).iter().any(|q| vat.contains(&&q.account))).collect();
+    let places = m.places(&d.owed.commodity);
+    let Kind::Payment { postings, .. } = &mut e.kind else { unreachable!() };
+    let mut taken = Decimal::ZERO;
+    for p in &booked {
+        // Credited so far, by earlier credits, of this VAT account.
+        let already: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == p.account).map(|q| q.amount.quantity).sum();
+        let credited: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == d.account).map(|q| q.amount.quantity.abs()).sum::<Decimal>() + amount;
+        let share = -round(p.amount.quantity * credited / total, places) - already;
+        if !share.is_zero() {
+            postings.push(Posting::new(&p.account, share, &p.amount.commodity));
+            taken += share;
+        }
+    }
+    // What `to` takes is what the VAT does not.
+    if let Some(to) = postings.get_mut(1) {
+        to.amount.quantity -= taken;
+    }
+    Ok(())
+}
+
 fn payment(m: &Books, debt: EntryId, date: Date, amount: Decimal, from: &str, cost: Option<Amount>, verb: &str) -> Result<Entry, String> {
     let d = m.debt(debt).ok_or(match m.entry(debt) {
         Some(_) => format!("{} is not a bill or an invoice", name(m, debt)),
@@ -1221,7 +1265,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         }
     }
     // What pays or writes off a debt moves no VAT: that was booked with it.
-    if let Op::Pay { .. } | Op::WriteOff { .. } = op {
+    // A credit takes back the debt's own, in proportion (N3).
+    if let Op::Pay { .. } | Op::WriteOff { credit: false, .. } = op {
         let vat = m.vat_accounts();
         if let Some(a) = vat.into_iter().find(|a| posts(a)) {
             no!("N3", "a payment or a write-off posts nothing to {a}");

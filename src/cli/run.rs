@@ -510,12 +510,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let op = Op::Pay { debt: id, date, amount, from, cost };
             changed(&mut s, &op, &[], cli.json)
         }
-        Cmd::WriteOff { debt: d, number, amount, to, date } => {
+        Cmd::WriteOff { debt: d, number, amount, credit, to, date } => {
             let mut s = Store::open(&here)?;
             let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
             let amount = debt_amount(&s.books, id, amount.as_deref(), false)?;
             let date = input::day(date.as_deref())?;
-            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount }, &[], cli.json)
+            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount, credit }, &[], cli.json)
         }
         Cmd::Revert { date, entry, number, document } => {
             let mut s = Store::open(&here)?;

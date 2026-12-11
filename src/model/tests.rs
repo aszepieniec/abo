@@ -480,7 +480,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
                 Part::Over => Some(left.checked_add(Decimal::ONE).unwrap_or(left)),
                 Part::Any(q) => Some(q),
             };
-            Op::WriteOff { debt, date: when.at(today), to: to.into(), amount }
+            Op::WriteOff { debt, date: when.at(today), to: to.into(), amount, credit: false }
         }
         Draw::Revert { entry, when, number } => {
             let date = when.at(today);
@@ -1308,7 +1308,7 @@ fn paying_what_is_open_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index)
 fn writing_off_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index) {
     let (m, today) = end(&plan);
     let Some(d) = pick(&debt, &(1..=m.entries.len()).filter(|&d| m.debt(d).is_some()).collect::<Vec<_>>()) else { return Ok(()) };
-    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into(), amount: None }, today);
+    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into(), amount: None, credit: false }, today);
     match outcome {
         Ok(n) => prop_assert_eq!(n.open(d, &n.standing()), Decimal::ZERO),
         Err(_) if m.open(d, &m.standing()).is_zero() => {}
@@ -1998,7 +1998,7 @@ fn rename_op(op: &Op, f: &dyn Fn(&str) -> String) -> Op {
         Op::Bill { date, description, postings, document, again, more } => Op::Bill { date, description, postings: ps(&postings), document, again, more },
         Op::External { date, description, postings, more, document } => Op::External { date, description, postings: ps(&postings), more, document },
         Op::Pay { debt, date, amount, from, cost } => Op::Pay { debt, date, amount, from: f(&from), cost },
-        Op::WriteOff { debt, date, to, amount } => Op::WriteOff { debt, date, to: f(&to), amount },
+        Op::WriteOff { debt, date, to, amount, credit } => Op::WriteOff { debt, date, to: f(&to), amount, credit },
         Op::Record { account, commodity, date, balance, clears } => Op::Record { account: f(&account), commodity, date, balance, clears },
         Op::Unrecord { account, commodity } => Op::Unrecord { account: f(&account), commodity },
         Op::AccountAdd(a) => Op::AccountAdd(f(&a)),
