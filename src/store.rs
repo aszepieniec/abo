@@ -218,12 +218,14 @@ impl Store {
             let _ = repo::lock(&root, false);
         }
         let mut files = text_files(&root)?;
-        // Ids abo gave, up to its last commit: one above them, written by
-        // hand, is no id of abo's, and its entry one typed by hand, taken in
-        // only as `abo post` would book it (§8). Read from that commit's
-        // files, `LAST`, not from HEAD's history: a commit of abo's
-        // amended, reworded, squashed or reset away by hand is still what
-        // abo gave (§8, P1).
+        // As they are: what differs from abo's last commit is read from them.
+        let disk = files.clone();
+        // Ids abo gave, up to its last commit: an entry with one above them,
+        // written by hand, is none of abo's whatever its tags, a protected
+        // difference `abo restore` takes out (§8, P3), and read as none.
+        // Read from that commit's files, `LAST`, not from HEAD's history: a
+        // commit of abo's amended, reworded, squashed or reset away by hand
+        // is still what abo gave (§8, P1).
         // Where HEAD is against abo's last commit, before any file is read
         // (P4).
         let (last, line) = last::abo_last(&root).map_or((None, last::Line::One), |(l, line)| (Some(l), line));
@@ -231,30 +233,24 @@ impl Store {
         // The lines set aside, by file, to name each problem at its line.
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
-            // An entry abo alone writes keeps its id, whoever committed it,
-            // as a commit of abo's reworded or amended by hand holds it: one
-            // with a tag of a bill, a payment, a reversal or an external
-            // invoice, or an invoice's with its .json there.
-            let jsons: std::collections::BTreeSet<String> = files.keys().filter(|k| k.starts_with("invoices/") && k.ends_with(".json")).cloned().collect();
-            let abos = |block: &[&str]| {
-                block.iter().filter_map(|l| l.trim_start().strip_prefix("; ")?.split_once(':')).any(|(k, v)| match k {
-                    "invoice" => jsons.contains(&model::invoice_path(v.trim(), "json")),
-                    _ => ["bill", "pays", "reverses", "external-invoice"].contains(&k),
-                })
-            };
             for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
                 let lines: Vec<&str> = text.lines().collect();
-                // Each line's block, between blank lines: abo's alone, or not.
-                let mut kept = vec![false; lines.len()];
+                // Each block, between blank lines, with an id above those
+                // given: set aside whole, with the blank line after it.
+                let mut out = vec![false; lines.len()];
                 let mut start = 0;
                 for i in 0..=lines.len() {
                     if i == lines.len() || lines[i].trim().is_empty() {
-                        let mine = abos(&lines[start..i]);
-                        kept[start..i].iter_mut().for_each(|x| *x = mine);
+                        let id = lines[start..i].iter().any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
+                        if id {
+                            // Last in its file, with the blank line before.
+                            let (from, to) = if i < lines.len() { (start, i + 1) } else { (start - usize::from(start > 0), i) };
+                            out[from..to].iter_mut().for_each(|x| *x = true);
+                        }
                         start = i + 1;
                     }
                 }
-                let typed = |i: usize| !kept[i] && lines[i].starts_with([' ', '\t']) && lines[i].trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g);
+                let typed = |i: usize| out[i];
                 let at: Vec<usize> = (0..lines.len()).filter(|&i| typed(i)).map(|i| i + 1).collect();
                 if !at.is_empty() {
                     let new: String = text.split_inclusive('\n').enumerate().filter(|(i, _)| !typed(*i)).map(|(_, l)| l).collect();
@@ -303,7 +299,7 @@ impl Store {
         let differences = match line {
             last::Line::Apart(said) => vec![last::Difference { said, part: last::Part::Lines }],
             last::Line::Behind(said) => vec![last::Difference { said, part: last::Part::Behind }],
-            last::Line::One => last.as_deref().map(|l| last::differences(&root, l, &files, &books, written, true)).unwrap_or_default(),
+            last::Line::One => last.as_deref().map(|l| last::differences(&root, l, &disk, &books, written, true)).unwrap_or_default(),
         };
         // Entries abo's last commit holds are put back by `abo restore`,
         // which their ids come back with: said so, not here.
@@ -323,7 +319,10 @@ impl Store {
         problems.extend(differences.iter().map(|d| d.said.clone()));
         // What hledger reads, where the text is not as abo writes it: as abo
         // reads it, or said, and mended by hand (MODEL.md §8).
-        problems.extend(hledger_differs(&root, &files, &books));
+        // hledger reads the files on disk: a block set aside, said as a
+        // difference, is not said again as read otherwise.
+        let set_aside = |p: &String| aside.iter().any(|(k, at)| p.strip_prefix(&format!("{k}:")).and_then(|r| r.split(':').next()?.parse::<usize>().ok()).is_some_and(|n| at.contains(&n)));
+        problems.extend(hledger_differs(&root, &files, &books).into_iter().filter(|p| !set_aside(p)));
         // The hashes the books hold are checks: the files must have them.
         let mut binaries: Vec<(String, String)> = books.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
         // A document committed that no line of its index names: filed once,
@@ -364,6 +363,11 @@ impl Store {
                 Err(_) if repo::git_bytes(&root, &format!("HEAD:{rel}")).is_ok_and(|b| sha256(&b) == hash) => problems.push(format!("{rel}: missing: put it back (git restore --source=HEAD --staged --worktree -- {rel})")),
                 Err(_) => problems.push(format!("{rel}: missing")),
             }
+        }
+        // Two lines are said alone: nothing else is mended on them, and
+        // nothing offered for it, `abo tidy` say, runs.
+        if let Some(d) = differences.iter().find(|d| d.part == last::Part::Lines) {
+            problems = vec![d.said.clone()];
         }
         let mut s = Store { root, books, problems, last, differences };
         // An entry typed by hand that tidy would not take in: no `abo tidy`
@@ -479,7 +483,8 @@ impl Store {
     /// commit in what abo alone writes, put back as that commit holds it —
     /// an entry among the others of its file, a file abo alone writes
     /// whole, a document's bytes — and committed as a change of abo's (§8,
-    /// P3). The commit, and what was put back.
+    /// P3); where HEAD's history does not hold abo's last commit, with it as
+    /// a second parent. The commit, and what was put back.
     pub fn restore(&mut self) -> Result<(String, Vec<String>)> {
         if let Some(why) = self.hand_edit()? {
             return Err(amiss(AmissKind::HandEdit, why));
@@ -511,6 +516,11 @@ impl Store {
         let argv = vec!["restore".to_string()];
         let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
         let commit = self.commit(&paths, &puts, &gone, &[], &message(what, &[(&argv, what)]))?;
+        // Made from abo's last commit, it descends from it (§8).
+        let commit = match commit.is_empty() {
+            true => commit,
+            false => last::descend(&self.root, &rev)?.unwrap_or(commit),
+        };
         *self = Store::open(&self.root)?;
         Ok((commit, said))
     }
@@ -552,6 +562,10 @@ impl Store {
         let argv = vec!["restore".to_string()];
         let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
         let commit = s.commit(&paths, &puts, &gone, &[], &message(what, &[(&argv, what)]))?;
+        let commit = match (commit.is_empty(), &s.last) {
+            (false, Some(rev)) => last::descend(&root, rev)?.unwrap_or(commit),
+            _ => commit,
+        };
         // Read now, what else differs, a declaration say, put back too.
         let mut s = Store::open(&root)?;
         if s.differences.is_empty() {
@@ -1275,6 +1289,11 @@ impl Store {
 /// own two ways out of it.
 fn under_way(root: &Path) -> Option<String> {
     let git = root.join(repo::git_in(root, &["rev-parse", "--git-dir"]).ok()?.trim());
+    // A merge of a line that holds commits of abo's this copy's line does
+    // not: finished, two lines (§8, P4).
+    if git.join("MERGE_HEAD").exists() && last::apart(root, "MERGE_HEAD") {
+        return Some(String::from("call off the merge git is in the middle of (git merge --abort): it joins a line that holds commits of abo's that this copy's line does not, and finished, it would leave the books on two lines of history (MODEL §8, P4); a change of that line is made again by whoever made it, in a fresh clone of this copy's books"));
+    }
     let (what, go_on, off) = if git.join("MERGE_HEAD").exists() {
         ("merge", "git commit", "git merge --abort")
     } else if git.join("rebase-merge").exists() || git.join("rebase-apply").exists() {

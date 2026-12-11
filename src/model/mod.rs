@@ -22,7 +22,7 @@ pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
 pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES};
-pub use text::{parse, read, read_as_hledger_includes, read_with, render, Files, Hledger};
+pub use text::{parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
 
 pub use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};

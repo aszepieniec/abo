@@ -718,7 +718,7 @@ fn own_tags(f: &Files) -> Vec<String> {
 /// A block of a year's journal that abo did not write: no `; id:` and no
 /// statement, which every block abo writes has.
 /// The tags abo writes.
-const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
+pub const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
 
 fn by_hand(block: &[(usize, &str)]) -> bool {
     !block.iter().any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
