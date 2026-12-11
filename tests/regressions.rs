@@ -5920,3 +5920,140 @@ fn compare_books_names_a_wrong_partner_paid_within_the_month() {
         }
     }
 }
+
+// ---- found by the careless-user swarm on b0a72d5 (round 6) ----
+
+/// An entry of abo's given a second `; id:` line, its own id again or the
+/// next entry's: the books could not be read, and `abo restore` refused,
+/// the tags naming no kind. A block is of each id its `; id:` lines give,
+/// and one of an id abo's last commit holds is abo's: put back (MODEL §8).
+#[test]
+fn restore_puts_back_an_entry_of_abos_given_a_second_id_line() {
+    let dir = books("r6-second-id", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "Ink", "Expenses:General 7", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    for second in ["    ; id: 1\n    ; id: 1\n", "    ; id: 1\n    ; id: 2\n", "    ; id: 2\n    ; id: 1\n"] {
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; id: 1\n", second, 1)).unwrap();
+        by_hand(&dir, "a second id line");
+        refused(&dir, &["check"], "`abo restore` puts it back");
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{second}");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
+
+/// A second block with an id abo's last commit holds, copied on another
+/// date or as it is: the books could not be read, the advice named abo's
+/// own block to mend by hand, and `abo restore` refused. The entry is put
+/// back as abo's last commit holds it, the other block taken out (§8).
+#[test]
+fn restore_takes_out_a_second_block_with_an_id_abo_holds() {
+    let dir = books("r6-copied-id", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-20", "--desc", "Pens", "Expenses:General 70", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-04-20", "--desc", "Ink", "Expenses:General 80", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    let first = j.split("\n\n").next().unwrap().to_string();
+    for copy in [first.replace("2027-03-20 Pens", "2027-02-01 Tea"), first.clone()] {
+        std::fs::write(dir.join("journal/2027.journal"), format!("{copy}\n\n{j}")).unwrap();
+        by_hand(&dir, "a copy");
+        let said = refused(&dir, &["check"], "two entries have id 1");
+        assert!(said.contains("`abo restore` puts it back"), "{said}");
+        assert!(ok(&dir, &["restore"]).contains("the other block with its id taken out"));
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
+
+/// A copy that writes though it should not, its commit rebased onto the
+/// writing copy's and pushed, taken in by `git pull --ff-only`: two
+/// entries of one id, and `abo restore` refused. It takes the other copy's
+/// out and keeps this one's (MODEL §8, P4).
+#[test]
+fn restore_takes_out_a_rebased_entry_of_another_copy_taken_in_by_fast_forward() {
+    let dir = books("r6-rebased", &["--vat", "none"]);
+    let base = dir.parent().unwrap().to_path_buf();
+    let origin = base.join("origin.git");
+    git(&dir, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+    git(&dir, &["remote", "add", "origin", &origin.to_string_lossy()]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    // Entries between, so that git rebases the two without a conflict.
+    for d in ["2027-02-10", "2027-02-11", "2027-02-12"] {
+        ok(&dir, &["post", "--date", d, "--desc", "Paper", "Expenses:General 1", "Assets:Bank"]);
+    }
+    git(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    git(&base, &["clone", "-q", &origin.to_string_lossy(), "mirror"]);
+    let mirror = base.join("mirror");
+    git(&mirror, &["config", "user.name", "m"]);
+    git(&mirror, &["config", "user.email", "m@example.invalid"]);
+    ok(&mirror, &["post", "--date", "2027-02-01", "--desc", "Tea", "Expenses:General 50", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-20", "--desc", "Ink", "Expenses:General 70", "Assets:Bank"]);
+    git(&dir, &["push", "-q"]);
+    let j = read(&dir, "journal/2027.journal");
+    git(&mirror, &["pull", "-q", "--rebase"]);
+    git(&mirror, &["push", "-q"]);
+    git(&dir, &["pull", "-q", "--ff-only"]);
+    refused(&dir, &["check"], "`abo restore` puts it back");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An entry typed by hand into main.journal with a tag of abo's own: tidy
+/// moved it under abo's id, and committed books it could not read. The tag
+/// is a problem at its line, as in a year's journal, that holds tidy up;
+/// an `id:` there is one abo's last commit does not hold, which `abo
+/// restore` takes out (MODEL §8).
+#[test]
+fn a_tag_of_abos_on_an_entry_typed_into_main_journal_holds_tidy_up() {
+    let dir = books("r6-main-tag", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    let main = read(&dir, "journal/main.journal");
+    let head = || git_out(&dir, &["rev-parse", "HEAD"]);
+    for tag in ["id: 99", "id: 1", "invoice: 2027-0005"] {
+        std::fs::write(dir.join("journal/main.journal"), format!("{main}\n2027-03-01 Tea\n    ; {tag}\n    Expenses:General  20.00 EUR\n    Assets:Bank\n")).unwrap();
+        by_hand(&dir, "typed into main.journal");
+        let said = checked(&dir);
+        let k = tag.split(':').next().unwrap();
+        assert!(said.contains(&format!("journal/main.journal:5: an entry typed by hand holds `{k}:`, a tag of abo's own")), "{said}");
+        let before = head();
+        assert!(!abo(&dir, &["tidy"]).status.success());
+        assert_eq!(head(), before);
+        if k == "id" {
+            assert!(said.contains("an entry typed by hand with an `id:` tag"), "{said}");
+            ok(&dir, &["restore"]);
+            assert_eq!(read(&dir, "journal/main.journal"), main);
+            assert!(ok(&dir, &["check"]).contains("No problems"));
+        } else {
+            std::fs::write(dir.join("journal/main.journal"), &main).unwrap();
+            by_hand(&dir, "taken out");
+        }
+    }
+}
+
+/// An entry of abo's whose tags were changed by hand, with a person's
+/// notes on it: `abo restore` put back the block as abo's last commit
+/// held it, and dropped the notes. It puts back what is abo's, the
+/// comment's text as edited, and the notes stay where they were (§2.11).
+/// `; partner:` under `; id:` is a tag, put back; above it, a note that
+/// holds a tag of abo's own, left for a person to mend.
+#[test]
+fn restore_keeps_a_persons_notes() {
+    let dir = books("r6-notes", &["--vat", "none"]);
+    let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1000", "Liabilities:Payable"]);
+    ok(&dir, &["comment", &b, "hello there"]);
+    let j = read(&dir, "journal/2027.journal");
+    let noted = j
+        .replace("2027-02-01 Rent\n", "; above\n# above too\n2027-02-01 Rent  ; inline\n    ; under the date\n")
+        .replace("hello there", "hello edited")
+        .replace("-1000.00 EUR\n", "-1000.00 EUR  ; on a posting\n    ; under a posting\n");
+    std::fs::write(dir.join("journal/2027.journal"), noted.replace("    ; bill:\n", "    ; bill:\n    ; partner: nobody\n")).unwrap();
+    by_hand(&dir, "notes, and a tag");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), noted);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    std::fs::write(dir.join("journal/2027.journal"), noted.replace("    ; under the date\n", "    ; partner: nobody\n")).unwrap();
+    by_hand(&dir, "a tag in a note");
+    let said = checked(&dir);
+    assert!(said.contains("a note holds `partner:`") && !said.contains("`abo restore`"), "{said}");
+}
