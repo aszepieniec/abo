@@ -844,9 +844,10 @@ pub(crate) enum Cmd {
         #[arg(long)]
         date: Option<String>,
     },
-    /// Write off what a debt has open, to an account for it: what a customer
-    /// never pays, to an expense; what a supplier forgives, to income, or
-    /// against the expense the bill was booked to, which it takes back.
+    /// Write off what a debt has open, or part of it, to an account for it:
+    /// what a customer never pays, to an expense; what a supplier forgives,
+    /// or credits, to income, or against the expense the bill was booked
+    /// to, which it takes back.
     WriteOff {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it.
@@ -855,6 +856,10 @@ pub(crate) enum Cmd {
         /// An invoice written elsewhere, by the number it prints.
         #[arg(long, conflicts_with = "debt")]
         number: Option<String>,
+        /// Defaults to what it has open. In the debt's commodity, which may
+        /// be left out: `400.00`, `1,250.00` or `400.00 USD`.
+        #[arg(long, allow_hyphen_values = true)]
+        amount: Option<String>,
         /// The account it is written off to: an expense account for an
         /// invoice; for a bill, an income account (forgiven, as other income),
         /// or the expense account it was booked to (the cost taken back).

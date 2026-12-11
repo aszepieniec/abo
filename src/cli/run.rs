@@ -489,16 +489,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Cmd::Pay { debt: d, number, amount, from, cost, date } => {
             let mut s = Store::open(&here)?;
             let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
-            // In the debt's commodity, written or not.
             let owed = s.books.debt(id).map(|d| d.owed.commodity).unwrap_or_default();
-            // Of what is no debt, what it owes is not asked: paying it is refused as it is.
-            let amount = match amount.filter(|_| s.books.debt(id).is_some()) {
+            let amount = match debt_amount(&s.books, id, amount.as_deref(), true)? {
+                Some(q) => q,
                 None => s.books.to_pay(id),
-                Some(a) => match input::amount_in(Some(&owed), &a) {
-                    Ok(x) if x.commodity == owed => x.quantity,
-                    Ok(x) => bail!("--amount {a} is in {}, and {} is owed in {owed}: give the amount in {owed}; what was paid in {0} is --cost '{a}'", x.commodity, model::name(&s.books, id)),
-                    Err(e) => bail!("--amount {a}: {e}"),
-                },
             };
             let cost = cost.map(|c| input::amount(&s.books, &c)).transpose()?;
             // In what is paid: the debt's commodity, or the cost's.
@@ -516,11 +510,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let op = Op::Pay { debt: id, date, amount, from, cost };
             changed(&mut s, &op, &[], cli.json)
         }
-        Cmd::WriteOff { debt: d, number, to, date } => {
+        Cmd::WriteOff { debt: d, number, amount, to, date } => {
             let mut s = Store::open(&here)?;
             let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
+            let amount = debt_amount(&s.books, id, amount.as_deref(), false)?;
             let date = input::day(date.as_deref())?;
-            changed(&mut s, &Op::WriteOff { debt: id, date, to }, &[], cli.json)
+            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount }, &[], cli.json)
         }
         Cmd::Revert { date, entry, number, document } => {
             let mut s = Store::open(&here)?;
@@ -1066,6 +1061,23 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
 /// account for each commodity, the commodity's, or the one alone; the
 /// commodity, as given, or the one the account is named after or holds,
 /// else the company's.
+/// `--amount` of pay or write-off: in the debt's commodity, written or not;
+/// none where not given. Of what is no debt, what it owes is not asked:
+/// paying it, or writing it off, is refused as it is. `cost`: what was
+/// paid in another commodity is `--cost`, as the refusal says.
+fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
+    let (Some(a), Some(d)) = (amount, b.debt(id)) else { return Ok(None) };
+    let owed = d.owed.commodity;
+    match input::amount_in(Some(&owed), a) {
+        Ok(x) if x.commodity == owed => Ok(Some(x.quantity)),
+        Ok(x) => {
+            let also = if cost { format!("; what was paid in {} is --cost '{a}'", x.commodity) } else { String::new() };
+            bail!("--amount {a} is in {}, and {} is owed in {owed}: give the amount in {owed}{also}", x.commodity, model::name(b, id))
+        }
+        Err(e) => bail!("--amount {a}: {e}"),
+    }
+}
+
 fn statement_account(b: &model::Books, account: String, commodity: Option<String>, cmd: &str) -> Result<(String, String)> {
     let mut account = account;
     if b.accounts.contains(&account) && !b.postable(&account) {

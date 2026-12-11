@@ -1313,8 +1313,9 @@ impl Books {
     /// another commodity, income or an expense, at its price that day; a
     /// debt in the commodity paid in it, what the debt was booked at. With
     /// no price by its day, what was given for it: a commodity spent, or
-    /// exchanged for another, at its cost, realising nothing; income, at
-    /// none.
+    /// exchanged for another, at its cost, realising nothing; a debt paid
+    /// with it, at that cost, realising what the debt was booked at less;
+    /// income, at none.
     pub fn exchanged(&self, from: Option<Date>, to: Option<Date>) -> Exchanged {
         type Lots = std::collections::VecDeque<(Decimal, Decimal)>;
         let home = &self.config.company.currency;
@@ -1417,11 +1418,17 @@ impl Books {
                         (_, true) => Some(cost.quantity.abs()),
                         _ => self.worth(&Posting { account: p.account.clone(), amount: cost.clone(), cost: None }, date).or_else(|| self.worth(&Posting { cost: None, ..p.clone() }, date)).map(|v| v.abs()),
                     };
-                    if c != home {
+                    // Income, an expense or equity at what it cost: what went
+                    // to it and what came from it are one, and no flow.
+                    let spent = !matches!(class(&p.account), "Assets" | "Liabilities");
+                    if c != home && !spent {
                         flow(c, None, -q, value.map(|v| -v * sign(q)));
                     }
                     if cost.commodity != *home {
                         flow(&cost.commodity, None, cost.quantity, value.map(|v| v * sign(cost.quantity)));
+                    }
+                    if spent {
+                        continue;
                     }
                 }
                 if c == home {
@@ -1443,6 +1450,7 @@ impl Books {
             // and what came in for it, to take that cost.
             let mut given: BTreeMap<Commodity, Decimal> = BTreeMap::new();
             let mut taken: Vec<(Commodity, usize, Decimal)> = vec![];
+            let mut rests: Vec<(Commodity, [Decimal; 4], Option<Decimal>)> = vec![];
             for (c, (mut f, _, worth)) in flows {
                 let key = |side: usize| (c.clone(), side_of(side));
                 // A debt in the commodity paid in it: at what the debt was
@@ -1476,6 +1484,14 @@ impl Books {
                     r -= qr;
                     a += qr;
                 }
+                rests.push((c, [a, l, r, p], worth));
+            }
+            // Something held given out with no worth known: what a debt in
+            // another commodity is paid with, which its payment takes, at that
+            // cost, as the debt's share of what was given.
+            let paid_with_held = rests.iter().any(|(_, f, w)| w.is_none() && (f[0] < Decimal::ZERO || f[2] < Decimal::ZERO));
+            for (c, [a, l, r, p], worth) in rests {
+                let key = |side: usize| (c.clone(), side_of(side));
                 // The rest from elsewhere, at what that was worth; or, not
                 // known, given out at its cost and taken in at none.
                 let rest = a + l + r + p;
@@ -1486,7 +1502,7 @@ impl Books {
                     let held = lots.entry(key(side)).or_default();
                     // Given out, from assets or towards a debt, at its cost; what
                     // comes in with no worth known takes what was given for it.
-                    let out = if owes(side) { q.is_sign_positive() } else { q.is_sign_negative() };
+                    let out = if owes(side) { q.is_sign_positive() && !paid_with_held } else { q.is_sign_negative() };
                     let k = match worth.map(|w| -w * (q / rest)).or_else(|| at_cost(held, q).filter(|_| out)) {
                         Some(k) => k,
                         None => {

@@ -24,7 +24,8 @@ pub enum Op {
     Credit { invoice: EntryId, date: Date, note: String, pdf: Hash },
     /// `cost`: what was paid, when in another commodity than the debt's.
     Pay { debt: EntryId, date: Date, amount: Decimal, from: Account, cost: Option<Amount> },
-    WriteOff { debt: EntryId, date: Date, to: Account },
+    /// `amount`: of what is open, in the debt's commodity; all of it when none.
+    WriteOff { debt: EntryId, date: Date, to: Account, amount: Option<Decimal> },
     /// Of an external invoice, its credit note's printed number and PDF,
     /// each if given: the PDF's hash and extension, filed with it.
     Revert { entry: EntryId, date: Date, number: Option<String>, document: Option<(Hash, String)> },
@@ -215,14 +216,17 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // (N12), declared with it; not VAT the bill charges itself. Only
             // under a liability declared: a misspelt one is refused (I-A1).
             let vat: Vec<Account> = m.vat_accounts().into_iter().cloned().collect();
+            let mut owed = BTreeSet::new();
             for p in postings.iter_mut() {
                 if class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) && !vat.contains(&p.account) {
                     p.account = owed_on(m, &p.account, &p.amount.commodity);
                     n.accounts.insert(p.account.clone());
+                    owed.insert(p.amount.commodity.clone());
                 } else {
                     p.account = suffixed_on(m, &p.account, &p.amount.commodity, Some(date));
                 }
             }
+            at_price(m, &mut postings, &owed, date);
             n.entries.push(entry(date, description, Kind::Bill(postings, more)));
             if let Some(h) = document {
                 booked_with(m, &mut n, &h, date, "bill")?;
@@ -294,19 +298,22 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             // What is owed, on an account of its own for its commodity, as
             // a bill's (N12); the rest where any entry's goes.
+            let mut owed = BTreeSet::new();
             for p in postings.iter_mut() {
                 p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) {
                     let a = owed_on(m, &p.account, &p.amount.commodity);
                     n.accounts.insert(a.clone());
+                    owed.insert(p.amount.commodity.clone());
                     a
                 } else {
                     suffixed_on(m, &p.account, &p.amount.commodity, Some(date))
                 };
             }
+            at_price(m, &mut postings, &owed, date);
             n.entries.push(entry(date, description, Kind::External(postings, more)));
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
-        Op::WriteOff { debt, date, to } => {
+        Op::WriteOff { debt, date, to, amount } => {
             let standing = m.standing();
             let open = m.open(debt, &standing);
             if m.debt(debt).is_some() && open <= Decimal::ZERO {
@@ -315,10 +322,12 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                     false => gone(m, debt),
                 });
             }
-            // In another commodity, at what is left of the debt's own cost of
-            // it: what it was booked at in the company's currency (I-E4).
-            let cost = booked(m, debt, open);
-            n.entries.push(payment(m, debt, date, open, &to, cost, "Write off")?);
+            // In another commodity, at its share of the debt's own cost, or
+            // what is left of it: what it was booked at in the company's
+            // currency (I-E4). More than is open, I-P2 refuses it.
+            let amount = amount.unwrap_or(open);
+            let cost = (amount <= open).then(|| booked(m, debt, amount)).flatten();
+            n.entries.push(payment(m, debt, date, amount, &to, cost, "Write off")?);
         }
         Op::Revert { entry: id, date, number, document } => {
             n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
@@ -798,6 +807,27 @@ pub fn routed(m: &Books, postings: Vec<Posting>, date: Date) -> Vec<Posting> {
     out
 }
 
+/// A debt in another commodity than the company's, given no cost, at its
+/// day's price as its cost (§5): each posting of the entry in a commodity
+/// `owed` is in, at no cost, at that price, so that the entry balances as
+/// before. Where there is no price, or a cost would take more than 8
+/// digits after the point (I-K1), as given.
+fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, date: Date) {
+    let home = &m.config.company.currency;
+    for c in owed.iter().filter(|c| *c != home) {
+        let Some(rate) = m.rate(c, date) else { continue };
+        let at = |p: &Posting| (p.amount.commodity == *c && p.cost.is_none()).then(|| p.amount.quantity.checked_mul(rate)).flatten();
+        if postings.iter().filter(|p| p.amount.commodity == *c && p.cost.is_none()).any(|p| at(p).is_none_or(|k| round(k, 8) != k)) {
+            continue;
+        }
+        for p in postings.iter_mut() {
+            if let Some(k) = at(p) {
+                p.cost = Some(Amount { quantity: k, commodity: home.clone() });
+            }
+        }
+    }
+}
+
 /// Where a payment books what a debt in another commodity cost more, or
 /// less, than it was booked at.
 pub const EXCHANGE_LOSSES: &str = "Expenses:ExchangeLosses";
@@ -810,7 +840,10 @@ pub const EXCHANGE_GAINS: &str = "Income:ExchangeGains";
 fn booked(m: &Books, debt: EntryId, amount: Decimal) -> Option<Amount> {
     let d = m.debt(debt)?;
     let own = m.postings(debt).into_iter().find(|p| p.account == d.account)?;
-    // At no cost: at the price of its day, as abo values it (§5.2).
+    // At no cost: at the price of its day, as abo values it (§5.2). abo
+    // books a debt at that price (`at_price`); this is for one without:
+    // booked before it did, with no price by its day, or at a price whose
+    // cost would pass 8 digits after the point.
     let home = &m.config.company.currency;
     let day = m.entries.get(debt - 1)?.date;
     let c = own.cost.clone().or_else(|| (own.amount.commodity != *home).then(|| m.worth(&Posting { cost: None, ..own.clone() }, day)).flatten().map(|w| Amount { quantity: w.abs(), commodity: home.clone() }))?;
