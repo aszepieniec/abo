@@ -257,7 +257,11 @@ its total multiplied out exactly, `1234.57 USD @ 0.9213 EUR` as `@@
 1137.409341 EUR`. An entry balances exactly (I-E1); where the money moved
 is in whole cents and the cost is not, the difference is a posting of its
 own, an exchange loss or gain (`Expenses:ExchangeLosses 0.000659 EUR`),
-which a refusal of the entry offers. A cost has its
+which a refusal of the entry offers. A debt — a bill, an invoice, an
+external invoice — moves no money when it is booked, so it takes no such
+posting: its refusal offers instead the cost as the total its other side
+states, `1234.57 USD @@ 1137.41 EUR`; an exchange difference arises when
+it is paid, and its payment books it. A cost has its
 amount's sign (I-E2); hledger takes it from the amount, so it is written
 without one.
 
@@ -828,8 +832,12 @@ canonical, and tidying writes it in its place.
 
 **What abo reads of a note: nothing.** No rule names one, no operation takes
 or is refused for one, and no page or report shows one. hledger reads its
-tags (`doc:`, `type:`), which may change what hledger reports; that is the
-note's author's to say. Notes are written by hand, in a commit outside the
+tags (`doc:`), which may change what hledger reports; that is the note's
+author's to say. Two tags are not: a tag of abo's own (`id:`, `pays:` and
+the rest, §7.2), which hledger would read as abo's; and `type:` on a
+declaration, by which hledger types an account where abo types it by its
+name's first part. Each is a problem at its line (§8): the books are read
+and reports run, and nothing is changed until it is taken out by hand. Notes are written by hand, in a commit outside the
 log (G-O8). An entry never changes after it is added, so its notes stay with
 its id. A declaration taken out takes its inline note with it; its lines of
 their own go to `decls_end`, as no line a person wrote is dropped. Undo gives
@@ -936,7 +944,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-B1 | Each document has a path of its own and is filed once; it keeps its entry, a bill or a plain entry, while the entry stands, and follows it when it is booked again | I-B1 | `document_paths_are_distinct`, `documents_alike_are_refused`, `documents_keep_their_bill`, `a_document_follows_its_bill`, `an_entry_booked_by_hand_takes_a_document` |
+| G-B1 | Each document has a path of its own and is filed once; it keeps its entry, a bill, a plain entry or a credit, while the entry stands, and follows it when it is booked again | I-B1 | `document_paths_are_distinct`, `documents_alike_are_refused`, `documents_keep_their_bill`, `a_document_follows_its_bill`, `an_entry_booked_by_hand_takes_a_document` |
 | G-B2 | A bill is not booked twice by mistake: one owing what a standing bill owes, within a week of it or under the same number of the supplier's, is booked only when said to be another; one under a standing bill's number of the supplier's, owing the same, never; one from a partner under a number of theirs a standing bill of theirs has, never, whatever either owes | N8 | `bills_alike_are_refused_unless_another` |
 | G-B3 | What a bill says of itself besides its postings, the supplier's number, when it is due and who sent it, is read back as said, by abo and by hledger alike, and a due date is never before the bill | I-B3 | `files_say_the_state`, `hledger_reads_entries_as_written` |
 
@@ -1397,7 +1405,7 @@ Violations the books held before the operation are kept as `check` says them.
 | `invoice(customer, lines, rate, …)` | an `Invoice` entry with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
 | `credit(invoice, note)` | a `CreditNote` entry, reversing the invoice, and its PDF |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
-| `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to` |
+| `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
 | `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
 | `external(date, description, number, postings, more, document?)` | an `External` entry, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
@@ -2074,8 +2082,11 @@ or not, and what abo does with what they change otherwise:
   `.json` and PDF, and every document filed; and every declaration and
   price `refs/abo/last` holds. A person adds, by hand: entries without an
   id dated after `company.closed_through`, which `abo tidy` books as `abo
-  post` would; declarations and prices not there before; and notes, in the
-  places §2.11 names.
+  post` would; declarations and prices not there before; notes, in the
+  places §2.11 names, none holding a tag of abo's own; and the text of a
+  comment (§2.10), whose author is then whoever edited it. A comment added
+  or taken out by hand is abo's: `abo comment` and `abo uncomment` do
+  that.
 - **P3. A difference in what is abo's holds every change up.** A
   *protected difference* is one between the files and `refs/abo/last`'s in
   what P2 names abo's: an entry changed or taken out, a document or a
@@ -2089,15 +2100,24 @@ or not, and what abo does with what they change otherwise:
   commit. Every protected difference is said with the one mend, `abo
   restore`. An entry meant otherwise is changed as abo changes one: `abo
   revert`, and booked again.
-- **P4. One line of history.** A commit of abo's taken in from another copy
-  of the books, as a pull does, is abo's last commit where `refs/abo/last`
-  is an ancestor of it and HEAD's history holds it. A merge of two lines
-  that each hold commits of abo's since their common one is refused, a
-  protected difference of its own: the books are put back to one line,
-  `git reset --hard` to one side, and the other's changes made again by its
-  log's commands (§5.4). So no id or invoice number is given twice. Books
-  cloned have no `refs/abo/last`: the first abo to open them takes HEAD as
-  abo's last commit.
+- **P4. One line of history.** Before any file is compared, abo compares
+  where HEAD and `refs/abo/last` are:
+  1. `refs/abo/last` is HEAD, or an ancestor of it: commits by hand on top
+     of abo's last, compared by P3; a later commit of abo's on that line,
+     taken in as a pull does, is abo's last commit from then on.
+  2. HEAD is an ancestor of `refs/abo/last`: HEAD moved back, by a reset or
+     a branch checked out. `abo restore` moves it forward to abo's last
+     commit, as `git merge --ff-only` does, and loses nothing.
+  3. Otherwise HEAD and abo's last commit are on two lines: a branch with
+     commits of its own, a reset onto another copy's line, a merge. abo
+     makes no change, `abo restore` included, until the books are on one
+     line: back to this copy's own (`git reset --hard refs/abo/last`, or
+     its branch checked out), and the other line's changes, if any, made
+     again by its log's commands (§5.4). This is said before the books are
+     read, so a merge whose files cannot be read is said as two lines.
+  So no id or invoice number is given twice, and restore never writes one
+  line's content onto another. Books cloned have no `refs/abo/last`: the
+  first abo to open them takes HEAD as abo's last commit.
 
 How these are read, where they leave a choice. A commit of abo's is one
 whose message names its own tree (§5.4); `refs/abo/last` moves to the

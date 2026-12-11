@@ -759,6 +759,7 @@ wrong and stuck findings, each verified before it is counted):
 | 1, 58ca23e | 13 | 4 (31%) | 1 | 7 |
 | 2, 820ea67 | 10 | not counted | 0 | 10 |
 | 3, 8317d16 | 15 | 1 (7%) | 5 | 10 |
+| 4, bd8868d | 15 | 10 (67%) | 3 | 5 |
 
 **Families**, as of 2026-12-07:
 
@@ -900,6 +901,52 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 4, on bd8868d: found, and decided 2026-12-11
+
+Fifteen findings wrong or stuck, each reproduced twice; ten brought by
+round 3's changes, at the edges of the mechanisms it brought: `abo
+restore`, the line of history, `--credit`.
+
+**Findings.**
+1. A hand entry dated into the closed period was one tidy refuses, not a
+   protected difference.
+2. `abo restore` refused where a file abo's alone could not be read.
+3. A note holding `id:` on an entry of abo's was accepted; hledger read two
+   ids.
+4. A `type:` tag in a declaration's note left the books unreadable, where
+   MODEL said it was the author's.
+5. The balance sheet valued a commodity held and one owing on a receivable
+   at one average cost.
+6. `--credit` on a bill whose VAT is on its VAT account in a commodity took
+   back nothing, unsaid.
+7. A payment from input VAT's account in a commodity was taken.
+8. A price added later changed what a foreign bill's VAT realised.
+9. compare-books passed an invoice booked to the wrong customer.
+10. A copy reset onto another's line: restore wrote its entry over the
+    other's invoice, left its files, and then held them.
+11. A branch's commit of abo's, restored onto another branch, then merged:
+    the replay P4 advised booked it twice.
+12. A merge resolved by keeping both sides: said as two entries of one id,
+    not as P4.
+13. A comment's text edited by hand was a protected difference, where MODEL
+    §2.10 expects such an edit.
+14. IMPORT's credit note filed with its credit: refused.
+15. IMPORT's own unit-cost example on an external invoice: the exchange
+    posting offered was refused.
+
+**Decided.**
+- **Where HEAD is** (10 to 12, MODEL §8, P4): compared before any file.
+  `refs/abo/last` an ancestor of HEAD, P3 and `abo restore`; HEAD an
+  ancestor of it, `abo restore` moves HEAD forward; else two lines, no
+  change until the books are on one, said before they are read.
+- **A comment's text** (13) is a person's to edit by hand; a comment added or
+  taken out by hand is abo's.
+- **A credit takes a document** (14), its credit note, as a bill does.
+- **A debt takes no exchange posting** (15): it moves no money when booked;
+  its refusal offers the cost as the total its other side states.
+- 1 to 9 are mended as MODEL says; 4 is said in §2.11 now: a tag of abo's
+  own, or `type:` on a declaration, is a problem at its line.
 
 ## Swarm round 3, on 8317d16: found, and decided 2026-12-11
 
