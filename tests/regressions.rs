@@ -5914,7 +5914,7 @@ fn compare_books_names_a_wrong_partner_paid_within_the_month() {
         assert_eq!(said.contains("2027-03-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 800.00, NEW 0, difference -800.00\n"), code == 1, "{said}");
         if code == 0 {
             let (status, _, e) = compare(&dir, "Assets:Receivables:Initech=initech");
-            assert!(status == Some(1) && e.contains("Assets:Receivables:Initech is in no posting of") && e.trim().lines().count() == 1, "{e}");
+            assert!(status == Some(1) && e.contains("Assets:Receivables:Initech is in no posting or declaration of") && e.trim().lines().count() == 1, "{e}");
             let (status, _, e) = compare(&dir, "Assets:Receivables:Globex=hooli");
             assert!(status == Some(1) && e.contains("hooli is no partner of") && e.trim().lines().count() == 1, "{e}");
         }

@@ -59,6 +59,7 @@ import contextlib
 import io
 import json
 import subprocess
+import re
 import sys
 import tempfile
 import tomllib
@@ -267,8 +268,8 @@ def main(argv):
         except tomllib.TOMLDecodeError as e:
             sys.exit(f"{declared}: not read ({e})")
     for acct, pid in partners:
-        if not any(under(p[1], acct) for p in unaliased):
-            sys.exit(f"--partner {acct}={pid}: {acct} is in no posting of {a.old}")
+        if not any(under(p[1], acct) for p in unaliased) and not re.search(rf"^account\s+{re.escape(acct)}(\s|$)", Path(a.old).read_text(), re.M):
+            sys.exit(f"--partner {acct}={pid}: {acct} is in no posting or declaration of {a.old}")
         if pid not in ids:
             sys.exit(f"--partner {acct}={pid}: {pid} is no partner of {a.new}")
     commodities = set(new_places)
@@ -380,7 +381,7 @@ commodity 1000.00 USD
         # paid on another day of the month: the same sums
         assert run(p_paid.replace("2026-01-20", "2026-01-25"), "globex")[0] == 0
         # a --partner naming an account no posting of OLD is in, or no partner of NEW
-        for more, says in ((["--partner", "Assets:Receivables:Hooli=globex"], "Assets:Receivables:Hooli is in no posting of"),
+        for more, says in ((["--partner", "Assets:Receivables:Hooli=globex"], "Assets:Receivables:Hooli is in no posting or declaration of"),
                            (["--partner", "Assets:Receivables:Globex=hooli"], "hooli is no partner of")):
             try:
                 run(p_paid, "globex", *more)
