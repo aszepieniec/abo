@@ -761,6 +761,7 @@ wrong and stuck findings, each verified before it is counted):
 | 3, 8317d16 | 15 | 1 (7%) | 5 | 10 |
 | 4, bd8868d | 15 | 10 (67%) | 3 | 5 |
 | 5, 789148e | 10 | 8 (80%) | 1 | 9 |
+| 6, b0a72d5 | 9 | 5 (56%) | 0 | 9 |
 
 **Families**, as of 2026-12-07:
 
@@ -902,6 +903,44 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 6, on b0a72d5: found, and decided 2026-12-12
+
+Nine findings wrong or stuck, each reproduced twice; five brought by round
+5's changes. One copy writing held: no id or number given twice on the
+writing copy's line.
+
+**Findings.**
+1. An invoice and a credit note refused (N12) where their VAT or income
+   account held another commodity; the advice to declare its account in
+   the commodity changed nothing.
+2. A bill owed in CHF, its other postings at costs in CHF, refused though
+   it balances: the payable was priced at its day's price in EUR.
+3. `abo pl` summed rounded lines: a profit of 1.01 where it is 1.002, and
+   an exchange difference in books of one commodity.
+4. A block of abo's given a second `; id:` line: restore refused.
+5. A second block with an id abo holds, by a copy-paste or a writing
+   mirror's rebase fast-forwarded: restore refused, and the advice named
+   abo's own block.
+6. A hand entry in `main.journal` kept abo's tags; tidy moved them into
+   abo's block and committed books it could not read.
+7. Restore of a block whose tags were changed dropped the person's notes on
+   it.
+8. IMPORT booked a customer's credit note on an invoice written elsewhere
+   to an expense: turnover overstated.
+9. compare-books said a bill paid when it came, booked as IMPORT says, as a
+   partner difference.
+
+**Decided.**
+- **Restore keeps a person's notes** (7): it puts back what is abo's, date,
+  description, postings, tags and comment; notes stay where they were.
+- **A credit on an invoice may go to income** (8): `write-off --credit` on
+  an invoice takes income down; a debt never paid goes to an expense,
+  without `--credit`.
+- **A debt takes no exchange posting**: a bill, an invoice or an external
+  invoice with a posting to an exchange gain or loss account is refused,
+  its `@@` totals offered; a bill paid when it came may take one.
+- 1 to 6 and 9 are mended as MODEL says.
 
 ## Swarm round 5, on 789148e: found, and decided 2026-12-11
 
