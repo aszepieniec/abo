@@ -127,6 +127,9 @@ pub enum Decl {
 pub struct DeclNotes {
     pub before: Vec<String>,
     pub inline: Option<String>,
+    /// Indented lines of their own under it, which hledger reads as its
+    /// comment, tags and all.
+    pub after: Vec<String>,
 }
 
 impl Notes {
@@ -144,6 +147,7 @@ impl Notes {
         for d in gone {
             let n = self.decls.remove(&d).unwrap_or_default();
             self.decls_end.extend(n.before);
+            self.decls_end.extend(n.after);
         }
     }
 }
@@ -1356,6 +1360,10 @@ impl Books {
         // currency is paid at what it was booked at, and realises nothing.
         let mut lots: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
         let owing: std::collections::BTreeSet<Account> = (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).filter(|a| class(a) == "Assets").collect();
+        // And what the company owes on a bill: each its own lots too (G-H6).
+        let owed: std::collections::BTreeSet<Account> = (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).filter(|a| class(a) == "Liabilities").collect();
+        // Of a key's side, whether it is owed: liabilities, and each bill's.
+        let owes = |k: usize| k == 1 || (k >= 3 && k % 2 == 1);
         let mut gain = Decimal::ZERO;
         let mut costed: BTreeMap<PostingRef, Decimal> = BTreeMap::new();
         let mut unvalued: BTreeSet<(Commodity, bool)> = BTreeSet::new();
@@ -1371,16 +1379,18 @@ impl Books {
             // Each debt owed to the company its own lots: the invoice's own,
             // or the one a payment or credit note names (G-H6).
             let debt = self.entries[id - 1].kind.names().unwrap_or(id);
-            let side_of = |side: usize| if side == 2 { 2 + debt } else { side };
+            // Held (0), owed (1), owing on each debt (2 and on, even), owed
+            // on each bill (3 and on, odd).
+            let side_of = |side: usize| if side >= 2 { side + 2 * debt } else { side };
             let spot = |c: &str, q: Decimal| self.rate(c, date).map(|r| r * q);
             // Each commodity's flow: onto assets, onto liabilities; and from
             // elsewhere, income, expenses, equity or an exchange, with what
             // that is worth, where it is known.
-            let mut flows: BTreeMap<Commodity, ([Decimal; 3], Decimal, Option<Decimal>)> = BTreeMap::new();
+            let mut flows: BTreeMap<Commodity, ([Decimal; 4], Decimal, Option<Decimal>)> = BTreeMap::new();
             // `q` of `c` onto assets (0), liabilities (1) or a receivable (2);
             // or from elsewhere, worth `worth`.
             let mut flow = |c: &str, side: Option<usize>, q: Decimal, worth: Option<Decimal>| {
-                let f = flows.entry(c.to_string()).or_insert(([Decimal::ZERO; 3], Decimal::ZERO, Some(Decimal::ZERO)));
+                let f = flows.entry(c.to_string()).or_insert(([Decimal::ZERO; 4], Decimal::ZERO, Some(Decimal::ZERO)));
                 match side {
                     Some(i) => f.0[i] += q,
                     None => {
@@ -1413,7 +1423,7 @@ impl Books {
                 }
                 match class(&p.account) {
                     "Assets" => flow(c, Some(if owing.contains(&p.account) { 2 } else { 0 }), q, None),
-                    "Liabilities" => flow(c, Some(1), q, None),
+                    "Liabilities" => flow(c, Some(if owed.contains(&p.account) { 3 } else { 1 }), q, None),
                     _ => {
                         let w = self.worth(&Posting { cost: None, ..p.clone() }, date);
                         if w.is_none() {
@@ -1427,20 +1437,26 @@ impl Books {
             // and what came in for it, to take that cost.
             let mut given: BTreeMap<Commodity, Decimal> = BTreeMap::new();
             let mut taken: Vec<(Commodity, usize, Decimal)> = vec![];
-            for (c, ([mut a, mut l, mut r], _, worth)) in flows {
+            for (c, (mut f, _, worth)) in flows {
                 let key = |side: usize| (c.clone(), side_of(side));
-                // A debt in the commodity paid in it: at what the debt was booked at.
-                if !a.is_zero() && a.is_sign_positive() != l.is_sign_positive() && !l.is_zero() {
-                    let qa = sign(a) * a.abs().min(l.abs());
+                // A debt in the commodity paid in it: at what the debt was
+                // booked at; a liability, or a bill, paid from what is held,
+                // or a bill from a liability, the bill's cost taken first.
+                for (x, y) in [(0, 1), (0, 3), (1, 3)] {
+                    if f[x].is_zero() || f[y].is_zero() || f[x].is_sign_positive() == f[y].is_sign_positive() {
+                        continue;
+                    }
+                    let q = sign(f[x]) * f[x].abs().min(f[y].abs());
                     let held = |side| lots.get(&key(side)).cloned().unwrap_or_default();
-                    let k = at_cost(&held(1), -qa).map(|k| -k).or_else(|| at_cost(&held(0), qa)).or_else(|| spot(&c, qa)).unwrap_or_default();
-                    let g = event(lots.entry(key(1)).or_default(), -qa, -k) + event(lots.entry(key(0)).or_default(), qa, k);
+                    let k = at_cost(&held(y), -q).map(|k| -k).or_else(|| at_cost(&held(x), q)).or_else(|| spot(&c, q)).unwrap_or_default();
+                    let g = event(lots.entry(key(y)).or_default(), -q, -k) + event(lots.entry(key(x)).or_default(), q, k);
                     if counts {
                         gain += g;
                     }
-                    a -= qa;
-                    l += qa;
+                    f[x] -= q;
+                    f[y] += q;
                 }
+                let [mut a, l, mut r, p] = f;
                 // A receivable paid in its commodity: what comes in is held
                 // at what the debt was booked at.
                 if !a.is_zero() && !r.is_zero() && a.is_sign_positive() != r.is_sign_positive() {
@@ -1456,15 +1472,15 @@ impl Books {
                 }
                 // The rest from elsewhere, at what that was worth; or, not
                 // known, given out at its cost and taken in at none.
-                let rest = a + l + r;
+                let rest = a + l + r + p;
                 if rest.is_zero() {
                     continue;
                 }
-                for (side, q) in [(0, a), (1, l), (2, r)].into_iter().filter(|(_, q)| !q.is_zero()) {
+                for (side, q) in [(0, a), (1, l), (2, r), (3, p)].into_iter().filter(|(_, q)| !q.is_zero()) {
                     let held = lots.entry(key(side)).or_default();
                     // Given out, from assets or towards a debt, at its cost; what
                     // comes in with no worth known takes what was given for it.
-                    let out = if side == 1 { q.is_sign_positive() } else { q.is_sign_negative() };
+                    let out = if owes(side) { q.is_sign_positive() } else { q.is_sign_negative() };
                     let k = match worth.map(|w| -w * (q / rest)).or_else(|| at_cost(held, q).filter(|_| out)) {
                         Some(k) => k,
                         None => {
@@ -1491,7 +1507,7 @@ impl Books {
                 if !k.is_zero() {
                     *given.entry(c.clone()).or_default() += k;
                 } else {
-                    unvalued.insert((c.clone(), side == 1));
+                    unvalued.insert((c.clone(), owes(side)));
                 }
                 let g = event(lots.entry((c, side_of(side))).or_default(), q, k);
                 if counts {
@@ -1514,7 +1530,7 @@ impl Books {
         // Held and owing, as assets, together.
         let mut held: BTreeMap<(Commodity, bool), Lots> = BTreeMap::new();
         for ((c, side), l) in lots {
-            held.entry((c, side == 1)).or_default().extend(l);
+            held.entry((c, owes(side))).or_default().extend(l);
         }
         held.retain(|_, l| l.iter().any(|x| !x.0.is_zero()));
         unvalued.retain(|k| held.contains_key(k));

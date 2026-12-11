@@ -757,6 +757,7 @@ wrong and stuck findings, each verified before it is counted):
 | Round, on | Wrong or stuck | Brought by the mends before | New families | In a family closed |
 |---|---|---|---|---|
 | 1, 58ca23e | 13 | 4 (31%) | 1 | 7 |
+| 2, 820ea67 | 10 | not counted | 0 | 10 |
 
 **Families**, as of 2026-12-07:
 
@@ -898,6 +899,29 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 2, on 820ea67: found and mended
+
+Ten findings wrong or stuck, each mended with a test under "found by the
+careless-user swarm on 820ea67" in `tests/regressions.rs`. All ten are in
+families already open; none new. The share brought by round 1's mends was
+not counted.
+- *What abo's commits gave is read from a history a person rewrites:* an
+  invoice pulled in from a clone and reset away was numbered again; an
+  entry redated by hand into the closed period was not said; a document
+  restored as check advised was left untracked, and check then said
+  nothing: it is a problem, and the advice restores it staged.
+- *abo and hledger read the same text apart:* a `type:` tag on a comment
+  line under an account's declaration is refused; such a comment stays
+  with its declaration through tidy and `account add`; a report takes an
+  account's type as hledger reads it, so `Revenues:Consulting` is in one.
+- *An amount in a commodity other than the company's is valued otherwise
+  than booked:* each bill keeps its own lots, so one paid at its own cost
+  realises nothing; a bill booked at no cost is paid at its day's price.
+- *Advice is written apart from the rule that judges it:* the company's
+  currency written `€` or `eur` is offered set as its code, not declared.
+- *A hand change waits on tidy:* a hand entry before a statement names the
+  statement taken out by hand, where tidy and unrecord waited on each other.
 
 ## Swarm round 1 of 2026-12-07, on 58ca23e: found and mended
 

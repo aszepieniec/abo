@@ -4702,7 +4702,7 @@ fn a_document_squashed_out_is_put_back_from_abos_last_change() {
     std::fs::remove_file(dir.join(&f)).unwrap();
     by_hand(&dir, "Paper bill");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains(&format!("git restore --source=refs/abo/last -- {f}")), "{said}");
+    assert!(said.contains(&format!("git restore --source=refs/abo/last --staged --worktree -- {f}")), "{said}");
 }
 
 /// A hand entry in a commodity with no price: the balance sheet valued
@@ -4805,4 +4805,150 @@ fn an_amount_in_a_currency_sign_is_advised_in_its_code() {
     by_hand(&dir, "Pens");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert!(!said.contains("commodity 1000.00 €") && said.contains("20.00 EUR"), "{said}");
+}
+
+// ---- found by the careless-user swarm on 820ea67 (round 2 under the standard) ----
+
+/// An invoice abo issued in a clone, pulled in, then reset away by hand
+/// before abo's next change: its number was given again.
+#[test]
+fn an_invoice_pulled_in_and_reset_away_is_not_numbered_again() {
+    let dir = books("pull-then-reset", &[]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    let other = dir.with_extension("clone");
+    let _ = std::fs::remove_dir_all(&other);
+    copy_dir(&dir, &other);
+    invoice(&other, "2027-0002", "2027-02-04", "70");
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:side"]);
+    git(&dir, &["merge", "-q", "--ff-only", "side"]);
+    ok(&dir, &["invoices"]);
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("invoice 2027-0002, which abo's last change held, was taken out by hand"), "{said}");
+}
+
+/// An entry redated by hand into the closed period: January changed after
+/// it was closed, and check said nothing.
+#[test]
+fn an_entry_redated_into_the_closed_period_is_a_problem() {
+    let dir = books("redated-into-closed", &[]);
+    ok(&dir, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    close(&dir, "2027-01-31");
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("2027-02-03 Pens", "2027-01-20 Pens")).unwrap();
+    by_hand(&dir, "January");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("entry 1, dated 2027-01-20, in the period abo's last change held closed"), "{said}");
+}
+
+/// A document restored as check advised was left untracked, and check then
+/// said nothing, though no clone held it.
+#[test]
+fn a_document_not_committed_is_a_problem() {
+    let dir = books("pdf-untracked", &[]);
+    let pdf = dir.with_extension("scan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
+    ok(&dir, &["bill", "--scan", pdf.to_str().unwrap(), "--issuer", "Acme", "--desc", "Paper", "--date", "2027-03-01", "Expenses:General 10", "Liabilities:Payable"]);
+    let kept = String::from_utf8_lossy(&Command::new("git").args(["ls-files", "bills"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let f = kept.lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    git(&dir, &["rm", "-q", "--cached", &f]);
+    by_hand(&dir, "Untrack");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains(&format!("{f}: not committed")), "{said}");
+}
+
+/// The company's currency written `€` or `eur` by hand: check offered to
+/// declare it, which mended nothing.
+#[test]
+fn a_currency_written_by_its_sign_is_offered_set_as_its_code() {
+    for (n, c) in [("sign", "€"), ("lower", "eur")] {
+        let dir = books(&format!("currency-{n}"), &[]);
+        std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("currency = \"EUR\"", &format!("currency = \"{c}\""))).unwrap();
+        by_hand(&dir, "Currency");
+        let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+        assert!(said.contains("`abo config set company.currency EUR`"), "{said}");
+    }
+}
+
+/// A hand entry dated before a statement: tidy and unrecord each waited on
+/// the other, and neither named the statement taken out by hand.
+#[test]
+fn a_hand_entry_before_a_statement_names_the_statement_taken_out_by_hand() {
+    let dir = books("hand-before-statement", &[]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-03-05", "--balance", "1000", "--all"]);
+    let j = read(&dir, "journal/2027.journal").replace(" = 1000.00 EUR", "");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-03 Bank fee\n    Expenses:General  3.00 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "Fee");
+    let o = abo(&dir, &["tidy"]);
+    assert!(err(&o).contains("take out by hand its entry, \"Statement of …\" on 2027-03-05"), "{}", err(&o));
+}
+
+/// Two bills in USD booked at different prices, one paid at its own cost:
+/// it realised a difference, from the other bill's lot (G-H6).
+#[test]
+fn a_bill_paid_at_its_own_cost_realises_nothing() {
+    let dir = books("bill-lots-per-debt", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
+    ok(&dir, &["bill", "--date", "2027-01-15", "--desc", "X", "Expenses:General 90", "Liabilities:Payable:USD -100 USD @@ 90 EUR"]);
+    let y = entry(&dir, &["bill", "--date", "2027-02-15", "--desc", "Y", "Expenses:General 95", "Liabilities:Payable:USD -100 USD @@ 95 EUR"]);
+    ok(&dir, &["pay", &y, "--cost", "95 EUR", "--date", "2027-03-16"]);
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+}
+
+/// A bill in USD booked with no cost, paid in EUR: the payment took its
+/// cost as the debt's, and the difference was realised unsaid.
+#[test]
+fn a_bill_booked_at_no_cost_is_paid_at_its_days_price() {
+    let dir = books("bill-no-cost", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-03-10", "USD", "0.80", "EUR"]);
+    ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    let b = entry(&dir, &["bill", "--date", "2027-03-20", "--desc", "Hosting", "Expenses:General 100 USD", "Liabilities:Payable:USD"]);
+    let said = ok(&dir, &["pay", &b, "--cost", "90 EUR", "--date", "2027-03-25"]);
+    assert!(said.contains("exchange loss") && read(&dir, "journal/2027.journal").contains("100.00 USD @@ 80.00 EUR"), "{said}");
+}
+
+/// A `type:` tag on a comment line under an account's declaration: hledger
+/// reads it as the account's, and check said nothing.
+#[test]
+fn a_type_tag_under_an_accounts_declaration_is_refused() {
+    let dir = books("type-tag-under", &[]);
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General\n  ; type: L\n")).unwrap();
+    by_hand(&dir, "Type");
+    refused(&dir, &["check"], "`type:` tag");
+}
+
+/// A comment under an account's declaration: tidy and `account add` wrote
+/// it under another account, which hledger then gave its tags.
+#[test]
+fn a_comment_under_an_accounts_declaration_stays_with_it() {
+    let dir = books("comment-under-decl", &[]);
+    let a = read(&dir, "journal/accounts.journal");
+    std::fs::write(dir.join("journal/accounts.journal"), format!("{a}account Expenses:Travel\n  ; note: trips\naccount Expenses:Rent\n")).unwrap();
+    by_hand(&dir, "Travel");
+    ok(&dir, &["tidy"]);
+    ok(&dir, &["account", "add", "Expenses:Hosting"]);
+    assert!(read(&dir, "journal/accounts.journal").contains("account Expenses:Travel\n  ; note: trips\n"), "{}", read(&dir, "journal/accounts.journal"));
+}
+
+/// An account hledger types by its name, `Revenues:Consulting`, which abo
+/// gives no class: it was in none of abo's reports.
+#[test]
+fn a_report_takes_an_accounts_type_as_hledger_reads_it() {
+    let dir = books("revenues", &[]);
+    let a = read(&dir, "journal/accounts.journal");
+    std::fs::write(dir.join("journal/accounts.journal"), a.replace("account Income:Sales\n", "account Income:Sales\naccount Revenues:Consulting\n")).unwrap();
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-04-01 Consulting job\n    Assets:Bank         500 EUR\n    Revenues:Consulting\n")).unwrap();
+    let main = read(&dir, "journal/main.journal");
+    if !main.contains("2027.journal") {
+        std::fs::write(dir.join("journal/main.journal"), format!("{main}include 2027.journal\n")).unwrap();
+    }
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "Consulting");
+    let pl = String::from_utf8_lossy(&abo(&dir, &["pl"]).stdout).into_owned();
+    assert!(pl.contains("Revenues:Consulting"), "{pl}");
 }

@@ -810,7 +810,10 @@ pub const EXCHANGE_GAINS: &str = "Income:ExchangeGains";
 fn booked(m: &Books, debt: EntryId, amount: Decimal) -> Option<Amount> {
     let d = m.debt(debt)?;
     let own = m.postings(debt).into_iter().find(|p| p.account == d.account)?;
-    let c = own.cost?;
+    // At no cost: at the price of its day, as abo values it (§5.2).
+    let home = &m.config.company.currency;
+    let day = m.entries.get(debt - 1)?.date;
+    let c = own.cost.clone().or_else(|| (own.amount.commodity != *home).then(|| m.worth(&Posting { cost: None, ..own.clone() }, day)).flatten().map(|w| Amount { quantity: w.abs(), commodity: home.clone() }))?;
     let places = m.places(&c.commodity);
     let standing = m.standing();
     // Divided first where the product would pass what a decimal holds.

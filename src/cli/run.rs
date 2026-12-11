@@ -1317,6 +1317,14 @@ fn setting_meant(s: &Store, a: &str) -> Option<String> {
     runs(&s.root, &line).then_some(line)
 }
 
+/// `abo config set company.currency` of the code the currency set by
+/// hand is written for, `€` or `eur` for EUR, where that is another.
+fn currency_meant(s: &Store) -> Option<String> {
+    let c = &s.books.config.company.currency;
+    let currency = input::sign_code(c).map(str::to_string).unwrap_or_else(|| c.to_uppercase());
+    (currency != *c && model::commodity_ok(&currency)).then(|| format!("`abo config set company.currency {currency}`"))
+}
+
 /// How the problems `abo check` lists are mended, from what each is of.
 fn mending(s: &Store) -> String {
     // Changes abo did not make come first: abo changes nothing while they
@@ -1369,6 +1377,9 @@ fn mending(s: &Store) -> String {
             }
             // A name no account takes (N13): nothing to declare; mended by hand.
             (model::Subject::Account(a), "I-A1") if !model::account_canonical(a) => continue,
+            // The company's currency written by its sign, or not in
+            // capitals: set as its code, which mends what it breaks too.
+            (_, "I-A1" | "I-E4") if currency_meant(s).is_some() => currency_meant(s).unwrap_or_default(),
             // A setting that names it, mistyped: set to the account meant.
             (model::Subject::Account(a), "I-A1") if setting_meant(s, a).is_some() => setting_meant(s, a).unwrap_or_default(),
             (model::Subject::Account(a), "I-A1") if addable(Some(&s.books), a) => format!("`abo account add {a}`"),

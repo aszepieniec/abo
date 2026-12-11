@@ -149,7 +149,8 @@ pub fn render(m: &Books) -> Files {
         let n = m.notes.decls.get(&d);
         let before: String = n.map_or(&[][..], |n| &n.before).iter().map(|l| format!("{l}\n")).collect();
         let inline = n.and_then(|n| n.inline.as_deref()).map_or(String::new(), |t| format!("  ;{t}"));
-        format!("{before}{line}{inline}\n")
+        let after: String = n.map_or(&[][..], |n| &n.after).iter().map(|l| format!("{l}\n")).collect();
+        format!("{before}{line}{inline}\n{after}")
     };
     let mut sections = vec![];
     // A moved one says where to: hledger reads it as the account's tag, and
@@ -159,7 +160,8 @@ pub fn render(m: &Books) -> Files {
         match (m.moved.get(a), n.and_then(|n| n.inline.as_deref())) {
             (Some(to), Some(t)) => {
                 let before: String = n.map_or(&[][..], |n| &n.before).iter().map(|l| format!("{l}\n")).collect();
-                format!("{before}account {a}  ; moved: {to},{t}\n")
+                let after: String = n.map_or(&[][..], |n| &n.after).iter().map(|l| format!("{l}\n")).collect();
+                format!("{before}account {a}  ; moved: {to},{t}\n{after}")
             }
             (Some(to), None) => decl(Decl::Account(a.clone()), format!("account {a}  ; moved: {to}")),
             (None, _) => decl(Decl::Account(a.clone()), format!("account {a}")),
@@ -437,7 +439,23 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
     let mut above: Vec<String> = vec![];
     let accounts = f.get("journal/accounts.journal").map(String::as_str).unwrap_or("");
     let c = commented(accounts);
+    // The declaration an indented comment line under it belongs to, as
+    // hledger reads it: kept under it, wherever tidy writes it.
+    let mut last: Option<Decl> = None;
     for (i, raw) in accounts.lines().enumerate() {
+        let indented = raw.starts_with([' ', '\t']) && raw.trim_start().starts_with(';');
+        if let (Some(d), true, false) = (&last, indented, c[i] && !raw.trim_start().starts_with(';')) {
+            // hledger takes an account's type from this tag, abo from its
+            // name's first part: kept nowhere, refused (§8).
+            if let Decl::Account(a) = d {
+                if tags(raw.trim_start().trim_start_matches(';')).iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
+                    errs.push(format!("journal/accounts.journal:{}: {a} is given a type by its `type:` tag, which hledger reads and abo does not: abo takes an account's type from its name's first part; take the tag out by hand", i + 1));
+                }
+            }
+            m.notes.decls.entry(d.clone()).or_default().after.push(raw.trim_end().into());
+            continue;
+        }
+        last = None;
         if c[i] || raw.trim_start().starts_with(';') {
             above.push(raw.trim_end().into());
             continue;
@@ -518,6 +536,7 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
         if let Err(e) = r {
             errs.push(format!("journal/accounts.journal:{}: {e}", i + 1));
         }
+        last = decl.as_ref().map(|(d, _)| d.clone());
         // Held only where there is one, as an operation holds none.
         if let Some((d, inline)) = decl.filter(|(_, inline)| inline.is_some() || !above.is_empty()) {
             let n = m.notes.decls.entry(d).or_default();

@@ -152,8 +152,19 @@ pub fn balances(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, B
     Ok(result)
 }
 
+/// A section's accounts by their type as hledger reads it, declared by a
+/// `type:` tag or by the name's first part: the report is hledger's, where
+/// it reads an account otherwise than abo's name says (§8).
 fn top(account: &str) -> String {
-    format!("acct:^{account}(:|$)")
+    let t = match account {
+        "assets" => "A",
+        "liabilities" => "L",
+        "equity" => "E",
+        "income" => "R",
+        "expenses" => "X",
+        other => return format!("acct:^{other}(:|$)"),
+    };
+    format!("type:{t}")
 }
 
 /// The accounts' balances over `query`, each in its own commodity and in
