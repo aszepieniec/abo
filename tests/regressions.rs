@@ -5640,3 +5640,197 @@ fn a_debt_at_a_unit_cost_is_offered_its_cost_as_a_total() {
     assert!(said.contains("'Expenses:General 1234.57 USD @@ 1137.41 EUR'") && !said.contains("ExchangeLosses"), "{said}");
     ok(&dir, &["book-invoice", "--number", "U-1", "--date", "2027-04-01", "--desc", "S", "Assets:Receivable 1234.57 USD @@ 1137.41 EUR", "Income:Sales -1137.41"]);
 }
+
+// ---- found by the careless-user swarm on 789148e (round 5) ----
+
+/// A command of git's, its output.
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", err(&o));
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// What `abo check` says, out and err.
+fn checked(dir: &Path) -> String {
+    let o = abo(dir, &["check"]);
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o))
+}
+
+/// A payment typed by hand with an id and `pays:`, and an entry with an id
+/// alone: the first was taken as abo's payment and committed by abo's next
+/// change; the second offered to tidy. Each is a protected difference,
+/// which `abo restore` takes out (MODEL §8, P3).
+#[test]
+fn an_entry_with_an_id_abo_does_not_hold_added_by_hand_is_taken_out_by_restore() {
+    let dir = books("r5-idhand", &["--vat", "none"]);
+    let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
+    let j = read(&dir, "journal/2027.journal");
+    for typed in [
+        format!("\n2027-04-05 Pay Hosting\n    ; id: 2\n    ; pays: {b}\n    Liabilities:Payable:EUR   100.00 EUR\n    Assets:Bank  -100.00 EUR\n"),
+        "\n2027-04-05 Tea\n    ; id: 2\n    Expenses:General   3.00 EUR\n    Assets:Cash  -3.00 EUR\n".to_string(),
+    ] {
+        std::fs::write(dir.join("journal/2027.journal"), format!("{j}{typed}")).unwrap();
+        by_hand(&dir, "typed with an id");
+        let said = checked(&dir);
+        assert!(said.contains("an entry with id 2, which abo's last commit does not hold, added by hand") && !said.contains("`abo tidy` takes it in"), "{said}");
+        refused(&dir, &["post", "--date", "2027-04-06", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "`abo restore`");
+        refused(&dir, &["tidy"], "`abo restore`");
+        assert!(ok(&dir, &["bills"]).contains("open"));
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
+
+/// An entry of abo's whose tags were garbled to name no kind, a `; bill:`
+/// written twice or `; invoice:` added under it: the books could not be
+/// read, and `abo restore` refused. A block with an id abo's last commit
+/// holds is abo's, whatever its tags say: put back.
+#[test]
+fn restore_puts_back_an_entry_of_abos_whose_tags_name_no_kind() {
+    let dir = books("r5-tags", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-05", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
+    let j = read(&dir, "journal/2027.journal");
+    for garbled in ["    ; bill:\n    ; bill:\n", "    ; bill:\n    ; invoice: 2027-0001\n"] {
+        std::fs::write(dir.join("journal/2027.journal"), j.replace("    ; bill:\n", garbled)).unwrap();
+        by_hand(&dir, "garbled");
+        refused(&dir, &["check"], "`abo restore` puts it back");
+        assert!(ok(&dir, &["restore"]).contains("entry 1"));
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
+
+/// One copy: its commits pushed, HEAD reset back, a commit by hand, and
+/// `abo restore`; then the remote, which holds abo's last commit, pulled.
+/// The two met as two lines, and the replay abo advised booked the
+/// invoice twice. The restore's commit descends from abo's last commit:
+/// the copy pushes by fast-forward, and the pull brings nothing.
+#[test]
+fn a_restore_beside_abos_line_descends_from_abos_last_commit() {
+    let dir = books("r5-restore-merge", &["--vat", "none"]);
+    let origin = dir.parent().unwrap().join("origin.git");
+    git(&dir, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+    git(&dir, &["remote", "add", "origin", &origin.to_string_lossy()]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    invoice(&dir, "2027-0001", "2027-03-02", "100");
+    git(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-07 Coffee\n    Expenses:General  3.00 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "coffee");
+    let last = abo_last(&dir);
+    ok(&dir, &["restore"]);
+    assert_eq!(git_out(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"]).split_whitespace().nth(2), Some(last.as_str()));
+    ok(&dir, &["tidy"]);
+    git(&dir, &["push", "-q"]);
+    assert!(git_out(&dir, &["pull", "--ff-only"]).contains("up to date"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(ok(&dir, &["invoices"]).matches("2027-0001").count(), 1);
+}
+
+/// The same on a branch, without a remote: a branch restored, then master
+/// checked out: said as two lines, and the replay booked an entry twice.
+/// master is now behind abo's last commit, and `abo restore` moves it on.
+#[test]
+fn a_branch_restored_then_left_is_behind_not_a_second_line() {
+    let dir = books("r5-branch-back", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "Ink", "Expenses:General 7", "Assets:Bank"]);
+    let master = git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string();
+    git(&dir, &["checkout", "-q", "-b", "old", "HEAD~1"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-05 Coffee\n    Expenses:General  3.00 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "coffee");
+    ok(&dir, &["restore"]);
+    git(&dir, &["checkout", "-q", &master]);
+    let said = checked(&dir);
+    assert!(said.contains("is behind abo's last commit") && !said.contains("two lines"), "{said}");
+    ok(&dir, &["restore"]);
+    ok(&dir, &["tidy"]);
+    let entries = ok(&dir, &["entries"]);
+    assert!(entries.matches("Ink").count() == 1 && entries.matches("Coffee").count() == 1, "{entries}");
+}
+
+/// A change by hand in the closed period, refused in one copy, pushed; a
+/// clone took HEAD as abo's last commit, wrote, and the first pulled: the
+/// change was taken in. A clone takes the latest commit of abo's in HEAD's
+/// history, and compares the commits by hand after it (MODEL §8, P4).
+#[test]
+fn a_clone_compares_the_commits_by_hand_after_abos_latest() {
+    let dir = books("r5-clone", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-10", "--desc", "Rent", "Expenses:General 1000", "Assets:Bank"]);
+    close(&dir, "2027-01-31");
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("1000.00 EUR", "100.00 EUR")).unwrap();
+    by_hand(&dir, "rent 100");
+    let clone = dir.parent().unwrap().join("clone");
+    git(dir.parent().unwrap(), &["clone", "-q", &dir.to_string_lossy(), &clone.to_string_lossy()]);
+    git(&clone, &["config", "user.name", "b"]);
+    git(&clone, &["config", "user.email", "b@example.invalid"]);
+    assert!(checked(&clone).contains("which abo's last commit holds, was changed by hand"));
+    refused(&clone, &["tidy"], "`abo restore`");
+    refused(&clone, &["post", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 5", "Assets:Bank"], "`abo restore`");
+    ok(&clone, &["restore"]);
+    assert!(ok(&clone, &["register", "Expenses:General"]).contains("1000.00 EUR"));
+}
+
+/// Books at `name`, with an entry; a copy of them with an entry of its
+/// own, fetched as `theirs`, and one more in the books: two lines.
+fn two_copies(name: &str) -> PathBuf {
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    let other = dir.with_extension("other");
+    let _ = std::fs::remove_dir_all(&other);
+    copy_dir(&dir, &other);
+    ok(&other, &["post", "--date", "2027-03-02", "--desc", "Ink", "Expenses:General 7", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-03", "--desc", "Paper", "Expenses:General 5", "Assets:Bank"]);
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:theirs"]);
+    dir
+}
+
+/// A clone of books whose HEAD is a merge of two lines of abo's,
+/// committed with git's conflict markers: the clone took HEAD as abo's
+/// last commit, and said the markers as text that cannot be read. It is
+/// said as two lines, and no log is offered to replay.
+#[test]
+fn a_clone_of_a_merge_of_two_lines_is_said_as_two_lines() {
+    let dir = two_copies("r5-clone-merge");
+    let _ = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&dir).output().unwrap();
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "merged, markers and all");
+    let clone = dir.parent().unwrap().join("clone-merge");
+    git(dir.parent().unwrap(), &["clone", "-q", dir.to_str().unwrap(), clone.to_str().unwrap()]);
+    let said = checked(&clone);
+    assert!(said.contains("the books are on two lines of history") && said.contains("git reset --hard refs/abo/last"), "{said}");
+    assert!(!said.contains("git log --format=%B") && !said.contains("commands of its log"), "{said}");
+}
+
+/// Two lines with an entry typed by hand on HEAD's: `abo check` listed
+/// "`abo tidy` takes it in as entry N" before the two lines, though nothing
+/// runs until they are one. Two lines are said alone, and no log is
+/// offered to replay.
+#[test]
+fn two_lines_are_said_alone() {
+    let dir = two_copies("r5-lines-alone");
+    git(&dir, &["reset", "-q", "--hard", "theirs"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-07 Coffee\n    Expenses:General  3.00 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "coffee");
+    let said = checked(&dir);
+    assert!(said.contains("the books are on two lines of history") && !said.contains("`abo tidy` takes it in"), "{said}");
+    assert!(!said.contains("git log --format=%B") && said.contains("made again by whoever made it"), "{said}");
+}
+
+/// A merge of a line with commits of abo's this copy's does not hold,
+/// stopped on a conflict: abo said to finish it, which makes two lines.
+/// It says to call it off.
+#[test]
+fn a_merge_of_two_lines_under_way_is_called_off() {
+    let dir = two_copies("r5-merge-off");
+    let o = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&dir).output().unwrap();
+    assert!(!o.status.success());
+    let said = checked(&dir);
+    assert!(said.contains("call off the merge") && said.contains("git merge --abort") && !said.contains("git commit"), "{said}");
+    git(&dir, &["merge", "--abort"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
