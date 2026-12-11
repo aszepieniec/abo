@@ -901,6 +901,17 @@ fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: 
         crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
     }
     let tidy = abo(&books, today, &args(&["tidy"]));
+    // What differs from abo's last commit in what abo alone writes: tidy
+    // waits on it, and `abo restore` puts it back (§8, P3).
+    if opens.as_ref().is_ok_and(|s| s.problems.iter().any(|p| store::holds_up(p))) {
+        let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
+        prop_assert!(!tidy.ok && said.contains("`abo restore`"), "{:?} {}", tidy.json, tidy.stderr);
+        let restore = abo(&books, today, &args(&["restore"]));
+        prop_assert!(restore.ok, "{:?} {}", restore.json, restore.stderr);
+        let left = store::Store::open(&books).map(|s| s.problems).unwrap_or_default();
+        prop_assert!(!left.iter().any(|p| store::holds_up(p)), "{:?}", left);
+        return Ok(());
+    }
     // A line hledger reads as a comment, say a `; next id:` edited, abo
     // keeps nowhere: tidy refuses to drop what it says, and names it.
     // Or one the store finds from git: an invoice taken out by hand, say.

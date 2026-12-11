@@ -42,11 +42,18 @@ fn blamed(porcelain: &str) -> Vec<Option<(String, usize)>> {
     out
 }
 
+mod last;
+pub use last::holds_up;
+
 pub struct Store {
     pub root: PathBuf,
     pub books: Books,
     /// What `read` found wrong, and documents or PDFs not as the books say.
     pub problems: Vec<String>,
+    /// abo's last commit (MODEL.md §8, P4), and what differs from it in
+    /// what abo alone writes (P3), which `problems` says too.
+    last: Option<String>,
+    differences: Vec<last::Difference>,
 }
 
 /// A change the rules refuse, with the rules it would break.
@@ -211,18 +218,14 @@ impl Store {
             let _ = repo::lock(&root, false);
         }
         let mut files = text_files(&root)?;
-        // Ids abo gave, up to its last change: one above them, written by
+        // Ids abo gave, up to its last commit: one above them, written by
         // hand, is no id of abo's, and its entry one typed by hand, taken in
-        // only as `abo post` would book it (§8).
-        // Not one changed by hand since abo made it: that is none of abo's (§5.4).
-        // Kept by `LAST`, not read from HEAD alone: a commit of abo's amended,
-        // reworded, squashed or reset away by hand is still what abo gave.
-        let abo_head = abo_head(&root);
-        // Committed by hand since: what follows reads the history. Not
-        // since, the books are as abo's last change left them, and none of
-        // it can differ.
-        let since = abo_head.as_deref().filter(|h| repo::git_in(&root, &["rev-parse", "HEAD", h]).is_ok_and(|o| o.lines().map(str::trim).collect::<std::collections::BTreeSet<_>>().len() == 2));
-        let by_abo = since.map(|h| given_ids(&root, Some(h), &lines_at(&root, h)));
+        // only as `abo post` would book it (§8). Read from that commit's
+        // files, `LAST`, not from HEAD's history: a commit of abo's
+        // amended, reworded, squashed or reset away by hand is still what
+        // abo gave (§8, P1).
+        let last = last::abo_last(&root);
+        let by_abo = last.as_deref().and_then(|l| files_at_in(&root, l, &["journal"]).ok()).map(|f| last::given(&f));
         // The lines set aside, by file, to name each problem at its line.
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
@@ -269,6 +272,8 @@ impl Store {
                 *p = format!("{k}:{n}:{tail}");
             }
         }
+        // Of the entries, those abo wrote: the rest are typed by hand.
+        let written = books.as_ref().map_or(0, |b| b.entries.len()).saturating_sub(problems.iter().filter(|p| p.contains("is an entry abo did not write")).count());
         let mut books = books.ok_or_else(|| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {}\n{}", problems.join("\n  "), under_way(&root).map_or_else(|| unreadable_mend(&root, &problems), |w| format!("Mend it so: {w}.")))))?;
         // An id once given is given again by nothing (G-O12): the last
         // entries taken out by hand, with the next id main.journal gave,
@@ -277,19 +282,23 @@ impl Store {
         let year = |k: &String| k.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
         let unread = files.keys().filter(|k| year(k)).any(|k| reads.as_ref().is_some_and(|r| !r.contains(k)));
         let given = if unread || problems.iter().any(|p| p.contains("neither abo nor hledger reads it")) { 0 } else { by_abo.unwrap_or(0) };
-        if given > books.entries.len() {
+        let differences = last.as_deref().map(|l| last::differences(&root, l, &files, &books, written, true)).unwrap_or_default();
+        // Entries abo's last commit holds are put back by `abo restore`,
+        // which their ids come back with: said so, not here.
+        let restored = differences.iter().any(|d| matches!(&d.part, last::Part::Block(last::Key::Id(id)) if *id > books.entries.len()));
+        if given > books.entries.len() && !restored {
             let from = books.entries.len() + 1;
             let which = if from == given { format!("entry {given} was") } else { format!("entries {from} to {given} were") };
             problems.push(format!(
                 "journal/main.journal: not as abo writes it: ids up to {given} were given, and {which} taken out by hand, with the next id it gave; `abo tidy` writes `; next id: {}` there, so that no id is given again",
                 given + 1
             ));
+        }
+        if given > books.entries.len() {
             books.entries.resize_with(given, model::Entry::gone);
         }
-        // An invoice taken out, a closed date moved back, since abo's last change.
-        if let Some(h) = since {
-            problems.extend(taken_back(&root, h, &files, &books));
-        }
+        // What differs from abo's last commit in what abo alone writes.
+        problems.extend(differences.iter().map(|d| d.said.clone()));
         // What hledger reads, where the text is not as abo writes it: as abo
         // reads it, or said, and mended by hand (MODEL.md §8).
         problems.extend(hledger_differs(&root, &files, &books));
@@ -316,47 +325,25 @@ impl Store {
                 binaries.push((model::invoice_path(&n, "pdf"), pdf.clone()));
             }
         }
-        // An invoice issued never changes (G-I3), and abo writes its .json
-        // once: one changed in a commit since, and not as it was issued, is
-        // a hand edit, which tidying would book.
-        let changed = repo::git_in(&root, &["log", "--diff-filter=M", "--name-only", "--format=", "--", "invoices"]).unwrap_or_default();
-        let mut seen = std::collections::BTreeSet::new();
-        for json in changed.lines().filter(|l| l.ends_with(".json") && seen.insert(l.to_string())) {
-            let issued = repo::git_in(&root, &["log", "--diff-filter=A", "-1", "--format=%H", "--", json]).unwrap_or_default();
-            let issued = issued.trim();
-            if issued.is_empty() {
-                continue;
-            }
-            // What it says, not how it is laid out, which tidying writes.
-            let said = |b: Option<Vec<u8>>| b.map(|b| serde_json::from_slice::<serde_json::Value>(&b).map_err(|_| b));
-            if said(std::fs::read(root.join(json)).ok()) != said(repo::git_bytes(&root, &format!("{issued}:{json}")).ok()) {
-                problems.push(format!("{json}: an issued invoice never changes, and this was changed by hand since it was issued: put it back (git restore --source={} -- {json}) and commit that", &issued[..issued.len().min(10)]));
-            }
-        }
         // What HEAD holds: a document on disk alone is in no clone (G-O1).
         let committed: std::collections::BTreeSet<String> = repo::git_in(&root, &["ls-tree", "-r", "--name-only", "HEAD", "--", "bills", "contracts", "invoices"]).unwrap_or_default().lines().map(str::to_string).collect();
-        for (rel, hash) in binaries {
+        // One abo's last commit holds otherwise is said with the
+        // differences from it, and put back by `abo restore`.
+        let restores: std::collections::BTreeSet<&str> = differences.iter().filter_map(|d| match &d.part {
+            last::Part::Document(p) => Some(p.as_str()),
+            _ => None,
+        }).collect();
+        for (rel, hash) in binaries.into_iter().filter(|(rel, _)| !restores.contains(rel.as_str())) {
             match std::fs::read(root.join(&rel)) {
                 Ok(bytes) if sha256(&bytes) == hash && !committed.is_empty() && !committed.contains(&rel) => problems.push(format!("{rel}: not committed: commit it (git add -- {rel}, then git commit)")),
                 Ok(bytes) if sha256(&bytes) == hash => {}
                 Ok(_) => problems.push(format!("{rel}: changed since it was filed: its hash is not the one the books hold")),
-                Err(_) => {
-                    // Where git holds it as filed: the last commit, or the
-                    // one before that which took it out, abbreviated.
-                    let last = repo::git_in(&root, &["rev-list", "-1", "HEAD", "--", &rel]).unwrap_or_default();
-                    let last = last.trim();
-                    let filed = |r: &str| repo::git_bytes(&root, &format!("{r}:{rel}")).is_ok_and(|b| sha256(&b) == hash);
-                    problems.push(match () {
-                        _ if filed("HEAD") => format!("{rel}: missing: put it back (git restore --source=HEAD --staged --worktree -- {rel})"),
-                        _ if !last.is_empty() && filed(&format!("{last}~1")) => format!("{rel}: missing: put it back (git restore --source={}~1 --staged --worktree -- {rel}) and commit that", &last[..last.len().min(10)]),
-                        // A squash by hand leaves no commit that took it out: abo's last holds it.
-                        _ if filed(LAST) => format!("{rel}: missing: put it back (git restore --source={LAST} --staged --worktree -- {rel}) and commit that"),
-                        _ => format!("{rel}: missing"),
-                    });
-                }
+                // Where HEAD holds it as filed, taken out and not committed.
+                Err(_) if repo::git_bytes(&root, &format!("HEAD:{rel}")).is_ok_and(|b| sha256(&b) == hash) => problems.push(format!("{rel}: missing: put it back (git restore --source=HEAD --staged --worktree -- {rel})")),
+                Err(_) => problems.push(format!("{rel}: missing")),
             }
         }
-        let mut s = Store { root, books, problems };
+        let mut s = Store { root, books, problems, last, differences };
         // An entry typed by hand that tidy would not take in: no `abo tidy`
         // offered for it.
         if s.problems.iter().any(|p| p.contains("is an entry abo did not write")) && model::check(&s.books).is_empty() && matches!(s.taken_in(), Ok(Err(_))) {
@@ -437,7 +424,67 @@ impl Store {
         if let Some(why) = self.hand_edit()? {
             return Err(amiss(AmissKind::HandEdit, why));
         }
+        if let Some(why) = self.held_up() {
+            return Err(amiss(AmissKind::Problems, why));
+        }
         Ok(())
+    }
+
+    /// What holds every change up but `abo restore`, if anything: each
+    /// difference from abo's last commit in what abo alone writes, with its
+    /// mend (MODEL.md §8, P3); a merge of two lines, each with changes of
+    /// abo's, with the books put back to one (P4).
+    pub fn held_up(&self) -> Option<String> {
+        let mend = self.restore_mend()?;
+        let these: Vec<&str> = self.differences.iter().map(|d| d.said.as_str()).collect();
+        Some(format!("the books differ from abo's last commit in what abo alone writes:\n  {}\n{mend}", these.join("\n  ")))
+    }
+
+    /// How what differs from abo's last commit is mended, if anything does:
+    /// by `abo restore` (P3), or, two lines of history merged, by the books
+    /// put back to one (P4).
+    pub fn restore_mend(&self) -> Option<String> {
+        if self.differences.iter().any(|d| d.part == last::Part::Lines) {
+            return Some("the books put back to one line, as said: abo makes no change until then, and `abo restore` does not mend it (MODEL §8, P4)".into());
+        }
+        (!self.differences.is_empty()).then(|| "`abo restore`, which puts back what abo's last commit holds: abo makes no other change until then (MODEL §8, P3). An entry meant otherwise is then changed as abo changes one: `abo revert`, and booked again".into())
+    }
+
+    /// `abo restore`: each part of the books that differs from abo's last
+    /// commit in what abo alone writes, put back as that commit holds it —
+    /// an entry among the others of its file, a file abo alone writes
+    /// whole, a document's bytes — and committed as a change of abo's (§8,
+    /// P3). The commit, and what was put back.
+    pub fn restore(&mut self) -> Result<(String, Vec<String>)> {
+        if let Some(why) = self.hand_edit()? {
+            return Err(amiss(AmissKind::HandEdit, why));
+        }
+        if let Some(d) = self.differences.iter().find(|d| d.part == last::Part::Lines) {
+            return Err(amiss(AmissKind::Problems, d.said.clone()));
+        }
+        let Some(rev) = self.last.clone().filter(|_| !self.differences.is_empty()) else {
+            bail!("nothing abo alone writes differs from abo's last commit: there is nothing to put back");
+        };
+        let held = last::held(&self.root, &rev).context("abo's last commit cannot be read")?;
+        let mut parts: Vec<last::Part> = self.differences.iter().map(|d| d.part.clone()).collect();
+        parts.sort();
+        parts.dedup();
+        let (puts, mut gone) = last::restored(&self.root, &held, &self.books, &parts)?;
+        let tracked = repo::git_in(&self.root, &["ls-files", "-z"])?;
+        gone.retain(|f| self.root.join(f).exists() || tracked.split('\0').any(|t| t == f));
+        let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
+        paths.sort();
+        paths.dedup();
+        let said: Vec<String> = self.differences.iter().map(|d| d.said.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default().to_string()).collect();
+        if paths.is_empty() {
+            bail!("`abo restore` found nothing to write back, where the books differ from abo's last commit:\n  {}\nthis is a bug in abo", said.join("\n  "));
+        }
+        let what = "Put back what abo's last commit holds";
+        let argv = vec!["restore".to_string()];
+        let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+        let commit = self.commit(&paths, &puts, &gone, &[], &message(what, &[(&argv, what)]))?;
+        *self = Store::open(&self.root)?;
+        Ok((commit, said))
     }
 
     /// What is to be said of changes abo did not make, if there are any:
@@ -566,8 +613,10 @@ impl Store {
     /// The problems a hand edit not committed brings: those the books hold
     /// that the last commit did not, each with its place.
     pub fn broken_by_hand(&self) -> Result<Vec<String>> {
-        let (before, _) = read_files(&self.root, &head_files(&self.root)?, None);
-        let before = before.map(|b| model::check(&b)).unwrap_or_default();
+        let head_files = head_files(&self.root)?;
+        let (before_books, read) = read_files(&self.root, &head_files, None);
+        let head_abos = before_books.as_ref().map_or(0, |b| b.entries.len()).saturating_sub(read.iter().filter(|p| p.contains("is an entry abo did not write")).count());
+        let before = before_books.as_ref().map(model::check).unwrap_or_default();
         let mut broken: Vec<String> = model::check(&self.books)
             .iter()
             .filter(|v| !before.iter().any(|b| b.code == v.code && b.what == v.what))
@@ -576,11 +625,14 @@ impl Store {
         // A change typed into what abo derives changes nothing: committing
         // it is no way to settle it.
         broken.extend(self.problems.iter().filter(|p| p.contains("a change typed here changes nothing")).cloned());
-        // What the last commit held that is to be put back, committed.
-        if let Ok(files) = text_files(&self.root) {
-            // Not what abo's last change says of the same invoice already.
-            let of = |p: &str| p.split(", which abo's last change held").next().map(str::to_string);
-            broken.extend(taken_back(&self.root, "HEAD", &files, &self.books).into_iter().filter(|p| !self.problems.iter().any(|q| q == p || of(q) == of(p))));
+        // What differs from abo's last commit on disk alone: put back, not
+        // committed.
+        if let (Some(l), Some(head)) = (&self.last, &before_books) {
+            let held = last::differences(&self.root, l, &head_files, head, head_abos, false);
+            // Said for information alone: no abo command is a way out of a
+            // change not committed.
+            let what = |p: &str| format!("{}; {}", p.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default(), last::RESTORE.split(':').next().unwrap_or_default());
+            broken.extend(self.differences.iter().filter(|d| !held.iter().any(|h| h.part == d.part)).map(|d| what(&d.said)));
         }
         Ok(broken)
     }
@@ -922,12 +974,20 @@ impl Store {
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };
             return Ok(Some(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert <entry>`{after}")));
         }
+        // What `abo restore` put back stays: taken back, a change by hand
+        // would be abo's last commit's (§8, P3).
+        if body.lines().any(|l| l == "abo restore") { // not said
+            return Ok(Some(format!("the last change, {head}, put back what abo's last commit held, changed by hand: `abo undo` does not take it back, as abo's commit would then hold the change by hand")));
+        }
         // A change abo did not make: taken out, not committed, which would
         // be the last change, and abo's could not be undone.
         if let Some(why) = self.hand_edit_as(true)? {
             return Ok(Some(why));
         }
         if let Some(why) = self.git_holds_undo_up()? {
+            return Ok(Some(why));
+        }
+        if let Some(why) = self.held_up() {
             return Ok(Some(why));
         }
         if repo::git_in(&self.root, &["rev-parse", "--verify", "-q", "HEAD~1"]).is_err() {
@@ -1274,7 +1334,14 @@ fn head_files(root: &Path) -> Result<Files> {
 
 /// The text files `render` writes, as commit `rev` has them.
 fn files_at(root: &Path, rev: &str) -> Result<Files> {
-    let names = repo::git_in(root, &["ls-tree", "-r", "--name-only", rev, "--", "abo.toml", "journal", "invoices", "bills/index", "contracts", "partners.toml"])?;
+    files_at_in(root, rev, &["abo.toml", "journal", "invoices", "bills/index", "contracts", "partners.toml"])
+}
+
+/// Those of them under `paths`.
+fn files_at_in(root: &Path, rev: &str, paths: &[&str]) -> Result<Files> {
+    let mut ls = vec!["ls-tree", "-r", "--name-only", rev, "--"];
+    ls.extend(paths);
+    let names = repo::git_in(root, &ls)?;
     let mut f = Files::new();
     let contract = |n: &str| n == "contracts/index" || n.strip_prefix("contracts/").is_some_and(|c| c.ends_with(".toml") && !c.contains('/'));
     for rel in names.lines().filter(|n| ["abo.toml", "bills/index", "invoices/index", "partners.toml"].contains(n) || contract(n) || n.ends_with(".journal") || n.ends_with(".json")) {
@@ -1316,134 +1383,6 @@ pub(crate) fn message(subject: &str, changes: &[(&[String], &str)]) -> String {
         m += &format!("\nGateway-User: {}\n", one(&user));
     }
     m
-}
-
-/// What abo's change `h` held that was taken out by hand since, and is put
-/// back: an invoice number, issued or claimed (G-I3, G-O12); a closed date,
-/// moved back (N6, G-P1). `files` and `books` as they are now.
-fn taken_back(root: &Path, h: &str, files: &Files, books: &Books) -> Vec<String> {
-    let mut problems = vec![];
-    let then: std::collections::BTreeSet<String> = repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|p| repo::git_in(root, &["show", &format!("{h}:{p}")]).ok())
-        .flat_map(|t| invoice_numbers(&t))
-        .collect();
-    let now: std::collections::BTreeSet<String> = files.iter().filter(|(k, _)| k.starts_with("journal/")).flat_map(|(_, t)| invoice_numbers(t)).collect();
-    let short = repo::git_in(root, &["rev-parse", "--short", h]).map_or(h.to_string(), |s| s.trim().to_string());
-    // Its date changed: what was issued printed the other (G-I3).
-    let dated = |texts: &mut dyn Iterator<Item = String>| -> std::collections::BTreeMap<String, String> {
-        texts.flat_map(|t| t.split("\n\n").filter_map(|b| Some((b.trim_start().split_whitespace().next()?.to_string(), invoice_numbers(b)))).flat_map(|(d, ns)| ns.into_iter().map(move |n| (n, d.clone()))).collect::<Vec<_>>()).collect()
-    };
-    let was = dated(&mut repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"]).unwrap_or_default().lines().filter_map(|p| repo::git_in(root, &["show", &format!("{h}:{p}")]).ok()));
-    let is = dated(&mut files.iter().filter(|(k, _)| k.starts_with("journal/")).map(|(_, t)| t.clone()));
-    for (n, d) in &was {
-        if let Some(now) = is.get(n).filter(|now| *now != d) {
-            problems.push(format!("journal/: invoice {n}, which abo's last change held dated {d}, is dated {now}, changed by hand; an issued invoice never changes: put {d} back by hand, and commit that"));
-        }
-    }
-    // Its .json, which abo writes once: another in its place, by a merge
-    // say, is an issued invoice changed by hand (G-I3).
-    let said = |b: Option<Vec<u8>>| b.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    for n in then.intersection(&now) {
-        let json = model::invoice_path(n, "json");
-        let (was, is) = (said(repo::git_bytes(root, &format!("{h}:{json}")).ok()), said(std::fs::read(root.join(&json)).ok()));
-        if was.is_some() && is.is_some() && was != is {
-            problems.push(format!("{json}: invoice {n}, which abo's last change held, was changed by hand; an issued invoice never changes: put it back as it was, its entry and its files under invoices/ with it (`git checkout {short} -- journal invoices` puts both as abo's last change left them), and commit that"));
-        }
-    }
-    for n in then.difference(&now) {
-        problems.push(format!("journal/: invoice {n}, which abo's last change held, was taken out by hand; an issued invoice never changes: put it back as it was, its entry and its files under invoices/ with it (`git checkout {short} -- journal invoices` puts both as abo's last change left them), and commit that"));
-    }
-    let then = repo::git_in(root, &["show", &format!("{h}:abo.toml")]).ok().and_then(|t| {
-        t.lines().find_map(|l| l.trim().strip_prefix("closed_through").map(|r| r.trim_start().trim_start_matches('=').trim().trim_matches('"').to_string())).and_then(|d| d.parse::<model::Date>().ok())
-    });
-    // An entry in the period abo's last change held closed, changed or taken
-    // out by hand since: a closed period stays as it is (N6). What hledger
-    // reads compared, a comment apart.
-    if let Some(closed) = then {
-        // Each entry by its id: its file, its date, and what hledger reads.
-        let read = |p: &str, t: &str, all: &mut std::collections::BTreeMap<String, (String, model::Date, String)>| {
-            for b in t.split("\n\n") {
-                let b = b.trim_matches('\n');
-                let Some(date) = b.split_whitespace().next().and_then(|d| d.parse::<model::Date>().ok()) else { continue };
-                let Some(id) = b.lines().find_map(|l| l.trim().strip_prefix("; id: ")) else { continue };
-                let said: Vec<&str> = b.lines().map(|l| l.split(';').next().unwrap_or_default().trim_end()).filter(|l| !l.trim().is_empty()).collect();
-                all.insert(id.trim().to_string(), (p.to_string(), date, said.join("\n")));
-            }
-        };
-        let (mut was, mut is) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
-        for p in repo::git_in(root, &["ls-tree", "--name-only", h, "journal/"]).unwrap_or_default().lines() {
-            read(p, &repo::git_in(root, &["show", &format!("{h}:{p}")]).unwrap_or_default(), &mut was);
-        }
-        for (p, t) in files.iter().filter(|(k, _)| k.starts_with("journal/")) {
-            read(p, t, &mut is);
-        }
-        // In the closed period then or now: taken out, changed, or dated
-        // into it or out of it.
-        for id in was.keys().chain(is.keys()).collect::<std::collections::BTreeSet<_>>() {
-            let (then, now) = (was.get(id), is.get(id));
-            let (p, d) = match (then, now) {
-                (Some((p, d, _)), _) if *d <= closed => (p, *d),
-                (_, Some((p, d, _))) if *d <= closed => (p, *d),
-                _ => continue,
-            };
-            let how = match (then, now) {
-                (Some((_, a, x)), Some((_, b, y))) if a == b && x == y => continue,
-                (Some(_), Some(_)) => "changed",
-                (Some(_), None) => "taken out",
-                // Typed by hand, not given by abo: the rules on hand entries say it (N2).
-                (None, _) => continue,
-            };
-            problems.push(format!("{p}: entry {id}, dated {d}, in the period abo's last change held closed through {closed}, was {how} by hand; a closed period stays as it is (N6): put it back as it was (git diff {short} -- {p} shows what changed), and commit that"));
-        }
-    }
-    if let Some(then) = then.filter(|t| books.config.company.closed_through.is_none_or(|now| now < *t)) {
-        let now = books.config.company.closed_through.map_or("nothing".to_string(), |d| d.to_string());
-        problems.push(format!("abo.toml: company.closed_through says {now}, where abo's last change held {then}; a closed period stays closed (N6): put {then} back by hand, and commit that"));
-    }
-    problems
-}
-
-/// The invoice numbers a journal's text holds: an invoice's abo issued, or
-/// its credit note's; one written elsewhere, or its credit note's.
-fn invoice_numbers(text: &str) -> Vec<String> {
-    text.split("\n\n")
-        .flat_map(|block| {
-            let reverses = block.contains("    ; reverses: ");
-            block
-                .lines()
-                .filter_map(|l| {
-                    let l = l.trim_start().strip_prefix("; ")?;
-                    let (k, v) = l.split_once(": ")?;
-                    (k == "invoice" || k == "external-invoice" || (k == "number" && reverses)).then(|| v.trim().to_string())
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// The highest id abo's commits gave, of those `lines` names, as abo made
-/// them: an entry's they wrote, or one below a next id main.journal took.
-/// An id a commit by hand wrote, or one of abo's amended by hand, is none
-/// of abo's (§8, §5.4), nor one abo's took out.
-// ponytail: reads every commit's journal diff, on each open after a commit
-// made by hand; a cached highest id per commit if that grows slow.
-fn given_ids(root: &Path, upto: Option<&str>, lines: &[serde_json::Value]) -> usize {
-    let ours: std::collections::BTreeSet<&str> = lines.iter().filter(|l| l["changed_by_hand"] != true).filter_map(|l| l["commit"].as_str()).collect();
-    let out = repo::git_in(root, &["log", "--no-ext-diff", "--format=commit %H", "-p", "-G", "id: ", upto.unwrap_or("HEAD"), "--", "journal/"]).unwrap_or_default();
-    let mut abos = false;
-    let mut most = 0;
-    for l in out.lines() {
-        if let Some(h) = l.strip_prefix("commit ") {
-            abos = ours.iter().any(|o| !o.is_empty() && h.starts_with(o));
-            continue;
-        }
-        let Some(l) = l.strip_prefix('+').filter(|_| abos).map(str::trim_start) else { continue };
-        let n = l.strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).or_else(|| l.strip_prefix("; next id: ").and_then(|n| n.trim().parse::<usize>().ok()).map(|n| n.saturating_sub(1)));
-        most = most.max(n.unwrap_or(0));
-    }
-    most
 }
 
 /// The files hledger reads from main.journal, in the order it reads them,
@@ -1771,25 +1710,6 @@ pub const LAST: &str = "refs/abo/last";
 /// HEAD recorded as abo's last commit, once abo has made it.
 fn mark(root: &Path) -> Result<()> {
     repo::git_in(root, &["update-ref", LAST, "HEAD"]).map(drop)
-}
-
-/// abo's last commit: the one `LAST` names, or a later one of abo's the
-/// log of HEAD reads, as where `LAST` was not yet moved, or is not there,
-/// in books cloned or older than it.
-fn abo_head(root: &Path) -> Option<String> {
-    let marked = repo::git_in(root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).ok().map(|h| h.trim().to_string());
-    let logged = lines(root).iter().rev().find(|l| l["changed_by_hand"] != true).and_then(|l| l["commit"].as_str().map(String::from));
-    match (marked, logged) {
-        // A later commit of abo's, taken in by a pull say: kept from now on,
-        // so that a reset past it gives nothing it gave again.
-        (Some(m), Some(l)) if repo::git_in(root, &["merge-base", "--is-ancestor", &m, &l]).is_ok() => {
-            if !l.starts_with(&m) && !m.starts_with(&l) {
-                let _ = repo::git_in(root, &["update-ref", LAST, &l]);
-            }
-            Some(l)
-        }
-        (m, l) => m.or(l),
-    }
 }
 
 /// The log's lines of the history up to `rev`, as `lines` reads HEAD's.

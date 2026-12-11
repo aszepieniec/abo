@@ -679,6 +679,11 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let commit = s.undo()?;
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
         }
+        Cmd::Restore => {
+            let mut s = Store::open(&here)?;
+            let (commit, said) = s.restore()?;
+            emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || format!("Put back as abo's last commit holds them:\n  {}\nCommitted {commit}.", said.join("\n  ")))
+        }
         Cmd::Company { name, address, country, tax_id } => {
             let mut s = Store::open(&here)?;
             let c = &s.books.config.company;
@@ -1331,6 +1336,11 @@ fn mending(s: &Store) -> String {
     // are there, so no abo command is a way out of them.
     if let Ok(Some(why)) = s.hand_edit() {
         return format!("To mend them, first:\n{why}");
+    }
+    // What differs from abo's last commit holds every change up but
+    // `abo restore`, which is the one mend.
+    if let Some(mend) = s.restore_mend() {
+        return format!("To mend them, first:\n  {mend}");
     }
     let mut how: Vec<String> = vec![];
     let broken = model::check(&s.books);
