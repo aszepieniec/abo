@@ -5637,3 +5637,35 @@ fn a_debt_at_a_unit_cost_is_offered_its_cost_as_a_total() {
     assert!(said.contains("'Expenses:General 1234.57 USD @@ 1137.41 EUR'") && !said.contains("ExchangeLosses"), "{said}");
     ok(&dir, &["book-invoice", "--number", "U-1", "--date", "2027-04-01", "--desc", "S", "Assets:Receivable 1234.57 USD @@ 1137.41 EUR", "Income:Sales -1137.41"]);
 }
+
+// ---- found by the careless-user swarm on 789148e (round 5) ----
+
+/// A credit on a bill, and on an invoice, in EUR, once their VAT account
+/// held USD: refused (N12), and declaring the account in EUR changed
+/// nothing. The credit's VAT goes to the VAT account's account in EUR, as
+/// any posting there in EUR does (G-O15), and a second credit still counts
+/// the first's, so that the two take back the whole VAT.
+#[test]
+fn a_credits_vat_goes_where_any_posting_in_its_commodity_does() {
+    let dir = books("credit-vat-routed", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["account", "add", "Expenses:Discounts"]);
+    let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Shop", "Expenses:General 100", "Assets:VAT:Input 8.10", "Liabilities:Payable"]);
+    ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT reclaimed", "Assets:VAT:Input -8.10", "Assets:Bank"]);
+    ok(&dir, &["bill", "--date", "2027-02-03", "--desc", "Dev", "Expenses:General 50 USD", "Assets:VAT:Input 5 USD", "Liabilities:Payable"]);
+    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|A", "--date", "2027-02-01"]);
+    let i = "2027-0001".to_string();
+    ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT remitted", "Liabilities:VAT:Output 8.10", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-02-03", "--desc", "VAT in USD", "Liabilities:VAT:Output -5 USD", "Assets:Bank:USD 5 USD"]);
+    for (debt, to) in [(&b, "Expenses:General"), (&i, "Expenses:Discounts")] {
+        ok(&dir, &["write-off", debt, "--credit", "--to", to, "--amount", "54.05", "--date", "2027-02-04"]);
+        ok(&dir, &["write-off", debt, "--credit", "--to", to, "--amount", "54.05", "--date", "2027-02-05"]);
+    }
+    let j = read(&dir, "journal/2027.journal");
+    assert_eq!(j.matches("Assets:VAT:Input:EUR").count(), 2, "{j}");
+    assert_eq!(j.matches("Liabilities:VAT:Output:EUR").count(), 2, "{j}");
+    let bal = ok(&dir, &["balance", "VAT", "--flat"]);
+    assert!(bal.contains("-8.10 EUR") && bal.contains("8.10 EUR"), "{bal}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}

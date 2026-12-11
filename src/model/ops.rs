@@ -686,7 +686,9 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
 /// A write-off as a credit: the VAT the debt booked taken back from `to`'s
 /// posting, in proportion to what is credited of the debt's total, worked
 /// out to the commodity's places over every credit of it so far, so that
-/// credits of the whole take back its VAT exactly (N3, I-K1).
+/// credits of the whole take back its VAT exactly (N3, I-K1). Each share
+/// goes where any posting to its VAT account in the commodity goes: to
+/// the account's account in it, while the account holds another (G-O15).
 fn credited(m: &Books, debt: EntryId, amount: Decimal, costed: bool, e: &mut Entry) -> Result<(), String> {
     let d = m.debt(debt).ok_or_else(|| format!("{} is not a bill or an invoice", name(m, debt)))?;
     // On a VAT account, or on its account in a commodity (I-A3).
@@ -713,15 +715,25 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, costed: bool, e: &mut Ent
     // Its earlier credits: what writes it off and takes back VAT.
     let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, .. } if *of == debt) && m.postings(i).iter().any(|q| is_vat(&q.account))).collect();
     let places = m.places(&d.owed.commodity);
-    let Kind::Payment { postings, .. } = &mut e.kind else { unreachable!() };
-    let mut taken = Decimal::ZERO;
+    // What the debt booked on each VAT account, it or its account in the
+    // commodity alike.
+    let mut on: BTreeMap<&str, Decimal> = BTreeMap::new();
     for p in &booked {
-        // Credited so far, by earlier credits, of this VAT account.
-        let already: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == p.account).map(|q| q.amount.quantity).sum();
-        let credited: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == d.account).map(|q| q.amount.quantity.abs()).sum::<Decimal>() + amount;
-        let share = -round(p.amount.quantity * credited / total, places) - already;
+        *on.entry(m.base_of(&p.account)).or_default() += p.amount.quantity;
+    }
+    let date = e.date;
+    let commodity = &d.owed.commodity;
+    let Kind::Payment { postings, .. } = &mut e.kind else { unreachable!() };
+    let credited: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == d.account).map(|q| q.amount.quantity.abs()).sum::<Decimal>() + amount;
+    let mut taken = Decimal::ZERO;
+    for (vat, booked) in on {
+        // Taken back so far, by earlier credits, from this VAT account or
+        // its account in the commodity.
+        let already: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| m.base_of(&q.account) == vat && q.amount.commodity == *commodity).map(|q| q.amount.quantity).sum();
+        let share = -round(booked * credited / total, places) - already;
         if !share.is_zero() {
-            postings.push(Posting::new(&p.account, share, &p.amount.commodity));
+            // Where any posting to it in the commodity goes (G-O15, N12).
+            postings.push(Posting::new(&suffixed_on(m, vat, commodity, Some(date)), share, commodity));
             taken += share;
         }
     }
