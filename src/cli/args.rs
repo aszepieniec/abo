@@ -871,9 +871,13 @@ pub(crate) enum Cmd {
         /// Choose one a VAT box does not count as turnover.
         #[arg(long)]
         to: String,
-        /// Defaults to today.
+        /// Defaults to the document's date, else today.
         #[arg(long)]
         date: Option<String>,
+        /// A credit's credit note, filed, by its path or hash: `abo file`
+        /// files it first.
+        #[arg(long, requires = "credit")]
+        document: Option<String>,
     },
     /// The latest changes from the log, oldest first, the last change at the
     /// foot, as a terminal shows the end.

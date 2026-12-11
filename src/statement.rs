@@ -216,18 +216,19 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
         }
     }
     // Of what is held, or owed, with no price: what it cost, in share.
+    let debts = s.books.debt_accounts();
     let at_lot_cost = |a: &str, bag: &Bag| -> Option<Bag> {
-        let owed = crate::model::class(a) == "Liabilities";
+        let side = crate::model::Books::side(&debts, a);
         let mut v = Bag::new();
         for (c, q) in bag.iter().filter(|(_, q)| !q.is_zero()) {
             if *c == home {
                 *v.entry(home.clone()).or_default() += q;
                 continue;
             }
-            if exchanged.unvalued.contains(&(c.clone(), owed)) {
+            if exchanged.unvalued.contains(&(c.clone(), side)) {
                 return None;
             }
-            let (held, cost) = lots.get(&(c.clone(), owed))?.iter().fold((Decimal::ZERO, Decimal::ZERO), |(h, k), l| (h + l.0, k + l.1));
+            let (held, cost) = lots.get(&(c.clone(), side))?.iter().fold((Decimal::ZERO, Decimal::ZERO), |(h, k), l| (h + l.0, k + l.1));
             if held.is_zero() {
                 return None;
             }

@@ -566,6 +566,34 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     .filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c))
                     .map(|(c, s)| format!("'{} {} {c}'", if s.is_sign_negative() { super::ops::EXCHANGE_LOSSES } else { super::ops::EXCHANGE_GAINS }, (-*s).normalize()))
                     .collect();
+                // A debt moves no money when booked, and takes no such
+                // posting: its cost the total its other side states (§2.3).
+                // The debt's own posting at a cost, else the one posting at
+                // a cost; the debt's an external invoice's debit, a bill's
+                // credit to a liability.
+                let debt = |p: &Posting| match op {
+                    Op::External { .. } => p.amount.quantity > Decimal::ZERO,
+                    _ => class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO,
+                };
+                if matches!(op, Op::Bill { .. } | Op::External { .. }) && !small.is_empty() && small.len() == off.len() {
+                    let at = |c: &str| {
+                        let costed: Vec<&Posting> = ps.iter().filter(|p| p.cost.as_ref().is_some_and(|k| k.commodity == c)).collect();
+                        costed.iter().find(|p| debt(p)).or(costed.first().filter(|_| costed.len() == 1)).copied()
+                    };
+                    let totals: Option<Vec<String>> = sums
+                        .iter()
+                        .filter(|(_, s)| !s.is_zero())
+                        .map(|(c, s)| at(c).map(|p| format!("'{} {} {} @@ {} {c}'", p.account, p.amount.quantity.normalize(), p.amount.commodity, (p.cost.as_ref().map_or(Decimal::ZERO, |k| k.quantity) - *s).abs().normalize())))
+                        .collect();
+                    if let Some(totals) = totals {
+                        let what = if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" };
+                        return vec![format!(
+                            "the postings come to {} where they should come to nought, less than the smallest unit shown: {what} moves no money when it is booked, and takes no exchange gain or loss; its cost is the total its other side states, written after @@: {}",
+                            and(&off),
+                            and(&totals)
+                        )];
+                    }
+                }
                 if !small.is_empty() {
                     let units: Vec<String> = sums.iter().filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c)).map(|(c, _)| format!("{} {c}", unit(c))).collect();
                     return vec![format!(
@@ -724,8 +752,8 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 v.push(format!("another document is filed as {path}"));
             }
             if let Some(b) = bill {
-                match m.entry(*b) {
-                    Some(Entry { kind: Kind::Bill(..) | Kind::Plain(..), date: bd, .. }) => {
+                match m.entry(*b).filter(|_| m.takes_document(*b)) {
+                    Some(Entry { date: bd, .. }) => {
                         if bd != date {
                             v.push(format!("{} is dated {bd}; its document cannot be dated {date}", name(m, *b)));
                         }
@@ -733,7 +761,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                             v.push(format!("{} has a document already: {}", name(m, *b), d.path(h)));
                         }
                     }
-                    _ => v.push(format!("{} is neither a bill nor an entry booked by hand, which alone take a document", name(m, *b))),
+                    _ => v.push(format!("{} is neither a bill, an entry booked by hand, nor a credit, which alone take a document", name(m, *b))),
                 }
             }
             v

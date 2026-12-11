@@ -25,7 +25,8 @@ pub enum Op {
     /// `cost`: what was paid, when in another commodity than the debt's.
     Pay { debt: EntryId, date: Date, amount: Decimal, from: Account, cost: Option<Amount> },
     /// `amount`: of what is open, in the debt's commodity; all of it when none.
-    WriteOff { debt: EntryId, date: Date, to: Account, amount: Option<Decimal>, credit: bool },
+    /// `document`: a credit's, its credit note, filed.
+    WriteOff { debt: EntryId, date: Date, to: Account, amount: Option<Decimal>, credit: bool, document: Option<Hash> },
     /// Of an external invoice, its credit note's printed number and PDF,
     /// each if given: the PDF's hash and extension, filed with it.
     Revert { entry: EntryId, date: Date, number: Option<String>, document: Option<(Hash, String)> },
@@ -218,7 +219,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let vat: Vec<Account> = m.vat_accounts().into_iter().cloned().collect();
             let mut owed = BTreeSet::new();
             for p in postings.iter_mut() {
-                if class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) && !vat.contains(&p.account) {
+                if class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) && !vat.iter().any(|v| v == m.base_of(&p.account)) {
                     p.account = owed_on(m, &p.account, &p.amount.commodity);
                     n.accounts.insert(p.account.clone());
                     owed.insert(p.amount.commodity.clone());
@@ -313,7 +314,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             n.entries.push(entry(date, description, Kind::External(postings, more)));
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
-        Op::WriteOff { debt, date, to, amount, credit } => {
+        Op::WriteOff { debt, date, to, amount, credit, document } => {
             let standing = m.standing();
             let open = m.open(debt, &standing);
             if m.debt(debt).is_some() && open <= Decimal::ZERO {
@@ -332,6 +333,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 credited(m, debt, amount, cost.is_some(), &mut e)?;
             }
             n.entries.push(e);
+            match document {
+                Some(_) if !credit => return Err("a write-off takes a document as a credit alone, its credit note: --credit".into()),
+                Some(h) => booked_with(m, &mut n, &h, date, "credit")?,
+                None => {}
+            }
         }
         Op::Revert { entry: id, date, number, document } => {
             n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
@@ -683,20 +689,29 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
 /// credits of the whole take back its VAT exactly (N3, I-K1).
 fn credited(m: &Books, debt: EntryId, amount: Decimal, costed: bool, e: &mut Entry) -> Result<(), String> {
     let d = m.debt(debt).ok_or_else(|| format!("{} is not a bill or an invoice", name(m, debt)))?;
+    // On a VAT account, or on its account in a commodity (I-A3).
     let vat = m.vat_accounts();
-    let booked: Vec<Posting> = m.postings(debt).into_iter().filter(|p| vat.contains(&&p.account)).collect();
+    let is_vat = |a: &str| vat.iter().any(|v| v.as_str() == m.base_of(a));
+    let booked: Vec<Posting> = m.postings(debt).into_iter().filter(|p| is_vat(&p.account)).collect();
     if booked.is_empty() {
         return Ok(());
     }
-    // ponytail: a debt in another commodity than its VAT's would need the
-    // VAT valued at the debt's cost; refused until a bill like it is met.
-    if costed || booked.iter().any(|p| p.amount.commodity != d.owed.commodity) {
-        return Err(format!("{} owes in another commodity than its VAT: write it off without --credit, and take back its VAT by a plain entry", name(m, debt)));
+    // ponytail: a debt at a cost would need its VAT taken back at its
+    // share of that cost; refused until a bill like it is met.
+    let why = if costed {
+        Some(("is owed in another commodity than the company's", "at its cost"))
+    } else if booked.iter().any(|p| p.amount.commodity != d.owed.commodity) {
+        Some(("owes in another commodity than its VAT", "as it was booked"))
+    } else {
+        None
+    };
+    if let Some((what, how)) = why {
+        return Err(format!("{} {what}: write it off without --credit, and take back its VAT {how} by a plain entry", name(m, debt)));
     }
     let total = d.owed.quantity.abs();
     let standing = m.standing();
     // Its earlier credits: what writes it off and takes back VAT.
-    let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, .. } if *of == debt) && m.postings(i).iter().any(|q| vat.contains(&&q.account))).collect();
+    let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, .. } if *of == debt) && m.postings(i).iter().any(|q| is_vat(&q.account))).collect();
     let places = m.places(&d.owed.commodity);
     let Kind::Payment { postings, .. } = &mut e.kind else { unreachable!() };
     let mut taken = Decimal::ZERO;
@@ -1243,7 +1258,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N2", "{d} is in a closed period (the books are closed through {c}); the first open day is {}", c.tomorrow().unwrap_or(c));
         }
     }
-    let posts = |a: &str| added.is_some() && (n.postings(n.entries.len()).iter().any(|p| p.account == a));
+    // Posts to `a`, or to its account in a commodity (I-A3).
+    let posts = |a: &str| added.is_some() && (n.postings(n.entries.len()).iter().any(|p| n.base_of(&p.account) == a));
     match (op, &m.config.vat) {
         (Op::Bill { .. }, Vat::Flat { account: a, .. }) | (Op::Bill { .. }, Vat::Effective { output: a, .. }) if posts(a) => {
             no!("N3", "a bill posts nothing to {a} under this VAT method")

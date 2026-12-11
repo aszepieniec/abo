@@ -476,9 +476,9 @@ pub struct Company {
 pub struct Exchanged {
     /// Gained, realised in the period asked.
     pub gain: Decimal,
-    /// What is held, on assets (`false`) and liabilities (`true`), in each
-    /// commodity not the company's: lots of how much, and what they cost.
-    pub lots: BTreeMap<(Commodity, bool), std::collections::VecDeque<(Decimal, Decimal)>>,
+    /// What is held, in each commodity not the company's, on each side
+    /// (Books::side): lots of how much, and what they cost.
+    pub lots: BTreeMap<(Commodity, usize), std::collections::VecDeque<(Decimal, Decimal)>>,
     /// Income, expenses and equity booked with no price by their day: in
     /// the company's currency, what was given for them cost.
     pub costed: BTreeMap<PostingRef, Decimal>,
@@ -486,7 +486,7 @@ pub struct Exchanged {
     /// them: left in their own commodity, as hledger leaves them.
     // ponytail: by commodity and side, not by lot; a lot's own mark if one
     // known and one not are held together.
-    pub unvalued: BTreeSet<(Commodity, bool)>,
+    pub unvalued: BTreeSet<(Commodity, usize)>,
 }
 
 /// Of a commodity taken in at different costs, which is given out first:
@@ -1365,15 +1365,14 @@ impl Books {
         // Held (0), owed (1), and owing to the company (2 and on, one for each debt): a receivable's
         // lots apart from what it holds, so that a debt paid in the company's
         // currency is paid at what it was booked at, and realises nothing.
-        let mut lots: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
-        let owing: std::collections::BTreeSet<Account> = (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).filter(|a| class(a) == "Assets").collect();
         // And what the company owes on a bill: each its own lots too (G-H6).
-        let owed: std::collections::BTreeSet<Account> = (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).filter(|a| class(a) == "Liabilities").collect();
+        let mut lots: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
+        let debts = self.debt_accounts();
         // Of a key's side, whether it is owed: liabilities, and each bill's.
         let owes = |k: usize| k == 1 || (k >= 3 && k % 2 == 1);
         let mut gain = Decimal::ZERO;
         let mut costed: BTreeMap<PostingRef, Decimal> = BTreeMap::new();
-        let mut unvalued: BTreeSet<(Commodity, bool)> = BTreeSet::new();
+        let mut unvalued: BTreeSet<(Commodity, usize)> = BTreeSet::new();
         let gone = self.taken_back(to);
         let mut order: Vec<EntryId> = (1..=self.entries.len()).filter(|id| !gone.contains(id)).collect();
         order.sort_by_key(|&id| self.entries[id - 1].date);
@@ -1435,8 +1434,7 @@ impl Books {
                     continue;
                 }
                 match class(&p.account) {
-                    "Assets" => flow(c, Some(if owing.contains(&p.account) { 2 } else { 0 }), q, None),
-                    "Liabilities" => flow(c, Some(if owed.contains(&p.account) { 3 } else { 1 }), q, None),
+                    "Assets" | "Liabilities" => flow(c, Some(Self::side(&debts, &p.account)), q, None),
                     _ => {
                         let w = self.worth(&Posting { cost: None, ..p.clone() }, date);
                         if w.is_none() {
@@ -1456,8 +1454,12 @@ impl Books {
                 // A debt in the commodity paid in it: at what the debt was
                 // booked at; a liability, or a bill, paid from what is held,
                 // or a bill from a liability, the bill's cost taken first.
+                // Taken in and owed at once, as a bill's VAT in its commodity
+                // with the bill, where the entry says what came from elsewhere
+                // was worth: at that, below, as the entry booked it (G-H6).
+                let booked_at = worth.is_some() && !f.iter().sum::<Decimal>().is_zero();
                 for (x, y) in [(0, 1), (0, 3), (1, 3)] {
-                    if f[x].is_zero() || f[y].is_zero() || f[x].is_sign_positive() == f[y].is_sign_positive() {
+                    if f[x].is_zero() || f[y].is_zero() || f[x].is_sign_positive() == f[y].is_sign_positive() || booked_at && f[x].is_sign_positive() {
                         continue;
                     }
                     let q = sign(f[x]) * f[x].abs().min(f[y].abs());
@@ -1529,7 +1531,7 @@ impl Books {
                 if !k.is_zero() {
                     *given.entry(c.clone()).or_default() += k;
                 } else {
-                    unvalued.insert((c.clone(), owes(side)));
+                    unvalued.insert((c.clone(), side));
                 }
                 let g = event(lots.entry((c, side_of(side))).or_default(), q, k);
                 if counts {
@@ -1549,14 +1551,39 @@ impl Books {
                 }
             }
         }
-        // Held and owing, as assets, together.
-        let mut held: BTreeMap<(Commodity, bool), Lots> = BTreeMap::new();
+        // Each debt's lots with the others' of its side: held, owed, owing
+        // and owed on a bill each apart (G-H6).
+        let mut held: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
         for ((c, side), l) in lots {
-            held.entry((c, owes(side))).or_default().extend(l);
+            held.entry((c, if side >= 2 { 2 + side % 2 } else { side })).or_default().extend(l);
         }
         held.retain(|_, l| l.iter().any(|x| !x.0.is_zero()));
         unvalued.retain(|k| held.contains_key(k));
         Exchanged { gain, lots: held, costed, unvalued }
+    }
+
+    /// Whether entry `id` takes a document (I-B1): a bill, an entry booked
+    /// by hand, or a credit, its credit note. A credit is held as a
+    /// write-off: a payment that takes what it takes off its debt to income
+    /// or an expense, as no payment from money does (N4).
+    pub fn takes_document(&self, id: EntryId) -> bool {
+        match self.entry(id).map(|e| &e.kind) {
+            Some(Kind::Bill(..) | Kind::Plain(..)) => true,
+            Some(Kind::Payment { postings, .. }) => postings.get(1).is_some_and(|p| matches!(class(&p.account), "Income" | "Expenses")),
+            _ => false,
+        }
+    }
+
+    /// Accounts a debt is on (Books::debt).
+    pub fn debt_accounts(&self) -> BTreeSet<Account> {
+        (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).collect()
+    }
+
+    /// Of an asset or a liability, which lots it holds (Books::exchanged),
+    /// `debts` being Books::debt_accounts: held (0), owed (1), owing to the
+    /// company on a debt (2), owed on a bill (3).
+    pub fn side(debts: &BTreeSet<Account>, a: &str) -> usize {
+        usize::from(class(a) == "Liabilities") + 2 * usize::from(debts.contains(a))
     }
 
     /// Entries reverted, with what reverts them, by `to`: to exchanges, as
@@ -1694,9 +1721,10 @@ impl Books {
     }
 
     /// Whether money moves through `a`, so that a payment may come from it
-    /// or go into it (N4): an asset, and not where debts or input VAT are.
+    /// or go into it (N4): an asset, and not where debts or input VAT are,
+    /// input VAT's account in a commodity (I-A3) included.
     pub fn moves_money(&self, a: &str) -> bool {
-        let input = matches!(&self.config.vat, Vat::Effective { input, .. } if input == a);
+        let input = matches!(&self.config.vat, Vat::Effective { input, .. } if input == self.base_of(a));
         // The receivable, and those for a commodity under it,
         // `Assets:Receivable:USD`, or beside it, `Assets:ReceivableUSD`.
         let receivable = a.strip_prefix(self.config.invoice.receivable.as_str()).is_some_and(|c| c.is_empty() || check::commodity_ok(c.strip_prefix(':').unwrap_or(c)));

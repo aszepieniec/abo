@@ -480,7 +480,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
                 Part::Over => Some(left.checked_add(Decimal::ONE).unwrap_or(left)),
                 Part::Any(q) => Some(q),
             };
-            Op::WriteOff { debt, date: when.at(today), to: to.into(), amount, credit: false }
+            Op::WriteOff { debt, date: when.at(today), to: to.into(), amount, credit: false, document: None }
         }
         Draw::Revert { entry, when, number } => {
             let date = when.at(today);
@@ -1308,7 +1308,7 @@ fn paying_what_is_open_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index)
 fn writing_off_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index) {
     let (m, today) = end(&plan);
     let Some(d) = pick(&debt, &(1..=m.entries.len()).filter(|&d| m.debt(d).is_some()).collect::<Vec<_>>()) else { return Ok(()) };
-    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into(), amount: None, credit: false }, today);
+    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into(), amount: None, credit: false, document: None }, today);
     match outcome {
         Ok(n) => prop_assert_eq!(n.open(d, &n.standing()), Decimal::ZERO),
         Err(_) if m.open(d, &m.standing()).is_zero() => {}
@@ -1998,7 +1998,7 @@ fn rename_op(op: &Op, f: &dyn Fn(&str) -> String) -> Op {
         Op::Bill { date, description, postings, document, again, more } => Op::Bill { date, description, postings: ps(&postings), document, again, more },
         Op::External { date, description, postings, more, document } => Op::External { date, description, postings: ps(&postings), more, document },
         Op::Pay { debt, date, amount, from, cost } => Op::Pay { debt, date, amount, from: f(&from), cost },
-        Op::WriteOff { debt, date, to, amount, credit } => Op::WriteOff { debt, date, to: f(&to), amount, credit },
+        Op::WriteOff { debt, date, to, amount, credit, document } => Op::WriteOff { debt, date, to: f(&to), amount, credit, document },
         Op::Record { account, commodity, date, balance, clears } => Op::Record { account: f(&account), commodity, date, balance, clears },
         Op::Unrecord { account, commodity } => Op::Unrecord { account: f(&account), commodity },
         Op::AccountAdd(a) => Op::AccountAdd(f(&a)),
@@ -3057,7 +3057,7 @@ fn exchanges_realise_by_the_cost_method() {
     m.commodities.insert("ETH".into(), 8);
     let before = m.realised(None, None);
     m = post(&m, "2026-01-13", vec![Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(-1, 0), commodity: "BTC".into() }, cost: Some(Amount { quantity: Decimal::new(-5, 0), commodity: "ETH".into() }) }, p(BANK, 5, "ETH")]);
-    let held = |m: &Books, c: &str| m.exchanged(None, None).lots.get(&(c.to_string(), false)).map(|l| l.iter().map(|x| x.1).sum::<Decimal>()).unwrap_or_default();
+    let held = |m: &Books, c: &str| m.exchanged(None, None).lots.get(&(c.to_string(), 0)).map(|l| l.iter().map(|x| x.1).sum::<Decimal>()).unwrap_or_default();
     assert_eq!(held(&m, "ETH"), Decimal::new(20, 0));
     m = post(&m, "2026-01-14", vec![p("Expenses:Other", 5, "ETH"), p(BANK, -5, "ETH")]);
     assert_eq!(m.realised(None, None), before);

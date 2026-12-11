@@ -510,12 +510,17 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let op = Op::Pay { debt: id, date, amount, from, cost };
             changed(&mut s, &op, &[], cli.json)
         }
-        Cmd::WriteOff { debt: d, number, amount, credit, to, date } => {
+        Cmd::WriteOff { debt: d, number, amount, credit, to, date, document } => {
             let mut s = Store::open(&here)?;
             let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
             let amount = debt_amount(&s.books, id, amount.as_deref(), false)?;
-            let date = input::day(date.as_deref())?;
-            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount, credit }, &[], cli.json)
+            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
+            // Dated as its document, unless said, as a bill is.
+            let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
+                (None, Some(d)) => d.date,
+                (date, _) => input::day(date)?,
+            };
+            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount, credit, document }, &[], cli.json)
         }
         Cmd::Revert { date, entry, number, document } => {
             let mut s = Store::open(&here)?;
@@ -1725,6 +1730,19 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                     true => cmd,
                     false => format!("{}, then {cmd}", lacking.iter().map(|a| format!("`abo account add {a}`")).collect::<Vec<_>>().join(", then ")),
                 }
+            }
+            // A debt's cost as the total its other side states: the command
+            // typed, with that posting in place of the one typed at a cost.
+            ("I-E1", _) if x.what.contains("written after @@: '") => {
+                let said = x.what.split("written after @@: ").nth(1).unwrap_or_default();
+                let mut typed: Vec<String> = std::env::args().skip(1).collect();
+                for p in said.split('\'').skip(1).step_by(2) {
+                    let account = p.split(' ').next().unwrap_or_default();
+                    if let Some(t) = typed.iter_mut().find(|t| t.split_whitespace().next() == Some(account) && t.contains('@')) {
+                        *t = p.to_string();
+                    }
+                }
+                format!("`{}`", crate::command::shell(&typed.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             // Under the same number it is that bill: no flag makes it another.
             ("N8", Subject::Field("number")) => continue,

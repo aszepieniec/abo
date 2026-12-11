@@ -1136,8 +1136,12 @@ not reused: those missing below were rules about a value now derived.
 - **I-B1** A document's name and extension are well formed, and no two
   documents have one path — which takes two of one issuer and day whose hashes
   share their first 32 bits. Its `of`, when an entry, names a `Bill` or
-  `Plain` entry dated as the document, and no two documents name the same
-  entry; when a version, one the agreement has (I-T2).
+  `Plain` entry, or a credit, dated as the document, and no two documents name the same
+  entry; when a version, one the agreement has (I-T2). A credit is held as a
+  write-off: a `Payment` whose second posting, what takes it off its debt,
+  is to income or an expense, as no payment from money is (N4); one that
+  takes back no VAT is held as what is never paid is, and takes a
+  document alike, though `write_off` files one with a credit alone.
 - **I-B2** A bill's booking credits exactly one liability account.
 - **I-B3** A bill's number of the supplier's is one line, trimmed, with nothing
   hidden and no comma — hledger ends a tag's value at a comma — and its due
@@ -1247,16 +1251,19 @@ neither for an entry made long ago.
   recorded or removed, no bill's document filed or taken out, and no price
   added or removed. An agreement's document changes no figure of a period,
   so a contract signed in a period closed is filed when it is scanned.
-- **N3** VAT accounts are posted to only as the VAT method allows (DESIGN §6):
+- **N3** VAT accounts, and their accounts in a commodity (I-A3), are posted
+  to only as the VAT method allows (DESIGN §6):
   a bill posts nothing to output VAT, nor, under a flat rate, to the flat
   rate's account; a payment or a write-off posts nothing to any VAT account —
   the VAT was booked with the debt, and writing a bill off to input VAT would
   change what is reclaimed — but a write-off as a credit, which takes back
   the VAT the debt booked, in proportion to what it credits of the debt's
-  total: a price reduced reduces its VAT. An invoice books output VAT as the method in force
+  total: a price reduced reduces its VAT. A credit on a debt owed in another
+  commodity than the company's is refused: its VAT, at the debt's cost, is
+  taken back by a plain entry. An invoice books output VAT as the method in force
   says, which `invoice` does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
-  receivable, not input VAT. `write_off` moves none: it writes an invoice off
+  receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
   expense account the bill posts to, taking back the cost it was booked to.
 - **N5** is now I-P3.
