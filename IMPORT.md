@@ -135,7 +135,10 @@ Each entry of the journal, in date order, is one of these, by its postings:
   An entry balances exactly; where the journal's other side is in whole
   cents, `-1137.41 EUR`, the difference is a posting of its own to the
   exchange account, `Expenses:ExchangeLosses 0.000659 EUR`, as the refusal
-  offers, and is in the report.
+  offers, and is in the report. A debt, a bill or an invoice written
+  elsewhere, moves no money when booked and takes no such posting: its
+  cost is the total its other side states, `1234.57 USD @@ 1137.41 EUR`,
+  as the refusal offers.
 
 ## 4. What does not fit, and what is asked
 
@@ -186,8 +189,9 @@ this file proposes first.
   booked to, or to income; for an invoice, to an expense. `--credit` takes
   back the VAT the debt booked, in proportion. The debt keeps its
   date, due date, number and document, and a payment before or after the
-  credit stands. The credit's own document, if any, is filed with the
-  write-off, `abo file --for`. An entry that moves the receivable
+  credit stands. The credit's own document, its credit note, if any, is
+  filed first, `abo file`, and taken by the write-off, `--document`; or
+  filed with it after, `abo file --for` the write-off's id. An entry that moves the receivable
   or the payable and is neither a debt, a payment nor such a credit is
   asked: abo takes no plain entry there (I-P3).
 - **A document cited by several entries.** A document belongs to one entry.
