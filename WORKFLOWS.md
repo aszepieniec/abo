@@ -758,6 +758,7 @@ wrong and stuck findings, each verified before it is counted):
 |---|---|---|---|---|
 | 1, 58ca23e | 13 | 4 (31%) | 1 | 7 |
 | 2, 820ea67 | 10 | not counted | 0 | 10 |
+| 3, 8317d16 | 15 | 1 (7%) | 5 | 10 |
 
 **Families**, as of 2026-12-07:
 
@@ -899,6 +900,67 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 3, on 8317d16: found, and decided 2026-12-11
+
+Fifteen findings wrong or stuck, each reproduced twice. Nine come from
+changes made between abo's commits, by hand or by git; rather than patch
+them, a policy on such changes was decided (MODEL §8), which takes their
+families away. The six others were decided one by one.
+
+**Findings.**
+1. compare-books takes a commodity's smallest unit from the new books alone:
+   one they lack has a unit of 1, so 0.5 BTC left out passes as rounding.
+2. IMPORT §4's credit set-off books the bill again with its due date: refused
+   (I-B3) where the credit is after it.
+3. IMPORT §4's credit set-off reverts the bill: refused (I-R3) where it was
+   paid in part.
+4. A unit cost, `@ 0.9213 EUR`, whose total has more places than EUR's:
+   refused (I-K1), though IMPORT says it is read as hledger reads it.
+5. An external invoice's postings changed by hand and committed: no problem.
+6. A hand change in the closed period: abo's next command moves
+   `refs/abo/last` onto it, and it is accepted.
+7. A document squashed out: abo's next command loses its restore source; an
+   untracked document holds nothing up.
+8. Two clones each issue 2026-0001, merged `--theirs`: each clone's advice
+   undoes the other's.
+9. The same, merged `--ours`: no problem (`git log` sees no merge's change).
+10. tidy takes out a blank line, and an indented `; type:L` comes under
+    another declaration, which hledger then types L; committed.
+11. An indented comment with no declaration above: `account add` puts it under
+    the new account.
+12. A declaration written twice, each with a comment: tidy keeps one.
+13. The company's currency written `"EUR "`: check offers a command that is
+    refused.
+14. A bill at no cost, paid in EUR, then a price added on or before its day:
+    the payment realises a difference (brought by round 2's mend).
+15. A bill paid at a cost in another commodity: nothing realised on the
+    debt's side; the balance sheet's difference is not nil.
+
+**Decided.**
+- **Changes between abo's commits** (1 to 9 of the families above, MODEL §8):
+  P1, abo compares HEAD's tree with `refs/abo/last`'s, and reads no history
+  else; P2, what abo writes changes by abo's commands alone, and a person
+  adds entries in the open period, declarations and comments in fixed
+  places; P3, a difference in what abo writes holds every change up,
+  tidying included, and `abo restore` puts it back as abo's last commit
+  holds it, as a commit of abo's; P4, the books' history is one line: a
+  merge of two copies that each changed them is refused, and one side's
+  changes are made again from its log. A clone with no `refs/abo/last`
+  takes HEAD as abo's last commit.
+- **A credit set off against a debt** (2, 3): `abo write-off ID --amount A`,
+  part of what is open, on the credit's date.
+- **Precision** (4): abo holds every amount, cost and price as given and never
+  rounds it; a commodity's places say only how it is shown. An entry
+  balances exactly (I-E1); where the bank moved whole cents, the difference
+  is an exchange loss or gain of its own posting. An invoice's lines and VAT
+  are worked out to the commodity's places, as printed: what is booked is
+  what is printed.
+- **A debt at no cost** (14): booked in another commodity than the
+  company's, it is booked at its day's price, `@@`, so that a price added
+  later changes neither it nor what its payment realises.
+- **A commodity's declaration changed by hand** (`1.000,00 EUR`): a
+  difference in what abo writes (P3); reports meanwhile as they are, said.
 
 ## Swarm round 2, on 820ea67: found and mended
 
