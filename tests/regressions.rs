@@ -5689,3 +5689,39 @@ fn a_debt_with_several_unit_costs_is_offered_totals_that_sum_to_its_other_side()
     assert!(said.contains("'Assets:Receivable 2000.00 USD @@ 1840.00 EUR'"), "{said}");
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// compare-books passed an invoice booked to the wrong customer and paid
+/// within its month: at each month end both partners' balances were
+/// nought. What is debited and credited to a partner in each month is
+/// compared too; and a `--partner` whose account no posting of the old
+/// books is in, or whose id no partner of the new books has, is an error.
+#[test]
+fn compare_books_names_a_wrong_partner_paid_within_the_month() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-paid-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-03-02 Globex\n    Assets:Receivables:Globex  EUR 800.00\n    Income:Sales\n2027-03-10 Globex payment\n    Assets:Bank  EUR 800.00\n    Assets:Receivables:Globex\n").unwrap();
+    let compare = |dir: &Path, partner: &str| {
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(dir).args(["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", partner]).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), err(&o))
+    };
+    for (name, to, code) in [("compare-paid-wrong", "initech", 1), ("compare-paid-right", "globex", 0)] {
+        let dir = books(name, &[]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
+        ok(&dir, &["book-invoice", "--number", "2027-003", "--date", "2027-03-02", "--desc", "Globex", "--partner", to, "Assets:Receivable 800.00", "Income:Sales -800.00"]);
+        ok(&dir, &["pay", "--number", "2027-003", "--from", "Assets:Bank", "--date", "2027-03-10"]);
+        let (status, said, e) = compare(&dir, "Assets:Receivables:Globex=globex");
+        assert_eq!(status, Some(code), "{said}{e}");
+        assert_eq!(said.contains("2027-03-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 800.00, NEW 0, difference -800.00\n"), code == 1, "{said}");
+        if code == 0 {
+            let (status, _, e) = compare(&dir, "Assets:Receivables:Initech=initech");
+            assert!(status == Some(1) && e.contains("Assets:Receivables:Initech is in no posting of") && e.trim().lines().count() == 1, "{e}");
+            let (status, _, e) = compare(&dir, "Assets:Receivables:Globex=hooli");
+            assert!(status == Some(1) && e.contains("hooli is no partner of") && e.trim().lines().count() == 1, "{e}");
+        }
+    }
+}
