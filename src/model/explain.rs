@@ -510,10 +510,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         "I-K1" => {
             let mut v = vec![];
             let mut see = |what: &str, a: &Amount| {
-                let p = m.places(&a.commodity);
                 // Said once: a posting's amount, and the one balancing it.
-                let line = format!("{what}{} {} has more places than {}'s {p}", a.quantity.abs(), a.commodity, a.commodity);
-                if m.commodities.contains_key(&a.commodity) && round(a.quantity, p) != a.quantity && !v.contains(&line) {
+                let line = format!("{what}{} {} has more than 8 places", a.quantity.abs(), a.commodity);
+                if round(a.quantity, 8) != a.quantity && !v.contains(&line) {
                     v.push(line);
                 }
             };
@@ -559,6 +558,23 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     *s = s.checked_add(a.quantity).unwrap_or(*s);
                 }
                 let off: Vec<String> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| amount(m, *s, c)).collect();
+                // Less than a commodity's smallest unit: what an exchange
+                // left over, a posting of its own (§2.3).
+                let unit = |c: &str| Decimal::new(1, m.places(c));
+                let small: Vec<String> = sums
+                    .iter()
+                    .filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c))
+                    .map(|(c, s)| format!("'{} {} {c}'", if s.is_sign_negative() { super::ops::EXCHANGE_LOSSES } else { super::ops::EXCHANGE_GAINS }, (-*s).normalize()))
+                    .collect();
+                if !small.is_empty() {
+                    let units: Vec<String> = sums.iter().filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c)).map(|(c, _)| format!("{} {c}", unit(c))).collect();
+                    return vec![format!(
+                        "the postings come to {} where they should come to nought, less than the smallest unit shown, {}: what an exchange leaves over is an exchange gain or loss, a posting of its own: {}",
+                        and(&off),
+                        and(&units),
+                        and(&small)
+                    )];
+                }
                 let mut said = format!("the postings come to {} where they should come to nought: change an amount, or leave one out for abo to work out", and(&off));
                 let currency = &m.config.company.currency;
                 match slip(m, ps) {

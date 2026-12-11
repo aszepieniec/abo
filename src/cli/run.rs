@@ -1691,6 +1691,20 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                 let Some(meant) = set.or_else(|| m.accounts.iter().filter(fits).find(|a| a.to_lowercase().contains("vat")).cloned()) else { continue };
                 format!("{meant} in place of {v}")
             }
+            // Short of nought by less than a unit shown: the command typed,
+            // with the posting the refusal names, and its account declared
+            // first where it is not.
+            ("I-E1", _) if x.what.contains("a posting of its own: '") => {
+                let said = x.what.split("a posting of its own: ").nth(1).unwrap_or_default();
+                let postings: Vec<&str> = said.split('\'').skip(1).step_by(2).collect();
+                let typed: Vec<String> = std::env::args().skip(1).chain(postings.iter().map(|p| p.to_string())).collect();
+                let cmd = format!("`{}`", crate::command::shell(&typed.iter().map(String::as_str).collect::<Vec<_>>()));
+                let lacking: std::collections::BTreeSet<&str> = postings.iter().filter_map(|p| p.split(' ').next()).filter(|a| books.is_some_and(|m| !m.accounts.contains(*a))).collect();
+                match lacking.is_empty() {
+                    true => cmd,
+                    false => format!("{}, then {cmd}", lacking.iter().map(|a| format!("`abo account add {a}`")).collect::<Vec<_>>().join(", then ")),
+                }
+            }
             // Under the same number it is that bill: no flag makes it another.
             ("N8", Subject::Field("number")) => continue,
             ("N8", _) => "--again, if it is another bill just like it".into(),

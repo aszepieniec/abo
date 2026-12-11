@@ -1278,13 +1278,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             }
             held.retain(|_, q| !q.is_zero());
             if !held.is_empty() && !held.contains_key(&p.amount.commodity) {
-                let mut q = p.amount.quantity.abs();
-                q.rescale(m.places(&p.amount.commodity));
-                let balance: Vec<String> = held.iter().map(|(c, b)| {
-                    let mut b = *b;
-                    b.rescale(m.places(c));
-                    format!("{b} {c}")
-                }).collect();
+                let q = super::padded(p.amount.quantity.abs(), m.places(&p.amount.commodity));
+                let balance: Vec<String> = held.iter().map(|(c, b)| format!("{} {c}", super::padded(*b, m.places(c)))).collect();
                 let c = &p.amount.commodity;
                 v.push(Violation {
                     code: "N12",
@@ -1380,8 +1375,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         let owes_same = |id: EntryId| standing[id] && matches!(m.entries[id - 1].kind, Kind::Bill(..)) && m.debt(id).as_ref() == Some(&new);
         // Of one partner, under one number of theirs, whatever either owes.
         let same_partner = |id: EntryId| partner.is_some() && standing[id] && matches!(&m.entries[id - 1].kind, Kind::Bill(_, more) if more.partner.as_ref() == partner);
-        let mut q = new.owed.quantity;
-        q.rescale(m.places(&new.owed.commodity));
+        let q = super::padded(new.owed.quantity, m.places(&new.owed.commodity));
         // The standing bill's number as it holds it, which `abo bills` shows.
         let theirs = |id: EntryId| match &m.entries[id - 1].kind {
             Kind::Bill(_, more) => more.number.clone(),

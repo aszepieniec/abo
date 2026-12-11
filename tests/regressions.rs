@@ -433,9 +433,9 @@ fn an_undeclared_commodity_is_not_posted() {
 }
 
 #[test]
-fn no_amount_is_finer_than_its_commodity() {
+fn no_amount_has_more_than_eight_places() {
     let dir = books("post-places", &[]);
-    refused(&dir, &["post", "--date", "2026-03-01", "--desc", "x", "Expenses:General=1.001", "Assets:Bank=-1.001"], "I-K1");
+    refused(&dir, &["post", "--date", "2026-03-01", "--desc", "x", "Expenses:General=1.000000001", "Assets:Bank=-1.000000001"], "I-K1");
 }
 
 #[test]
@@ -643,7 +643,7 @@ fn a_statement_balance_is_stated_to_its_places() {
     ok(&dir, &["record", "--date", "2026-03-31", "--balance", "5", &format!("{first}.0")]);
     assert!(read(&dir, "journal/2026.journal").contains("statement: 5.00 EUR"), "{}", read(&dir, "journal/2026.journal"));
     refused(&dir, &["record", "--date", "2026-03-31", "--balance", "5.00", &format!("{first}.0")], "there is a statement");
-    refused(&dir, &["record", "--date", "2026-04-30", "--balance", "1.234", &format!("{more}.0")], "I-K1");
+    refused(&dir, &["record", "--date", "2026-04-30", "--balance", "1.234567891", &format!("{more}.0")], "I-K1");
     let out = ok(&dir, &["reconcile", "--account", "Assets:Bank", "--date", "2026-02-28"]);
     assert!(out.contains("0.00"), "{out}");
 }
@@ -5032,4 +5032,49 @@ fn a_currency_written_with_a_space_is_offered_set_as_its_code() {
         ok(&dir, &["config", "set", "company.currency", "EUR"]);
         ok(&dir, &["check"]);
     }
+
+/// A unit cost written by hand, `@ 0.9213 EUR`, multiplied out to more
+/// places than EUR's: refused by I-K1, where hledger reads it exactly. It
+/// is taken now, as hledger reads it; written against whole cents, the
+/// fraction of a cent left over is refused by I-E1 with the posting that
+/// balances it offered, which books.
+#[test]
+fn a_unit_cost_is_multiplied_out_exactly() {
+    let dir = books("unit-cost-exact", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy USD", "Assets:Bank 1234.57 USD @ 0.9213 EUR", "Equity:Opening"]);
+    let j = read(&dir, "journal/2026.journal");
+    assert!(j.contains("1234.57 USD @@ 1137.409341 EUR") && j.contains("-1137.409341 EUR"), "{j}");
+    ok(&dir, &["account", "add", "Assets:Wise"]);
+    let typed = ["post", "--date", "2026-03-02", "--desc", "Buy USD", "Assets:Wise 1234.57 USD @ 0.9213 EUR", "Assets:Bank -1137.41"];
+    let said = refused(&dir, &typed, "I-E1");
+    assert!(said.contains("the postings come to -0.000659 EUR") && said.contains("'Expenses:ExchangeLosses 0.000659 EUR'"), "{said}");
+    assert!(said.contains("`abo account add Expenses:ExchangeLosses`, then `abo post"), "{said}");
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    let said = refused(&dir, &typed, "I-E1");
+    assert!(said.contains("Try:\n  `abo post --date 2026-03-02 --desc 'Buy USD' 'Assets:Wise 1234.57 USD @ 0.9213 EUR' 'Assets:Bank -1137.41' 'Expenses:ExchangeLosses 0.000659 EUR'`"), "{said}");
+    ok(&dir, &[&typed[..], &["Expenses:ExchangeLosses 0.000659 EUR"]].concat());
+    assert!(read(&dir, "journal/2026.journal").contains("Expenses:ExchangeLosses                     0.000659 EUR"), "{}", read(&dir, "journal/2026.journal"));
+    // Paid more than whole cents: a gain.
+    let said = refused(&dir, &["post", "--date", "2026-03-03", "--desc", "Buy USD", "Assets:Wise 1234.57 USD @ 0.9213 EUR", "Assets:Bank -1137.40"], "I-E1");
+    assert!(said.contains("'Income:ExchangeGains -0.009341 EUR'"), "{said}");
+    // More than 8 places, multiplied out: refused.
+    refused(&dir, &["post", "--date", "2026-03-03", "--desc", "x", "Assets:Wise 1.001 USD @ 0.92131234 EUR", "Assets:Bank"], "I-K1");
+    ok(&dir, &["check"]);
+}
+
+/// An amount with more places than its commodity's is held as given:
+/// shown rounded half away from nought in a report, and written in the
+/// journal with every digit it has (I-K1).
+#[test]
+fn an_amount_past_its_places_is_shown_rounded_and_written_exactly() {
+    let dir = books("past-places", &[]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "x", "Assets:Bank 10.005", "Equity:Opening"]);
+    let j = read(&dir, "journal/2026.journal");
+    assert!(j.contains(" 10.005 EUR\n") && j.contains("-10.005 EUR\n"), "{j}");
+    let bs = ok(&dir, &["bs"]);
+    assert!(bs.contains("10.01 EUR") && !bs.contains("10.005"), "{bs}");
+    ok(&dir, &["tidy"]);
+    assert_eq!(read(&dir, "journal/2026.journal"), j);
+    ok(&dir, &["check"]);
 }

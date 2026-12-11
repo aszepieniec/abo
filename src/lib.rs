@@ -141,6 +141,11 @@ pub fn cli_main() -> std::process::ExitCode {
                             try_ = try_
                                 .into_iter()
                                 .filter_map(|h| {
+                                    // `A`, then `B`: each, in turn, on one copy.
+                                    if h.contains("`, then `") {
+                                        let argvs: Option<Vec<Vec<String>>> = h.split(", then ").map(|c| crate::command::unshell(c.strip_prefix('`')?.strip_suffix('`')?)).collect();
+                                        return argvs.is_some_and(|a| cli::tried_all(&root, &a)).then_some(h);
+                                    }
                                     let Some((x, rest)) = h.split_once(" in place of ") else { return Some(h) };
                                     let (y, add) = rest.split_once(", if that is what was meant; else ").map_or((rest, None), |(y, a)| (y, Some(a)));
                                     if x.contains(' ') || y.contains(' ') {
