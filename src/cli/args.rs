@@ -888,6 +888,10 @@ pub(crate) enum Cmd {
     /// Take back abo's last change, while nothing has happened since; again,
     /// and it is made again.
     Undo,
+    /// Put back what abo's last commit holds, where it was changed by hand
+    /// since: an entry abo wrote, a setting, a declaration, a document.
+    /// While one differs, abo makes no other change (MODEL.md §8).
+    Restore,
     /// List where invoices ask to be paid; add, change or remove an option.
     PaymentOptions {
         #[command(subcommand)]

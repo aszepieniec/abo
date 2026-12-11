@@ -1583,6 +1583,8 @@ whoever holds the states keeps — the git history, in the books:
 - It is not made where git could not make it whole: over a file not
   committed, or in a directory not writable, where git would commit a file
   taken out that it could not take out. Begun and failed, it is taken back.
+- It is not defined where the operation was `restore`: taken back, a change
+  by hand would be in abo's last commit (§8, P3).
 - It is not defined where the operation issued an invoice or a credit note:
   one issued may be with the customer already, and is cancelled by a credit
   note (F5), not taken back. An external invoice, or its credit note, abo
@@ -2092,13 +2094,31 @@ or not, and what abo does with what they change otherwise:
   cloned have no `refs/abo/last`: the first abo to open them takes HEAD as
   abo's last commit.
 
+How these are read, where they leave a choice. A commit of abo's is one
+whose message names its own tree (§5.4); `refs/abo/last` moves to the
+latest such commit HEAD's history holds above it, and commits by hand
+between are compared as HEAD is. An entry is compared as read: its date,
+description, postings and tags, its comments apart; an invoice's or credit
+note's postings, which follow from what it says, as written. An invoice's
+`.json` is compared as what it says, not how it is laid out. A document is
+compared as HEAD's tree holds it; one changed on disk alone is a change not
+committed. `abo restore` waits, as every command does, on a change not
+committed, which its commit would take in. It writes an
+entry's block as `refs/abo/last` holds it, comments and all, where its date
+and id place it among the others; one taken out, and there under an id
+abo's last commit does not hold or none, is that block written back; a
+year's journal it writes is included in `main.journal`. A merge of two
+lines is mended in the copy that finds it: back to its own line, the
+other's changes made again; the other copy is then cloned afresh from it.
+`abo restore` is undone by nothing (§5.3).
+
 What follows are cases of these.
 
 - **An invoice taken out by hand is put back.** An invoice number abo's
   last commit held, issued by abo or claimed by an invoice written
   elsewhere, and no longer held, was taken out by hand, as with `git
-  revert`: a problem every change, tidy too, waits on until it is put back
-  as it was (G-I3). So is an issued invoice's date changed by hand. And a
+  revert`: a problem every change, tidy too, waits on until `abo restore`
+  puts it back as it was (G-I3). So is an issued invoice's date changed by hand. And a
   `company.closed_through` earlier than abo's last commit held, moved
   back by hand: put back (N6, G-P1). A change not committed that does any
   of these breaks the books, and is mended by hand, not committed as it
@@ -2118,12 +2138,11 @@ What follows are cases of these.
 - **On books that break a rule, an operation is made only if it mends.** It
   is refused for a violation the books after it hold and the books before it
   did not; and while the books before it hold a violation, it is made only
-  if the books after it hold fewer. So declaring an account in use, once its
-  declaration was taken out, goes ahead; an entry booked on top of one that
-  does not balance does not. While text is not as abo writes it, nothing is
-  changed until `abo tidy` has written it so, and said what it changed: a
-  change would rewrite it unasked — a hand edit of an invoice's derived
-  postings among it.
+  if the books after it hold fewer. So declaring an account in use that
+  books from before do not declare goes ahead; an entry booked on top of
+  one that does not balance does not. While text is not as abo writes it,
+  nothing is changed until `abo tidy` has written it so, and said what it
+  changed: a change would rewrite it unasked.
 - **Changes not committed hold every operation up, tidying included.** abo
   commits every change it makes, so a change not committed is someone
   else's, and theirs to settle: abo asks them to commit it themselves or to
@@ -2145,9 +2164,9 @@ What follows are cases of these.
   run, and says as a problem; tidying waits until it is taken out by
   hand. So for a journal
   abo does not write, included by hand; for a year's journal main.journal
-  does not include, which abo reads as hledger does, not at all; and an invoice's `.json` changed
-  in a commit since it was issued (G-I3): tidying would take the one out
-  and book the other. It writes no books that break a rule, as hledger
+  does not include, which abo reads as hledger does, not at all; and for
+  what differs from abo's last commit in what abo alone writes, which
+  `abo restore` puts back (P3). It writes no books that break a rule, as hledger
   might then read them no longer; and it takes in an entry typed by hand
   only as `abo post` would book it, every condition met (N1, N2, N7, N15
   and the rest), or not at all.

@@ -209,6 +209,14 @@ fn by_hand(dir: &Path, msg: &str) {
     assert!(o.status.success(), "{}", err(&o));
 }
 
+/// The books as cloned, or from before abo kept its last commit: no
+/// refs/abo/last, so that the next abo takes HEAD as abo's last commit, a
+/// change committed by hand with it (MODEL §8, P4). What books from
+/// before hold is so tested, apart from what a person may change.
+fn cloned(dir: &Path) {
+    git(dir, &["update-ref", "-d", "refs/abo/last"]);
+}
+
 fn invoice_refused(name: &str, extra: &[&str], says: &str) {
     let dir = books(name, &[]);
     let args = [&["invoice", "--to", "C", "--date", "2026-03-01"][..], extra].concat();
@@ -1260,7 +1268,7 @@ fn tidy_does_not_take_in_a_hand_edit_that_breaks_the_books() {
 fn tidy_takes_in_a_hand_edit_abo_would_have_written() {
     let dir = books("tidy-mended", &[]);
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
-    std::fs::write(dir.join("journal/2026.journal"), read(&dir, "journal/2026.journal").replace("Fees", "Bank fees")).unwrap();
+    std::fs::write(dir.join("journal/2026.journal"), read(&dir, "journal/2026.journal").replace("2026-03-01 Fees", "; by card\n2026-03-01 Fees")).unwrap();
     refused(&dir, &["tidy"], "git commit -m '...' -- journal/2026.journal");
     git(&dir, &["commit", "-qam", "By hand"]);
     ok(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"]);
@@ -1274,6 +1282,7 @@ fn a_change_that_mends_a_problem_goes_ahead() {
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
     std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "")).unwrap();
     git(&dir, &["commit", "-qam", "By hand"]);
+    cloned(&dir);
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(said.contains("journal/2026.journal:") && said.contains("I-A1") && said.contains("abo account add Expenses:General"), "{said}");
@@ -1504,7 +1513,7 @@ fn a_hand_edit_not_committed_is_refused_with_the_commands_that_clear_it() {
     refused(&dir, &["account", "add", "Expenses:General"], "git restore --source=HEAD --staged --worktree -- journal/accounts.journal");
     let o = abo(&dir, &["account", "add", "Expenses:General"]);
     // The person's to settle with git; no abo command is a way out of them.
-    assert!(err(&o).contains("git commit -m '...' -- journal/accounts.journal") && !err(&o).contains("abo tidy") && !err(&o).contains("abo account"), "{}", err(&o));
+    assert!(err(&o).contains("It breaks the books") && !err(&o).contains("`abo "), "{}", err(&o));
 }
 
 /// Third run: abo check still gave, for a hand edit not committed, the abo
@@ -1534,6 +1543,7 @@ fn a_change_on_books_with_problems_says_they_remain() {
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
     std::fs::write(dir.join("journal/2026.journal"), read(&dir, "journal/2026.journal").replace("-5.00 EUR", "-4.00 EUR")).unwrap();
     git(&dir, &["commit", "-qam", "By hand"]);
+    cloned(&dir);
     refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"], "does not mend");
     assert!(String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).contains("its postings sum to 1.00 EUR, not nought"));
 }
@@ -1546,6 +1556,7 @@ fn only_a_change_that_mends_goes_ahead_on_broken_books() {
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
     std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "")).unwrap();
     git(&dir, &["commit", "-qam", "By hand"]);
+    cloned(&dir);
     refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"], "does not mend");
     ok(&dir, &["account", "add", "Expenses:General"]);
     ok(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"]);
@@ -1606,8 +1617,9 @@ fn tidy_says_what_it_wrote_back() {
     let j = read(&dir, "journal/2026.journal");
     std::fs::write(dir.join("journal/2026.journal"), j.replace("-100.00 EUR", "-150.00 EUR")).unwrap();
     git(&dir, &["commit", "-qam", "By hand"]);
-    let said = ok(&dir, &["tidy"]);
-    assert!(said.contains("Rewrote journal/2026.journal as abo writes them"), "{said}");
+    refused(&dir, &["tidy"], "`abo restore`");
+    let said = ok(&dir, &["restore"]);
+    assert!(said.contains("invoice 2026-0001 on 2026-03-01, which abo's last commit holds, was changed by hand: its postings or tags"), "{said}");
     assert_eq!(read(&dir, "journal/2026.journal"), j);
 }
 
@@ -1949,8 +1961,8 @@ fn text_not_as_abo_writes_it_holds_changes_up_until_tidied() {
     let o = abo(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"]);
     assert!(err(&o).contains("git restore") && !err(&o).contains("git commit"), "{}", err(&o));
     git(&dir, &["commit", "-qam", "By hand"]);
-    refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"], "until `abo tidy`");
-    assert!(ok(&dir, &["tidy"]).contains("Rewrote journal/2026.journal"));
+    refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"], "`abo restore`");
+    assert!(ok(&dir, &["restore"]).contains("invoice 2026-0001 on 2026-03-01, which abo's last commit holds, was changed by hand"));
     assert_eq!(read(&dir, "journal/2026.journal"), j);
     ok(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"]);
 }
@@ -2488,6 +2500,7 @@ fn an_exchange_difference_is_booked_with_its_payment() {
     let j = j.replace("    Expenses:ExchangeLosses                         3.00 EUR\n", "").replace("100.00 USD @@ 92.00 EUR\n    Assets:Bank", "100.00 USD @@ 95.00 EUR\n    Assets:Bank");
     std::fs::write(dir.join("journal/2026.journal"), j).unwrap();
     by_hand(&dir, "As before");
+    cloned(&dir);
     let said = ok(&dir, &["check"]);
     assert!(said.contains("was paid at 95.00 EUR where its share of what it was booked at is 92.00 EUR: an exchange loss of 3.00 EUR, booked nowhere") && said.contains("`abo revert 2`"), "{said}");
 }
@@ -2866,10 +2879,12 @@ fn undo_refused_by_a_hook_leaves_nothing() {
 #[test]
 fn a_merge_under_way_is_settled_as_git_says() {
     let dir = books("merge-under-way", &[]);
-    git(&dir, &["checkout", "-q", "-b", "side"]);
-    ok(&dir, &["company", "--name", "Side AG"]);
-    git(&dir, &["checkout", "-q", "-"]);
     ok(&dir, &["company", "--name", "Main AG"]);
+    // A line of its own, changed by hand: abo's commits are on one line.
+    git(&dir, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("Test Ltd", "Side AG")).unwrap();
+    by_hand(&dir, "Side");
+    git(&dir, &["checkout", "-q", "-"]);
     let o = std::process::Command::new("git").args(["merge", "-q", "side"]).current_dir(&dir).output().unwrap();
     assert!(!o.status.success());
     let said = refused(&dir, &["check"], "git merge --abort");
@@ -2927,6 +2942,7 @@ fn a_problem_the_books_hold_is_said_as_theirs() {
     let year = read(&dir, "journal/2026.journal").replace("12.50", "2000000000000.00");
     std::fs::write(dir.join("journal/2026.journal"), year).unwrap();
     git(&dir, &["commit", "-q", "-am", "By hand"]);
+    cloned(&dir);
     refused(&dir, &["partner", "add", "acme", "--name", "Acme"], "that this change does not mend");
 }
 
@@ -3382,7 +3398,7 @@ fn tidy_books_no_invoice_changed_by_hand() {
     let p = "invoices/2027/2027-0001.json";
     std::fs::write(dir.join(p), read(&dir, p).replace("\"100\"", "\"200\"")).unwrap();
     git(&dir, &["commit", "-qam", "fix"]);
-    refused(&dir, &["tidy"], "an issued invoice never changes");
+    refused(&dir, &["tidy"], "what invoice 2027-0001 says, which abo's last commit holds, was changed by hand");
     let j = read(&dir, "journal/2027.journal");
     assert!(j.contains("100.00 EUR") && !j.contains("200.00 EUR"), "{j}");
 }
@@ -3592,7 +3608,7 @@ fn an_issued_invoice_keeps_its_number_when_an_external_claims_it() {
     git(&dir, &["commit", "-qam", "hand"]);
     let o = abo(&dir, &["check"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("claims number 1 of 2027, which entry 2 was issued with"), "{}", String::from_utf8_lossy(&o.stdout));
-    refused(&dir, &["tidy"], "an issued invoice never changes");
+    refused(&dir, &["tidy"], "`abo restore`");
     assert!(dir.join("invoices/2027/2027-0001.json").exists() && !dir.join("invoices/2027/2027-0002.json").exists());
 }
 
@@ -3624,6 +3640,7 @@ fn no_account_add_is_offered_that_is_refused() {
     let dir = books("two-refused", &[]);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("country = \"\"", "country = 'CH'").replace("income = \"Income:Sales\"", "income = \"Income:Consulting\"")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
+    cloned(&dir);
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(!said.contains("`abo account add") && !said.contains("`abo tidy`, for") && said.contains("the line `account Income:Consulting`"), "{said}");
@@ -3631,6 +3648,7 @@ fn no_account_add_is_offered_that_is_refused() {
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "o", "Assets:Bank 100", "Equity:Opening"]);
     std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General ; Buero\n")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
+    cloned(&dir);
     let said = refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Bank"], "I-A1");
     assert!(!said.contains("`abo account add") && said.contains("`abo check` says how"), "{said}");
 }
@@ -3769,6 +3787,7 @@ fn i_p3_on_an_entry_a_statement_shows_is_mended_by_hand() {
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "800", "--all"]);
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("Liabilities:Lender1", "Liabilities:Payable")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
+    cloned(&dir);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert!(said.contains("as `abo revert 2` is refused") && !said.contains("To mend them:\n  `abo revert"), "{said}");
 }
@@ -3796,8 +3815,8 @@ fn an_id_taken_out_by_hand_is_not_given_again() {
     git(&dir, &["rm", "-q", "journal/2026.journal"]);
     std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal").replace("include 2026.journal\n", "")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
-    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"], "ids up to 2 were given");
-    ok(&dir, &["tidy"]);
+    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"], "entry 2, \"Old\" on 2026-12-01, which abo's last commit holds, was taken out by hand");
+    ok(&dir, &["restore"]);
     assert!(ok(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"]).contains("entry 3"));
 }
 
@@ -3815,6 +3834,7 @@ fn check_offers_no_revert_a_statement_today_refuses() {
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-06-30", "--balance", "800", "--all"]);
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("Liabilities:Lender1", "Liabilities:Payable")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
+    cloned(&dir);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert!(said.contains("as `abo revert 2` is refused") && said.contains("to Equity:Opening in its place"), "{said}");
 }
@@ -3883,10 +3903,10 @@ fn the_users_git_settings_change_nothing_abo_reads() {
     git(&dir, &["rm", "-q", "journal/2026.journal"]);
     std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal").replace("include 2026.journal\n", "")).unwrap();
     git(&dir, &["commit", "-qam", "hand"]);
-    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"], "ids up to 2 were given");
-    ok(&dir, &["tidy"]);
+    refused(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"], "`abo restore`");
+    ok(&dir, &["restore"]);
     // Undone, then a hand commit with abo's words, its tree line stripped.
-    refused(&dir, &["undo"], "nothing to take back");
+    refused(&dir, &["undo"], "does not take it back");
     ok(&dir, &["post", "--date", "2027-01-06", "--desc", "x", "Expenses:General 1", "Assets:Cash"]);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("address = \"\"", "address = \"Hauptstr 1\"")).unwrap();
     git(&dir, &["commit", "-qa", "--amend", "--no-edit", "--reset-author"]);
@@ -3994,8 +4014,8 @@ fn an_issued_invoice_taken_out_by_hand_is_put_back() {
     ok(&dir, &["invoice", "--to", "A", "--item", "1|10|x", "--date", "2027-03-01"]);
     ok(&dir, &["invoice", "--to", "C", "--item", "1|30|z", "--date", "2027-03-03"]);
     git(&dir, &["revert", "--no-edit", "HEAD"]);
-    refused(&dir, &["tidy"], "would drop");
-    refused(&dir, &["invoice", "--to", "D", "--item", "1|40|w", "--date", "2027-03-04"], "invoice 2027-0002, which abo's last change held, was taken out by hand");
+    refused(&dir, &["tidy"], "`abo restore`");
+    refused(&dir, &["invoice", "--to", "D", "--item", "1|40|w", "--date", "2027-03-04"], "invoice 2027-0002 on 2027-03-03, which abo's last commit holds, was taken out by hand");
     git(&dir, &["revert", "--no-edit", "HEAD"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
@@ -4007,7 +4027,7 @@ fn a_closed_date_moved_back_by_hand_is_put_back() {
     ok(&dir, &["config", "set", "company.closed_through", "2027-03-31"]);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("2027-03-31", "2027-03-01")).unwrap();
     git(&dir, &["commit", "-qam", "reopen"]);
-    refused(&dir, &["post", "--date", "2027-03-25", "--desc", "Late", "Expenses:General 5", "Assets:Cash"], "a closed period stays closed");
+    refused(&dir, &["post", "--date", "2027-03-25", "--desc", "Late", "Expenses:General 5", "Assets:Cash"], "company.closed_through is \"2027-03-01\", where abo's last commit holds \"2027-03-31\"; what abo writes, abo alone changes: `abo restore`");
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("2027-03-01", "2027-03-31")).unwrap();
     git(&dir, &["commit", "-qam", "closed again"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
@@ -4075,6 +4095,7 @@ fn an_unreadable_file_leaves_advice_tried() {
     ok(&dir, &["record", "--account", "Assets:Debtors", "--commodity", "EUR", "--balance", "100", "--date", "2027-03-31", "1.0"]);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("receivable = \"Assets:Receivable\"", "receivable = \"Assets:Debtors\"")).unwrap();
     by_hand(&dir, "receivable");
+    cloned(&dir);
     let junk = dir.join("junk");
     std::fs::write(&junk, "").unwrap();
     std::fs::set_permissions(&junk, std::os::unix::fs::PermissionsExt::from_mode(0o0)).unwrap();
@@ -4202,7 +4223,9 @@ fn an_invoice_reverted_by_hand_is_put_back_with_its_files() {
     invoice(&dir, "2027-0001", "2027-03-01", "100");
     git(&dir, &["revert", "--no-edit", "HEAD"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("-- journal invoices"), "{said}");
+    assert!(said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems") && dir.join("invoices/2027/2027-0001.json").is_file() && dir.join("invoices/2027/2027-0001.pdf").is_file());
 }
 
 /// An id written by hand above abo's, then any commit by hand: the hand
@@ -4261,6 +4284,7 @@ fn a_payable_set_to_vat_by_hand_is_set_back_by_config() {
     invoice(&dir, "2027-0001", "2027-03-01", "100");
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("payable = \"Liabilities:Payable\"", "payable = \"Liabilities:VAT:Output\"")).unwrap();
     by_hand(&dir, "payable");
+    cloned(&dir);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert!(said.contains("`abo config set bill.payable Liabilities:Payable`") && !said.contains("by hand, at the line named"), "{said}");
 }
@@ -4274,7 +4298,7 @@ fn an_issued_invoices_date_changed_by_hand_is_said() {
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("2027-03-01 Invoice 2027-0001", "2027-03-02 Invoice 2027-0001")).unwrap();
     by_hand(&dir, "redate");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("is dated 2027-03-02, changed by hand"), "{said}");
+    assert!(said.contains("it is dated 2027-03-02, where it held 2027-03-01"), "{said}");
 }
 
 /// abo's commit of an invoice reworded by hand: its id was set aside as one
@@ -4308,8 +4332,9 @@ fn an_id_amended_into_abos_commit_is_none_of_abos() {
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("; id: 2\n", "; id: 30\n")).unwrap();
     git(&dir, &["commit", "-qa", "--amend", "--no-edit"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("is an entry abo did not write"), "{said}");
-    ok(&dir, &["tidy"]);
+    assert!(said.contains("is an entry abo did not write") && said.contains("entry 2, \"B\" on 2027-01-06, which abo's last commit holds, was taken out by hand"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
     assert_eq!(entry(&dir, &["post", "--date", "2027-01-07", "--desc", "C", "Expenses:General 3", "Assets:Cash"]), "3");
 }
 
@@ -4436,8 +4461,8 @@ fn an_id_kept_by_a_reworded_commit_is_not_given_again() {
     git(&dir, &["commit", "-q", "--amend", "-m", "the hosting bill"]);
     git(&dir, &["revert", "--no-edit", "HEAD"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("entry 1 was taken out by hand"), "{said}");
-    ok(&dir, &["tidy"]);
+    assert!(said.contains("entry 1, \"Hosting\" on 2027-01-05, which abo's last commit holds, was taken out by hand"), "{said}");
+    ok(&dir, &["restore"]);
     assert_eq!(entry(&dir, &["post", "--date", "2027-01-08", "--desc", "D", "Expenses:General 3", "Assets:Cash"]), "2");
 }
 
@@ -4450,7 +4475,7 @@ fn an_invoice_kept_by_a_reworded_commit_is_not_issued_again() {
     git(&dir, &["commit", "-q", "--amend", "-m", "invoice 1"]);
     git(&dir, &["revert", "--no-edit", "HEAD"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("invoice 2027-0001, which abo's last change held, was taken out by hand"), "{said}");
+    assert!(said.contains("invoice 2027-0001 on 2027-03-01, which abo's last commit holds, was taken out by hand"), "{said}");
 }
 
 /// abo's entry and its reversal squashed by hand into one commit: the
@@ -4475,14 +4500,14 @@ fn an_amended_commit_of_abos_is_compared_with_what_abo_wrote() {
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("2027-03-01 ", "2027-03-25 ")).unwrap();
     git(&dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("which abo's last change held dated 2027-03-01"), "{said}");
+    assert!(said.contains("invoice 2027-0001 on 2027-03-01, which abo's last commit holds, was changed by hand: it is dated 2027-03-25") && said.contains("`abo restore`"), "{said}");
 
     let dir = books("amended-closed", &[]);
     close(&dir, "2027-03-31");
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("2027-03-31", "2027-03-01")).unwrap();
     git(&dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("a closed period stays closed"), "{said}");
+    assert!(said.contains("company.closed_through is \"2027-03-01\", where abo's last commit holds \"2027-03-31\""), "{said}");
 }
 
 /// A USD invoice paid in EUR, while USD bought earlier at another rate was
@@ -4513,6 +4538,7 @@ fn an_entry_typed_by_hand_is_read_as_hledger_reads_it() {
     std::fs::write(dir.join("journal/main.journal"), format!("{main}\n2027-03-04 Tabbed  ; a note\n\tExpenses:General  4,00 EUR\n\tAssets:Bank  ; paid\n")).unwrap();
     std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("commodity 1000.00 EUR", "commodity 1.000,00 EUR")).unwrap();
     by_hand(&dir, "By hand");
+    cloned(&dir);
     ok(&dir, &["tidy"]);
     let j = read(&dir, "journal/2027.journal");
     assert!(j.contains("2027-03-04 Tabbed  ; a note\n    ; id: 1") && j.contains("-4") && j.contains("; paid"), "{j}");
@@ -4570,6 +4596,7 @@ fn a_mistyped_setting_is_offered_set_to_the_account_meant() {
     let dir = books("payable-typo", &[]);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("payable = \"Liabilities:Payable\"", "payable = \"Liabilities:Payabel\"")).unwrap();
     by_hand(&dir, "Typo");
+    cloned(&dir);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert!(said.contains("`abo config set bill.payable Liabilities:Payable`") && !said.contains("account add"), "{said}");
 }
@@ -4600,10 +4627,8 @@ fn a_document_taken_out_and_committed_is_put_back_from_git() {
     git(&dir, &["rm", "-q", &f]);
     by_hand(&dir, "Out");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    let cmd = said.split("(git ").nth(1).and_then(|r| r.split(')').next()).unwrap_or_else(|| panic!("{said}"));
-    git(&dir, &cmd.split(' ').collect::<Vec<_>>());
-    git(&dir, &["add", "-A"]);
-    by_hand(&dir, "Back");
+    assert!(said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -4653,7 +4678,7 @@ fn an_invoice_replaced_in_a_merge_is_a_problem() {
     git(&dir, &["add", "-A"]);
     let _ = Command::new("git").args(["commit", "-qm", "merge"]).current_dir(&dir).output();
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("invoice 2027-0002, which abo's last change held, was changed by hand"), "{said}");
+    assert!(said.contains("two copies of the books each changed them") && said.contains("git reset --hard"), "{said}");
 }
 
 /// A statement in a closed period: unrecord was offered once for each from
@@ -4683,8 +4708,7 @@ fn an_invoice_taken_out_is_put_back_from_abos_last_change_alone() {
     std::fs::write(dir.join("journal/2027.journal"), kept.join("\n\n")).unwrap();
     let o = abo(&dir, &["check"]);
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
-    let offers: std::collections::BTreeSet<&str> = said.match_indices("git checkout ").map(|(i, _)| &said[i..i + 21]).collect();
-    assert_eq!(offers.len(), 1, "{said}");
+    assert!(!said.contains("git checkout ") && said.contains("`abo restore`"), "{said}");
 }
 
 /// A bill and its document squashed into one commit by hand, the document
@@ -4702,7 +4726,9 @@ fn a_document_squashed_out_is_put_back_from_abos_last_change() {
     std::fs::remove_file(dir.join(&f)).unwrap();
     by_hand(&dir, "Paper bill");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains(&format!("git restore --source=refs/abo/last --staged --worktree -- {f}")), "{said}");
+    assert!(said.contains(&format!("{f}: a document abo's last commit holds, taken out by hand")) && said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems") && dir.join(&f).is_file());
 }
 
 /// A hand entry in a commodity with no price: the balance sheet valued
@@ -4786,7 +4812,7 @@ fn an_entry_in_a_closed_period_changed_by_hand_is_a_problem() {
     std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
     by_hand(&dir, "Fix");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("entry 1, dated 2027-02-02, in the period abo's last change held closed") && !said.contains("entry 2,"), "{said}");
+    assert!(said.contains("entry 1, \"Pens\" on 2027-02-02, which abo's last commit holds, was changed by hand") && said.contains("entry 2, \"Ink\""), "{said}");
 }
 
 /// `€20.00` typed by hand: check advised declaring `€` a commodity, which
@@ -4824,7 +4850,7 @@ fn an_invoice_pulled_in_and_reset_away_is_not_numbered_again() {
     ok(&dir, &["invoices"]);
     git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("invoice 2027-0002, which abo's last change held, was taken out by hand"), "{said}");
+    assert!(said.contains("invoice 2027-0002 on 2027-02-04, which abo's last commit holds, was taken out by hand"), "{said}");
 }
 
 /// An entry redated by hand into the closed period: January changed after
@@ -4837,7 +4863,7 @@ fn an_entry_redated_into_the_closed_period_is_a_problem() {
     std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace("2027-02-03 Pens", "2027-01-20 Pens")).unwrap();
     by_hand(&dir, "January");
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("entry 1, dated 2027-01-20, in the period abo's last change held closed"), "{said}");
+    assert!(said.contains("entry 1, \"Pens\" on 2027-02-03, which abo's last commit holds, was changed by hand: it is dated 2027-01-20"), "{said}");
 }
 
 /// A document restored as check advised was left untracked, and check then
@@ -4864,6 +4890,7 @@ fn a_currency_written_by_its_sign_is_offered_set_as_its_code() {
         let dir = books(&format!("currency-{n}"), &[]);
         std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("currency = \"EUR\"", &format!("currency = \"{c}\""))).unwrap();
         by_hand(&dir, "Currency");
+        cloned(&dir);
         let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
         assert!(said.contains("`abo config set company.currency EUR`"), "{said}");
     }
@@ -5146,4 +5173,127 @@ fn a_bill_paid_in_another_commodity_realises_what_it_cost_more() {
     assert!(bs.lines().any(|l| l.contains("Difference") && l.trim_end().ends_with(" 0.00 EUR")), "{bs}");
     let pl = ok(&dir, &["pl"]);
     assert!(pl.lines().any(|l| l.contains("realised") && l.contains("-5.00 EUR")), "{pl}");
+}
+
+/// An external invoice's postings changed by hand and committed: check
+/// said nothing, as abo compared only its own invoices' .json.
+#[test]
+fn an_external_invoices_postings_changed_by_hand_are_put_back() {
+    let dir = books("external-edited", &[]);
+    ok(&dir, &["book-invoice", "--number", "EXT-1", "--desc", "Consulting", "--date", "2027-01-02", "Assets:Receivable 1200", "Income:Sales"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("1200.00 EUR", "1100.00 EUR")).unwrap();
+    by_hand(&dir, "hand edit of an issued invoice");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("entry 1, \"Consulting\" on 2027-01-02, which abo's last commit holds, was changed by hand: its postings or tags") && said.contains("`abo restore`"), "{said}");
+    refused(&dir, &["tidy"], "`abo restore`");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An entry in the closed period changed by hand and committed: abo's next
+/// command went ahead, moved refs/abo/last onto the change, and check then
+/// said nothing.
+#[test]
+fn a_closed_entry_changed_by_hand_holds_every_change_up() {
+    let dir = books("closed-amount", &[]);
+    ok(&dir, &["post", "--date", "2027-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-01-12", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    close(&dir, "2027-01-31");
+    let last = || String::from_utf8_lossy(&Command::new("git").args(["rev-parse", "refs/abo/last"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let before = last();
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replace(" 5.00 EUR", " 50.00 EUR").replace(" -5.00 EUR", " -50.00 EUR")).unwrap();
+    by_hand(&dir, "fix amount");
+    refused(&dir, &["post", "--date", "2027-02-07", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"], "entry 2, \"Pens\" on 2027-01-12, which abo's last commit holds, was changed by hand");
+    refused(&dir, &["tidy"], "`abo restore`");
+    assert_eq!(last(), before);
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("entry 2, \"Pens\"") && said.contains("`abo restore`"), "{said}");
+}
+
+/// A document squashed out of abo's commit by hand: abo's next command
+/// moved refs/abo/last past it, and what would have put it back was gone;
+/// one not committed held nothing up.
+#[test]
+fn a_document_squashed_out_holds_every_change_up() {
+    let dir = books("squashed-doc", &[]);
+    let pdf = dir.with_extension("scan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n% scan\n%%EOF\n").unwrap();
+    ok(&dir, &["bill", "--scan", pdf.to_str().unwrap(), "--issuer", "Papier", "--desc", "Paper", "--date", "2027-03-01", "Expenses:General 10", "Liabilities:Payable"]);
+    let kept = String::from_utf8_lossy(&Command::new("git").args(["ls-files", "bills"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let f = kept.lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    git(&dir, &["rm", "-q", "--cached", &f]);
+    git(&dir, &["commit", "-q", "--amend", "--no-edit"]);
+    // On disk, not committed: no clone holds it.
+    refused(&dir, &["post", "--date", "2027-03-06", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"], &format!("{f}: not committed"));
+    std::fs::remove_file(dir.join(&f)).unwrap();
+    refused(&dir, &["post", "--date", "2027-03-06", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"], &format!("{f}: a document abo's last commit holds, taken out by hand"));
+    ok(&dir, &["restore"]);
+    assert!(dir.join(&f).is_file() && ok(&dir, &["check"]).contains("No problems"));
+    ok(&dir, &["post", "--date", "2027-03-06", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"]);
+}
+
+/// Two copies of the books, each with its own changes of abo's, merged:
+/// `git merge -X theirs` and `-X ours`.
+fn merged(name: &str, side: &str) -> PathBuf {
+    let dir = books(name, &[]);
+    let other = dir.with_extension("clone");
+    let _ = std::fs::remove_dir_all(&other);
+    copy_dir(&dir, &other);
+    invoice(&other, "2027-0001", "2027-02-01", "100");
+    invoice(&dir, "2027-0001", "2027-02-02", "50");
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:theirs"]);
+    let _ = Command::new("git").args(["merge", "-q", "-X", side, "--no-edit", "theirs"]).current_dir(&dir).output();
+    git(&dir, &["checkout", "-q", &format!("--{side}"), "."]);
+    git(&dir, &["add", "-A"]);
+    let _ = Command::new("git").args(["commit", "-qm", "merge"]).current_dir(&dir).output();
+    dir
+}
+
+/// Two copies each issued invoice 2027-0001, merged taking theirs: each
+/// copy's advice put back its own, and the other's then the other's.
+#[test]
+fn two_copies_merged_are_put_back_to_one_line() {
+    let dir = merged("merged-theirs", "theirs");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("two copies of the books each changed them") && said.contains("`abo restore` does not mend it") && !said.contains("To mend them, first:\n  `abo restore`"), "{said}");
+    refused(&dir, &["restore"], "two copies of the books each changed them");
+    // As it says: back to this copy's line, the other's changes made again.
+    let own = said.split("git reset --hard ").nth(1).and_then(|r| r.split([',', ' ']).next()).unwrap().to_string();
+    git(&dir, &["reset", "-q", "--hard", &own]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    invoice(&dir, "2027-0002", "2027-02-02", "100");
+}
+
+/// The same, merged keeping ours: check said nothing, as no file abo
+/// writes had changed by a commit git's history showed.
+#[test]
+fn two_copies_merged_keeping_ours_are_said() {
+    let dir = merged("merged-ours", "ours");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert!(said.contains("two copies of the books each changed them"), "{said}");
+    refused(&dir, &["tidy"], "two copies of the books each changed them");
+    refused(&dir, &["invoice", "--to", "D", "--item", "1|40|w", "--date", "2027-03-04"], "two copies of the books each changed them");
+}
+
+/// `abo restore` puts back an entry redated by hand into the closed period,
+/// and the next booking goes ahead.
+#[test]
+fn restore_puts_back_a_closed_entry_redated_by_hand() {
+    let dir = books("restore-redated", &[]);
+    ok(&dir, &["post", "--date", "2027-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-02-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    close(&dir, "2027-01-31");
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("2027-02-05 Pens", "2027-01-20 Pens")).unwrap();
+    by_hand(&dir, "fix date");
+    refused(&dir, &["post", "--date", "2027-02-07", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"], "it is dated 2027-01-20, where it held 2027-02-05");
+    let said = ok(&dir, &["restore"]);
+    assert!(said.contains("entry 2, \"Pens\" on 2027-02-05") && said.contains("Committed"), "{said}");
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    refused(&dir, &["restore"], "there is nothing to put back");
+    refused(&dir, &["undo"], "does not take it back");
+    assert_eq!(entry(&dir, &["post", "--date", "2027-02-07", "--desc", "Ink", "Expenses:General 2", "Assets:Bank"]), "3");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }

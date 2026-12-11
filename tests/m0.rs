@@ -691,7 +691,7 @@ fn refile_missing_document() {
     git(&["rm", "-q", &new]);
     git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "lose it"]);
     let o = abo(&dir, &["check"], "");
-    assert!(!o.status.success() && format!("{}{}", out(&o), err(&o)).contains(&format!("{new}: missing")), "{}{}", out(&o), err(&o));
+    assert!(!o.status.success() && format!("{}{}", out(&o), err(&o)).contains(&format!("{new}: a document abo's last commit holds, taken out by hand")) && out(&o).contains("`abo restore`"), "{}{}", out(&o), err(&o));
 
     std::fs::remove_dir_all(&base).unwrap();
 }
