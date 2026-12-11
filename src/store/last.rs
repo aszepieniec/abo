@@ -241,6 +241,48 @@ fn key(block: &[&str]) -> Option<Key> {
     Some(Key::Statement(rest.strip_prefix("Statement of ")?.trim().to_string(), balance.split_whitespace().last()?.to_string(), date.parse().ok()?))
 }
 
+/// Each id a block's `; id:` lines give, in their order.
+fn ids(block: &[&str]) -> Vec<model::EntryId> {
+    block.iter().filter_map(|l| l.strip_prefix("    ; id: ")?.trim().parse().ok()).collect()
+}
+
+/// Whether `block` is of `key`: an entry's, of each id its `; id:` lines
+/// give (§8).
+fn of(block: &[&str], key: &Key) -> bool {
+    match key {
+        Key::Id(id) => ids(block).contains(id),
+        k => self::key(block).as_ref() == Some(k),
+    }
+}
+
+/// The blocks abo writes in the year's journals of `f`, by each key they
+/// are of: one with two ids under each. Each one's file and text.
+fn claims(f: &Files) -> BTreeMap<Key, Vec<(String, String)>> {
+    let mut out: BTreeMap<Key, Vec<(String, String)>> = BTreeMap::new();
+    for (k, text) in f.iter().filter(|(k, _)| year(k)) {
+        let lines: Vec<&str> = text.lines().collect();
+        for s in spans(&lines) {
+            let block = &lines[s];
+            let mut keys: Vec<Key> = ids(block).into_iter().map(Key::Id).collect();
+            keys.dedup();
+            if keys.is_empty() {
+                keys.extend(key(block));
+            }
+            for key in keys {
+                out.entry(key).or_default().push((k.clone(), block.join("\n")));
+            }
+        }
+    }
+    out
+}
+
+/// Of the blocks of `key` now, the one whose notes are kept: the one that
+/// says what abo's last commit's block, `then`, says, else the first.
+fn kept<'a>(then: &str, now: Option<&'a Vec<(String, String)>>) -> Option<&'a str> {
+    let now = now?;
+    now.iter().find(|(_, t)| told(t) == told(then)).or(now.first()).map(|(_, t)| t.as_str())
+}
+
 /// The blocks abo writes in the year's journals of `f`, by their key: each
 /// one's file and text.
 fn blocks(f: &Files) -> BTreeMap<Key, (String, String)> {
@@ -374,6 +416,12 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
             let at = s.start + block.iter().position(|l| *l == head).unwrap_or(0) + 1;
             add(format!("{k}:{at}: {:?}, an entry with id {id}, which abo's last commit does not hold, added by hand; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Typed(k.clone(), block.join("\n")));
         }
+    }
+    // An entry typed by hand whose comments give it an id, as hledger
+    // reads them: one abo's last commit does not hold, taken out (§8).
+    for (k, at, block) in model::hand_ids(files) {
+        let head = block.lines().next().unwrap_or_default();
+        add(format!("{k}:{at}: {:?}, an entry typed by hand with an `id:` tag, which abo's last commit holds no entry of there, added by hand; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Typed(k.clone(), block));
     }
     // An entry typed by hand, no id, into the period closed: abo's (P2).
     if let Some(c) = closed {
@@ -634,6 +682,98 @@ fn commented(then: &str, now: &str) -> String {
     out.join("\n")
 }
 
+/// A block's notes, by their places (§2.11): its lines of their own above
+/// it, after `;` on its date line, its own under that line, and each
+/// posting's, after `;` on its line and under it.
+#[derive(Default)]
+struct Noted {
+    before: Vec<String>,
+    inline: Option<String>,
+    lines: Vec<String>,
+    postings: Vec<(Option<String>, Vec<String>)>,
+}
+
+/// A block of an entry split into its notes and what is abo's of it: its
+/// date line, its tags and comments, and its postings, each with no note.
+fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
+    let mut n = Noted::default();
+    let (mut head, mut tags, mut postings) = (String::new(), vec![], vec![]);
+    let (mut ours, mut said) = (false, false);
+    let lines: Vec<&str> = block.lines().collect();
+    let date = lines.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(lines.len());
+    n.before = lines[..date].iter().map(|l| l.trim_end().to_string()).collect();
+    if let Some(l) = lines.get(date) {
+        let (h, c) = l.split_once(';').map_or((*l, None), |(h, c)| (h, Some(c)));
+        head = h.trim_end().to_string();
+        n.inline = c.map(|c| c.trim_end().to_string());
+    }
+    for l in lines.iter().skip(date + 1) {
+        if let Some(t) = l.trim_start().strip_prefix(';') {
+            ours |= l.starts_with("    ; id: ") || l.starts_with("    ; statement: ");
+            said |= ours && postings.is_empty() && l.starts_with("    ; comment: ");
+            let tag = l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| model::TAGS.contains(&k));
+            let text = said && (*l == "    ;" || l.starts_with("    ;   "));
+            if ours && postings.is_empty() && (tag || text) {
+                tags.push(l.to_string());
+                continue;
+            }
+            let t = t.trim_end().to_string();
+            match n.postings.last_mut() {
+                Some((_, under)) => under.push(t),
+                None => n.lines.push(t),
+            }
+            continue;
+        }
+        // The account's name ends at two spaces, and may hold `;`.
+        let (line, c) = match l.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')) {
+            Some((_, c)) => (&l[..l.len() - c.len() - 1], Some(c.trim_end().to_string())),
+            None => (*l, None),
+        };
+        postings.push(line.trim_end().to_string());
+        n.postings.push((c, vec![]));
+    }
+    (n, head, tags, postings)
+}
+
+/// `then`, an entry's block as abo's last commit holds it, with the notes
+/// of `now`, the block as it is, in their places, as `render` writes them
+/// (§2.11): a person's, kept where they are; a note of a posting `then`
+/// does not hold, under its last.
+fn noted(then: &str, now: &str) -> String {
+    let (n, _, _, _) = split(now);
+    let (_, head, tags, postings) = split(then);
+    let mut out: Vec<String> = n.before.clone();
+    out.push(head + &n.inline.map_or(String::new(), |t| format!("  ;{t}")));
+    out.extend(n.lines.iter().map(|t| format!("    ;{t}")));
+    out.extend(tags);
+    let last = postings.len().saturating_sub(1);
+    for (i, p) in postings.into_iter().enumerate() {
+        let (inline, under) = n.postings.get(i).cloned().unwrap_or_default();
+        out.push(p + &inline.map_or(String::new(), |t| format!("  ;{t}")));
+        out.extend(under.iter().map(|t| format!("    ;{t}")));
+        if i == last {
+            for (inline, under) in n.postings.iter().skip(i + 1) {
+                out.extend(inline.iter().chain(under).map(|t| format!("    ;{t}")));
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// `text` with the lines of `block` taken out where they first stand
+/// together, and a blank line by them; and whether they were.
+fn cut(text: &str, block: &str) -> (String, bool) {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let mine: Vec<&str> = block.lines().collect();
+    let Some(i) = (0..lines.len()).find(|&i| !mine.is_empty() && lines[i..].starts_with(&mine)) else { return (text.to_string(), false) };
+    lines.drain(i..i + mine.len());
+    let blank = |j: usize| lines.get(j).is_none_or(|l| l.trim().is_empty());
+    if i > 0 && blank(i - 1) && blank(i) {
+        lines.remove(i - 1);
+    }
+    (joined(lines), true)
+}
+
 /// main.journal's `text`, including `name`, a year's journal, where it
 /// does not: among the years in their order.
 fn including(text: &str, name: &str) -> String {
@@ -663,15 +803,20 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     // the last commit's date and id place it.
     let then = blocks(&h.files);
     let mut years: BTreeMap<String, String> = disk.iter().filter(|(k, _)| year(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    // A comment's text as it is now: a person's to edit (§2.10).
-    let now = blocks(&disk);
+    // A comment's text as it is now: a person's to edit (§2.10); and the
+    // notes on a block, a person's, kept (§2.11).
+    let now = claims(&disk);
+    let mut main = disk.get("journal/main.journal").cloned().unwrap_or_default();
     for p in parts {
         // As read, an id typed by hand set aside (§8): no id abo's last
         // commit holds.
         if let Part::Typed(file, block) = p {
-            if let Some(text) = years.get_mut(file) {
+            if file == "journal/main.journal" {
+                main = cut(&main, block).0;
+            } else if let Some(text) = years.get_mut(file) {
                 let was = bare(block);
-                *text = without(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&b.join("\n")) == was, true).0;
+                let (t, found) = without(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&b.join("\n")) == was, true);
+                *text = if found { t } else { cut(text, block).0 };
             }
         }
     }
@@ -681,7 +826,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     }) {
         let mut had = false;
         for text in years.values_mut() {
-            let (t, found) = without(text, |b| self::key(b).as_ref() == Some(key), false);
+            let (t, found) = without(text, |b| of(b, key), false);
             (*text, had) = (t, had || found);
         }
         if let Some((file, block)) = then.get(key) {
@@ -696,9 +841,9 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                     break;
                 }
             }
-            let block = match now.get(key) {
-                Some((_, n)) => commented(block, n),
-                None => block.clone(),
+            let block = match (key, kept(block, now.get(key))) {
+                (Key::Id(_), Some(n)) => noted(&commented(block, n), n),
+                _ => block.clone(),
             };
             let text = years.entry(file.clone()).or_default();
             *text = with(text, &block);
@@ -706,7 +851,6 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     }
     // Each year an entry is put back in, included, as hledger reads none
     // other.
-    let mut main = disk.get("journal/main.journal").cloned().unwrap_or_default();
     let into: BTreeSet<&String> = parts.iter().filter_map(|p| match p {
         Part::Block(k) => then.get(k).map(|(f, _)| f),
         _ => None,
@@ -773,18 +917,29 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
     }
     // A block of abo's by its key, whatever its tags say: its date,
     // description, postings and tags compared.
-    let (then, now) = (blocks(&h.files), blocks(&disk));
+    // More than one block of one id, or one with two ids, differs too.
+    let (then, now) = (blocks(&h.files), claims(&disk));
     for k in then.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        if then.get(k).map(|(_, t)| told(t)) == now.get(k).map(|(_, t)| told(t)) {
+        let is = now.get(k).map_or(&[][..], Vec::as_slice);
+        let same = match (then.get(k), is) {
+            (Some((_, w)), [(_, t)]) => told(w) == told(t) && ids(&t.lines().collect::<Vec<_>>()).len() <= 1,
+            _ => false,
+        };
+        if same {
             continue;
         }
         let what = match k {
             Key::Id(id) => format!("entry {id}"),
             Key::Statement(a, c, d) => format!("the statement of {a} in {c} on {d}"),
         };
-        let file = then.get(k).or(now.get(k)).map_or("journal/", |(f, _)| f.as_str());
+        let file = then.get(k).or(is.first()).map_or("journal/", |(f, _)| f.as_str());
+        let others = match is.len() {
+            0 | 1 => String::new(),
+            2 => ", and the other block with its id taken out".to_string(),
+            n => format!(", and the {} other blocks with its id taken out", n - 1),
+        };
         match then.contains_key(k) {
-            true => said.push(format!("{file}: {what}, put back as abo's last commit holds it")),
+            true => said.push(format!("{file}: {what}, put back as abo's last commit holds it{others}")),
             false => said.push(format!("{file}: {what}, which abo's last commit does not hold, taken out")),
         }
         parts.push(Part::Block(k.clone()));

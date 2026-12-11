@@ -820,6 +820,14 @@ impl Store {
         if differ.is_empty() {
             return Ok((None, vec![]));
         }
+        // Nor books abo cannot read (§8): a note written where abo reads a
+        // tag, say.
+        let mut written = text_files(&self.root)?;
+        written.retain(|k, _| !differ.contains(k));
+        written.extend(model::render(&self.books));
+        if let Err(e) = model::parse(&written) {
+            return Err(amiss(AmissKind::Problems, format!("`abo tidy` writes no books abo cannot read, and written as abo writes them, these could not be:\n  {}\nThis is a bug in abo; mend what the lines it names were written from by hand, and commit that", e.join("\n  "))));
+        }
         let books = self.books.clone();
         let commit = self.write(books, &[], &[], "Tidy the books", vec!["tidy".into()])?;
         *self = Store::open(&self.root)?;

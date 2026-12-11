@@ -701,6 +701,21 @@ fn own_tags(f: &Files) -> Vec<String> {
             }
         }
     }
+    // An entry typed by hand into main.journal, as one in a year's
+    // journal: a tag of abo's own on its date line, under it, or on a
+    // posting (MODEL §8).
+    for (name, _, block) in hand_entries(f).iter().filter(|(n, _, _)| n == "journal/main.journal") {
+        for (i, (at, line)) in block.iter().enumerate() {
+            let note = match line.trim_start().strip_prefix(';') {
+                _ if i == 0 => line.split_once(';').map(|(_, c)| c),
+                Some(c) => Some(c),
+                None => line.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')).map(|(_, c)| c),
+            };
+            if let Some(k) = note.and_then(own) {
+                out.push(format!("{name}:{at}: an entry typed by hand holds `{k}:`, a tag of abo's own, which hledger reads as abo's: write it without the colon; {wait}"));
+            }
+        }
+    }
     let c = f.get("journal/accounts.journal").map(|t| commented(t)).unwrap_or_default();
     for (i, line) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or_default().lines().enumerate().filter(|(i, _)| !c.get(*i).copied().unwrap_or(false)) {
         let Some(rest) = line.strip_prefix("account ") else { continue };
@@ -764,6 +779,19 @@ fn hand_entries(f: &Files) -> Vec<(String, usize, Vec<(usize, &str)>)> {
         }
     }
     found
+}
+
+/// Each entry typed by hand whose comments hold an `id:` tag, which
+/// hledger reads as abo's: an entry with an id abo's last commit does not
+/// hold, as abo's last commit holds none typed by hand (MODEL §8). Its
+/// file, the line it starts on, and its lines.
+pub fn hand_ids(f: &Files) -> Vec<(String, usize, String)> {
+    let id = |l: &str| l.split_once(';').is_some_and(|(_, c)| tags(c).iter().any(|(k, _)| *k == "id"));
+    hand_entries(f)
+        .into_iter()
+        .filter(|(_, _, b)| b.iter().any(|(_, l)| id(l)))
+        .map(|(n, at, b)| (n, at, b.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n")))
+        .collect()
 }
 
 /// A line hledger reads as a comment: begun by `;`, `#` or `*`.
