@@ -5949,3 +5949,27 @@ fn an_invoice_and_its_credit_note_book_vat_where_a_posting_in_its_commodity_goes
         assert!(ok(&dir, &["check"]).contains("No problems"));
     }
 }
+
+/// A bill owed in CHF, its other postings in USD at costs in CHF, was
+/// refused though it balances, with a refusal that named no sum: the
+/// payable was given its day's price in EUR, which left CHF unbalanced. A
+/// debt whose other postings are at a cost in its commodity is booked as
+/// given; the refusal of its unit costs offers totals that are taken.
+#[test]
+fn a_foreign_debt_balanced_by_costs_in_its_commodity_is_booked_as_given() {
+    let dir = books("foreign-debt-costs", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05", "EUR"]);
+    let said = refused(&dir, &["bill", "--date", "2027-02-01", "--desc", "Sup", "Expenses:General 10.01 USD @ 0.8513 CHF", "Assets:VAT:Input 1.90 USD @ 0.8513 CHF", "Liabilities:Payable -10.14 CHF"], "I-E1");
+    assert!(said.contains("'Expenses:General 10.01 USD @@ 8.52 CHF' and 'Assets:VAT:Input 1.90 USD @@ 1.62 CHF'"), "{said}");
+    let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Sup", "Expenses:General 10.01 USD @@ 8.52 CHF", "Assets:VAT:Input 1.90 USD @@ 1.62 CHF", "Liabilities:Payable -10.14 CHF"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("Liabilities:Payable:CHF                       -10.14 CHF\n"), "{j}");
+    // Worth its day's price all the same: 10.647 EUR, paid 10.70.
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["pay", &b, "--from", "Assets:Bank", "--date", "2027-02-10", "--cost", "10.70"]);
+    assert!(read(&dir, "journal/2027.journal").contains("Expenses:ExchangeLosses                        0.053 EUR"), "{}", read(&dir, "journal/2027.journal"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}

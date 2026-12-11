@@ -558,6 +558,11 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     *s = s.checked_add(a.quantity).unwrap_or(*s);
                 }
                 let off: Vec<String> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| amount(m, *s, c)).collect();
+                // What was given balances: what abo made of it does not,
+                // which `check` says of the entry.
+                if off.is_empty() {
+                    return vec![];
+                }
                 // Less than a commodity's smallest unit: what an exchange
                 // left over, a posting of its own (§2.3).
                 let unit = |c: &str| Decimal::new(1, m.places(c));

@@ -1451,7 +1451,11 @@ A debt in another commodity than the company's — a bill, an invoice, an
 external invoice — given no cost, is booked at its day's price as its cost,
 `@@`, as N14 requires a price of it by its day: what it is worth is then
 written in it, and a price added later changes neither it nor what its
-payment or write-off realises (G-H6).
+payment or write-off realises (G-H6). Where another of its postings is at
+a cost in the debt's commodity, the entry balances in that commodity only
+as given, and is booked so, the debt at no cost: `Liabilities:Payable
+-10.14 CHF` beside `Expenses:General 10.01 USD @@ 8.52 CHF`. Its payment
+and write-off value it at its day's price all the same.
 
 No operation changes an entry once added, nor an agreement's version. Every
 one adds something; removes a document that names no bill, an account's

@@ -901,11 +901,13 @@ pub fn routed(m: &Books, postings: Vec<Posting>, date: Date) -> Vec<Posting> {
 /// A debt in another commodity than the company's, given no cost, at its
 /// day's price as its cost (§5): each posting of the entry in a commodity
 /// `owed` is in, at no cost, at that price, so that the entry balances as
-/// before. Where there is no price, or a cost would take more than 8
-/// digits after the point (I-K1), as given.
+/// before. Where there is no price, a cost would take more than 8 digits
+/// after the point (I-K1), or another posting is at a cost in that
+/// commodity, which then balances only as given, as given.
 fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, date: Date) {
     let home = &m.config.company.currency;
-    for c in owed.iter().filter(|c| *c != home) {
+    let costed: BTreeSet<Commodity> = postings.iter().filter_map(|p| p.cost.as_ref().map(|k| k.commodity.clone())).collect();
+    for c in owed.iter().filter(|c| *c != home && !costed.contains(*c)) {
         let Some(rate) = m.rate(c, date) else { continue };
         let at = |p: &Posting| (p.amount.commodity == *c && p.cost.is_none()).then(|| p.amount.quantity.checked_mul(rate)).flatten();
         if postings.iter().filter(|p| p.amount.commodity == *c && p.cost.is_none()).any(|p| at(p).is_none_or(|k| round(k, 8) != k)) {
