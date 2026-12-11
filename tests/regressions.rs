@@ -5920,3 +5920,32 @@ fn compare_books_names_a_wrong_partner_paid_within_the_month() {
         }
     }
 }
+
+// ---- found by the careless-user swarm on b0a72d5 (round 6) ----
+
+/// An invoice and a credit note were refused (N12) where output VAT's
+/// account held another commodity, and the advice to declare its account
+/// in the commodity changed nothing. Each books its VAT where any posting
+/// to the account in the company's currency goes: to its account in it.
+#[test]
+fn an_invoice_and_its_credit_note_book_vat_where_a_posting_in_its_commodity_goes() {
+    for credit in [false, true] {
+        let dir = books(&format!("invoice-vat-routed-{credit}"), &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "19"]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+        if credit {
+            // Its VAT remitted, output VAT then holding USD.
+            ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-01-10"]);
+            ok(&dir, &["post", "--date", "2027-01-31", "--desc", "VAT remitted", "Liabilities:VAT:Output 19", "Assets:Bank"]);
+        }
+        ok(&dir, &["post", "--date", "2027-02-02", "--desc", "Odd", "Assets:Bank 10 USD", "Liabilities:VAT:Output -10 USD"]);
+        let booked = match credit {
+            true => ok(&dir, &["credit", "2027-0001", "--date", "2027-02-05"]),
+            false => ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-02-05"]),
+        };
+        let j = read(&dir, "journal/2027.journal");
+        let vat = if credit { "Liabilities:VAT:Output:EUR                     19.00 EUR" } else { "Liabilities:VAT:Output:EUR                    -19.00 EUR" };
+        assert!(j.contains(vat), "{booked}{j}");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}

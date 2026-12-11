@@ -541,8 +541,11 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
                 }
                 _ => {}
             }
-            if c.accounts.income != b.config.invoice.income {
-                put("income", c.accounts.income.clone());
+            // Named as given: one booked to its account in the company's
+            // currency (N12) names the account it is under.
+            let income = b.base_of(&c.accounts.income);
+            if income != b.config.invoice.income {
+                put("income", income.to_string());
             }
             let days = (c.due - e.date).get_days() as i64;
             if days != b.config.invoice.terms_days {

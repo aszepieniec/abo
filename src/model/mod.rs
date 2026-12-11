@@ -1066,10 +1066,46 @@ impl Books {
         match &e.kind {
             Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::Payment { postings: p, .. } | Kind::External(p, _) => p.clone(),
             Kind::Invoice { content, .. } => self.invoice_postings(content),
-            Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } if *of < id => {
-                self.postings(*of).iter().map(Posting::negated).collect()
-            }
+            Kind::CreditNote { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).map(|p| Posting { account: self.credited_to(id, e.date, &p), ..p }).collect(),
+            Kind::Reversal { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).collect(),
             _ => vec![],
+        }
+    }
+
+    /// Where credit note `id`, dated `date`, books `p`, its invoice's
+    /// posting negated (§2.4, N12): to its account in its commodity,
+    /// `Liabilities:VAT:Output:EUR`, where the account it names holds
+    /// another commodity on that day or a later one, by the entries before
+    /// the credit note; to the account itself otherwise. Of the entries
+    /// before it alone, and of no declaration, so that what it booked does
+    /// not change after. An earlier credit note counts as its invoice's
+    /// postings negated: it posts income and VAT in the company's currency
+    /// alone (I-E4), as this one does, and where it books that is no other
+    /// commodity.
+    fn credited_to(&self, id: EntryId, date: Date, p: &Posting) -> Account {
+        let (a, c) = (&p.account, &p.amount.commodity);
+        if a.ends_with(&format!(":{c}")) || !self.is_commodity(c) {
+            return a.clone();
+        }
+        let mut on: Vec<(Date, Posting)> = vec![];
+        for j in 1..id {
+            let Some(e) = self.entry(j) else { continue };
+            let ps = match &e.kind {
+                Kind::CreditNote { of, .. } if *of < j => self.postings(*of).iter().map(Posting::negated).collect(),
+                _ => self.postings(j),
+            };
+            on.extend(ps.into_iter().filter(|q| q.account == *a).map(|q| (e.date, q)));
+        }
+        let other = |upto: Date| {
+            let mut held: BTreeMap<&str, Decimal> = BTreeMap::new();
+            for (_, q) in on.iter().filter(|(d, _)| *d <= upto) {
+                *held.entry(q.amount.commodity.as_str()).or_default() += q.amount.quantity;
+            }
+            held.iter().any(|(k, q)| *k != c && !q.is_zero())
+        };
+        match other(date) || on.iter().filter(|(d, _)| *d > date).any(|(d, _)| other(*d)) {
+            true => format!("{a}:{c}"),
+            false => a.clone(),
         }
     }
 

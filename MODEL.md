@@ -344,8 +344,15 @@ For the others it is defined:
 - **An invoice's**: the receivable debited with the total; then income
   credited with the net and output VAT with the VAT, or, where the invoice
   books no output VAT (`accounts.output` is none), income credited with the
-  total.
-- **A reversal's, and a credit note's**: those of the entry it names, negated.
+  total. Its accounts are those its content names, which `invoice` sets
+  where a posting to them in the company's currency goes on its day (N12):
+  `Liabilities:VAT:Output:EUR` while `Liabilities:VAT:Output` holds USD.
+- **A reversal's**: those of the entry it names, negated.
+- **A credit note's**: those of the invoice it names, negated; each to its
+  account's account in its commodity, `Liabilities:VAT:Output:EUR`, where
+  the account holds another commodity on the credit note's day or a later
+  one, by the entries before it. It reads the entries before it alone, and
+  no declaration, so what it books does not change after.
 
 The amounts are those of §2.5. An entry so defined balances by construction,
 and cannot disagree with what the invoice says or with what it reverses.

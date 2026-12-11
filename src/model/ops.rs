@@ -277,7 +277,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // Owed in another commodity on a receivable of its own (N12).
             let receivable = owed_on(m, &c.invoice.receivable, &commodity);
             n.accounts.insert(receivable.clone());
-            let accounts = InvoiceAccounts { receivable, income: more.income.clone().unwrap_or_else(|| c.invoice.income.clone()), output };
+            // Income and VAT, in the company's currency (I-E4), where any
+            // posting to them in it goes (G-O15, N12): to the account's
+            // account in it while the account holds another, declared with it.
+            let currency = &c.company.currency;
+            let mut to = |given: &str| {
+                let a = suffixed_on(m, given, currency, Some(date));
+                if a != given {
+                    n.accounts.insert(a.clone());
+                }
+                a
+            };
+            let income = to(more.income.as_deref().unwrap_or(&c.invoice.income));
+            let output = output.map(|o| to(&o));
+            let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
             let content = Content { to: more.to, agreement: more.agreement, period: more.period, customer, customer_tax_id: more.customer_tax_id, commodity, home, lines, vat, due, pay_to, reference, note, accounts };
             n.entries.push(entry(date, String::new(), Kind::Invoice { content: Box::new(content), pdf }));
@@ -290,6 +303,13 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let of = about(invoice)?;
             n.entries.push(entry(date, String::new(), Kind::CreditNote { of: invoice, note, pdf }));
             n.entries[next - 1].description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
+            // Each posting where the credit note books it (§2.4): an
+            // account's account in a commodity, declared with it.
+            for p in n.postings(next) {
+                if !n.accounts.contains(&p.account) && m.accounts.contains(p.account.rsplit_once(':').map_or("", |(x, _)| x)) {
+                    n.accounts.insert(p.account);
+                }
+            }
         }
         Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?),
         Op::External { date, description, mut postings, mut more, document } => {
