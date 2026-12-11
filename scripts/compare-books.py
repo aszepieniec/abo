@@ -23,11 +23,18 @@ the account the aliases rename OLD to, and the accounts under it. A
 partner's entries are those whose `partner:` tag names them, and the
 payments, credit notes and reversals of those (MODEL.md §2.7). The two are
 compared as an account of its own, `OLD (partner ID)`, at every month end
-as the others are.
+as the others are; and, for each month, by what is debited to it in the
+month, the sum of the quantities above nought posted to it, and what is
+credited, the sum of those below nought, so that a debt opened and settled
+between two month ends is compared too. An OLD that no posting of OLD is
+in, or an ID no partner of NEW has, is an error: the partners of abo's
+books are those partners.toml declares, of a journal those its `partner:`
+tags name.
 
 For every month end from the first entry of either to the last, the script
 prints each account and commodity whose balance in OLD and NEW differ, and
-the difference. A commodity's smallest unit is 10^-n, n the most digits
+the difference; and each partner's account and commodity whose debits or
+credits in the month to it differ. A commodity's smallest unit is 10^-n, n the most digits
 after the point its amounts are written with in either books: 0.01 for
 `1000.00 EUR`, 0.1 for `0.5 BTC`. A difference smaller than it is marked
 rounding. Then, apart, each balance's
@@ -167,13 +174,27 @@ def balances(postings, currency, ends):
     return out
 
 
-def compare(old, new, currency, places):
-    """Lines to print, and whether any difference is at least a smallest unit."""
+def moved(postings, accounts, ends):
+    """In each month, to each end: {(account, commodity, side): quantity}, side `debited` the sum of the quantities above nought posted to the account in the month, `credited` of those below, of the accounts given."""
+    out = []
+    for i, end in enumerate(ends):
+        start = ends[i - 1] if i else date.min
+        sums = defaultdict(Decimal)
+        for day, acct, c, q, _ in postings:
+            if acct in accounts and start < day <= end and q:
+                sums[(acct, c, "debited" if q > 0 else "credited")] += q
+        out.append(dict(sums))
+    return out
+
+
+def compare(old, new, currency, places, partners=()):
+    """Lines to print, and whether any difference is at least a smallest unit. Of each account in `partners`, also what is debited and credited in each month."""
     days = [p[0] for p in old + new]
     ends = list(month_ends(min(days), max(days)))
     lines, failed = [], False
     both = list(zip(balances(old, currency, ends), balances(new, currency, ends)))
-    for (end, oq, _), (_, nq, _) in both:
+    flows = list(zip(moved(old, partners, ends), moved(new, partners, ends)))
+    for ((end, oq, _), (_, nq, _)), (of, nf) in zip(both, flows):
         for key in sorted(set(oq) | set(nq)):
             d = nq.get(key, Decimal(0)) - oq.get(key, Decimal(0))
             if d:
@@ -181,6 +202,13 @@ def compare(old, new, currency, places):
                 rounding = abs(d) < unit
                 failed |= not rounding
                 lines.append(f"{end} {key[0]} {key[1]}: OLD {oq.get(key, 0)}, NEW {nq.get(key, 0)}, difference {d}" + (" (rounding)" if rounding else ""))
+        for key in sorted(set(of) | set(nf)):
+            d = nf.get(key, Decimal(0)) - of.get(key, Decimal(0))
+            if d:
+                unit = Decimal(1).scaleb(-places.get(key[1], 0))
+                rounding = abs(d) < unit
+                failed |= not rounding
+                lines.append(f"{end} {key[0]} {key[1]} {key[2]} in the month: OLD {of.get(key, 0)}, NEW {nf.get(key, 0)}, difference {d}" + (" (rounding)" if rounding else ""))
     unit = Decimal(1).scaleb(-places.get(currency, 2))
     unknown = {"OLD": set(), "NEW": set()}
     for (end, _, ov), (_, _, nv) in both:
@@ -216,6 +244,7 @@ def main(argv):
         partners.append(tuple(x.split("=", 1)))
     new = Path(a.new)
     currency = a.currency
+    declared = None
     if new.is_dir():
         if not (new / "abo.toml").is_file():
             sys.exit(f"{new}: a directory without abo.toml; NEW is abo's books, the directory holding abo.toml, or an hledger journal")
@@ -223,18 +252,33 @@ def main(argv):
             currency = currency or tomllib.loads((new / "abo.toml").read_text())["company"]["currency"]
         except (tomllib.TOMLDecodeError, KeyError, TypeError) as e:
             sys.exit(f"{new / 'abo.toml'}: no company.currency read from it ({e}); give --currency")
+        declared = new / "partners.toml"
         new = new / "journal" / "main.journal"
     if not currency:
         sys.exit("--currency is needed when NEW is a journal")
     old_p, old_places, _ = read(a.old, a.alias)
     new_p, new_places, who = read(new)
+    unaliased = read(a.old)[0] if partners else []
+    # The partners abo's books declare; of a journal, those its entries name.
+    ids = set(who) - {None}
+    if declared and declared.is_file():
+        try:
+            ids = set(tomllib.loads(declared.read_text()).get("partner", {}))
+        except tomllib.TOMLDecodeError as e:
+            sys.exit(f"{declared}: not read ({e})")
+    for acct, pid in partners:
+        if not any(under(p[1], acct) for p in unaliased):
+            sys.exit(f"--partner {acct}={pid}: {acct} is in no posting of {a.old}")
+        if pid not in ids:
+            sys.exit(f"--partner {acct}={pid}: {pid} is no partner of {a.new}")
     commodities = set(new_places)
     places = {c: max(old_places.get(c, 0), new_places.get(c, 0)) for c in old_places.keys() | new_places.keys()}
     old_p, new_p = unsplit(old_p, commodities), unsplit(new_p, commodities)
     if partners:
-        o, n = owed(read(a.old)[0], new_p, who, partners, renamed([p[0] for p in partners], a.alias))
+        o, n = owed(unaliased, new_p, who, partners, renamed([p[0] for p in partners], a.alias))
         old_p, new_p = old_p + o, new_p + n
-    lines, failed = compare(old_p, new_p, currency, places)
+    labels = {f"{acct} (partner {pid})" for acct, pid in partners}
+    lines, failed = compare(old_p, new_p, currency, places, labels)
     print("\n".join(lines) if lines else "The books agree at every month end.")
     return 1 if failed else 0
 
@@ -286,7 +330,12 @@ commodity 1000.00 USD
         with contextlib.redirect_stdout(out):
             status = main([str(Path(d) / "old.journal"), str(Path(d) / "new.journal"), "--currency", "EUR", "--alias", alias])
         assert status == 1 and "2026-03-31 Assets:Coins BTC: OLD 0.5, NEW 0, difference -0.5\n" in out.getvalue(), out.getvalue()
-        # what each partner owes: an invoice of Globex's booked to Initech
+        # what each partner owes: an invoice of Globex's booked to Initech,
+        # in abo's books, which declare both
+        books = Path(d) / "books"
+        (books / "journal").mkdir(parents=True)
+        (books / "abo.toml").write_text('[company]\ncurrency = "EUR"\n')
+        (books / "partners.toml").write_text('[partner.globex]\nlines = "Globex"\n\n[partner.initech]\nlines = "Initech"\n')
         (Path(d) / "p-old.journal").write_text("""2026-01-10 a
     Assets:Receivables:Globex  100.00 EUR
     Income:Sales
@@ -305,19 +354,39 @@ commodity 1000.00 USD
     Assets:Receivable:EUR  -40.00 EUR
     Assets:Bank
 """
-        args = [str(Path(d) / "p-old.journal"), str(Path(d) / "p-new.journal"), "--currency", "EUR",
-                "--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"]
-        for pid, want in (("initech", 1), ("globex", 0)):
-            (Path(d) / "p-new.journal").write_text(p_new.format(pid))
+
+        def run(old, pid, *more):
+            (Path(d) / "p-old.journal").write_text(old)
+            (books / "journal" / "main.journal").write_text(p_new.format(pid))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                status = main(args)
-            assert status == want, out.getvalue()
-        (Path(d) / "p-new.journal").write_text(p_new.format("initech"))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            main(args)
-        assert "2026-02-28 Assets:Receivables:Globex (partner globex) EUR: OLD 60.00, NEW 0, difference -60.00\n" in out.getvalue(), out.getvalue()
+                status = main([str(Path(d) / "p-old.journal"), str(books), "--alias", "Assets:Receivables:Globex=Assets:Receivable",
+                               "--partner", "Assets:Receivables:Globex=globex", *more])
+            return status, out.getvalue()
+
+        p_old = (Path(d) / "p-old.journal").read_text()
+        for pid, want in (("initech", 1), ("globex", 0)):
+            status, out = run(p_old, pid)
+            assert status == want, out
+        assert "2026-02-28 Assets:Receivables:Globex (partner globex) EUR: OLD 60.00, NEW 0, difference -60.00\n" in run(p_old, "initech")[1]
+        # booked to Initech and paid in full within its month: no month end
+        # sees it open, what is debited and credited in the month does
+        p_paid = p_old.replace("2026-02-01", "2026-01-20").replace("40.00", "100.00")
+        p_new = p_new.replace("2026-02-01", "2026-01-20").replace("40.00", "100.00")
+        status, out = run(p_paid, "initech")
+        assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 100.00, NEW 0, difference -100.00\n" in out, out
+        assert "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -100.00, NEW 0, difference 100.00\n" in out, out
+        assert run(p_paid, "globex")[0] == 0
+        # paid on another day of the month: the same sums
+        assert run(p_paid.replace("2026-01-20", "2026-01-25"), "globex")[0] == 0
+        # a --partner naming an account no posting of OLD is in, or no partner of NEW
+        for more, says in ((["--partner", "Assets:Receivables:Hooli=globex"], "Assets:Receivables:Hooli is in no posting of"),
+                           (["--partner", "Assets:Receivables:Globex=hooli"], "hooli is no partner of")):
+            try:
+                run(p_paid, "globex", *more)
+                raise AssertionError(more)
+            except SystemExit as e:
+                assert says in str(e) and "\n" not in str(e), e
         o, _, _ = read(Path(d) / "old.journal", [alias])
         n, places, _ = read(Path(d) / "new.journal")
     c = set(places)

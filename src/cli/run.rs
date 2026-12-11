@@ -1732,14 +1732,17 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                 }
             }
             // A debt's cost as the total its other side states: the command
-            // typed, with that posting in place of the one typed at a cost.
+            // typed, with each posting in place of the one typed at a cost,
+            // in turn, of those to its account.
             ("I-E1", _) if x.what.contains("written after @@: '") => {
                 let said = x.what.split("written after @@: ").nth(1).unwrap_or_default();
                 let mut typed: Vec<String> = std::env::args().skip(1).collect();
+                let mut done = vec![false; typed.len()];
                 for p in said.split('\'').skip(1).step_by(2) {
                     let account = p.split(' ').next().unwrap_or_default();
-                    if let Some(t) = typed.iter_mut().find(|t| t.split_whitespace().next() == Some(account) && t.contains('@')) {
-                        *t = p.to_string();
+                    if let Some(i) = (0..typed.len()).find(|&i| !done[i] && typed[i].split_whitespace().next() == Some(account) && typed[i].contains('@')) {
+                        typed[i] = p.to_string();
+                        done[i] = true;
                     }
                 }
                 format!("`{}`", crate::command::shell(&typed.iter().map(String::as_str).collect::<Vec<_>>()))

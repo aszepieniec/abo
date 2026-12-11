@@ -5834,3 +5834,89 @@ fn a_merge_of_two_lines_under_way_is_called_off() {
     git(&dir, &["merge", "--abort"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// A credit on a bill, and on an invoice, in EUR, once their VAT account
+/// held USD: refused (N12), and declaring the account in EUR changed
+/// nothing. The credit's VAT goes to the VAT account's account in EUR, as
+/// any posting there in EUR does (G-O15), and a second credit still counts
+/// the first's, so that the two take back the whole VAT.
+#[test]
+fn a_credits_vat_goes_where_any_posting_in_its_commodity_does() {
+    let dir = books("credit-vat-routed", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["account", "add", "Expenses:Discounts"]);
+    let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Shop", "Expenses:General 100", "Assets:VAT:Input 8.10", "Liabilities:Payable"]);
+    ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT reclaimed", "Assets:VAT:Input -8.10", "Assets:Bank"]);
+    ok(&dir, &["bill", "--date", "2027-02-03", "--desc", "Dev", "Expenses:General 50 USD", "Assets:VAT:Input 5 USD", "Liabilities:Payable"]);
+    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|A", "--date", "2027-02-01"]);
+    let i = "2027-0001".to_string();
+    ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT remitted", "Liabilities:VAT:Output 8.10", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-02-03", "--desc", "VAT in USD", "Liabilities:VAT:Output -5 USD", "Assets:Bank:USD 5 USD"]);
+    for (debt, to) in [(&b, "Expenses:General"), (&i, "Expenses:Discounts")] {
+        ok(&dir, &["write-off", debt, "--credit", "--to", to, "--amount", "54.05", "--date", "2027-02-04"]);
+        ok(&dir, &["write-off", debt, "--credit", "--to", to, "--amount", "54.05", "--date", "2027-02-05"]);
+    }
+    let j = read(&dir, "journal/2027.journal");
+    assert_eq!(j.matches("Assets:VAT:Input:EUR").count(), 2, "{j}");
+    assert_eq!(j.matches("Liabilities:VAT:Output:EUR").count(), 2, "{j}");
+    let bal = ok(&dir, &["balance", "VAT", "--flat"]);
+    assert!(bal.contains("-8.10 EUR") && bal.contains("8.10 EUR"), "{bal}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A bill with two postings at a unit cost, its payable in whole cents:
+/// offered an exchange posting, which a debt takes none of. Offered their
+/// costs as totals instead, the last taking the rest, and the offer runs;
+/// every amount offered written to its commodity's places.
+#[test]
+fn a_debt_with_several_unit_costs_is_offered_totals_that_sum_to_its_other_side() {
+    let dir = books("unit-costs-debt", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    let args = ["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @ 0.9213 EUR", "Assets:VAT:Input 100.00 USD @ 0.9213 EUR", "Liabilities:Payable -1229.54"];
+    let said = refused(&dir, &args, "I-E1");
+    assert!(said.contains("'Expenses:General 1234.57 USD @@ 1137.41 EUR' and 'Assets:VAT:Input 100.00 USD @@ 92.13 EUR'") && !said.contains("ExchangeLosses"), "{said}");
+    let offered = said.split("Try:").nth(1).unwrap_or_default().trim().trim_matches('`').to_string();
+    assert!(offered.starts_with("abo bill") && offered.contains("@@ 92.13 EUR"), "{said}");
+    ok(&dir, &["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @@ 1137.41 EUR", "Assets:VAT:Input 100.00 USD @@ 92.13 EUR", "Liabilities:Payable -1229.54"]);
+    // Whole amounts, at the commodity's places.
+    let said = refused(&dir, &["book-invoice", "--number", "W-1", "--date", "2027-03-12", "--desc", "W", "Assets:Receivable 2000 USD @ 0.920001 EUR", "Income:Sales -1840"], "I-E1");
+    assert!(said.contains("'Assets:Receivable 2000.00 USD @@ 1840.00 EUR'"), "{said}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// compare-books passed an invoice booked to the wrong customer and paid
+/// within its month: at each month end both partners' balances were
+/// nought. What is debited and credited to a partner in each month is
+/// compared too; and a `--partner` whose account no posting of the old
+/// books is in, or whose id no partner of the new books has, is an error.
+#[test]
+fn compare_books_names_a_wrong_partner_paid_within_the_month() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-paid-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-03-02 Globex\n    Assets:Receivables:Globex  EUR 800.00\n    Income:Sales\n2027-03-10 Globex payment\n    Assets:Bank  EUR 800.00\n    Assets:Receivables:Globex\n").unwrap();
+    let compare = |dir: &Path, partner: &str| {
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(dir).args(["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", partner]).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), err(&o))
+    };
+    for (name, to, code) in [("compare-paid-wrong", "initech", 1), ("compare-paid-right", "globex", 0)] {
+        let dir = books(name, &[]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
+        ok(&dir, &["book-invoice", "--number", "2027-003", "--date", "2027-03-02", "--desc", "Globex", "--partner", to, "Assets:Receivable 800.00", "Income:Sales -800.00"]);
+        ok(&dir, &["pay", "--number", "2027-003", "--from", "Assets:Bank", "--date", "2027-03-10"]);
+        let (status, said, e) = compare(&dir, "Assets:Receivables:Globex=globex");
+        assert_eq!(status, Some(code), "{said}{e}");
+        assert_eq!(said.contains("2027-03-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 800.00, NEW 0, difference -800.00\n"), code == 1, "{said}");
+        if code == 0 {
+            let (status, _, e) = compare(&dir, "Assets:Receivables:Initech=initech");
+            assert!(status == Some(1) && e.contains("Assets:Receivables:Initech is in no posting of") && e.trim().lines().count() == 1, "{e}");
+            let (status, _, e) = compare(&dir, "Assets:Receivables:Globex=hooli");
+            assert!(status == Some(1) && e.contains("hooli is no partner of") && e.trim().lines().count() == 1, "{e}");
+        }
+    }
+}

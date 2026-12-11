@@ -251,18 +251,21 @@ this file proposes first.
 4. `scripts/compare-books.py OLD/JOURNAL NEW --alias A=B … --partner A=ID …`,
    one `--alias` for each account renamed, the longer of two that overlap
    first, and one `--partner` for each account in OLD that is one
-   customer's or one supplier's, ID their partner id in NEW, prints for
-   each month end each account and commodity whose balance differs, and
-   each partner whose account in OLD holds other than the postings of
-   their entries to the account it is renamed to in NEW, as
-   `OLD (partner ID)`; then each value in the company's
-   currency that differs, then the accounts whose value it cannot know:
-   those a posting in another commodity without a cost reaches, a debt paid
-   in its own commodity say. Their value is `abo bs` or `abo pl`'s in the
-   new books, and `hledger -f OLD bal -B` in the old. A commodity's smallest
-   unit is the least its amounts in either books are written to: 0.01 for
-   `1000.00 EUR`, 0.1 for `0.5 BTC`. It exits with 1 where a balance differs
-   by a smallest unit or more.
+   customer's or one supplier's, ID their partner id in NEW (an account no
+   posting of OLD is in, or an ID no partner of NEW has, is an error at
+   once), prints for each month end each account and commodity whose
+   balance differs, and each partner whose account in OLD holds other than
+   the postings of their entries to the account it is renamed to in NEW, as
+   `OLD (partner ID)`; for each month, each partner whose debits in the
+   month, or credits, differ between the two, so that an invoice booked to
+   another partner and paid within its month is found too; then each value
+   in the company's currency that differs, then the accounts whose value it
+   cannot know: those a posting in another commodity without a cost
+   reaches, a debt paid in its own commodity say. Their value is `abo bs`
+   or `abo pl`'s in the new books, and `hledger -f OLD bal -B` in the old.
+   A commodity's smallest unit is the least its amounts in either books are
+   written to: 0.01 for `1000.00 EUR`, 0.1 for `0.5 BTC`. It exits with 1
+   where a balance, a debit or a credit differs by a smallest unit or more.
 
 Most imports leave differences: a debt booked as its document states, an
 exchange difference realised elsewhere, a fee in the company's currency.
