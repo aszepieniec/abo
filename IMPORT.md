@@ -67,6 +67,7 @@ set -e
 D=$(dirname "$0")
 abo init NAME --currency C --vat METHOD … --ni
 abo commodity add CODE PLACES        # each commodity but the company's
+abo price add DATE CODE PRICE        # each price the journal holds, in date order
 abo account add ACCOUNT              # each account the journal posts to that init has not declared
 abo config set invoice.income ACCOUNT
 abo config set bill.payable ACCOUNT
@@ -84,6 +85,22 @@ abo partner add ID --name NAME --ni  # each partner, with --employee or --shareh
   amounts are shown: abo books every amount as written, up to 8 digits after
   the point, and rounds none (I-K1). Give each the places its amounts are
   shown with. The company's currency has the places init gives it, 2.
+- **Prices.** Each `P` line of the journal, `P 2026-03-31 USD 0.92 EUR`,
+  is `abo price add 2026-03-31 USD '0.92 EUR'`, before the entries, in date
+  order. An invoice in another commodity states its VAT at the latest price
+  on or before its date, and what its payments realise follows from it: a
+  price left out changes both. A price dated after today is refused (N1:
+  nothing is dated after the day it is added); it is left out, and said in
+  the report.
+- **Account names.** An account's first segment is its class, one of
+  `Assets`, `Liabilities`, `Equity`, `Income` and `Expenses` (I-A0); one
+  whose first segment names none, `Revenues:Consulting` say, is renamed
+  into its class, `Income:Consulting`. Postings go to an account with no
+  account under it but its accounts in commodities (I-A2); where the
+  journal posts both to an account and to one under it, `Income:Sales` and
+  `Income:Sales:Licences` say, the one under it is renamed beside it,
+  `Income:Licences`. Each account renamed is given to compare-books as one
+  `--alias OLD=NEW`.
 - **One receivable.** The accounts customers owe on, one per customer in
   many journals, `Assets:Receivables:Acme`, become one, the configured
   receivable: an invoice says whom it is to by `--partner`, and abo keeps
@@ -93,7 +110,15 @@ abo partner add ID --name NAME --ni  # each partner, with --employee or --shareh
   beside the customers' that no invoice is on, a refund owed by an
   authority say, stays an account of its own, posted to by plain entries.
   The payable likewise. Each account renamed is given to compare-books as
-  one `--alias OLD=NEW`.
+  one `--alias OLD=NEW`, and each customer's or supplier's account as one
+  `--partner OLD=ID` too, ID the partner's id, so that what each partner
+  owes and is owed is compared, not only the receivable's sum.
+- **The order of the aliases.** compare-books passes them to hledger, which
+  applies them in the order given, each to the name the ones before it
+  made. Of two where one renames accounts under the other's, the longer,
+  `Assets:Receivables:Acme=…`, is given first: after
+  `Assets:Receivables=Assets:Receivable`, no account is named
+  `Assets:Receivables:Acme` any more.
 - **Accounts in a commodity.** An account holding several commodities is
   declared once, without a commodity in its name: a posting in another
   commodity than the one it holds goes to `A:C`, which abo declares and names
@@ -126,6 +151,12 @@ Each entry of the journal, in date order, is one of these, by its postings:
   path or its hash; the hash, `sha256sum DOC`, is known before it is filed.
   A document is filed under `bills/`, named after its date and its issuer,
   the bank or the authority that wrote it where there is no supplier.
+- **Balance assertions**, `= 1000.00 EUR` after a posting's amount, are
+  left out of the entries. Where one stands for a statement, a bank's or a
+  count of the cash box, the statement is recorded with `abo record
+  --account ACCOUNT --date D --balance AMOUNT --all`, after the entries it
+  shows, before those of the next day: nothing is booked to the account on
+  or before its date after it.
 - **Descriptions** are one line, and hold no `;`, which hledger would read
   as a comment (I-E0).
 - **Invoice numbers.** An invoice written elsewhere claims its number from
@@ -213,9 +244,14 @@ this file proposes first.
    command abo refuses (`set -e`); the script is mended and run again in a
    new, empty directory.
 3. `abo check` says `No problems.`
-4. `scripts/compare-books.py OLD/JOURNAL NEW --alias A=B …`, one `--alias`
-   for each account renamed, prints for each month end each account and
-   commodity whose balance differs, then each value in the company's
+4. `scripts/compare-books.py OLD/JOURNAL NEW --alias A=B … --partner A=ID …`,
+   one `--alias` for each account renamed, the longer of two that overlap
+   first, and one `--partner` for each account in OLD that is one
+   customer's or one supplier's, ID their partner id in NEW, prints for
+   each month end each account and commodity whose balance differs, and
+   each partner whose account in OLD holds other than the postings of
+   their entries to the account it is renamed to in NEW, as
+   `OLD (partner ID)`; then each value in the company's
    currency that differs, then the accounts whose value it cannot know:
    those a posting in another commodity without a cost reaches, a debt paid
    in its own commodity say. Their value is `abo bs` or `abo pl`'s in the

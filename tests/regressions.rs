@@ -5510,3 +5510,34 @@ fn a_comments_text_edited_by_hand_is_kept() {
     ok(&dir, &["restore"]);
     assert_eq!(read(&dir, "journal/2027.journal"), j);
 }
+
+/// compare-books passed an invoice booked to the wrong customer: the
+/// customers' accounts aliased into one receivable, it compared the merged
+/// account alone. `--partner OLD=ID` compares what each partner owes.
+#[test]
+fn compare_books_names_an_invoice_booked_to_the_wrong_partner() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-partner-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-01-10 Globex  ; inv:2027-001\n    Assets:Receivables:Globex  EUR 100.00\n    Income:Sales\n").unwrap();
+    for (name, to, code) in [("compare-partner-wrong", "initech", 1), ("compare-partner-right", "globex", 0)] {
+        let dir = books(name, &[]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
+        ok(&dir, &["book-invoice", "--number", "2027-001", "--date", "2027-01-10", "--desc", "Services", "--partner", to, "Assets:Receivable 100.00", "Income:Sales -100.00"]);
+        let o = Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .arg(&old)
+            .arg(&dir)
+            .args(["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(code), "{said}{}", err(&o));
+        assert_eq!(said.contains("2027-01-31 Assets:Receivables:Globex (partner globex) EUR: OLD 100.00, NEW 0, difference -100.00\n"), code == 1, "{said}");
+    }
+}
