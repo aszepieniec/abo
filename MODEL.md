@@ -815,7 +815,10 @@ struct DeclNotes {
 
 The places are hledger's. An indented comment line under a date line, before
 the first posting, belongs to the entry; one under a posting, to that
-posting. A line of its own between entries, begun by `;`, `#` or `*`,
+posting. Under `; id:` and above the postings, a line `; k: v` whose key
+is a tag of abo's own (§7.2) is one of the entry's tags, not a note; any
+other comment line there is a note of the entry, which `render` writes
+above `; id:`. A line of its own between entries, begun by `;`, `#` or `*`,
 belongs to the entry below it, past any statement between; one after the
 last entry, to the year's end. In `accounts.journal`, a note is on a
 declaration's line, after `;`, or on lines of their own above it, begun by
@@ -844,7 +847,9 @@ and reports run, and nothing is changed until it is taken out by hand. Notes are
 log (G-O8). An entry never changes after it is added, so its notes stay with
 its id. A declaration taken out takes its inline note with it; its lines of
 their own go to `decls_end`, as no line a person wrote is dropped. Undo gives
-back the books before the change, their notes with them.
+back the books before the change, their notes with them. `abo restore`
+puts back what is abo's of an entry, and its notes stay where they are
+(§8).
 
 A comment on a statement, or on a line of its own in `main.journal`, is no
 note: abo keeps none there (§8).
@@ -2060,10 +2065,13 @@ it, `hledger print -O json` of the files, and only so: its date,
 description, postings, amounts and costs are hledger's, its comments
 hledger's too. abo has no reader of its own for text it did not write, so
 the two cannot read it apart. What hledger reads that abo keeps nowhere —
-a code, a second date, a virtual posting, a balance assertion, a tag of
-abo's own — is refused at its line; an entry hledger cannot read, one that
-does not balance say, is so read by abo neither: the books cannot be read,
-and the problem is hledger's reason at its line.
+a code, a second date, a virtual posting, a balance assertion — is refused
+at its line; an entry hledger cannot read, one that does not balance say,
+is so read by abo neither: the books cannot be read, and the problem is
+hledger's reason at its line. A tag of abo's own on an entry typed by hand,
+in `main.journal` as in a year's journal, is a problem at its line, as in a
+note (§2.11): the books are read, and nothing is changed until it is taken
+out by hand.
 
 Where files are not canonical, hledger's reading of them is compared with
 its reading of `render(parse(files))` without the comments abo keeps (§2.11):
@@ -2142,16 +2150,25 @@ note's postings, which follow from what it says, as written. An invoice's
 `.json` is compared as what it says, not how it is laid out. A document is
 compared as HEAD's tree holds it; one changed on disk alone is a change not
 committed. `abo restore` waits, as every command does, on a change not
-committed, which its commit would take in. It writes an
-entry's block as `refs/abo/last` holds it, comments and all, where its date
-and id place it among the others; one taken out, and there under an id
+committed, which its commit would take in. It writes what is
+abo's of an entry's block as `refs/abo/last` holds it — its date,
+description, postings, tags and comments (§2.10) — where its date and id
+place it among the others; the notes on it (§2.11) stay as the files hold
+them, above it, on its date line, under it and on each posting by its
+place, one on a posting it does not hold under its last. One taken out, and there under an id
 abo's last commit does not hold or none, is that block written back; a
-year's journal it writes is included in `main.journal`. A block with an
-id abo's last commit holds is abo's, whatever its tags say: one whose
-tags were changed to name no kind, or another, is put back. An entry with
-an id abo's last commit does not hold, added by hand, is a protected
-difference, whatever its tags say, and `abo restore` takes it out; a
-person adds an entry without an id (P2). Where HEAD's history does not
+year's journal it writes is included in `main.journal`. A block is of
+each id its `; id:` lines give. A block of an id abo's last commit holds
+is abo's, whatever its tags say: one whose tags were changed to name no
+kind, or another, or that was given a second `; id:` line, is put back.
+More than one block of one id, as a copy of the block leaves, or a commit
+of another copy taken in by fast-forward, is a protected difference: the
+entry is put back as abo's last commit holds it, and the other blocks are
+taken out. An entry with an id abo's last commit does not hold, added by
+hand, is a protected difference, whatever its tags say, and `abo restore`
+takes it out; a person adds an entry without an id (P2). abo's last commit
+holds no entry in `main.journal`: an entry there with an `id:` tag is one
+with an id it does not hold. Where HEAD's history does not
 hold abo's last commit, as on a line by hand beside it, `abo restore`
 commits with two parents, HEAD and abo's last commit, and the tree it
 puts back: HEAD's history then holds abo's last commit, and the line
@@ -2166,7 +2183,7 @@ by hand alone beside abo's last commit, as an amend or a squash of abo's
 commit leaves, is compared by P3, as P1 says. Where the books cannot be
 read, `abo restore` puts back each file abo alone writes, and each block
 of abo's whose date, description, postings or tags differ from abo's
-last commit's, without the books read; if the books, so put back, still
+last commit's, or whose id another block has too, without the books read; if the books, so put back, still
 cannot be read, what cannot be read is a person's, and it writes nothing, but says so.
 
 What follows are cases of these.
@@ -2224,7 +2241,7 @@ What follows are cases of these.
   does not include, which abo reads as hledger does, not at all; and for
   what differs from abo's last commit in what abo alone writes, which
   `abo restore` puts back (P3). It writes no books that break a rule, as hledger
-  might then read them no longer; and it takes in an entry typed by hand
+  might then read them no longer, nor books abo cannot read; and it takes in an entry typed by hand
   only as `abo post` would book it, every condition met (N1, N2, N7, N15
   and the rest), or not at all.
 - **The books are a git repository of their own**, `.git` at their root,
