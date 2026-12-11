@@ -1,0 +1,119 @@
+; Acme Ltd's books for 2026, kept in hledger by hand: the test of IMPORT.md.
+; Each situation IMPORT.md names is here once.
+
+account Assets:Bank
+account Assets:Exchange
+account Assets:Receivables:Globex
+account Assets:Receivables:Initech
+account Assets:Receivables:Tax-Office
+account Liabilities:Accounts-Payable
+account Liabilities:Withholding
+account Equity:Share-Capital
+account Income:Services
+account Income:Other
+account Income:FX-Gain
+account Expenses:Hosting
+account Expenses:Office
+account Expenses:Salaries
+account Expenses:Fees
+account Expenses:FX-Loss
+
+commodity EUR
+commodity USD
+commodity USDT
+commodity SHARES
+
+2026-01-05 Share capital paid in  ; doc:docs/capital.pdf
+    Assets:Bank                    EUR 2000.00
+    Equity:Share-Capital           -20 SHARES @ EUR 100.00
+
+2026-01-10 Hostco  ; hosting January, bill H-101 due 2026-02-09 doc:docs/hostco-h101.pdf
+    Expenses:Hosting               EUR 120.00
+    Liabilities:Accounts-Payable   EUR -120.00
+
+2026-01-12 Paperworld  ; printer paper and pens, doc:docs/paperworld.pdf
+    Expenses:Office                EUR 18.40
+    Assets:Bank
+
+2026-01-12 Paperworld  ; folders, same receipt doc:docs/paperworld.pdf
+    Expenses:Office                EUR 6.60
+    Assets:Bank
+
+2026-02-01 Globex  ; inv:2026-001 doc:docs/2026-001.pdf
+    Assets:Receivables:Globex      EUR 1500.00
+    Income:Services
+
+2026-02-05 Hostco payment  ; H-101 doc:docs/hostco-h101.pdf
+    Liabilities:Accounts-Payable   EUR 120.00
+    Assets:Bank
+
+2026-02-28 Initech  ; inv:2026-002 doc:docs/2026-002.pdf
+    Assets:Receivables:Initech     EUR 920.00  ; USD 1000.00 @ 0.92
+    Income:Services
+
+; Salary for February, paid to the director, Jane Roe
+2026-02-27 February salary  ; Jane Roe
+    Expenses:Salaries              EUR 3000.00
+    Liabilities:Withholding        EUR -600.00
+    Assets:Bank                    EUR -2400.00
+
+2026-03-02 Globex  ; inv:2026-003 doc:docs/2026-003.pdf
+    Assets:Receivables:Globex      EUR 800.00
+    Income:Services
+
+2026-03-10 Globex payment  ; inv:2026-001 inv:2026-003 ref:TR-55
+    Assets:Bank                    EUR 2300.00
+    Assets:Receivables:Globex      EUR -2300.00
+
+2026-03-15 Initech payment  ; inv:2026-002, three transfers
+    Assets:Exchange                USD 400.00 @@ EUR 360.00  ; ref:tx-a1
+    Assets:Exchange                USD 300.00 @@ EUR 270.00  ; ref:tx-b2
+    Assets:Exchange                USD 300.00 @@ EUR 270.00  ; ref:tx-c3
+    Expenses:FX-Loss               EUR 20.00  ; rate 0.92 -> 0.90
+    Assets:Receivables:Initech     EUR -920.00
+
+2026-03-31 Withholding paid  ; doc:docs/withholding-march.pdf
+    Liabilities:Withholding        EUR 600.00
+    Assets:Bank
+
+2026-04-01 Initech  ; inv:2026-004 doc:docs/2026-004.pdf
+    Assets:Receivables:Initech     USD 2000.00 @@ EUR 1840.0000
+    Income:Services                EUR -1840.0000
+
+2026-04-20 Initech payment  ; inv:2026-004, net of the bank's fee
+    Assets:Exchange                USD 1985.00 @@ EUR 1826.20
+    Expenses:Fees                  USD 15.00 @@ EUR 13.80
+    Assets:Receivables:Initech     USD -2000.00 @@ EUR 1840.00
+
+2026-05-02 Globex  ; inv:2026-005 doc:docs/2026-005.pdf
+    Assets:Receivables:Globex      USD 500.00 @@ EUR 461.2345
+    Income:Services                EUR -461.2345
+
+2026-05-20 Globex payment  ; inv:2026-005, paid in USDT
+    Assets:Exchange                USDT 500.0000 @@ EUR 461.2345
+    Assets:Receivables:Globex      USD -500.00 @@ EUR 461.2345
+
+2026-06-01 Exchange: sell USD  ; doc:docs/exchange-june.pdf
+    Assets:Exchange                USD -1985.00 @@ EUR 1826.20
+    Assets:Exchange                EUR 1830.00
+    Income:FX-Gain                 EUR -3.80
+
+2026-06-01 Exchange: dust fee  ; taken in USDT, worth nothing
+    Expenses:Fees                  USDT 0.0001 @@ EUR 0.00
+    Assets:Exchange                USDT -0.0001 @@ EUR 0.00
+
+2026-06-15 Tax office  ; refund of overpaid tax, due doc:docs/tax-refund.pdf
+    Assets:Receivables:Tax-Office  EUR 75.00
+    Income:Other
+
+2026-06-30 Hostco  ; hosting Q2, bill H-140 doc:docs/hostco-h140.pdf doc:docs/hostco-h140-terms.pdf
+    Expenses:Hosting               EUR 360.00
+    Liabilities:Accounts-Payable   EUR -360.00
+
+2026-07-10 Hostco credit  ; 50.00 for downtime, set off against H-140
+    Liabilities:Accounts-Payable   EUR 50.00
+    Expenses:Hosting               EUR -50.00
+
+2026-07-15 Hostco payment  ; H-140, the rest
+    Liabilities:Accounts-Payable   EUR 310.00
+    Assets:Bank

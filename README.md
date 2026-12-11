@@ -51,7 +51,8 @@ abo log
 and `--ni` makes a command ask nothing, for scripts.
 
 MODEL.md defines what the books are, DESIGN.md how abo is built and why, and
-WORKFLOWS.md what it is for.
+WORKFLOWS.md what it is for. IMPORT.md is how books kept in hledger by hand
+are brought in.
 
 ## License
 
