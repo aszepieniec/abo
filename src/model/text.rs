@@ -952,6 +952,11 @@ fn parse_block<'a>(
     // comments abo keeps. Any other line hledger reads as a comment is one
     // abo keeps none of, read past.
     for (at, line) in &block[1..] {
+        // An id is a number: one that is none is said as such, before
+        // anything after it.
+        if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && postings.is_empty()) {
+            return Err(format!("`; id: {v}` gives no id: abo gives each entry a number; `abo restore` takes out an entry with an id abo's last commit does not hold"));
+        }
         ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
         if let (Some(t), false) = (&note, ours) {

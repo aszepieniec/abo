@@ -944,6 +944,19 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
         }
         parts.push(Part::Block(k.clone()));
     }
+    // A block whose `; id:` lines give no id, `abc` or `-1`: an id abo's
+    // last commit does not hold, taken out (§8).
+    for (k, text) in disk.iter().filter(|(k, _)| year(k)) {
+        let lines: Vec<&str> = text.lines().collect();
+        for s in spans(&lines) {
+            let block = &lines[s];
+            if ids(block).is_empty() && block.iter().any(|l| l.starts_with("    ; id: ")) {
+                let head = date_line(block).unwrap_or_default();
+                said.push(format!("{k}: {:?}, an entry whose `; id:` gives no id, taken out", head.split(';').next().unwrap_or_default().trim_end()));
+                parts.push(Part::Typed(k.clone(), block.join("\n")));
+            }
+        }
+    }
     let (puts, gone) = restored(root, h, None, &parts)?;
     let mut files = disk;
     for (k, b) in &puts {

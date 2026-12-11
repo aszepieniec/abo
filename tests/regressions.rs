@@ -6057,3 +6057,21 @@ fn restore_keeps_a_persons_notes() {
     let said = checked(&dir);
     assert!(said.contains("a note holds `partner:`") && !said.contains("`abo restore`"), "{said}");
 }
+
+/// An entry typed with an id that is no number, `abc`, `-1` or `3x`: said
+/// as a posting not read, and `abo restore` refused. Said as the id it is,
+/// and taken out by `abo restore`, as one abo's last commit does not hold.
+#[test]
+fn an_entry_typed_with_an_id_that_is_no_number_is_taken_out_by_restore() {
+    let dir = books("r6-bad-id", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    for id in ["abc", "-1", "3x"] {
+        std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-01 Tea\n    ; id: {id}\n    Expenses:General  20.00 EUR\n    Assets:Bank\n")).unwrap();
+        by_hand(&dir, "a bad id");
+        let said = refused(&dir, &["check"], &format!("`; id: {id}` gives no id"));
+        assert!(said.contains("`abo restore` puts it back"), "{said}");
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+    }
+}
