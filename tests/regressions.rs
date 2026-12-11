@@ -5054,6 +5054,11 @@ fn a_currency_written_with_a_space_is_offered_set_as_its_code() {
         let dir = books(&format!("currency-space-{n}"), &[]);
         std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("currency = \"EUR\"", &format!("currency = \"{c}\""))).unwrap();
         by_hand(&dir, "Currency");
+        // A setting abo wrote, changed by hand: put back (§8, P3).
+        let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+        assert!(said.contains("abo restore") && !said.contains("commodity add"), "{said}");
+        // In books from before, with nothing to put back: set as its code.
+        cloned(&dir);
         let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
         assert!(said.contains("`abo config set company.currency EUR`") && !said.contains("commodity add"), "{said}");
         ok(&dir, &["config", "set", "company.currency", "EUR"]);
