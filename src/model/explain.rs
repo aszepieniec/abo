@@ -568,27 +568,45 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     .collect();
                 // A debt moves no money when booked, and takes no such
                 // posting: its cost the total its other side states (§2.3).
-                // The debt's own posting at a cost, else the one posting at
-                // a cost; the debt's an external invoice's debit, a bill's
+                // The debt's own posting at a cost, else those at a cost,
+                // each worked out to the commodity's places, the last taking
+                // the rest; the debt's an external invoice's debit, a bill's
                 // credit to a liability.
                 let debt = |p: &Posting| match op {
                     Op::External { .. } => p.amount.quantity > Decimal::ZERO,
                     _ => class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO,
                 };
                 if matches!(op, Op::Bill { .. } | Op::External { .. }) && !small.is_empty() && small.len() == off.len() {
-                    let at = |c: &str| {
+                    let shown = |p: &Posting, cost: Decimal, c: &str| format!("'{} {} {} @@ {} {c}'", p.account, padded(p.amount.quantity, m.places(&p.amount.commodity)), p.amount.commodity, padded(cost.abs(), m.places(c)));
+                    let at = |c: &str, s: Decimal| -> Vec<String> {
                         let costed: Vec<&Posting> = ps.iter().filter(|p| p.cost.as_ref().is_some_and(|k| k.commodity == c)).collect();
-                        costed.iter().find(|p| debt(p)).or(costed.first().filter(|_| costed.len() == 1)).copied()
+                        let cost = |p: &Posting| p.cost.as_ref().map_or(Decimal::ZERO, |k| k.quantity);
+                        if let Some(p) = costed.iter().find(|p| debt(p)) {
+                            return vec![shown(p, cost(p) - s, c)];
+                        }
+                        let Some((last, rest)) = costed.split_last() else { return vec![] };
+                        let mut left = cost(last) - s;
+                        let mut v: Vec<String> = rest
+                            .iter()
+                            .map(|p| {
+                                let k = round(cost(p), m.places(c));
+                                left += cost(p) - k;
+                                shown(p, k, c)
+                            })
+                            .collect();
+                        v.push(shown(last, left, c));
+                        v
                     };
-                    let totals: Option<Vec<String>> = sums
-                        .iter()
-                        .filter(|(_, s)| !s.is_zero())
-                        .map(|(c, s)| at(c).map(|p| format!("'{} {} {} @@ {} {c}'", p.account, p.amount.quantity.normalize(), p.amount.commodity, (p.cost.as_ref().map_or(Decimal::ZERO, |k| k.quantity) - *s).abs().normalize())))
-                        .collect();
+                    let totals: Vec<Vec<String>> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| at(c, *s)).collect();
+                    let totals: Option<Vec<String>> = (!totals.iter().any(Vec::is_empty)).then(|| totals.concat());
                     if let Some(totals) = totals {
                         let what = if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" };
+                        let cost = match totals.len() {
+                            1 => "its cost is the total its other side states",
+                            _ => "its costs sum to what its other side states, each worked out to its commodity's places, the last taking the rest",
+                        };
                         return vec![format!(
-                            "the postings come to {} where they should come to nought, less than the smallest unit shown: {what} moves no money when it is booked, and takes no exchange gain or loss; its cost is the total its other side states, written after @@: {}",
+                            "the postings come to {} where they should come to nought, less than the smallest unit shown: {what} moves no money when it is booked, and takes no exchange gain or loss; {cost}, written after @@: {}",
                             and(&off),
                             and(&totals)
                         )];

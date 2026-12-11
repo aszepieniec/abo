@@ -260,8 +260,11 @@ own, an exchange loss or gain (`Expenses:ExchangeLosses 0.000659 EUR`),
 which a refusal of the entry offers. A debt — a bill, an invoice, an
 external invoice — moves no money when it is booked, so it takes no such
 posting: its refusal offers instead the cost as the total its other side
-states, `1234.57 USD @@ 1137.41 EUR`; an exchange difference arises when
-it is paid, and its payment books it. A cost has its
+states, `1234.57 USD @@ 1137.41 EUR`; where its other side is not at a
+cost and several postings are, their costs sum to that total, each
+worked out to its commodity's places and the last written taking the
+rest. An exchange difference arises when it is paid, and its payment
+books it. A cost has its
 amount's sign (I-E2); hledger takes it from the amount, so it is written
 without one.
 

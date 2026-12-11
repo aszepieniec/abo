@@ -5669,3 +5669,23 @@ fn a_credits_vat_goes_where_any_posting_in_its_commodity_does() {
     assert!(bal.contains("-8.10 EUR") && bal.contains("8.10 EUR"), "{bal}");
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// A bill with two postings at a unit cost, its payable in whole cents:
+/// offered an exchange posting, which a debt takes none of. Offered their
+/// costs as totals instead, the last taking the rest, and the offer runs;
+/// every amount offered written to its commodity's places.
+#[test]
+fn a_debt_with_several_unit_costs_is_offered_totals_that_sum_to_its_other_side() {
+    let dir = books("unit-costs-debt", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    let args = ["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @ 0.9213 EUR", "Assets:VAT:Input 100.00 USD @ 0.9213 EUR", "Liabilities:Payable -1229.54"];
+    let said = refused(&dir, &args, "I-E1");
+    assert!(said.contains("'Expenses:General 1234.57 USD @@ 1137.41 EUR' and 'Assets:VAT:Input 100.00 USD @@ 92.13 EUR'") && !said.contains("ExchangeLosses"), "{said}");
+    let offered = said.split("Try:").nth(1).unwrap_or_default().trim().trim_matches('`').to_string();
+    assert!(offered.starts_with("abo bill") && offered.contains("@@ 92.13 EUR"), "{said}");
+    ok(&dir, &["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @@ 1137.41 EUR", "Assets:VAT:Input 100.00 USD @@ 92.13 EUR", "Liabilities:Payable -1229.54"]);
+    // Whole amounts, at the commodity's places.
+    let said = refused(&dir, &["book-invoice", "--number", "W-1", "--date", "2027-03-12", "--desc", "W", "Assets:Receivable 2000 USD @ 0.920001 EUR", "Income:Sales -1840"], "I-E1");
+    assert!(said.contains("'Assets:Receivable 2000.00 USD @@ 1840.00 EUR'"), "{said}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
