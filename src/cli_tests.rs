@@ -676,9 +676,10 @@ fn a_key_set_reads_back_through_the_cli(key: mt::Key) {
     let got = abo(&books, start(), &args(&["config", "get", "--", &key]));
     prop_assert!(got.ok, "{}", got.stderr);
     let shown = got.json.unwrap()["value"].as_str().unwrap().to_string();
-    if value.starts_with('{') {
-        let parse = |v: &str| toml::from_str::<toml::Table>(&format!("v = {v}")).unwrap()["v"].clone();
-        prop_assert_eq!(parse(&shown), parse(&value));
+    // A table, `{ ... }`, as TOML reads it; else the text as given, `{` too.
+    let parse = |v: &str| toml::from_str::<toml::Table>(&format!("v = {v}")).ok().map(|t| t["v"].clone());
+    if let Some(table) = parse(&value).filter(|_| value.starts_with('{')) {
+        prop_assert_eq!(parse(&shown), Some(table));
     } else {
         prop_assert_eq!(shown, value);
     }
