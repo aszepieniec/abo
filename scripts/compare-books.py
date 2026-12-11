@@ -15,8 +15,10 @@ under it too: `--alias Assets:Receivables:Acme=Assets:Receivable`.
 
 For every month end from the first entry of either to the last, the script
 prints each account and commodity whose balance in OLD and NEW differ, and
-the difference. A difference smaller than the commodity's smallest unit in
-NEW (0.01 for `1000.00 EUR`) is marked rounding. Then, apart, each balance's
+the difference. A commodity's smallest unit is 10^-n, n the most digits
+after the point its amounts are written with in either books: 0.01 for
+`1000.00 EUR`, 0.1 for `0.5 BTC`. A difference smaller than it is marked
+rounding. Then, apart, each balance's
 value in the company's currency at cost, where the two differ: the quantity
 itself in that currency, else its cost where every posting gives one. An
 account with a posting in another commodity that gives no cost, as abo books
@@ -34,6 +36,8 @@ runs the script's own check.
 
 import argparse
 import calendar
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -50,7 +54,7 @@ def dec(q):
 
 
 def read(journal, aliases=()):
-    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, and each commodity's places."""
+    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, and each commodity's places, the most digits after the point it is written with."""
     args = ["hledger", "-f", str(journal), "print", "-O", "json"]
     for a in aliases:
         args += ["--alias", a]
@@ -63,7 +67,7 @@ def read(journal, aliases=()):
             day = date.fromisoformat(p["pdate"] or t["tdate"])
             for a in p["pamount"]:
                 q, c = dec(a["aquantity"]), a["acommodity"]
-                places[c] = max(places.get(c, 0), a["astyle"]["asprecision"])
+                places[c] = max(places.get(c, 0), a["aquantity"]["decimalPlaces"])
                 cost = None
                 if a["acost"]:
                     k = a["acost"]["contents"]
@@ -148,16 +152,25 @@ def main(argv):
     ap.add_argument("--alias", action="append", default=[])
     ap.add_argument("--currency", help="the company's; read from NEW's abo.toml when NEW is abo's books")
     a = ap.parse_args(argv)
+    for x in a.alias:
+        if "=" not in x:
+            sys.exit(f"--alias {x}: not OLD=NEW, an account in OLD and its name in NEW")
     new = Path(a.new)
     currency = a.currency
     if new.is_dir():
-        currency = currency or tomllib.loads((new / "abo.toml").read_text())["company"]["currency"]
+        if not (new / "abo.toml").is_file():
+            sys.exit(f"{new}: a directory without abo.toml; NEW is abo's books, the directory holding abo.toml, or an hledger journal")
+        try:
+            currency = currency or tomllib.loads((new / "abo.toml").read_text())["company"]["currency"]
+        except (tomllib.TOMLDecodeError, KeyError, TypeError) as e:
+            sys.exit(f"{new / 'abo.toml'}: no company.currency read from it ({e}); give --currency")
         new = new / "journal" / "main.journal"
     if not currency:
         sys.exit("--currency is needed when NEW is a journal")
-    old_p, _ = read(a.old, a.alias)
-    new_p, places = read(new)
-    commodities = set(places)
+    old_p, old_places = read(a.old, a.alias)
+    new_p, new_places = read(new)
+    commodities = set(new_places)
+    places = {c: max(old_places.get(c, 0), new_places.get(c, 0)) for c in old_places.keys() | new_places.keys()}
     lines, failed = compare(unsplit(old_p, commodities), unsplit(new_p, commodities), currency, places)
     print("\n".join(lines) if lines else "The books agree at every month end.")
     return 1 if failed else 0
@@ -179,6 +192,9 @@ def self_test():
 2026-03-03 e
     Assets:Gift  1 USD
     Income:Other  -1 USD
+2026-03-04 f
+    Assets:Coins  0.5 BTC
+    Equity:Capital
 """
     new = """commodity 1000.00 EUR
 commodity 1000.00 USD
@@ -201,10 +217,16 @@ commodity 1000.00 USD
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "old.journal").write_text(old)
         (Path(d) / "new.journal").write_text(new)
-        o, _ = read(Path(d) / "old.journal", ["Assets:Receivables:Acme=Assets:Receivable"])
+        alias = "Assets:Receivables:Acme=Assets:Receivable"
+        # 0.5 BTC, which NEW lacks, differs by 5 of its smallest unit, 0.1
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = main([str(Path(d) / "old.journal"), str(Path(d) / "new.journal"), "--currency", "EUR", "--alias", alias])
+        assert status == 1 and "2026-03-31 Assets:Coins BTC: OLD 0.5, NEW 0, difference -0.5\n" in out.getvalue(), out.getvalue()
+        o, _ = read(Path(d) / "old.journal", [alias])
         n, places = read(Path(d) / "new.journal")
     c = set(places)
-    o, n = unsplit(o, c), unsplit(n, c)
+    o, n = unsplit([p for p in o if p[2] != "BTC"], c), unsplit(n, c)
     lines, failed = compare(o, n, "EUR", places)
     text = "\n".join(lines)
     assert not failed, text  # 0.004 EUR is rounding; Wallet:USD is Wallet; the alias renames

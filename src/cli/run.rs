@@ -1318,10 +1318,11 @@ fn setting_meant(s: &Store, a: &str) -> Option<String> {
 }
 
 /// `abo config set company.currency` of the code the currency set by
-/// hand is written for, `€` or `eur` for EUR, where that is another.
+/// hand is written for, `€`, `eur` or `EUR ` for EUR, where that is another.
 fn currency_meant(s: &Store) -> Option<String> {
     let c = &s.books.config.company.currency;
-    let currency = input::sign_code(c).map(str::to_string).unwrap_or_else(|| c.to_uppercase());
+    let t = c.trim();
+    let currency = input::sign_code(t).map(str::to_string).unwrap_or_else(|| t.to_uppercase());
     (currency != *c && model::commodity_ok(&currency)).then(|| format!("`abo config set company.currency {currency}`"))
 }
 

@@ -2079,7 +2079,7 @@ fn comments_are_kept_and_read_by_nothing(#[strategy(plan())] plan: Vec<Step>, ne
     }
     let decls = m.accounts.iter().map(|a| Decl::Account(a.clone())).chain(m.commodities.keys().map(|k| Decl::Commodity(k.clone()))).chain(m.prices.keys().map(|(k, d)| Decl::Price(k.clone(), *d)));
     for d in decls {
-        c.notes.decls.insert(d, DeclNotes { before: vec![format!(";{}", t("decl"))], inline: Some(t("its own")), after: vec![] });
+        c.notes.decls.insert(d, DeclNotes { before: vec![format!(";{}", t("decl"))], inline: Some(t("its own")) });
     }
     c.notes.decls_end = vec!["; the end".into()];
     let files = render(&c);

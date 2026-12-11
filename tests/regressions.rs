@@ -4918,20 +4918,22 @@ fn a_type_tag_under_an_accounts_declaration_is_refused() {
     let dir = books("type-tag-under", &[]);
     std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General\n  ; type: L\n")).unwrap();
     by_hand(&dir, "Type");
-    refused(&dir, &["check"], "`type:` tag");
+    refused(&dir, &["check"], "an indented comment line");
 }
 
 /// A comment under an account's declaration: tidy and `account add` wrote
-/// it under another account, which hledger then gave its tags.
+/// it under another account, which hledger then gave its tags. Since round
+/// 3 (MODEL §2.11), refused at its line, and nothing written.
 #[test]
 fn a_comment_under_an_accounts_declaration_stays_with_it() {
     let dir = books("comment-under-decl", &[]);
     let a = read(&dir, "journal/accounts.journal");
     std::fs::write(dir.join("journal/accounts.journal"), format!("{a}account Expenses:Travel\n  ; note: trips\naccount Expenses:Rent\n")).unwrap();
     by_hand(&dir, "Travel");
-    ok(&dir, &["tidy"]);
-    ok(&dir, &["account", "add", "Expenses:Hosting"]);
-    assert!(read(&dir, "journal/accounts.journal").contains("account Expenses:Travel\n  ; note: trips\n"), "{}", read(&dir, "journal/accounts.journal"));
+    let was = read(&dir, "journal/accounts.journal");
+    refused(&dir, &["tidy"], "an indented comment line");
+    refused(&dir, &["account", "add", "Expenses:Hosting"], "an indented comment line");
+    assert_eq!(read(&dir, "journal/accounts.journal"), was);
 }
 
 /// An account hledger types by its name, `Revenues:Consulting`, which abo
@@ -4951,4 +4953,83 @@ fn a_report_takes_an_accounts_type_as_hledger_reads_it() {
     by_hand(&dir, "Consulting");
     let pl = String::from_utf8_lossy(&abo(&dir, &["pl"]).stdout).into_owned();
     assert!(pl.contains("Revenues:Consulting"), "{pl}");
+}
+
+// ---- found by the careless-user swarm on 8317d16 (round 3) ----
+
+/// compare-books took a commodity's smallest unit from the new books alone:
+/// 0.5 BTC the new books lacked was a difference smaller than 1, marked
+/// rounding, and it exited 0.
+#[test]
+fn compare_books_counts_a_commodity_the_new_books_lack() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let o = Command::new("python3").arg("-I").arg(&script).arg("--self-test").output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+    let dir = books("compare-unit", &[]);
+    let old = dir.parent().unwrap().join("old.journal");
+    std::fs::write(&old, "2027-01-05 Coins\n    Assets:Coins  0.5 BTC\n    Equity:Opening\n").unwrap();
+    let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.code() == Some(1) && said.contains("Assets:Coins BTC: OLD 0.5, NEW 0, difference -0.5\n"), "{said}{}", err(&o));
+    // Given a directory that is not abo's books: said in a line.
+    let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(dir.join("journal")).output().unwrap();
+    assert!(o.status.code() == Some(1) && err(&o).lines().count() == 1 && err(&o).contains("without abo.toml"), "{}", err(&o));
+}
+
+/// An indented `; type:L` a blank line below a declaration: tidy took the
+/// blank line out, hledger then typed the account above it L, and tidy
+/// committed that.
+#[test]
+fn an_indented_comment_line_in_accounts_journal_is_refused() {
+    let dir = books("indented-note", &[]);
+    std::fs::write(dir.join("journal/accounts.journal"), read(&dir, "journal/accounts.journal").replace("account Expenses:General\n", "account Expenses:General\n\n  ; type:L\n")).unwrap();
+    by_hand(&dir, "Note");
+    let was = read(&dir, "journal/accounts.journal");
+    refused(&dir, &["check"], "journal/accounts.journal:");
+    refused(&dir, &["tidy"], "an indented comment line");
+    assert_eq!(read(&dir, "journal/accounts.journal"), was);
+}
+
+/// An indented note at the top of accounts.journal: `account add` wrote it
+/// under the new account, which hledger then gave its tags.
+#[test]
+fn an_indented_comment_line_at_the_top_of_accounts_journal_is_refused() {
+    let dir = books("indented-top", &[]);
+    std::fs::write(dir.join("journal/accounts.journal"), format!("  ; type:L\n{}", read(&dir, "journal/accounts.journal"))).unwrap();
+    by_hand(&dir, "Note");
+    let was = read(&dir, "journal/accounts.journal");
+    refused(&dir, &["account", "add", "Assets:Alpha"], "journal/accounts.journal:1: an indented comment line");
+    assert_eq!(read(&dir, "journal/accounts.journal"), was);
+}
+
+/// A declaration written twice, each with a note on its line: tidy kept
+/// one note and dropped the other.
+#[test]
+fn a_declaration_written_twice_is_refused() {
+    let dir = books("decl-twice", &[]);
+    let a = read(&dir, "journal/accounts.journal").replace("account Assets:Bank\n", "account Assets:Bank  ; PostFinance\n");
+    std::fs::write(dir.join("journal/accounts.journal"), format!("{a}account Assets:Bank  ; the main one\n")).unwrap();
+    by_hand(&dir, "Twice");
+    let was = read(&dir, "journal/accounts.journal");
+    refused(&dir, &["tidy"], "account Assets:Bank is declared a second time");
+    assert_eq!(read(&dir, "journal/accounts.journal"), was);
+}
+
+/// The company's currency written `"EUR "` by hand: check offered `abo
+/// commodity add EUR  <places>`, which is refused, and not to set it.
+#[test]
+fn a_currency_written_with_a_space_is_offered_set_as_its_code() {
+    for (n, c) in [("after", "EUR "), ("before", " eur")] {
+        let dir = books(&format!("currency-space-{n}"), &[]);
+        std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replace("currency = \"EUR\"", &format!("currency = \"{c}\""))).unwrap();
+        by_hand(&dir, "Currency");
+        let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+        assert!(said.contains("`abo config set company.currency EUR`") && !said.contains("commodity add"), "{said}");
+        ok(&dir, &["config", "set", "company.currency", "EUR"]);
+        ok(&dir, &["check"]);
+    }
 }

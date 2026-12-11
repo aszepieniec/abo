@@ -814,9 +814,10 @@ last entry, to the year's end. In `accounts.journal`, a note is on a
 declaration's line, after `;`, or on lines of their own above it, begun by
 `;`, `#` or `*` at the line's start. An indented comment line there, which
 hledger reads as the comment of the declaration above it, tags and all, is
-refused at its line, and so is a declaration written a second time (§8):
-abo would have to choose which declaration a note is of, and hledger may
-choose otherwise.
+refused at its line, and so is a declaration written a second time (§8),
+of an account, a commodity, or a commodity's price on a day, at its second
+line: abo would have to choose which declaration a note is of, and hledger
+may choose otherwise.
 
 `render` writes each note where it belongs: the entry's lines under its date
 line and above `; id:`, so that no note is read as one of abo's tags; a

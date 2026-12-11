@@ -149,8 +149,7 @@ pub fn render(m: &Books) -> Files {
         let n = m.notes.decls.get(&d);
         let before: String = n.map_or(&[][..], |n| &n.before).iter().map(|l| format!("{l}\n")).collect();
         let inline = n.and_then(|n| n.inline.as_deref()).map_or(String::new(), |t| format!("  ;{t}"));
-        let after: String = n.map_or(&[][..], |n| &n.after).iter().map(|l| format!("{l}\n")).collect();
-        format!("{before}{line}{inline}\n{after}")
+        format!("{before}{line}{inline}\n")
     };
     let mut sections = vec![];
     // A moved one says where to: hledger reads it as the account's tag, and
@@ -160,8 +159,7 @@ pub fn render(m: &Books) -> Files {
         match (m.moved.get(a), n.and_then(|n| n.inline.as_deref())) {
             (Some(to), Some(t)) => {
                 let before: String = n.map_or(&[][..], |n| &n.before).iter().map(|l| format!("{l}\n")).collect();
-                let after: String = n.map_or(&[][..], |n| &n.after).iter().map(|l| format!("{l}\n")).collect();
-                format!("{before}account {a}  ; moved: {to},{t}\n{after}")
+                format!("{before}account {a}  ; moved: {to},{t}\n")
             }
             (Some(to), None) => decl(Decl::Account(a.clone()), format!("account {a}  ; moved: {to}")),
             (None, _) => decl(Decl::Account(a.clone()), format!("account {a}")),
@@ -434,30 +432,22 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
         Ok(Amount { quantity: dec(q)?, commodity: c.into() })
     };
 
-    // A comment on a line of its own, indented or not, is kept above the
-    // declaration that follows it; one after a declaration, as its own.
+    // A comment on a line of its own, at the line's start, is kept above the
+    // declaration that follows it; one on a declaration's line, as its own.
+    // An indented one hledger reads as the comment of the declaration above
+    // it, tags and all; and of a declaration written twice, hledger may read
+    // either's comment: abo would have to choose, so both are refused (§2.11).
     let mut above: Vec<String> = vec![];
     let accounts = f.get("journal/accounts.journal").map(String::as_str).unwrap_or("");
     let c = commented(accounts);
-    // The declaration an indented comment line under it belongs to, as
-    // hledger reads it: kept under it, wherever tidy writes it.
-    let mut last: Option<Decl> = None;
+    let mut first: BTreeMap<Decl, usize> = BTreeMap::new();
     for (i, raw) in accounts.lines().enumerate() {
-        let indented = raw.starts_with([' ', '\t']) && raw.trim_start().starts_with(';');
-        if let (Some(d), true, false) = (&last, indented, c[i] && !raw.trim_start().starts_with(';')) {
-            // hledger takes an account's type from this tag, abo from its
-            // name's first part: kept nowhere, refused (§8).
-            if let Decl::Account(a) = d {
-                if tags(raw.trim_start().trim_start_matches(';')).iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
-                    errs.push(format!("journal/accounts.journal:{}: {a} is given a type by its `type:` tag, which hledger reads and abo does not: abo takes an account's type from its name's first part; take the tag out by hand", i + 1));
-                }
-            }
-            m.notes.decls.entry(d.clone()).or_default().after.push(raw.trim_end().into());
+        if c[i] {
+            above.push(raw.trim_end().into());
             continue;
         }
-        last = None;
-        if c[i] || raw.trim_start().starts_with(';') {
-            above.push(raw.trim_end().into());
+        if raw.trim_start().starts_with(';') {
+            errs.push(format!("journal/accounts.journal:{}: an indented comment line, which hledger reads as the comment of the declaration above it: abo keeps a declaration's note on its line, after `;`, or on lines of their own above it, begun by `;`, `#` or `*` at the line's start; mend it by hand", i + 1));
             continue;
         }
         let (line, inline) = match raw.starts_with("account ") {
@@ -500,13 +490,6 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
                         }
                         let mut to: Vec<&str> = tags(c).into_iter().filter(|(k, v)| *k == "moved" && !v.is_empty()).map(|(_, v)| v).collect();
                         to.dedup();
-                        // Declared twice, marked apart: no more readable than
-                        // two marks on one line.
-                        if let (Some(was), [to]) = (m.moved.get(a), &to[..]) {
-                            if was != to {
-                                return Err(format!("{a} is marked moved to {was} and {to}: one mark, naming where it went, is mended by hand"));
-                            }
-                        }
                         match to[..] {
                             [] => {}
                             [to] => drop(m.moved.insert(a.into(), to.into())),
@@ -536,7 +519,18 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
         if let Err(e) = r {
             errs.push(format!("journal/accounts.journal:{}: {e}", i + 1));
         }
-        last = decl.as_ref().map(|(d, _)| d.clone());
+        if let Some((d, _)) = &decl {
+            if let Some(at) = first.get(d) {
+                let what = match d {
+                    Decl::Account(a) => format!("account {a}"),
+                    Decl::Commodity(c) => format!("commodity {c}"),
+                    Decl::Price(c, d) => format!("the price of {c} on {d}"),
+                };
+                errs.push(format!("journal/accounts.journal:{}: {what} is declared a second time, first at line {at}: one declaration, its notes on its line or above it, is mended by hand", i + 1));
+                continue;
+            }
+            first.insert(d.clone(), i + 1);
+        }
         // Held only where there is one, as an operation holds none.
         if let Some((d, inline)) = decl.filter(|(_, inline)| inline.is_some() || !above.is_empty()) {
             let n = m.notes.decls.entry(d).or_default();

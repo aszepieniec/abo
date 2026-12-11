@@ -127,9 +127,6 @@ pub enum Decl {
 pub struct DeclNotes {
     pub before: Vec<String>,
     pub inline: Option<String>,
-    /// Indented lines of their own under it, which hledger reads as its
-    /// comment, tags and all.
-    pub after: Vec<String>,
 }
 
 impl Notes {
@@ -147,7 +144,6 @@ impl Notes {
         for d in gone {
             let n = self.decls.remove(&d).unwrap_or_default();
             self.decls_end.extend(n.before);
-            self.decls_end.extend(n.after);
         }
     }
 }
