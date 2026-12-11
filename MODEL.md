@@ -1243,7 +1243,9 @@ neither for an entry made long ago.
   a bill posts nothing to output VAT, nor, under a flat rate, to the flat
   rate's account; a payment or a write-off posts nothing to any VAT account —
   the VAT was booked with the debt, and writing a bill off to input VAT would
-  change what is reclaimed. An invoice books output VAT as the method in force
+  change what is reclaimed — but a write-off as a credit, which takes back
+  the VAT the debt booked, in proportion to what it credits of the debt's
+  total: a price reduced reduces its VAT. An invoice books output VAT as the method in force
   says, which `invoice` does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
   receivable, not input VAT. `write_off` moves none: it writes an invoice off
@@ -1395,7 +1397,7 @@ Violations the books held before the operation are kept as `check` says them.
 | `invoice(customer, lines, rate, …)` | an `Invoice` entry with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
 | `credit(invoice, note)` | a `CreditNote` entry, reversing the invoice, and its PDF |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
-| `write_off(debt, date, to, amount?)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: a credit a supplier or the company gives against a debt in part, or what is never paid |
+| `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to` |
 | `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
 | `external(date, description, number, postings, more, document?)` | an `External` entry, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
