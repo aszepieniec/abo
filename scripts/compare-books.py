@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare books brought into abo with the hledger journal they came from.
 
-    scripts/compare-books.py OLD NEW [--alias OLD=NEW]... [--currency C]
+    scripts/compare-books.py OLD NEW [--alias OLD=NEW]... [--partner OLD=ID]... [--currency C]
 
 OLD is an hledger journal. NEW is abo's books, a directory holding abo.toml,
 or another hledger journal. Both are read by hledger, as it reads them.
@@ -12,6 +12,18 @@ day. An account `A:C` in NEW, where C is a commodity NEW uses, is counted as
 `A` (MODEL.md §2.2). Each `--alias OLD=NEW` is passed to hledger as it
 reads OLD, one for each account renamed in NEW, and renames the accounts
 under it too: `--alias Assets:Receivables:Acme=Assets:Receivable`.
+hledger applies them in the order given, each to the name the ones before
+it made, so the longer of two that overlap comes first.
+
+Each `--partner OLD=ID` names an account in OLD that holds what one partner
+owes or is owed, `Assets:Receivables:Acme=acme`, ID the partner's id in NEW.
+What it holds in OLD is the balance of OLD and the accounts under it. What
+it holds in NEW is the balance of the postings of the partner's entries to
+the account the aliases rename OLD to, and the accounts under it. A
+partner's entries are those whose `partner:` tag names them, and the
+payments, credit notes and reversals of those (MODEL.md §2.7). The two are
+compared as an account of its own, `OLD (partner ID)`, at every month end
+as the others are.
 
 For every month end from the first entry of either to the last, the script
 prints each account and commodity whose balance in OLD and NEW differ, and
@@ -54,15 +66,27 @@ def dec(q):
 
 
 def read(journal, aliases=()):
-    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, and each commodity's places, the most digits after the point it is written with."""
+    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, each commodity's places, the most digits after the point it is written with, and per posting the partner of its entry or None."""
     args = ["hledger", "-f", str(journal), "print", "-O", "json"]
     for a in aliases:
         args += ["--alias", a]
     out = subprocess.run(args, capture_output=True, text=True)
     if out.returncode:
         sys.exit(f"hledger cannot read {journal}:\n{out.stderr}")
-    postings, places = [], {}
-    for t in json.loads(out.stdout):
+    postings, places, who = [], {}, []
+    entries = json.loads(out.stdout)
+    tags = [dict(t["ttags"]) for t in entries]
+    by_id = {g["id"]: g for g in tags if "id" in g}
+
+    def partner(g):
+        seen = []
+        while "partner" not in g and g not in seen:
+            seen.append(g)
+            named = next((g[k] for k in ("pays", "credits", "reverses") if k in g), None)
+            g = by_id.get(named, {})
+        return g.get("partner")
+
+    for t, g in zip(entries, tags):
         for p in t["tpostings"]:
             day = date.fromisoformat(p["pdate"] or t["tdate"])
             for a in p["pamount"]:
@@ -75,7 +99,36 @@ def read(journal, aliases=()):
                     v = abs(v * q) if a["acost"]["tag"] == "UnitCost" else abs(v)
                     cost = (k["acommodity"], v.copy_sign(q))
                 postings.append((day, p["paccount"], c, q, cost))
-    return postings, places
+                who.append(partner(g))
+    return postings, places, who
+
+
+def renamed(accounts, aliases):
+    """Each account as hledger's aliases rename it."""
+    if not accounts:
+        return []
+    text = "".join(f"2000-01-01\n    {a}  0\n" for a in accounts)
+    args = ["hledger", "-f", "-", "print", "-O", "json"]
+    for a in aliases:
+        args += ["--alias", a]
+    out = subprocess.run(args, input=text, capture_output=True, text=True)
+    if out.returncode:
+        sys.exit(f"hledger cannot read the --partner accounts:\n{out.stderr}")
+    return [t["tpostings"][0]["paccount"] for t in json.loads(out.stdout)]
+
+
+def under(acct, top):
+    return acct == top or acct.startswith(top + ":")
+
+
+def owed(old, new, who, partners, renames):
+    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`."""
+    o, n = [], []
+    for (acct, pid), to in zip(partners, renames):
+        label = f"{acct} (partner {pid})"
+        o += [(day, label, c, q, cost) for day, a, c, q, cost in old if under(a, acct)]
+        n += [(day, label, c, q, cost) for (day, a, c, q, cost), w in zip(new, who) if w == pid and under(a, to)]
+    return o, n
 
 
 def unsplit(postings, commodities):
@@ -150,11 +203,17 @@ def main(argv):
     ap.add_argument("old")
     ap.add_argument("new")
     ap.add_argument("--alias", action="append", default=[])
+    ap.add_argument("--partner", action="append", default=[])
     ap.add_argument("--currency", help="the company's; read from NEW's abo.toml when NEW is abo's books")
     a = ap.parse_args(argv)
     for x in a.alias:
         if "=" not in x:
             sys.exit(f"--alias {x}: not OLD=NEW, an account in OLD and its name in NEW")
+    partners = []
+    for x in a.partner:
+        if "=" not in x:
+            sys.exit(f"--partner {x}: not OLD=ID, an account in OLD and the id of the partner whose it is in NEW")
+        partners.append(tuple(x.split("=", 1)))
     new = Path(a.new)
     currency = a.currency
     if new.is_dir():
@@ -167,11 +226,15 @@ def main(argv):
         new = new / "journal" / "main.journal"
     if not currency:
         sys.exit("--currency is needed when NEW is a journal")
-    old_p, old_places = read(a.old, a.alias)
-    new_p, new_places = read(new)
+    old_p, old_places, _ = read(a.old, a.alias)
+    new_p, new_places, who = read(new)
     commodities = set(new_places)
     places = {c: max(old_places.get(c, 0), new_places.get(c, 0)) for c in old_places.keys() | new_places.keys()}
-    lines, failed = compare(unsplit(old_p, commodities), unsplit(new_p, commodities), currency, places)
+    old_p, new_p = unsplit(old_p, commodities), unsplit(new_p, commodities)
+    if partners:
+        o, n = owed(read(a.old)[0], new_p, who, partners, renamed([p[0] for p in partners], a.alias))
+        old_p, new_p = old_p + o, new_p + n
+    lines, failed = compare(old_p, new_p, currency, places)
     print("\n".join(lines) if lines else "The books agree at every month end.")
     return 1 if failed else 0
 
@@ -223,8 +286,40 @@ commodity 1000.00 USD
         with contextlib.redirect_stdout(out):
             status = main([str(Path(d) / "old.journal"), str(Path(d) / "new.journal"), "--currency", "EUR", "--alias", alias])
         assert status == 1 and "2026-03-31 Assets:Coins BTC: OLD 0.5, NEW 0, difference -0.5\n" in out.getvalue(), out.getvalue()
-        o, _ = read(Path(d) / "old.journal", [alias])
-        n, places = read(Path(d) / "new.journal")
+        # what each partner owes: an invoice of Globex's booked to Initech
+        (Path(d) / "p-old.journal").write_text("""2026-01-10 a
+    Assets:Receivables:Globex  100.00 EUR
+    Income:Sales
+2026-02-01 b
+    Assets:Bank  40.00 EUR
+    Assets:Receivables:Globex
+""")
+        p_new = """2026-01-10 a
+    ; id: 1
+    ; partner: {}
+    Assets:Receivable:EUR  100.00 EUR
+    Income:Sales
+2026-02-01 b
+    ; id: 2
+    ; pays: 1
+    Assets:Receivable:EUR  -40.00 EUR
+    Assets:Bank
+"""
+        args = [str(Path(d) / "p-old.journal"), str(Path(d) / "p-new.journal"), "--currency", "EUR",
+                "--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"]
+        for pid, want in (("initech", 1), ("globex", 0)):
+            (Path(d) / "p-new.journal").write_text(p_new.format(pid))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = main(args)
+            assert status == want, out.getvalue()
+        (Path(d) / "p-new.journal").write_text(p_new.format("initech"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(args)
+        assert "2026-02-28 Assets:Receivables:Globex (partner globex) EUR: OLD 60.00, NEW 0, difference -60.00\n" in out.getvalue(), out.getvalue()
+        o, _, _ = read(Path(d) / "old.journal", [alias])
+        n, places, _ = read(Path(d) / "new.journal")
     c = set(places)
     o, n = unsplit([p for p in o if p[2] != "BTC"], c), unsplit(n, c)
     lines, failed = compare(o, n, "EUR", places)
