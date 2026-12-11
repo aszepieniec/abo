@@ -760,6 +760,7 @@ wrong and stuck findings, each verified before it is counted):
 | 2, 820ea67 | 10 | not counted | 0 | 10 |
 | 3, 8317d16 | 15 | 1 (7%) | 5 | 10 |
 | 4, bd8868d | 15 | 10 (67%) | 3 | 5 |
+| 5, 789148e | 10 | 8 (80%) | 1 | 9 |
 
 **Families**, as of 2026-12-07:
 
@@ -901,6 +902,43 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 5, on 789148e: found, and decided 2026-12-11
+
+Ten findings wrong or stuck, each reproduced twice; eight brought by round
+4's changes. Four come from two copies of the books that each write, and the
+log replay P4 advised to bring one onto the other: one decision takes that
+family away.
+
+**Findings.**
+1. An entry typed by hand with a `; id:` abo does not hold was taken in as
+   abo's, and committed by its next change.
+2. `abo restore` refused an entry of abo's whose tags were garbled to name
+   no kind.
+3. Restore onto a side line, then the old line met: the advised replay
+   booked the restored entries twice.
+4. A copy reset onto another's mended line: the advised replay booked this
+   copy's own entry twice.
+5. A hand change in the closed period, refused in one copy, was taken in
+   once a clone of it committed and the first pulled.
+6. The advised replay of the other line's invoice was refused (I-I2) where
+   this line's was dated later.
+7. A credit refused (N12) once its VAT account held another commodity; the
+   advice to declare its account in the commodity changed nothing.
+8. A bill with two unit costs was offered, and took, an exchange posting.
+9. compare-books passed an invoice booked to the wrong customer and paid
+   within the month.
+10. The same as 3 on a branch, without a remote: a branch restored, then
+    master checked out, and the replay booked an entry twice.
+
+**Decided.**
+- **One copy writes** (3 to 6, MODEL §8, P4): the books have one copy that
+  changes them; another takes its commits by fast-forward only. Two lines
+  are mended one way, HEAD back to `refs/abo/last`; a change of the other
+  line is made again by whoever made it, in a fresh clone. No log is
+  replayed by abo's advice. A restore's commit descends from the commit it
+  restores from, so it makes no second line.
+- 1, 2 and 7 to 9 are mended as MODEL says.
 
 ## Swarm round 4, on bd8868d: found, and decided 2026-12-11
 
