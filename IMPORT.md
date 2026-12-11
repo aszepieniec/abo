@@ -28,7 +28,8 @@ MODEL.md's, beside this file; what each says is said here where it is used.
   follow dates. An entry booked on another date than the journal's, and an
   entry the journal does not hold, are in the report.
 - **The documents stay outside the new books' directory** until a command
-  files them: a file there that git does not track holds every command up.
+  files them: a document there that git does not track is one abo does not
+  hold, and the import's books would differ from the script's.
   The script names them from where it is, `$(dirname "$0")/docs/…`.
 - **A difference is said, never hidden.** No amount is changed to make one
   disappear. Each difference compare-books finds is in the report, with its
@@ -79,10 +80,10 @@ abo partner add ID --name NAME --ni  # each partner, with --employee or --shareh
   key is set only to an account declared already, so the `config set` lines
   follow the `account add` lines; one whose account is init's is left out.
   init takes the git name and email of §1 as `--git-name` and `--git-email`.
-- **Places.** A commodity takes 0 to 8 places. Give each the most its
-  amounts use, up to 8. The company's currency has the places init gives it,
-  2, and no command changes them. An amount with more places than its
-  commodity's is rounded where it is booked (§4).
+- **Places.** A commodity takes 0 to 8 places, which say only how its
+  amounts are shown: abo books every amount as written, up to 8 digits after
+  the point, and rounds none (I-K1). Give each the places its amounts are
+  shown with. The company's currency has the places init gives it, 2.
 - **One receivable.** The accounts customers owe on, one per customer in
   many journals, `Assets:Receivables:Acme`, become one, the configured
   receivable: an invoice says whom it is to by `--partner`, and abo keeps
@@ -129,8 +130,12 @@ Each entry of the journal, in date order, is one of these, by its postings:
   as a comment (I-E0).
 - **Invoice numbers.** An invoice written elsewhere claims its number from
   abo's series: after `2026-001` to `2026-012`, abo's next is `2026-0013`.
-- **Costs.** A cost is written as the journal writes it, `@` a unit cost or
-  `@@` a total: abo reads either as hledger does.
+- **Costs.** abo books a cost as a total, `@@`. A unit cost, `@`, is
+  multiplied out exactly: `1234.57 USD @ 0.9213 EUR` is `@@ 1137.409341 EUR`.
+  An entry balances exactly; where the journal's other side is in whole
+  cents, `-1137.41 EUR`, the difference is a posting of its own to the
+  exchange account, `Expenses:ExchangeLosses 0.000659 EUR`, as the refusal
+  offers, and is in the report.
 
 ## 4. What does not fit, and what is asked
 
@@ -169,9 +174,6 @@ this file proposes first.
   EUR` beside `92.00 EUR`, and the journal's own gain or loss line is left
   out. Kept instead, at the journal's cost, it is booked as written, and abo
   realises besides any difference between that cost and its own.
-- **More places than the commodity's.** Each amount is rounded to them. An
-  entry left not balancing by a smallest unit takes it on the posting the
-  user names, an exchange difference first.
 - **A cost of nought** (I-E2: a cost is of the same sign as its amount, and
   so not nought). Where the entry exchanges nothing, a commodity moved from
   one account to another, the cost is left out. Where it exchanges one
@@ -179,12 +181,12 @@ this file proposes first.
   on the entry's other side, the one given out, takes it too.
 - **A credit set off against a debt.** An entry that takes part of a bill
   or an invoice down, but is no payment of it: a supplier's credit for a
-  fault, say. The debt is reverted on the credit's date, `abo revert ID`,
-  and booked again that day, for what stands, under its number, with the
-  first booking's partner, due date and description. Its document stays
-  with the first booking, which `abo bills` then lists as filed and not
-  booked: a document is filed with an entry of its own date, and the
-  booking again is dated otherwise. The report says so. An entry that moves the receivable
+  fault, say. It is written off on the credit's date, `abo write-off ID
+  --amount A --to ACCOUNT`: for a bill, against the expense it was booked
+  to, or to income; for an invoice, to an expense. The debt keeps its
+  date, due date, number and document, and a payment before or after the
+  credit stands. The credit's own document, if any, is filed with the
+  write-off, `abo file --for`. An entry that moves the receivable
   or the payable and is neither a debt, a payment nor such a credit is
   asked: abo takes no plain entry there (I-P3).
 - **A document cited by several entries.** A document belongs to one entry.
@@ -216,8 +218,10 @@ this file proposes first.
    currency that differs, then the accounts whose value it cannot know:
    those a posting in another commodity without a cost reaches, a debt paid
    in its own commodity say. Their value is `abo bs` or `abo pl`'s in the
-   new books, and `hledger -f OLD bal -B` in the old. It exits with 1 where
-   a balance differs by a smallest unit or more.
+   new books, and `hledger -f OLD bal -B` in the old. A commodity's smallest
+   unit is the least its amounts in either books are written to: 0.01 for
+   `1000.00 EUR`, 0.1 for `0.5 BTC`. It exits with 1 where a balance differs
+   by a smallest unit or more.
 
 Most imports leave differences: a debt booked as its document states, an
 exchange difference realised elsewhere, a fee in the company's currency.
