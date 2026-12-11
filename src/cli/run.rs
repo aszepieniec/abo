@@ -675,8 +675,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
         }
         Cmd::Restore => {
-            let mut s = Store::open(&here)?;
-            let (commit, said) = s.restore()?;
+            let (commit, said) = Store::restore_at(&here)?;
             emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || format!("Put back as abo's last commit holds them:\n  {}\nCommitted {commit}.", said.join("\n  ")))
         }
         Cmd::Company { name, address, country, tax_id } => {

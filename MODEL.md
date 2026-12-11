@@ -2136,6 +2136,16 @@ year's journal it writes is included in `main.journal`. A merge of two
 lines is mended in the copy that finds it: back to its own line, the
 other's changes made again; the other copy is then cloned afresh from it.
 `abo restore` is undone by nothing (§5.3).
+Two lines (P4, 3) are two that each hold commits of abo's: HEAD's history
+holds one that is not abo's last commit nor one after it, as a reset onto
+another copy's line or a merge of it leaves; or a merge joins two lines
+that each hold commits of abo's since their common one. A line of commits
+by hand alone beside abo's last commit, as an amend or a squash of abo's
+commit leaves, is compared by P3, as P1 says. Where the books cannot be
+read, `abo restore` puts back each file abo alone writes, and each block
+of abo's, whose text differs from abo's last commit's, without the books
+read; if the books, so put back, still cannot be read, what cannot be read
+is a person's, and it writes nothing, but says so.
 
 What follows are cases of these.
 

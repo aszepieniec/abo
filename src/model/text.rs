@@ -479,11 +479,6 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
                 decl = Some((Decl::Account(a.into()), kept.flatten()));
                 match comment.strip_prefix(';') {
                     Some(c) => {
-                        // hledger takes an account's type from this tag, abo
-                        // from its name's first part: kept nowhere, refused (§8).
-                        if tags(c).iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
-                            return Err(format!("{a} is given a type by its `type:` tag, which hledger reads and abo does not: abo takes an account's type from its name's first part; take the tag out by hand"));
-                        }
                         let mut to: Vec<&str> = tags(c).into_iter().filter(|(k, v)| *k == "moved" && !v.is_empty()).map(|(_, v)| v).collect();
                         to.dedup();
                         match to[..] {
@@ -666,6 +661,60 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
     }
 }
 
+/// Each note holding a tag hledger reads otherwise than abo (MODEL §2.11),
+/// said at its line: a tag of abo's own, in a note of an entry or of an
+/// account's declaration, and `type:` in the latter. The books are read;
+/// abo changes nothing until it is taken out by hand.
+fn own_tags(f: &Files) -> Vec<String> {
+    let wait = "abo changes nothing until it is taken out by hand (MODEL §2.11)";
+    fn own(c: &str) -> Option<&str> {
+        tags(c).into_iter().map(|(k, _)| k).find(|k| TAGS.contains(k))
+    }
+    let mut out = vec![];
+    for (name, text) in f.iter().filter(|(k, _)| read_year(f, k)) {
+        for block in blocks(text) {
+            // abo's: the lines from its id or statement on, before its
+            // first posting, are its tags and its comments' text.
+            let mut ours = false;
+            let mut posted = false;
+            let mut said = false;
+            for (i, (at, line)) in block.iter().enumerate() {
+                let note = if i == 0 {
+                    line.split_once(';').map(|(_, c)| c)
+                } else if let Some(c) = line.trim_start().strip_prefix(';') {
+                    ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
+                    said |= ours && line.starts_with("    ; comment: ");
+                    let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k));
+                    let text = said && (*line == "    ;" || line.starts_with("    ;   "));
+                    if ours && !posted && (tag || text) {
+                        continue;
+                    }
+                    Some(c)
+                } else {
+                    posted = true;
+                    // The account's name ends at two spaces, and may hold `;`.
+                    line.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')).map(|(_, c)| c)
+                };
+                if let Some(k) = note.and_then(own) {
+                    out.push(format!("{name}:{at}: a note holds `{k}:`, a tag of abo's own, which hledger reads as abo's: write it without the colon; {wait}"));
+                }
+            }
+        }
+    }
+    let c = f.get("journal/accounts.journal").map(|t| commented(t)).unwrap_or_default();
+    for (i, line) in f.get("journal/accounts.journal").map(String::as_str).unwrap_or_default().lines().enumerate().filter(|(i, _)| !c.get(*i).copied().unwrap_or(false)) {
+        let Some(rest) = line.strip_prefix("account ") else { continue };
+        let Some((a, note)) = rest.split_once(';') else { continue };
+        let a = a.trim_matches(hs_space);
+        if tags(note).iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
+            out.push(format!("journal/accounts.journal:{}: {a} is given a type by its `type:` tag, which hledger reads and abo does not: abo takes an account's type from its name's first part; {wait}", i + 1));
+        } else if let Some(k) = own(note) {
+            out.push(format!("journal/accounts.journal:{}: a note holds `{k}:`, a tag of abo's own, which hledger reads as abo's: write it without the colon; {wait}", i + 1));
+        }
+    }
+    out
+}
+
 /// A block of a year's journal that abo did not write: no `; id:` and no
 /// statement, which every block abo writes has.
 /// The tags abo writes.
@@ -797,12 +846,6 @@ fn json_said(c: &serde_json::Value) -> Said {
 /// abo and hledger read it alike (MODEL.md §8). What abo keeps elsewhere, or
 /// not at all, is refused, not dropped.
 fn json_hand(t: &serde_json::Value, head: &str, before: Vec<String>) -> Result<(Entry, EntryNotes), String> {
-    let tags = t["ttags"].as_array().into_iter().flatten().chain(t["tpostings"].as_array().into_iter().flatten().flat_map(|p| p["ptags"].as_array().into_iter().flatten()));
-    // A comment hledger reads a tag of abo's in: written back as the
-    // entry's, abo would read it as its own.
-    if let Some(k) = tags.filter_map(|g| g[0].as_str()).find(|k| TAGS.contains(k)) {
-        return Err(format!("{head:?}: a comment holds `{k}:`, which abo reads as a tag of its own; write it otherwise, without the colon"));
-    }
     let date = t["tdate"].as_str().and_then(super::ymd).ok_or(format!("{head:?} has no date hledger reads"))?;
     if let Some(d) = t["tdate2"].as_str() {
         return Err(format!("{head:?}: abo keeps one date of an entry; take the second, ={d}, out"));
@@ -1050,6 +1093,8 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
         };
         problems.push(format!("{name}:{at}: not as abo writes it: {:?} is an entry abo did not write; `abo tidy` takes it in as entry {id}, in journal/{year:04}.journal{mark}", block[0].1));
     }
+    let owns = own_tags(f);
+    problems.extend(owns.iter().cloned());
     let notes = hand_comments(f);
     for (name, at, line) in &notes {
         problems.push(format!("{name}:{at}: not as abo writes it: {line:?} is a comment, and abo keeps none in main.journal; move it into a year's journal, or take it out by hand"));
@@ -1103,7 +1148,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
             }
         }
     }
-    if renumbered || dropped || !hand.is_empty() || !notes.is_empty() || !read_past.is_empty() {
+    if renumbered || dropped || !hand.is_empty() || !owns.is_empty() || !notes.is_empty() || !read_past.is_empty() {
         return (Some(m), problems);
     }
     for name in canonical.keys().chain(f.keys().filter(|k| !canonical.contains_key(*k))) {
