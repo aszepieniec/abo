@@ -1532,7 +1532,8 @@ liabilities, keep their costs apart. What comes in or goes out costs what
 it is exchanged for: the company's currency given or fetched; another
 commodity, income or an expense, at its price that day, the latest by
 then; with none, what was given for it, a commodity spent or exchanged at
-its cost; a debt in the commodity paid in it, what the debt was booked at.
+its cost, and so a debt paid in another commodity at what that cost; a debt
+in the commodity paid in it, what the debt was booked at.
 Income in another commodity with no price by its day is refused until one
 is set (N14). An entry reverted, with what reverts it, is to exchanges as
 though neither were, from the reversal's day: a sale taken back realises

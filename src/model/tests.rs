@@ -231,7 +231,7 @@ pub enum Draw {
     },
     #[weight(4)]
     Pay { debt: Index, part: Part, #[strategy(proptest::bool::weighted(0.1))] from_receivable: bool, when: When },
-    WriteOff { debt: Index, to: Index, when: When },
+    WriteOff { debt: Index, to: Index, part: Part, when: When },
     #[weight(2)]
     Revert {
         entry: Index,
@@ -470,9 +470,17 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
                 .map(|_| eur(amount.checked_mul(Decimal::new(9, 1)).map(|q| round(q, 2)).unwrap_or_default().max(Decimal::new(1, 2))));
             Op::Pay { debt, date: when.at(today), amount, from: if from_receivable { RECEIVABLE } else { BANK }.into(), cost }
         }
-        Draw::WriteOff { debt, to, when } => {
+        Draw::WriteOff { debt, to, part, when } => {
             let to = pick(&to, &["Expenses:Other", "Income:Sales", INPUT, OUTPUT]).unwrap();
-            Op::WriteOff { debt: pick(&debt, &debts).unwrap_or(1), date: when.at(today), to: to.into() }
+            let debt = pick(&debt, &debts).unwrap_or(1);
+            let left = m.open(debt, &standing);
+            let amount = match part {
+                Part::Open => None,
+                Part::Half => Some(round(left / Decimal::TWO, 2)),
+                Part::Over => Some(left.checked_add(Decimal::ONE).unwrap_or(left)),
+                Part::Any(q) => Some(q),
+            };
+            Op::WriteOff { debt, date: when.at(today), to: to.into(), amount }
         }
         Draw::Revert { entry, when, number } => {
             let date = when.at(today);
@@ -1300,7 +1308,7 @@ fn paying_what_is_open_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index)
 fn writing_off_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index) {
     let (m, today) = end(&plan);
     let Some(d) = pick(&debt, &(1..=m.entries.len()).filter(|&d| m.debt(d).is_some()).collect::<Vec<_>>()) else { return Ok(()) };
-    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into() }, today);
+    let outcome = apply(&m, &Op::WriteOff { debt: d, date: today, to: "Expenses:Other".into(), amount: None }, today);
     match outcome {
         Ok(n) => prop_assert_eq!(n.open(d, &n.standing()), Decimal::ZERO),
         Err(_) if m.open(d, &m.standing()).is_zero() => {}
@@ -1990,7 +1998,7 @@ fn rename_op(op: &Op, f: &dyn Fn(&str) -> String) -> Op {
         Op::Bill { date, description, postings, document, again, more } => Op::Bill { date, description, postings: ps(&postings), document, again, more },
         Op::External { date, description, postings, more, document } => Op::External { date, description, postings: ps(&postings), more, document },
         Op::Pay { debt, date, amount, from, cost } => Op::Pay { debt, date, amount, from: f(&from), cost },
-        Op::WriteOff { debt, date, to } => Op::WriteOff { debt, date, to: f(&to) },
+        Op::WriteOff { debt, date, to, amount } => Op::WriteOff { debt, date, to: f(&to), amount },
         Op::Record { account, commodity, date, balance, clears } => Op::Record { account: f(&account), commodity, date, balance, clears },
         Op::Unrecord { account, commodity } => Op::Unrecord { account: f(&account), commodity },
         Op::AccountAdd(a) => Op::AccountAdd(f(&a)),

@@ -4952,3 +4952,73 @@ fn a_report_takes_an_accounts_type_as_hledger_reads_it() {
     let pl = String::from_utf8_lossy(&abo(&dir, &["pl"]).stdout).into_owned();
     assert!(pl.contains("Revenues:Consulting"), "{pl}");
 }
+
+// ---- found by the careless-user swarm on 8317d16 (round 3) ----
+
+/// A supplier's credit after a bill's due date: IMPORT's set-off reverted
+/// the bill and booked it again with its due date, which I-B3 refused as
+/// before its new date. It is a write-off of part now, and the bill keeps
+/// its date and due date.
+#[test]
+fn a_credit_after_the_due_date_writes_off_part_of_a_bill() {
+    let dir = books("credit-after-due", &["--vat", "none"]);
+    let b = entry(&dir, &["bill", "--date", "2027-01-10", "--due", "2027-02-10", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", &b, "--amount", "30", "--to", "Expenses:General", "--date", "2027-03-01"]);
+    let bills = ok(&dir, &["bills"]);
+    assert!(bills.contains("due 2027-02-10") && bills.contains("70.00 EUR open"), "{bills}");
+    refused(&dir, &["write-off", &b, "--amount", "80", "--to", "Expenses:General"], "I-P2");
+}
+
+/// A supplier's credit after a bill was paid in part: IMPORT's set-off
+/// reverted the bill, which I-R3 refused while a payment stood. It is a
+/// write-off of part now, and the payment stands.
+#[test]
+fn a_credit_after_a_payment_writes_off_part_of_a_bill() {
+    let dir = books("credit-after-payment", &["--vat", "none"]);
+    let b = entry(&dir, &["bill", "--date", "2027-01-10", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", &b, "--amount", "20", "--date", "2027-01-20"]);
+    ok(&dir, &["write-off", &b, "--amount", "30.00 EUR", "--to", "Expenses:General", "--date", "2027-02-01"]);
+    assert!(ok(&dir, &["bills"]).contains("50.00 EUR open"), "{}", ok(&dir, &["bills"]));
+    let paid = ok(&dir, &["pay", &b, "--date", "2027-02-10"]);
+    assert!(paid.contains("Paid 50.00 EUR"), "{paid}");
+}
+
+/// A bill in USD booked with no cost and paid in EUR, then a price added
+/// on the bill's day: the payment realised a difference the price made up,
+/// as the bill was valued at the latest price by its day. The bill is booked
+/// at its day's price now, and a price added later changes nothing.
+#[test]
+fn a_price_added_later_changes_nothing_a_bill_was_booked_at() {
+    let dir = books("bill-at-days-price", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["price", "add", "2027-03-10", "USD", "0.80", "EUR"]);
+    let b = entry(&dir, &["bill", "--date", "2027-03-20", "--desc", "Hosting", "Expenses:General 100 USD", "Liabilities:Payable:USD"]);
+    assert!(read(&dir, "journal/2027.journal").contains("-100.00 USD @@ 80.00 EUR"), "{}", read(&dir, "journal/2027.journal"));
+    ok(&dir, &["pay", &b, "--cost", "90 EUR", "--date", "2027-03-25"]);
+    let before = ok(&dir, &["pl"]);
+    ok(&dir, &["price", "add", "2027-03-20", "USD", "0.85", "EUR"]);
+    let after = ok(&dir, &["pl"]);
+    assert!(before == after && !after.contains("realised"), "{before}\n{after}");
+}
+
+/// A bill in USD paid from a wallet in USDC, at a cost in USDC, with no
+/// price of either: the USDC went out at its cost and the bill at its own,
+/// and the difference between them was nowhere, the balance sheet off by it.
+#[test]
+fn a_bill_paid_in_another_commodity_realises_what_it_cost_more() {
+    let dir = books("bill-paid-in-usdc", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "USDC", "6"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["account", "add", "Expenses:Travel"]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "capital", "Assets:Bank 1000.00", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "buy USDC", "Assets:Wallet 500.000000 USDC @@ 460.00 EUR", "Assets:Bank"]);
+    let b = entry(&dir, &["bill", "--date", "2027-01-03", "--desc", "Confco", "Expenses:Travel 500.00 USD @@ 455.00 EUR", "Liabilities:Payable -500.00 USD @@ 455.00 EUR"]);
+    ok(&dir, &["pay", &b, "--from", "Assets:Wallet", "--cost", "500.000000 USDC", "--date", "2027-01-04"]);
+    let bs = ok(&dir, &["bs"]);
+    assert!(bs.lines().any(|l| l.contains("Difference") && l.trim_end().ends_with(" 0.00 EUR")), "{bs}");
+    let pl = ok(&dir, &["pl"]);
+    assert!(pl.lines().any(|l| l.contains("realised") && l.contains("-5.00 EUR")), "{pl}");
+}
