@@ -5032,6 +5032,7 @@ fn a_currency_written_with_a_space_is_offered_set_as_its_code() {
         ok(&dir, &["config", "set", "company.currency", "EUR"]);
         ok(&dir, &["check"]);
     }
+}
 
 /// A unit cost written by hand, `@ 0.9213 EUR`, multiplied out to more
 /// places than EUR's: refused by I-K1, where hledger reads it exactly. It
@@ -5077,6 +5078,7 @@ fn an_amount_past_its_places_is_shown_rounded_and_written_exactly() {
     ok(&dir, &["tidy"]);
     assert_eq!(read(&dir, "journal/2026.journal"), j);
     ok(&dir, &["check"]);
+}
 
 /// A supplier's credit after a bill's due date: IMPORT's set-off reverted
 /// the bill and booked it again with its due date, which I-B3 refused as
