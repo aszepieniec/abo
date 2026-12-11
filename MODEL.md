@@ -1089,8 +1089,11 @@ not reused: those missing below were rules about a value now derived.
   digits after the point, whatever its commodity's places, so that the sums
   of I-K0 stay exact: one yen is worth 0.0061 EUR. abo holds every number
   as it was given and rounds none; a commodity's places say only how its
-  amounts are shown (§7.4). An invoice's lines and VAT are the exception:
-  they are worked out to the commodity's places, as printed (G-I1).
+  amounts are shown (§7.4). What abo works out itself, rather than is
+  given, is worked out to the commodity's places: an invoice's lines and
+  VAT, as printed (G-I1); and a payment's or write-off's share of a debt's
+  cost, the last part taking what is left, so that the parts sum to the
+  cost exactly.
 - **I-K2** A price is above nought, and in another commodity than its own.
 - **I-K3** Every number the state holds — an amount, a cost, a price, a
   statement's balance, an invoice line's quantity and unit price — is below
