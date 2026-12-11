@@ -1628,23 +1628,20 @@ the state: the state is read from the files alone. After its commands,
 the message names the commit's tree, `: abo-tree <id>`, a line the shell
 that runs them does nothing with and git keeps: a commit with abo's message
 and another tree, amended by hand or made again with its message, is not
-abo's, and undo does not take it back. An id such a commit, or any commit
-by hand, writes above the highest abo's own commits gave is none of
-abo's: its entry is one typed by hand, which `abo tidy` books with the
-next id. But an entry only abo writes keeps its id whoever committed it,
-so that abo's commit reworded, amended or made again by hand leaves the
-books as abo wrote them: one with a bill's, a payment's, a reversal's or
-an external invoice's tag, or an invoice's with its `.json` there. abo
-records its last commit as `refs/abo/last`, in `.git` alone, and reads
+abo's, and undo does not take it back. An entry with an id abo's last
+commit does not hold, written by such a commit or any commit by hand, is
+none of abo's, whatever its tags: a protected difference, which `abo
+restore` takes out (§8, P3). abo records its last commit as
+`refs/abo/last`, in `.git` alone, and reads
 what its commits gave — the highest id, the invoice numbers, the closed
 date — from that commit and those before it, not from HEAD's history:
 abo's commit amended, reworded, squashed or reset away by hand is still
-what abo gave. Books cloned, which have no such ref, take HEAD as abo's
-last commit; a later commit of abo's taken in on one line of history moves
-the ref to it (§8, P4). Replayed, it makes the
-same state (G-O8), but for what no command holds: an invoice PDF made again,
-and what a commit abo did not make changed. So the git history, not the log,
-is what restores a state.
+what abo gave. Books cloned, which have no such ref, take the latest
+commit of abo's in HEAD's history as abo's last commit; a later commit of
+abo's taken in on one line of history moves the ref to it (§8, P4).
+Replayed, it makes the same state (G-O8), but for what no command holds:
+an invoice PDF made again, and what a commit abo did not make changed. So
+the git history, not the log, is what restores a state.
 
 Two or three operations may be made as one change: each applied to the
 state the one before leaves, each checked as if alone, none made if any is
@@ -2096,19 +2093,23 @@ or not, and what abo does with what they change otherwise:
   that.
 - **P3. A difference in what is abo's holds every change up.** A
   *protected difference* is one between the files and `refs/abo/last`'s in
-  what P2 names abo's: an entry changed or taken out, a document or a
-  `.json` changed or not committed, a setting or a declaration changed.
+  what P2 names abo's: an entry changed or taken out, an entry with an id
+  `refs/abo/last` does not hold added, a document or a `.json` changed or
+  not committed, a setting or a declaration changed.
   While one stands, abo makes no change but `abo restore`, tidying
   included; reading goes on. `abo restore` puts back each part that
   differs as `refs/abo/last` holds it — an entry as an entry, among the
-  others of its file, and a file abo's alone whole — and commits that as a
+  others of its file, an entry with an id it does not hold taken out, and
+  a file abo's alone whole — and commits that as a
   change of abo's. As no other change is made, `refs/abo/last` does not move
   while one stands, and a hand change is never taken in by abo's next
   commit. Every protected difference is said with the one mend, `abo
   restore`. An entry meant otherwise is changed as abo changes one: `abo
   revert`, and booked again.
-- **P4. One line of history.** Before any file is compared, abo compares
-  where HEAD and `refs/abo/last` are:
+- **P4. One line of history.** The books have one copy that changes them;
+  every other copy takes its commits by fast-forward only (`git pull
+  --ff-only`). Before any file is compared, abo compares where HEAD and
+  `refs/abo/last` are:
   1. `refs/abo/last` is HEAD, or an ancestor of it: commits by hand on top
      of abo's last, compared by P3; a later commit of abo's on that line,
      taken in as a pull does, is abo's last commit from then on.
@@ -2116,15 +2117,18 @@ or not, and what abo does with what they change otherwise:
      a branch checked out. `abo restore` moves it forward to abo's last
      commit, as `git merge --ff-only` does, and loses nothing.
   3. Otherwise HEAD and abo's last commit are on two lines: a branch with
-     commits of its own, a reset onto another copy's line, a merge. abo
-     makes no change, `abo restore` included, until the books are on one
-     line: back to this copy's own (`git reset --hard refs/abo/last`, or
-     its branch checked out), and the other line's changes, if any, made
-     again by its log's commands (§5.4). This is said before the books are
-     read, so a merge whose files cannot be read is said as two lines.
+     commits of its own, a reset onto another copy's line, a merge. Two
+     lines are mended one way: HEAD back to this copy's own line (`git
+     reset --hard refs/abo/last`, or its branch checked out). A change of
+     the other line is made again by whoever made it, in a fresh clone of
+     the books so mended. abo makes no change until then, `abo restore`
+     included. This is said before the books are read, so a merge whose
+     files cannot be read is said as two lines.
   So no id or invoice number is given twice, and restore never writes one
   line's content onto another. Books cloned have no `refs/abo/last`: the
-  first abo to open them takes HEAD as abo's last commit.
+  first abo to open them takes as abo's last commit the latest commit of
+  abo's in HEAD's history, and compares the commits by hand after it by
+  P3; where that history holds none, HEAD.
 
 How these are read, where they leave a choice. A commit of abo's is one
 whose message names its own tree (§5.4); `refs/abo/last` moves to the
@@ -2139,9 +2143,17 @@ committed, which its commit would take in. It writes an
 entry's block as `refs/abo/last` holds it, comments and all, where its date
 and id place it among the others; one taken out, and there under an id
 abo's last commit does not hold or none, is that block written back; a
-year's journal it writes is included in `main.journal`. A merge of two
-lines is mended in the copy that finds it: back to its own line, the
-other's changes made again; the other copy is then cloned afresh from it.
+year's journal it writes is included in `main.journal`. A block with an
+id abo's last commit holds is abo's, whatever its tags say: one whose
+tags were changed to name no kind, or another, is put back. An entry with
+an id abo's last commit does not hold, added by hand, is a protected
+difference, whatever its tags say, and `abo restore` takes it out; a
+person adds an entry without an id (P2). Where HEAD's history does not
+hold abo's last commit, as on a line by hand beside it, `abo restore`
+commits with two parents, HEAD and abo's last commit, and the tree it
+puts back: HEAD's history then holds abo's last commit, and the line
+that holds it, pulled or checked out later, is not a second line. A merge of two lines is mended in
+the copy that made it, HEAD back to its own line, as P4 says.
 `abo restore` is undone by nothing (§5.3).
 Two lines (P4, 3) are two that each hold commits of abo's: HEAD's history
 holds one that is not abo's last commit nor one after it, as a reset onto
@@ -2150,9 +2162,9 @@ that each hold commits of abo's since their common one. A line of commits
 by hand alone beside abo's last commit, as an amend or a squash of abo's
 commit leaves, is compared by P3, as P1 says. Where the books cannot be
 read, `abo restore` puts back each file abo alone writes, and each block
-of abo's, whose text differs from abo's last commit's, without the books
-read; if the books, so put back, still cannot be read, what cannot be read
-is a person's, and it writes nothing, but says so.
+of abo's whose date, description, postings or tags differ from abo's
+last commit's, without the books read; if the books, so put back, still
+cannot be read, what cannot be read is a person's, and it writes nothing, but says so.
 
 What follows are cases of these.
 
