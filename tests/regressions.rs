@@ -6806,3 +6806,43 @@ fn a_part_at_a_cost_of_nought_is_reverted() {
     ok(&dir, &["revert", "11", "--date", "2027-03-05"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// compare-books said a partner's difference on a day the old books settle
+/// debts with postings of other sizes than abo's: one invoice paid in two
+/// transfers, two invoices paid by one. Of a partner's day, the books agree
+/// where the old books' debits and credits are the new books' with some of
+/// its debts paid when they came netted; an invoice booked to another
+/// partner that day is said still.
+#[test]
+fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = "account Assets:Bank\naccount Assets:Receivables:Globex\naccount Income:Services\naccount Equity:Capital\n\n\
+        2027-03-03 Globex inv:A\n    Assets:Receivables:Globex  EUR 100.00\n    Income:Services\n\n\
+        2027-03-03 Globex pays A, two transfers\n    Assets:Bank  EUR 100.00\n    Assets:Receivables:Globex  EUR -60.00\n    Assets:Receivables:Globex  EUR -40.00\n\n\
+        2027-04-07 Globex inv:B\n    Assets:Receivables:Globex  EUR 50.00\n    Income:Services\n\n\
+        2027-04-07 Globex inv:C\n    Assets:Receivables:Globex  EUR 70.00\n    Income:Services\n\n\
+        2027-04-07 Globex pays B and C\n    Assets:Bank  EUR 120.00\n    Assets:Receivables:Globex  EUR -120.00\n";
+    for (to, agree) in [("globex", true), ("initech", false)] {
+        let dir = books(&format!("r9-compare-sizes-{to}"), &["--vat", "none"]);
+        let path = dir.parent().unwrap().join("old.journal");
+        std::fs::write(&path, old).unwrap();
+        ok(&dir, &["account", "add", "Income:Services"]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
+        for (n, date, amount, who) in [("A", "2027-03-03", "100.00", "globex"), ("B", "2027-04-07", "50.00", "globex"), ("C", "2027-04-07", "70.00", to)] {
+            ok(&dir, &["book-invoice", "--number", n, "--date", date, "--desc", n, "--partner", who, &format!("Assets:Receivable {amount}"), "Income:Services"]);
+            ok(&dir, &["pay", "--number", n, "--from", "Assets:Bank", "--date", date]);
+        }
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&path).arg(&dir).args(["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        if agree {
+            assert!(o.status.success() && said.contains("The books agree at every month end."), "{said}{}", err(&o));
+        } else {
+            assert!(!o.status.success() && said.contains("2027-04-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 0, difference -120.00"), "{said}{}", err(&o));
+        }
+    }
+}

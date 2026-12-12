@@ -262,17 +262,23 @@ this file proposes first.
    balance differs, and each partner whose account in OLD holds other than
    the postings of their entries to the account it is renamed to in NEW, as
    `OLD (partner ID)`; for each month, each partner whose debits in the
-   month, or credits, differ between the two, each posting counted as it
-   is but a debt paid when it came: in NEW, a bill or invoice and its
-   payments (`pays:` its id) dated on its own date, netted per commodity;
-   in OLD, that day's postings to the partner's account of the same
-   quantities, netted alike, where OLD has them all. So an invoice booked
-   to another partner and paid within its month, even on its day, is
-   found, and a bill paid when it came is not, whether OLD books it
-   straight to the expense or through the supplier's account, and whatever
-   else OLD posts to that account that day. A NEW that is a journal
-   without abo's `id:` and `pays:` tags has no such pairs: each posting
-   counts as it is. Then each value
+   month, or credits, differ between the two. A day's gross, of a
+   partner's account in a commodity, is what is debited to it that day and
+   what is credited. A pair of NEW is a bill or invoice and its payments
+   (`pays:` its id) dated on its own date, a debt paid when it came; netted,
+   it counts as one posting of its sum, which takes the less of its debits
+   and its credits off both sums of the day's gross. The two books agree on
+   a partner's day where OLD's gross is NEW's with the pairs of some set
+   netted, none or all among them; OLD's postings that day then count in
+   both, and otherwise OLD's as they are and NEW's with every pair netted.
+   So the old books may settle a day's debts with postings of other sizes,
+   one payment for two invoices or two payments for one; an invoice booked to another partner
+   and paid within its month, even on its day, is found; and a bill paid
+   when it came is not, whether OLD books it straight to the expense or
+   through the supplier's account, and whatever else OLD posts to that
+   account that day. A NEW that is a journal without abo's `id:` and
+   `pays:` tags has no pairs: each of its postings counts as it is. Then
+   each value
    in the company's currency that differs, then the accounts whose value it
    cannot know: those a posting in another commodity without a cost
    reaches, a debt paid in its own commodity say. Their value is `abo bs`
