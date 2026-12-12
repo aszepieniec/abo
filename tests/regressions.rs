@@ -6343,3 +6343,24 @@ fn restore_keeps_the_notes_on_a_block_whose_id_line_was_garbled() {
         assert!(ok(&dir, &["check"]).contains("No problems"));
     }
 }
+
+/// A bill's `; bill:` line moved above its `; id:` line: check, restore
+/// and tidy refused, the tags naming no kind, with no mend. The block is
+/// abo's by its id, and its tags are its lines from `; id:` on: restore
+/// puts the block back; the line above, a note holding a tag of abo's
+/// own, is kept and said at its line (MODEL §8, §2.11).
+#[test]
+fn restore_puts_back_a_block_whose_tag_line_was_moved_above_its_id() {
+    let dir = books("r7-tag-above", &["--vat", "none"]);
+    let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Rent", "--number", "A-17", "Expenses:General 1000", "Liabilities:Payable"]);
+    let j = read(&dir, "journal/2027.journal");
+    let swap = format!("    ; id: {b}\n    ; bill:\n");
+    assert!(j.contains(&swap), "{j}");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace(&swap, &format!("    ; bill:\n    ; id: {b}\n"))).unwrap();
+    by_hand(&dir, "two tag lines swapped");
+    refused(&dir, &["check"], "`abo restore`");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j.replace(&swap, &format!("    ; bill:\n{swap}")));
+    let said = checked(&dir);
+    assert!(said.contains("journal/2027.journal:2: a note holds `bill:`") && !said.contains("`abo restore`"), "{said}");
+}

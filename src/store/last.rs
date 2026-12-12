@@ -309,7 +309,11 @@ fn bare(text: &str) -> String {
 /// What a block says, as `bare`, and its tags of abo's but its id, each
 /// as written: a block of abo's whose tags were changed by hand differs.
 fn told(text: &str) -> String {
-    let tags = text.lines().filter_map(|l| {
+    // Its tags: from its `; id:` line to its first posting; a line above
+    // it is a note (§2.11).
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.iter().position(|l| l.starts_with("    ; id: ")).unwrap_or(0);
+    let tags = tagged(&lines[from..]).filter_map(|l| {
         let t = l.trim_start().strip_prefix("; ")?;
         let (k, _) = t.split_once(':')?;
         (k != "id" && model::TAGS.contains(&k)).then(|| t.split_whitespace().collect::<Vec<_>>().join(" "))

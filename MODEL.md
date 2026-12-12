@@ -2208,7 +2208,10 @@ A year's journal it writes is included in `main.journal`. A block is of
 each id its `; id:` lines between its date line and its first posting
 give. A block of an id abo's last commit holds
 is abo's, whatever its tags say: one whose tags were changed to name no
-kind, or another, or that was given a second `; id:` line, is put back.
+kind, or another, or that was given a second `; id:` line, is put back. Its tags are its
+lines from its `; id:` line to its first posting; one above `; id:` is a
+note (§2.11): a tag line moved there is put back under `; id:`, and the
+note, which holds a tag of abo's own, is kept and said at its line.
 More than one block of one id, as a copy of the block leaves, or a commit
 of another copy taken in by fast-forward, is a protected difference: the
 entry is put back as abo's last commit holds it, and the other blocks are
