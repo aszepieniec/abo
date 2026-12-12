@@ -762,6 +762,7 @@ wrong and stuck findings, each verified before it is counted):
 | 4, bd8868d | 15 | 10 (67%) | 3 | 5 |
 | 5, 789148e | 10 | 8 (80%) | 1 | 9 |
 | 6, b0a72d5 | 9 | 5 (56%) | 0 | 9 |
+| 7, 063cd24 | 8 | 3 (38%) | 1 | 7 |
 
 **Families**, as of 2026-12-07:
 
@@ -903,6 +904,34 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 7, on 063cd24: found 2026-12-12
+
+Eight findings wrong or stuck, each reproduced twice, two of them by two
+testers; three brought by round 6's changes. None needed a decision: each
+breaks a guarantee MODEL states, or falls short of a decision taken.
+
+**Findings.**
+1. A mirror's commit of abo's, rebased onto the writing copy's line with
+   its own side kept, still named its tree: the writing copy took it in as
+   abo's, and an invoice it had issued was replaced, number and all.
+2. The same with an entry: an id given twice, the writing copy's entry
+   lost, unsaid.
+3. A note `; id: N` under a posting read as the entry's id: restore found
+   nothing ("a bug in abo"), or committed it and skipped ids.
+4. Restore of a block whose `; id:` line was garbled dropped the person's
+   notes on it.
+5. A tag line moved above `; id:`: restore and tidy refused, naming no mend.
+6. compare-books passed an invoice booked to the wrong customer and paid
+   the same day: each day's postings per partner were netted in both books.
+7. A credit on an invoice owed in another commodity, with VAT: refused with
+   `--credit`, and to income without it; turnover overstated.
+8. A foreign debt written off or paid in parts realised each part's
+   rounding as an exchange difference, until the last part.
+
+**Mended as MODEL says**, the family of 1 and 2 by its mechanism: a commit
+is abo's where its message names its tree and its parent, so one made again
+on another parent is a commit by hand, compared by P3.
 
 ## Swarm round 6, on b0a72d5: found, and decided 2026-12-12
 
