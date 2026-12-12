@@ -26,14 +26,22 @@ compared as an account of its own, `OLD (partner ID)`, at every month end
 as the others are; and, for each month, by what is debited to it in the
 month, the sum of the quantities above nought posted to it, and what is
 credited, the sum of those below nought, so that a debt opened and settled
-between two month ends is compared too. On a day on which OLD posts nothing
-to OLD and the accounts under it, NEW's postings of that day to it are
-netted first, per commodity, and a day on which they come to nought is
-neither debited nor credited: a bill paid when it came, which abo books as
-the bill and its payment through the payable, and the old books by
-neither. On every other day each posting counts as it is, in both books,
-so that a debt booked to the wrong partner and settled the day it was
-booked is said. An OLD that no posting of OLD is in and no declaration hledger
+between two month ends is compared too. Each posting counts as it is, in
+both books, but a debt paid when it came. In NEW that is a bill or an
+invoice, an entry with an `id:` tag, and its payments, the entries whose
+`pays:` tag names that id, dated on its own date: their postings to the
+account are netted per commodity, and count as one posting of the sum, or
+none where it is nought. In OLD, the postings to the account on that day
+in that commodity that are the pair's quantities, one for each, where OLD
+has them all, are netted alike: the old books' bill paid when it came
+through the supplier's account. So a bill paid when it came, which abo
+books as the bill and its payment through the payable and the old books
+straight to the expense, is not said, whatever else either posts to the
+account that day; and a debt booked to the wrong partner and settled the
+day it was booked is said, as the other partner's account in OLD holds
+postings NEW has no pair for. A NEW without `id:` and `pays:` tags, a
+journal abo did not write, has no pairs: each of its postings counts as it
+is. An OLD that no posting of OLD is in and no declaration hledger
 reads in OLD names, its included files' too, or an ID no partner of NEW
 has, is an error: the partners of abo's books are those partners.toml
 declares, of a journal those its `partner:` tags name.
@@ -80,14 +88,14 @@ def dec(q):
 
 
 def read(journal, aliases=()):
-    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, each commodity's places, the most digits after the point it is written with, and per posting the partner of its entry or None."""
+    """hledger's reading: (date, account, commodity, quantity, cost in each commodity or None) per posting, each commodity's places, the most digits after the point it is written with, and per posting the partner of its entry or None, and its entry's (date, `id:`, `pays:`), each None where there is none."""
     args = ["hledger", "-f", str(journal), "print", "-O", "json"]
     for a in aliases:
         args += ["--alias", a]
     out = subprocess.run(args, capture_output=True, text=True)
     if out.returncode:
         sys.exit(f"hledger cannot read {journal}:\n{out.stderr}")
-    postings, places, who = [], {}, []
+    postings, places, who, links = [], {}, [], []
     entries = json.loads(out.stdout)
     tags = [dict(t["ttags"]) for t in entries]
     by_id = {g["id"]: g for g in tags if "id" in g}
@@ -114,7 +122,8 @@ def read(journal, aliases=()):
                     cost = (k["acommodity"], v.copy_sign(q))
                 postings.append((day, p["paccount"], c, q, cost))
                 who.append(partner(g))
-    return postings, places, who
+                links.append((date.fromisoformat(t["tdate"]), g.get("id"), g.get("pays")))
+    return postings, places, who, links
 
 
 def declared_accounts(journal):
@@ -143,23 +152,41 @@ def under(acct, top):
     return acct == top or acct.startswith(top + ":")
 
 
-def owed(old, new, who, partners, renames):
-    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and, for what is debited and credited, old's as they are, and new's netted per day and commodity on the days old posts nothing to the account."""
-    o, n = [], []
+def owed(old, new, who, links, partners, renames):
+    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and, for what is debited and credited, each posting as it is, but in new a debt and its payments dated on its own date netted per commodity, and in old the postings of that day that are those quantities, where old has them all."""
+    # The debts new pays on their own date: a bill or invoice paid when it came.
+    dated = {i: day for day, i, _ in links if i}
+    at_once = {d for day, _, d in links if d and dated.get(d) == day}
+    o, n, of, nf = [], [], [], []
     for (acct, pid), to in zip(partners, renames):
         label = f"{acct} (partner {pid})"
-        o += [(day, label, c, q, cost) for day, a, c, q, cost in old if under(a, acct)]
-        n += [(day, label, c, q, cost) for (day, a, c, q, cost), w in zip(new, who) if w == pid and under(a, to)]
-    busy = {(day, label) for day, label, *_ in o}
-    sums = defaultdict(Decimal)
-    nf = []
-    for p in n:
-        if (p[0], p[1]) in busy:
-            nf.append(p)
-        else:
-            sums[p[:3]] += p[3]
-    nf += [(day, label, c, q, None) for (day, label, c), q in sums.items()]
-    return o, n, o, nf
+        mine = [(day, label, c, q, cost) for day, a, c, q, cost in old if under(a, acct)]
+        o += mine
+        pairs = defaultdict(list)
+        for (day, a, c, q, cost), w, (on, i, d) in zip(new, who, links):
+            if w == pid and under(a, to):
+                n.append((day, label, c, q, cost))
+                debt = d if d in at_once and dated[d] == on else i if i in at_once else None
+                if debt:
+                    pairs[(debt, day, c)].append(q)
+                else:
+                    nf.append((day, label, c, q, cost))
+        # Old's postings of the day, those a pair's are taken out of.
+        left = defaultdict(list)
+        for p in mine:
+            left[(p[0], p[2])].append(p)
+        for (_, day, c), qs in sorted(pairs.items()):
+            net = sum(qs, Decimal(0))
+            if net:
+                nf.append((day, label, c, net, None))
+            there = [p[3] for p in left[(day, c)]]
+            if all(there.count(q) >= qs.count(q) for q in qs):
+                for q in qs:
+                    left[(day, c)].remove(next(p for p in left[(day, c)] if p[3] == q))
+                if net:
+                    left[(day, c)].append((day, label, c, net, None))
+        of += [p for ps in left.values() for p in ps]
+    return o, n, of, nf
 
 
 def unsplit(postings, commodities):
@@ -281,8 +308,8 @@ def main(argv):
         new = new / "journal" / "main.journal"
     if not currency:
         sys.exit("--currency is needed when NEW is a journal")
-    old_p, old_places, _ = read(a.old, a.alias)
-    new_p, new_places, who = read(new)
+    old_p, old_places, _, _ = read(a.old, a.alias)
+    new_p, new_places, who, links = read(new)
     unaliased = read(a.old)[0] if partners else []
     named = declared_accounts(a.old) if partners else set()
     # The partners abo's books declare; of a journal, those its entries name.
@@ -302,7 +329,7 @@ def main(argv):
     old_p, new_p = unsplit(old_p, commodities), unsplit(new_p, commodities)
     flows = None
     if partners:
-        o, n, of, nf = owed(unaliased, new_p, who, partners, renamed([p[0] for p in partners], a.alias))
+        o, n, of, nf = owed(unaliased, new_p, who, links, partners, renamed([p[0] for p in partners], a.alias))
         old_p, new_p = old_p + o, new_p + n
         flows = (of, nf)
     labels = {f"{acct} (partner {pid})" for acct, pid in partners}
@@ -454,12 +481,32 @@ commodity 1000.00 USD
         status, out = run(p_through, "globex")
         assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -130.00, NEW -100.00, difference 30.00\n" in out, out
         p_new = kept
+        # a bill paid when it came, on a day OLD posts another bill of the
+        # supplier's to its account: the pair netted all the same, whether
+        # OLD books it straight to the expense or through that account
+        busy = "2026-01-28 e\n    Expenses:General  50.00 EUR\n    Assets:Receivables:Globex  -50.00 EUR\n"
+        p_new += "2026-01-28 e\n    ; id: 5\n    ; partner: globex\n    Expenses:General  50.00 EUR\n    Assets:Receivable:EUR  -50.00 EUR\n"
+        status, out = run(p_once + busy, "globex")
+        assert status == 0, out
+        assert run(p_through + busy, "globex")[0] == 0
+        # and booked to the wrong supplier that day: said
+        p_new = p_new.replace("; id: 3\n    ; partner: globex", "; id: 3\n    ; partner: initech")
+        status, out = run(p_through + busy, "globex")
+        assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -180.00, NEW -150.00, difference 30.00\n" in out, out
+        p_new = kept
+        # a NEW without abo's tags has no pairs: each posting as it is
+        day, label = date(2026, 1, 28), "Assets:Receivables:Globex"
+        pair = [(day, label, "EUR", Decimal(q), None) for q in ("-30", "30")]
+        _, _, _, nf = owed([], pair, ["globex"] * 2, [(day, None, None)] * 2, [(label, "globex")], [label])
+        assert sorted(p[3] for p in nf) == [-30, 30], nf
+        _, _, _, nf = owed([], pair, ["globex"] * 2, [(day, "3", None), (day, "4", "3")], [(label, "globex")], [label])
+        assert nf == [], nf
         # an account declared in a file the old books include, in no posting
         (Path(d) / "accounts.journal").write_text("account Assets:Receivables:Hooli\n")
         status, out = run(f"include {Path(d) / 'accounts.journal'}\n" + p_once, "globex", "--partner", "Assets:Receivables:Hooli=initech")
         assert status == 0, out
-        o, _, _ = read(Path(d) / "old.journal", [alias])
-        n, places, _ = read(Path(d) / "new.journal")
+        o, _, _, _ = read(Path(d) / "old.journal", [alias])
+        n, places, _, _ = read(Path(d) / "new.journal")
     c = set(places)
     o, n = unsplit([p for p in o if p[2] != "BTC"], c), unsplit(n, c)
     lines, failed = compare(o, n, "EUR", places)

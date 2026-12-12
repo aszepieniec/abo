@@ -6519,6 +6519,35 @@ fn restore_writes_again_an_include_line_typed_with_a_space() {
 
 // ---- found by the careless-user swarm on d1162e8 (round 8) ----
 
+/// compare-books said a bill paid when it came, on a day the old books
+/// post another bill of that supplier's to its account, as a partner
+/// difference: NEW's postings were netted only on days OLD posts nothing
+/// there. A debt and its payments of its own date, by abo's tags, are
+/// netted in NEW, and the same quantities that day in OLD; every other
+/// posting counts as it is, so a bill to the wrong supplier is said still.
+#[test]
+fn compare_books_nets_a_bill_paid_when_it_came_by_its_tags() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-paid-came-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-05-12 KPN mobile, not paid yet\n    Expenses:General  50.00 EUR\n    Liabilities:Payables:KPN  -50.00 EUR\n2027-05-12 KPN prepaid card, paid by card\n    Expenses:General  20.00 EUR\n    Assets:Bank  -20.00 EUR\n").unwrap();
+    for (name, to, code) in [("compare-paid-came-right", "kpn", 0), ("compare-paid-came-wrong", "ziggo", 1)] {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["partner", "add", "kpn", "--name", "KPN", "--ni"]);
+        ok(&dir, &["partner", "add", "ziggo", "--name", "Ziggo", "--ni"]);
+        ok(&dir, &["bill", "--date", "2027-05-12", "--desc", "Mobile", "--partner", to, "Expenses:General 50.00", "Liabilities:Payable"]);
+        ok(&dir, &["bill", "--date", "2027-05-12", "--desc", "Prepaid card", "--partner", "kpn", "Expenses:General 20.00", "Assets:Bank"]);
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Liabilities:Payables:KPN=Liabilities:Payable", "--partner", "Liabilities:Payables:KPN=kpn"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(code), "{said}{}", err(&o));
+        assert_eq!(said.contains("debited"), false, "{said}");
+        assert_eq!(said.contains("2027-05-31 Liabilities:Payables:KPN (partner kpn) EUR credited in the month: OLD -50.00, NEW 0, difference 50.00\n"), code == 1, "{said}");
+    }
+}
+
 /// A credit of 50 GLD on a bill of 100 GLD and 8 GLD input VAT, booked at
 /// 10 EUR each: the VAT's share, 4 GLD, was taken back at 37.04 EUR, its
 /// cost's share of the credit, and realised 2.96 EUR. It goes at that share
