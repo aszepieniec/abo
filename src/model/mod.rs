@@ -21,7 +21,7 @@ pub mod tests;
 pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
-pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES};
+pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
 pub use text::{parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
 
 pub use jiff::civil::Date;
@@ -1771,7 +1771,15 @@ impl Books {
     /// customer never pays is an expense; what a supplier forgives is income,
     /// or takes back the expense it was booked to.
     pub fn written_off_to(&self, d: EntryId) -> Option<&'static [&'static str]> {
+        self.written_off_as(d, false)
+    }
+
+    /// `written_off_to`, of a write-off that is a credit, `credit`, or not:
+    /// a credit on an invoice reduces its price, so takes income down, or
+    /// goes to an expense as any write-off of it does.
+    pub fn written_off_as(&self, d: EntryId, credit: bool) -> Option<&'static [&'static str]> {
         match self.entry(d)?.kind {
+            Kind::Invoice { .. } | Kind::External(..) if credit => Some(&["Income", "Expenses"]),
             Kind::Invoice { .. } | Kind::External(..) => Some(&["Expenses"]),
             Kind::Bill(..) => Some(&["Income", "Expenses"]),
             _ => None,
@@ -1892,7 +1900,9 @@ impl Books {
         let owed_on = |a: &str| payable.as_deref().is_some_and(|p| p == a || self.base_of(a) == p);
         // Money moved in (cash drawn, say), a liability debited (an old bill
         // paid), or a credit to what is neither: not a bill paid when it came.
-        if ps.iter().any(|p| ((money(p) || liability(p)) && !credit(p)) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses")) {
+        // An exchange gain or loss is the payment's (N16), said below.
+        let exchange = |p: &Posting| ops::exchange(self, &p.account);
+        if ps.iter().any(|p| ((money(p) || liability(p)) && !credit(p)) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses" && !exchange(p))) {
             return Ok(None);
         }
         let mut froms: Vec<&str> = ps.iter().filter(|p| money(p)).map(|p| p.account.as_str()).collect();
@@ -1933,6 +1943,27 @@ impl Books {
             [a] if owed_on(a) => a.to_string(),
             _ => return Ok(None),
         };
+        // With an exchange gain or loss: paid from one posting in the
+        // company's currency, for the rest, all in one other commodity at a
+        // cost in the company's. The bill owes that commodity at what the
+        // rest cost; the payment of it at what was paid books the
+        // difference, the exchange posting, as a payment does (N16).
+        if ps.iter().any(exchange) {
+            let home = &self.config.company.currency;
+            let paid: Vec<&Posting> = ps.iter().filter(|p| money(p)).collect();
+            let rest: Vec<&Posting> = ps.iter().filter(|p| !money(p) && !exchange(p)).collect();
+            let shaped = matches!(&paid[..], [p] if p.cost.is_none() && p.amount.commodity == *home)
+                && rest.first().is_some_and(|f| f.amount.commodity != *home && rest.iter().all(|p| !liability(p) && p.amount.commodity == f.amount.commodity && p.cost.as_ref().is_some_and(|k| k.commodity == *home)));
+            if !shaped {
+                return Ok(None);
+            }
+            let owed = Amount { quantity: -rest.iter().map(|p| p.amount.quantity).sum::<Decimal>(), commodity: rest[0].amount.commodity.clone() };
+            let cost = Amount { quantity: -rest.iter().filter_map(|p| p.cost.as_ref()).map(|k| k.quantity).sum::<Decimal>(), commodity: home.clone() };
+            let mut postings: Vec<Posting> = rest.iter().map(|p| as_typed(p)).collect();
+            postings.push(Posting { account: owes, amount: owed.clone(), cost: Some(cost) });
+            let from = as_typed(paid[0]).account;
+            return Ok(Some(PaidAtOnce { postings, from, amount: -owed.quantity, cost: Some(Amount { quantity: -paid[0].amount.quantity, commodity: home.clone() }) }));
+        }
         // What the money account paid, in what is owed: its amounts; or,
         // paid in another commodity, the cost of its one posting.
         let paid: Vec<&Posting> = ps.iter().filter(|p| money(p)).collect();

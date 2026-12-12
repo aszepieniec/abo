@@ -5989,3 +5989,45 @@ fn a_total_is_summed_exact_and_rounded_once() {
     let bal = ok(&dir, &["bal"]);
     assert!(!bal.contains("Exchange differences") && bal.trim_end().ends_with(" 0.00 EUR"), "{bal}");
 }
+
+/// IMPORT booked a customer's credit note on an invoice written elsewhere
+/// to an expense, overstating turnover: a credit on an invoice takes
+/// income down. A write-off without `--credit`, what is never paid, still
+/// goes to an expense.
+#[test]
+fn a_credit_on_an_invoice_takes_income_down() {
+    let dir = books("credit-to-income", &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-03-01", "--desc", "Globex", "Assets:Receivable 110.00", "Income:Sales -100.00", "Liabilities:VAT:Output -10.00"]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-03-02"]);
+    let said = refused(&dir, &["write-off", "--number", "X-1", "--to", "Income:Sales", "--amount", "11", "--date", "2027-03-05"], "N4");
+    assert!(said.contains("--credit"), "{said}");
+    ok(&dir, &["write-off", "--number", "X-1", "--credit", "--to", "Income:Sales", "--amount", "11", "--date", "2027-03-05"]);
+    ok(&dir, &["write-off", "2027-0001", "--credit", "--to", "Income:Sales", "--amount", "22", "--date", "2027-03-05"]);
+    let bal = ok(&dir, &["balance", "Income:Sales", "Liabilities:VAT:Output", "--flat"]);
+    assert!(bal.contains("-170.00 EUR  Income:Sales") && bal.contains("-17.00 EUR  Liabilities:VAT:Output"), "{bal}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A debt takes no exchange posting (N16): a bill or an external invoice
+/// typed with one is refused, its costs offered as totals, and the offer
+/// books. A bill paid when it came moves money, and takes one: its payment
+/// books it.
+#[test]
+fn a_debt_takes_no_exchange_posting_but_a_bill_paid_when_it_came_does() {
+    let dir = books("debt-no-exchange", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    let said = refused(&dir, &["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @ 0.9213 EUR", "Assets:VAT:Input 100.00 USD @ 0.9213 EUR", "Liabilities:Payable -1229.54", "Expenses:ExchangeLosses 0.000659 EUR"], "N16");
+    assert!(said.contains("'Expenses:General 1234.57 USD @@ 1137.41 EUR' and 'Assets:VAT:Input 100.00 USD @@ 92.13 EUR'") && !said.contains("I-E1"), "{said}");
+    let offered = said.split("Try:").nth(1).unwrap_or_default().trim().trim_matches('`').to_string();
+    assert!(offered.starts_with("abo bill") && !offered.contains("ExchangeLosses"), "{said}");
+    ok(&dir, &["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @@ 1137.41 EUR", "Assets:VAT:Input 100.00 USD @@ 92.13 EUR", "Liabilities:Payable -1229.54"]);
+    let said = refused(&dir, &["book-invoice", "--number", "U-1", "--date", "2027-04-01", "--desc", "S", "Assets:Receivable 1234.57 USD @ 0.9213 EUR", "Income:Sales -1137.41", "Expenses:ExchangeLosses 0.000659 EUR"], "N16");
+    assert!(said.contains("'Assets:Receivable 1234.57 USD @@ 1137.41 EUR'") && !said.contains("I-I5") && !said.contains("I-P3"), "{said}");
+    // Paid when it came: the exchange loss is its payment's.
+    ok(&dir, &["bill", "--date", "2027-04-02", "--desc", "Paid", "Expenses:General 1234.57 USD @ 0.9213 EUR", "Assets:Bank -1137.41", "Expenses:ExchangeLosses 0.000659 EUR"]);
+    let j = read(&dir, "journal/2027.journal");
+    let pay = j.split("Pay Paid").nth(1).unwrap_or_default();
+    assert!(pay.contains("Assets:Bank                                 -1137.41 EUR") && pay.contains("Expenses:ExchangeLosses                     0.000659 EUR"), "{j}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}

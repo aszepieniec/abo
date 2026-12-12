@@ -217,8 +217,11 @@ this file proposes first.
   or an invoice down, but is no payment of it: a supplier's credit for a
   fault, say. It is written off on the credit's date, `abo write-off ID
   --amount A --credit --to ACCOUNT`: for a bill, against the expense it was
-  booked to, or to income; for an invoice, to an expense. `--credit` takes
-  back the VAT the debt booked, in proportion. The debt keeps its
+  booked to, or to income; for an invoice, to the income it was booked
+  to, which it takes down: a customer's credit note on an invoice written
+  elsewhere is `abo write-off --number N --credit --to <income account>`.
+  `--credit` takes back the VAT the debt booked, in proportion. The debt
+  keeps its
   date, due date, number and document, and a payment before or after the
   credit stands. The credit's own document, its credit note, if any, is
   filed first, `abo file`, and taken by the write-off, `--document`; or

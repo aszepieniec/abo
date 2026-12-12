@@ -321,7 +321,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // a bill's (N12); the rest where any entry's goes.
             let mut owed = BTreeSet::new();
             for p in postings.iter_mut() {
-                p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) {
+                p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) && !exchange(m, &p.account) {
                     let a = owed_on(m, &p.account, &p.amount.commodity);
                     n.accounts.insert(a.clone());
                     owed.insert(p.amount.commodity.clone());
@@ -926,6 +926,12 @@ fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, dat
 pub const EXCHANGE_LOSSES: &str = "Expenses:ExchangeLosses";
 pub const EXCHANGE_GAINS: &str = "Income:ExchangeGains";
 
+/// Whether `a` is where abo books exchange differences: one of the two, or
+/// its account in a commodity.
+pub fn exchange(m: &Books, a: &str) -> bool {
+    [EXCHANGE_GAINS, EXCHANGE_LOSSES].contains(&m.base_of(a))
+}
+
 /// What `amount` of debt `debt` was booked at, in the company's currency,
 /// if it was booked at a cost: its share of the cost, and all that is left
 /// of it when `amount` is all that is open, so that a debt paid off leaves
@@ -1328,10 +1334,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         }
     }
     // A write-off moves no money: it is an expense, or income.
-    if let Op::WriteOff { debt, to, .. } = op {
-        if let Some(want) = m.written_off_to(*debt).filter(|w| !w.contains(&class(to))) {
+    if let Op::WriteOff { debt, to, credit, .. } = op {
+        let invoice = m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Invoice { .. } | Kind::External(..)));
+        if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !w.contains(&class(to))) {
             match want {
+                ["Expenses"] if class(to) == "Income" => no!("N4", "{to} is income; what a customer never pays is written off to an expense, and a price reduced, a credit, is written off with --credit, to income"),
                 ["Expenses"] => no!("N4", "{to} is not an expense account; what a customer never pays is written off to an expense"),
+                _ if invoice => no!("N4", "{to} is not an income or an expense account; a credit on an invoice takes income down, or is written off to an expense"),
                 _ => no!("N4", "{to} is not an income or an expense account; what a supplier forgives is written off to income, or against the expense it was booked to"),
             }
         }
@@ -1339,6 +1348,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Bill(..)) && class(to) == "Expenses") && !m.postings(*debt).iter().any(|p| p.account == *to || m.base_of(&p.account) == to.as_str()) {
             let booked: Vec<String> = m.postings(*debt).into_iter().map(|p| p.account).filter(|a| class(a) == "Expenses").collect();
             no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
+        }
+    }
+    // A debt moves no money when booked, and takes no exchange gain or
+    // loss: one arises when it is paid, and its payment books it (N16).
+    if let (Op::Bill { .. } | Op::Invoice { .. } | Op::External { .. }, Some(_)) = (op, added) {
+        for p in n.postings(m.entries.len() + 1).into_iter().filter(|p| exchange(m, &p.account)) {
+            no!("N16", "{} is where exchange gains and losses are booked, and a debt moves no money when it is booked: it takes none; an exchange difference arises when it is paid, and its payment books it", p.account);
         }
     }
     if let Some(c) = closed_through {

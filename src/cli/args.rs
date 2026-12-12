@@ -845,9 +845,10 @@ pub(crate) enum Cmd {
         date: Option<String>,
     },
     /// Write off what a debt has open, or part of it, to an account for it:
-    /// what a customer never pays, to an expense; what a supplier forgives,
-    /// or credits, to income, or against the expense the bill was booked
-    /// to, which it takes back.
+    /// what a customer never pays, to an expense; a credit on an invoice,
+    /// to income, which it takes down; what a supplier forgives, or
+    /// credits, to income, or against the expense the bill was booked to,
+    /// which it takes back.
     WriteOff {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it.

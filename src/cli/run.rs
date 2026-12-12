@@ -1734,9 +1734,14 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             // A debt's cost as the total its other side states: the command
             // typed, with each posting in place of the one typed at a cost,
             // in turn, of those to its account.
-            ("I-E1", _) if x.what.contains("written after @@: '") => {
+            // An exchange posting on a debt (N16): the command typed without
+            // it, and with the costs offered.
+            ("I-E1" | "N16", _) if x.what.contains("written after @@: '") => {
                 let said = x.what.split("written after @@: ").nth(1).unwrap_or_default();
                 let mut typed: Vec<String> = std::env::args().skip(1).collect();
+                if x.code == "N16" {
+                    typed.retain(|t| !books.is_some_and(|m| t.split([' ', '=']).next().is_some_and(|a| model::exchange(m, a))));
+                }
                 let mut done = vec![false; typed.len()];
                 for p in said.split('\'').skip(1).step_by(2) {
                     let account = p.split(' ').next().unwrap_or_default();
