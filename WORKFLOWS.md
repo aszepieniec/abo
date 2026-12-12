@@ -767,6 +767,7 @@ wrong and stuck findings, each verified before it is counted):
 | 9, 8d75f2d | 8 | 5 (62%) | 1 | 7 |
 | 10, c6b4cc0 | 11 | 7 (64%) | 1 | 6 |
 | 11, 9fd7a37 | 8 | 5 (62%) | 0 | 8 |
+| 12, 7dd58a5 | 11 | 9 (82%) | 0 | 10 |
 
 **Families**, as of 2026-12-07:
 
@@ -908,6 +909,56 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 12, on 7dd58a5: found 2026-12-12
+
+Eleven findings, ten wrong and one stuck, each reproduced twice; nine
+brought by round 11's changes, six of them in how a comment's author is
+found. abo and abo-web held under `env -i`, the `C` locale and books full
+of letters outside ASCII. The scripted tester ran 2886 hand edits; round
+11's comparison of authors had never run (`abo --ni comments` refused).
+
+**Findings.**
+1. A comment's colon typed `:` by hand: the hand commit said its author,
+   though abo reads `:` and `꞉` alike (three testers).
+2. The same, tidied as advised: the comment said "not committed" on clean
+   books; so too for tag-like text typed into a comment.
+3. A hand commit abo cannot read, then restore: the comment said "not
+   committed".
+4. A garble taken back by `git revert`: the reverter said the author of
+   comments they never wrote.
+5. `; comment:2` (no space), which hledger reads as the tag: abo read no
+   tag, restore gave comment 1 both texts, signed by who dropped the space.
+6. An index line's path changed by hand: restore committed the index so,
+   and a later restore deleted the filed document (also contracts).
+7. An untracked `contracts/x.toml` abo cannot read: check advised restore,
+   which failed with a raw git error. Stuck.
+8. Two lines after a pull: the advised `git reset --hard refs/abo/last`
+   dropped this copy's own hand commits after abo's last. MODEL P4 names
+   the same command.
+9. A part's reversal reverted after a later part took a share: the shares
+   summed to 2.01 against a cost of 2.00, a cent realised on the debt.
+   MODEL's "a part keeps the share it took" and I-K1's "no more than is
+   left" disagree here.
+
+**To mend as MODEL says**, by mechanism:
+- A comment's author: walk HEAD's history from HEAD; a commit where the
+  comment is not read (absent, or its books unreadable) is passed over; the
+  walk stops at the first commit holding the comment, on its entry, with
+  another text; the author is the earliest commit after it holding HEAD's
+  text. Text is compared as abo reads it, `꞉` as `:`, form aside. No list of
+  commits to pass over (1–4).
+- Tag lines are read as hledger reads them, `comment:2` and `id:1` alike (5).
+- An index is abo's: its lines are compared exactly with abo's last commit
+  and put back so; what is a document is decided against that index (6).
+- A file git does not track is a change not committed, said so, never
+  offered to restore (7).
+- The two-lines advice names this copy's own last commit, the merge's first
+  parent, not `refs/abo/last`; MODEL P4 says so (8).
+- A part made again by reverting its reversal takes its share capped at
+  what is left of the cost, as any new part (I-K1 settles it), the rest
+  falling on the exchange account; decided by default, the user to confirm
+  (9).
 
 ## Swarm round 11, on 9fd7a37: found 2026-12-12
 
