@@ -765,6 +765,7 @@ wrong and stuck findings, each verified before it is counted):
 | 7, 063cd24 | 8 | 3 (38%) | 1 | 7 |
 | 8, d1162e8 | 10 | 5 (50%) | 1 | 9 |
 | 9, 8d75f2d | 8 | 5 (62%) | 1 | 7 |
+| 10, c6b4cc0 | 11 | 7 (64%) | 1 | 6 |
 
 **Families**, as of 2026-12-07:
 
@@ -906,6 +907,56 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 10, on c6b4cc0: found 2026-12-12
+
+Eleven findings wrong or stuck, each reproduced twice; seven brought by
+round 9's changes. The scripted tester ran 2906 hand edits.
+
+**Findings.**
+1. compare-books, on a day the books disagree, netted NEW's same-day
+   pairs and counted OLD's gross: an invoice of 100.00 to a partner hidden
+   by an unrelated invoice a day later (said to agree), and identical books
+   said to differ.
+2. compare-books compared each old account of one partner (two `--partner`
+   for one id) with all the partner's postings: never agreeing.
+3. A credit whose share of the bill's VAT has a cost of nought refused
+   (I-E2), the bill left uncreditable: stuck.
+4. A document under `bills/` or `contracts/` no index line names taken in
+   by abo's next commit; the advised `git rm` then said a hand change and
+   restore put it back, without end.
+5. A tag line moved under `; comment: N`: tidy wrote it twice, a note
+   holding abo's tag, and refused its own books.
+6. A comment's text corrected by hand and committed, then a tag line moved
+   under it: restore put back the older text of abo's last commit, the
+   correction gone from HEAD unsaid.
+7. A comment restored by `abo restore` said as written by who ran restore.
+8. A comment's one text line deleted, swapped or given one space: check
+   and tidy read the comment empty (I-N1), restore found nothing: stuck.
+9. A comment's blank middle line garbled: restore committed the first
+   line alone, the lines after it written nowhere.
+10. An id line given other indentation: the entry read as a hand entry,
+    restore "a bug in abo": stuck. The id line escaped round 9's `formed`.
+11. An entry's id line deleted or joined to its date line: restore wrote
+    the entry back and kept its own tag lines beside it as notes, books
+    abo then refuses.
+
+**To mend as MODEL says**, by mechanism:
+- One reading of an entry's block for check, tidy and restore, the id line
+  through `formed` as every line (10); the lines of a block abo writes back
+  that are that entry's own tags or comment text are taken as the entry's,
+  never kept as notes (5, 11); a line under a comment's tag that cannot be
+  read as its text is kept as a note, never dropped (9).
+- A comment's text, where no line under its tag says something, is the
+  text of the latest commit in HEAD's history where one did, not of abo's
+  last commit (6, 8); its author passes over restore's commits as over
+  tidy's (7).
+- abo commits only documents an index line names; restore takes out one
+  that none names, as it does invoice files (4).
+- I-E2 allows a cost of nought wherever abo works the cost out as a share
+  (3).
+- compare-books counts a disagreeing day gross on both sides, and sums all
+  old accounts given one partner (1, 2).
 
 ## Swarm round 9, on 8d75f2d: found 2026-12-12
 
