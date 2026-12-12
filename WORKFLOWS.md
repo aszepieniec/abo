@@ -950,6 +950,15 @@ scripted tester ran about 2900 hand edits in 1303 cases.
 - The walk passes over only commits whose books abo cannot read at all,
   never one with a rule broken elsewhere (8).
 
+**Mended** so: comments compared by id and entry, restore taking a moved
+comment back to its entry with its text (992b738); a tag's value ends at a
+comma; an invoice's id read from the tags hledger reads; the first
+differing index line searched within the lines, line endings said and put
+back byte for byte; the walk reads each commit as `Store::open` does; a
+part's share kept per interval it stands (455c465). Rough, left: a moved
+comment whose text was also edited is said written by restore; a clone
+under `autocrlf` reads every text file and document as changed.
+
 ## Swarm round 12, on 7dd58a5: found 2026-12-12
 
 Eleven findings, ten wrong and one stuck, each reproduced twice; nine
