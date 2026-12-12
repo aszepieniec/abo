@@ -771,6 +771,7 @@ wrong and stuck findings, each verified before it is counted):
 | 13, c5960f5 | 8 | 6 (75%) | 1 | 7 |
 | 14, c6d947d | 9 | 5 (56%) | 2 | 7 |
 | 15, 07a0eea | 3 | 2 (67%) | 1 | 2 |
+| 16, 8876068 | 10 | 4 (40%) | 2 | 8 |
 
 **Families**, as of 2026-12-07:
 
@@ -912,6 +913,52 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 16, on 8876068: found 2026-12-12
+
+Ten findings, nine wrong and one stuck, each reproduced twice; four
+brought by round 15's changes, all in its gate for offers within a line.
+Closed-period prices, moved comments' comma notes, line-ending copies,
+the author walk, import and the reports held.
+
+**Findings.**
+1. A comment tag abo's last commit does not hold on that entry (added by
+   hand, split off, copied, its id garbled): restore took it out and its
+   text lines with it; split off, a line abo itself committed.
+2. abo-web called a payment with `--cost` that books an exchange loss
+   "Written off in full"; abo says settled.
+3. `abo config set company.currency` while a period is closed: the closed
+   year's reports changed, said nowhere. Decided: refused.
+4. That change refused under N14: the refusal offered `abo price add`
+   dated in the closed period, which N2 refuses.
+5. An entry typed by hand into the closed period: the line offered tidy
+   "after `abo restore` and once mended"; restore takes it out.
+6. A price of USD and a price of CHF in USD both declared: the asset at
+   one, its not-realised difference at the other; Difference -110.00.
+7. A typed entry beside a broken rule or a note holding abo's tag: the
+   line offered `abo tidy` unconditioned, tidy refused (two testers).
+8. `; id: : 3`, not committed: the unreadable-books message named
+   `abo restore`, which refused.
+9. HEAD reset back over abo's own change (`--soft`, `--mixed`): check
+   offered `abo restore` to move it forward, which refused. Stuck.
+10. A tag line moved above `; id:` with a comma note: restore wrote the
+    tag again and left the moved line, hledger reading it twice.
+
+**To mend as MODEL says**, by mechanism:
+- Every command any advice names, in check's lines and in refusals, at a
+  line's head or within it, is tried on a copy before it is named, by one
+  gate over the text said, not by constants or reasons; one that would
+  not run is named only with what it runs after, where that was tried
+  (4, 5, 7, 8, 9).
+- Restore taking out a comment tag keeps the lines under it: those abo's
+  last commit holds as a comment's text go back into it, the rest stay as
+  notes (1).
+- A tag line moved above `; id:` is read with the comma rule: the tag
+  moved, what follows a note (10).
+- `company.currency` is refused while any period is closed (3).
+- A thing held is valued at one price for its line and its difference
+  (6); a payment is a write-off by abo's one test, the exchange accounts
+  aside, in abo and abo-web alike (2).
 
 ## Swarm round 15, on 07a0eea: found 2026-12-12
 
