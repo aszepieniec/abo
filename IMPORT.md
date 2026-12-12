@@ -220,7 +220,9 @@ this file proposes first.
   booked to, or to income; for an invoice, to the income it was booked
   to, which it takes down: a customer's credit note on an invoice written
   elsewhere is `abo write-off --number N --credit --to <income account>`.
-  `--credit` takes back the VAT the debt booked, in proportion. The debt
+  `--credit` takes back the VAT the debt booked, in proportion, at what
+  the debt booked it at: on a debt in another commodity, VAT and income in
+  the company's currency at their share of the debt's cost. The debt
   keeps its
   date, due date, number and document, and a payment before or after the
   credit stands. The credit's own document, its credit note, if any, is

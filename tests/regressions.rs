@@ -5563,17 +5563,19 @@ fn held_and_owing_are_valued_each_at_its_own_cost() {
 
 /// A credit on a USD bill whose VAT is on input VAT's account in USD,
 /// `Assets:VAT:Input:USD`: nothing was taken back, unsaid, as VAT accounts
-/// were matched by name alone. It is refused now, as on a debt owed in
-/// another commodity than the company's, and says so.
+/// were matched by name alone. It takes back its share there, at its share
+/// of the VAT's cost (N3; refused from round 4 to round 7).
 #[test]
-fn a_credit_on_vat_in_a_commodity_is_refused_and_says_why() {
+fn a_credit_on_vat_in_a_commodity_takes_it_back_there() {
     let dir = books("credit-vat-usd", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-03-01", "USD", "0.9", "EUR"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Local", "Expenses:General 100", "Assets:VAT:Input 10", "Liabilities:Payable"]);
     let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Tool", "Expenses:General 100 USD", "Assets:VAT:Input 10 USD", "Liabilities:Payable"]);
     assert!(read(&dir, "journal/2027.journal").contains("Assets:VAT:Input:USD"));
-    refused(&dir, &["write-off", &b, "--date", "2027-03-06", "--amount", "10", "--credit", "--to", "Expenses:General"], "is owed in another commodity than the company's");
+    ok(&dir, &["write-off", &b, "--date", "2027-03-06", "--amount", "10", "--credit", "--to", "Expenses:General"]);
+    let j = read(&dir, "journal/2027.journal").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(j.contains("Assets:VAT:Input:USD -0.91 USD @@ 0.82 EUR"), "{j}");
 }
 
 /// A bill paid from input VAT's account in USD, `Assets:VAT:Input:USD`:
@@ -6210,4 +6212,61 @@ fn compare_books_takes_a_bill_paid_when_it_came_and_an_included_declaration() {
     let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Liabilities:Payables:Acme=Liabilities:Payable", "--partner", "Liabilities:Payables:Acme=acme", "--partner", "Liabilities:Payables:Hooli=acme"]).output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains("The books agree at every month end."), "{said}{}", err(&o));
+}
+
+// ---- found by the careless-user swarm on 063cd24 (round 7) ----
+
+/// The journal's text, its runs of spaces one: what a posting reads.
+fn flat(dir: &Path) -> String {
+    read(dir, "journal/2027.journal").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A credit on an invoice owed in USD, its income and VAT in EUR: refused
+/// with `--credit`, and to income without it, so that only an expense
+/// took it and turnover stayed as invoiced. It takes income and VAT down
+/// at their share of what the invoice was booked at (N3).
+#[test]
+fn a_credit_on_an_invoice_in_another_commodity_takes_income_and_vat_down_at_its_cost() {
+    let dir = books("r7-credit-usd", &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["invoice", "--ni", "--to", "K", "--currency", "USD", "--item", "1|1000|Work", "--date", "2027-02-01"]);
+    assert!(flat(&dir).contains("Assets:Receivable:USD 1081.00 USD @@ 972.90 EUR Income:Sales -900.00 EUR Liabilities:VAT:Output -72.90 EUR"), "{}", flat(&dir));
+    ok(&dir, &["write-off", "2027-0001", "--credit", "--to", "Income:Sales", "--amount", "108.10", "--date", "2027-02-03"]);
+    assert!(flat(&dir).contains("Assets:Receivable:USD -108.10 USD @@ 97.29 EUR Income:Sales 90.00 EUR Liabilities:VAT:Output 7.29 EUR"), "{}", flat(&dir));
+    // What stands, 900 USD of 1000 with its VAT: 810.00 EUR, 65.61 EUR.
+    let pl = ok(&dir, &["pl"]);
+    assert!(pl.contains("810.00 EUR") && !pl.contains("Exchange"), "{pl}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// The same on an invoice written elsewhere, owed in GBP at a cost in EUR,
+/// as IMPORT books a customer's credit note on it; and on a bill owed in
+/// CHF, its VAT in CHF at no cost, its expense at a cost in CHF: the VAT
+/// taken back at its share of the bill's cost in EUR.
+#[test]
+fn a_credit_on_a_debt_written_elsewhere_or_a_bill_in_another_commodity_is_taken() {
+    let dir = books("r7-credit-gbp", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "19"]);
+    ok(&dir, &["commodity", "add", "GBP", "2"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05", "EUR"]);
+    ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-02-14", "--due", "2027-03-16", "--desc", "Workshop", "Assets:Receivable 1190.00 GBP @@ 1392.30 EUR", "Income:Sales -1170.00", "Liabilities:VAT:Output -222.30"]);
+    ok(&dir, &["write-off", "--number", "X-1", "--amount", "119.00", "--credit", "--to", "Income:Sales", "--date", "2027-02-20"]);
+    assert!(flat(&dir).contains("Assets:Receivable:GBP -119.00 GBP @@ 139.23 EUR Income:Sales 117.00 EUR Liabilities:VAT:Output 22.23 EUR"), "{}", flat(&dir));
+    let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Tool", "Expenses:General 10.01 USD @@ 8.52 CHF", "Assets:VAT:Input 1.62 CHF", "Liabilities:Payable -10.14 CHF"]);
+    ok(&dir, &["write-off", &b, "--credit", "--to", "Expenses:General", "--amount", "5.07", "--date", "2027-03-09"]);
+    // 5.07 CHF of 10.14 at 1.05: 5.32 EUR, of which VAT 0.81 CHF, 0.85 EUR.
+    assert!(flat(&dir).contains("Liabilities:Payable:CHF 5.07 CHF @@ 5.32 EUR Expenses:General:EUR -4.47 EUR Assets:VAT:Input -0.81 CHF @@ 0.85 EUR"), "{}", flat(&dir));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// `write-off --credit --to Income:ExchangeGains` was taken, and said as an
+/// exchange gain: a credit takes a price down, realising nothing (N3).
+#[test]
+fn a_credit_to_an_exchange_account_is_refused() {
+    let dir = books("r7-credit-exchange", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+    ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-02-14", "--desc", "Workshop", "Assets:Receivable 100.00", "Income:Sales -100.00"]);
+    refused(&dir, &["write-off", "--number", "X-1", "--amount", "10", "--credit", "--to", "Income:ExchangeGains", "--date", "2027-02-20"], "N3");
 }

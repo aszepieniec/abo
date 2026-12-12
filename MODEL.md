@@ -1276,10 +1276,19 @@ neither for an entry made long ago.
   the VAT was booked with the debt, and writing a bill off to input VAT would
   change what is reclaimed — but a write-off as a credit, which takes back
   the VAT the debt booked, in proportion to what it credits of the debt's
-  total: a price reduced reduces its VAT. A credit on a debt owed in another
-  commodity than the company's is refused: its VAT, at the debt's cost, is
-  taken back by a plain entry. An invoice books output VAT as the method in force
-  says, which `invoice` does by construction.
+  total: a price reduced reduces its VAT. A VAT posting's share is its
+  amount times what the credits of the debt credit, this one with those
+  before it, over the debt's total, worked out to its commodity's places
+  (I-K1), less what those before took back; at its own cost where it has
+  one, the cost's share worked out alike; and, in the debt's commodity at
+  no cost on a debt written off at a cost, at its share of the debt's
+  cost. What the credit writes off to `to` is the write-off's share of the
+  debt's cost less the VAT's: the entry balances in the commodity the debt
+  was booked at, and realises nothing. So a credit on a debt owed in
+  another commodity takes turnover and VAT down as the debt booked them.
+  A credit goes to no account exchange differences are booked to (N16).
+  An invoice books output VAT as the method in force says, which `invoice`
+  does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
   receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
