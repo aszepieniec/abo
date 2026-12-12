@@ -26,10 +26,14 @@ compared as an account of its own, `OLD (partner ID)`, at every month end
 as the others are; and, for each month, by what is debited to it in the
 month, the sum of the quantities above nought posted to it, and what is
 credited, the sum of those below nought, so that a debt opened and settled
-between two month ends is compared too. Each day's postings to it are
-netted first, per commodity: a day on which they come to nought is neither
-debited nor credited, as a bill paid when it came, which abo books as the
-bill and its payment through the payable, and the old books by neither. An OLD that no posting of OLD is in and no declaration hledger
+between two month ends is compared too. On a day on which OLD posts nothing
+to OLD and the accounts under it, NEW's postings of that day to it are
+netted first, per commodity, and a day on which they come to nought is
+neither debited nor credited: a bill paid when it came, which abo books as
+the bill and its payment through the payable, and the old books by
+neither. On every other day each posting counts as it is, in both books,
+so that a debt booked to the wrong partner and settled the day it was
+booked is said. An OLD that no posting of OLD is in and no declaration hledger
 reads in OLD names, its included files' too, or an ID no partner of NEW
 has, is an error: the partners of abo's books are those partners.toml
 declares, of a journal those its `partner:` tags name.
@@ -140,20 +144,22 @@ def under(acct, top):
 
 
 def owed(old, new, who, partners, renames):
-    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and the same netted per day and commodity, for what is debited and credited."""
+    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and, for what is debited and credited, old's as they are, and new's netted per day and commodity on the days old posts nothing to the account."""
     o, n = [], []
     for (acct, pid), to in zip(partners, renames):
         label = f"{acct} (partner {pid})"
         o += [(day, label, c, q, cost) for day, a, c, q, cost in old if under(a, acct)]
         n += [(day, label, c, q, cost) for (day, a, c, q, cost), w in zip(new, who) if w == pid and under(a, to)]
-
-    def netted(ps):
-        sums = defaultdict(Decimal)
-        for day, label, c, q, _ in ps:
-            sums[(day, label, c)] += q
-        return [(day, label, c, q, None) for (day, label, c), q in sums.items()]
-
-    return o, n, netted(o), netted(n)
+    busy = {(day, label) for day, label, *_ in o}
+    sums = defaultdict(Decimal)
+    nf = []
+    for p in n:
+        if (p[0], p[1]) in busy:
+            nf.append(p)
+        else:
+            sums[p[:3]] += p[3]
+    nf += [(day, label, c, q, None) for (day, label, c), q in sums.items()]
+    return o, n, o, nf
 
 
 def unsplit(postings, commodities):
@@ -206,7 +212,7 @@ def moved(postings, accounts, ends):
 
 
 def compare(old, new, currency, places, partners=(), flows=None):
-    """Lines to print, and whether any difference is at least a smallest unit. Of each account in `partners`, also what is debited and credited in each month, of `flows`, old's and new's postings netted per entry, where given."""
+    """Lines to print, and whether any difference is at least a smallest unit. Of each account in `partners`, also what is debited and credited in each month, of `flows`, old's and new's postings as `owed` gives them, where given."""
     days = [p[0] for p in old + new]
     ends = list(month_ends(min(days), max(days)))
     lines, failed = [], False
@@ -431,6 +437,23 @@ commodity 1000.00 USD
         status, out = run(p_once, "globex")
         assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -100.00, NEW -130.00" in out, out
         p_new = p_new.replace("2026-02-02 d", "2026-01-28 d")
+        # booked to Initech and paid the day it was booked: OLD posts to
+        # Globex that day, so neither book's postings that day are netted
+        kept = p_new
+        p_new = p_new.replace("2026-01-20 b", "2026-01-10 b")
+        p_same = p_once.replace("2026-01-20 b", "2026-01-10 b")
+        status, out = run(p_same, "initech")
+        assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 100.00, NEW 0, difference -100.00\n" in out, out
+        assert run(p_same, "globex")[0] == 0
+        p_new = kept
+        # a bill paid when it came, which OLD books through the supplier's
+        # account and pays that day: booked to the wrong supplier, said
+        p_through = p_paid + "2026-01-28 c\n    Expenses:General  30.00 EUR\n    Assets:Receivables:Globex\n" + "2026-01-28 d\n    Assets:Receivables:Globex  30.00 EUR\n    Assets:Bank\n"
+        assert run(p_through, "globex")[0] == 0
+        p_new = p_new.replace("; partner: globex", "; partner: initech")
+        status, out = run(p_through, "globex")
+        assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -130.00, NEW -100.00, difference 30.00\n" in out, out
+        p_new = kept
         # an account declared in a file the old books include, in no posting
         (Path(d) / "accounts.journal").write_text("account Assets:Receivables:Hooli\n")
         status, out = run(f"include {Path(d) / 'accounts.journal'}\n" + p_once, "globex", "--partner", "Assets:Receivables:Hooli=initech")
