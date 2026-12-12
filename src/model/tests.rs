@@ -1093,6 +1093,10 @@ fn refusals_speak_of_the_books_before(#[strategy(plan())] plan: Vec<Step>) {
             // is quoted a segment at a time too.
             let capital = |t: &str| t.split(':').map(|s| { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect::<Vec<_>>().join(":");
             let given: Vec<String> = given.iter().flat_map(|t| t.split('.').chain([t.as_str()]).flat_map(|t| [t.to_string(), super::explain::shown(t), capital(t), super::explain::shown(&super::check::canonical_account(t)), t.chars().filter(|c| !super::hidden(*c) && !matches!(c, ',' | ' ')).collect()]).collect::<Vec<_>>()).filter(|t| !t.is_empty()).collect();
+            // The longest first: a shorter one inside it, `NzU6` in `NzU6"`,
+            // would leave a part of it behind.
+            let mut given = given;
+            given.sort_by_key(|t| std::cmp::Reverse(t.len()));
             let mut rest = w.clone();
             for t in &given {
                 rest = rest.replace(t.as_str(), "");
