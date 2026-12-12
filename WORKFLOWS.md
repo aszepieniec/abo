@@ -768,6 +768,7 @@ wrong and stuck findings, each verified before it is counted):
 | 10, c6b4cc0 | 11 | 7 (64%) | 1 | 6 |
 | 11, 9fd7a37 | 8 | 5 (62%) | 0 | 8 |
 | 12, 7dd58a5 | 11 | 9 (82%) | 0 | 10 |
+| 13, c5960f5 | 8 | 6 (75%) | 1 | 7 |
 
 **Families**, as of 2026-12-07:
 
@@ -909,6 +910,45 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 13, on c5960f5: found 2026-12-12
+
+Eight findings, six wrong and two stuck, each reproduced twice; six
+brought by round 12's changes. Import, abo-web and the reports held. The
+scripted tester ran about 2900 hand edits in 1303 cases.
+
+**Findings.**
+1. A comment moved by hand to another entry: no protected difference, the
+   mover said its author (two testers). Comments were compared by id alone.
+2. The same, the comment's tag then lost: restore refused, "two comments
+   have id 1", at a line the person cannot mend, without end. Stuck.
+3. The same on books abo cannot read: restore dropped the moved comment's
+   edited text.
+4. A tag line ending in a comma (`; comment: 1,`), which hledger reads as
+   the tag: the books said unreadable.
+5. A report dated on a part's own days took its later remake's capped
+   share: the balance sheet off by a cent, a closed year's figures changed.
+6. An index differing from abo's last commit only in its line endings (CR,
+   no last newline, a clone under `autocrlf`): check, bills and restore
+   looped without end (two testers). Stuck.
+7. An invoice's `; id: 3` typed `; id:3`: said read otherwise by hledger,
+   and the `abo tidy` check offered refused.
+8. A commit whose books abo reads, with another entry breaking a rule,
+   passed over as unreadable by the author's walk: restore's committer
+   said a comment's author.
+
+**To mend as MODEL says**, by mechanism:
+- The entry a comment is on is abo's: comments are compared by id and
+  entry; restore puts a moved comment back on its entry, its text kept as
+  the person's (1–3).
+- A tag's value ends at a comma, as hledger reads it (4); `id:3` is the tag
+  `id: 3` on every entry, its spacing form (7).
+- A part's share is per interval it stands: the part keeps the share it
+  took, a remake takes its own (5).
+- The first differing line is searched within the lines; texts differing
+  only in line endings are said so, and restore puts the index back (6).
+- The walk passes over only commits whose books abo cannot read at all,
+  never one with a rule broken elsewhere (8).
 
 ## Swarm round 12, on 7dd58a5: found 2026-12-12
 
