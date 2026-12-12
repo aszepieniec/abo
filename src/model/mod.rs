@@ -1376,7 +1376,10 @@ impl Books {
                 };
                 // As much of the lot as this gives back, against what it was given for.
                 let whole = q.abs() >= lot.0.abs();
-                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (part(share, -q).unwrap_or(lot.1 * (-q / lot.0)), k) };
+                // A part no more than the lot's cost left: nought, once
+                // the parts before took it all, as the payment took it.
+                let some = |x: Decimal| if x.abs() > lot.1.abs() { lot.1 } else { x };
+                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (part(share, -q).map(some).unwrap_or(lot.1 * (-q / lot.0)), k) };
                 gain -= lot_k + k_here;
                 let back = if whole { -lot.0 } else { q };
                 *lot = (lot.0 + back, lot.1 - lot_k);
@@ -1393,7 +1396,7 @@ impl Books {
             let lot = held.front().filter(|l| l.0.is_sign_positive() != q.is_sign_positive())?;
             if q.abs() < lot.0.abs() {
                 if let Some(k) = part(share, q) {
-                    return Some(k);
+                    return Some(if k.abs() > lot.1.abs() { -lot.1 } else { k });
                 }
             }
             let mut rest = q;
@@ -1463,8 +1466,27 @@ impl Books {
             let ps = self.postings(id);
             // Income, expenses and equity with no price by their day: costed below.
             let mut unpriced: Vec<(PostingRef, Commodity, Decimal)> = vec![];
+            let paying = matches!(self.entries[id - 1].kind, Kind::Payment { .. });
             for (n, p) in ps.iter().enumerate() {
                 let (c, q) = (&p.amount.commodity, p.amount.quantity);
+                // A payment's or write-off's posting at a cost in the company's
+                // currency, on what is held or owed: given back to its own
+                // lot at that cost, a part at its share of what the debt
+                // booked there, as the payment worked it out; so a part of
+                // the debt, and what a credit takes back of its VAT, realise
+                // nothing (I-K1, N3).
+                if let Some(cost) = p.cost.as_ref().filter(|k| paying && c != home && k.commodity == *home && matches!(class(&p.account), "Assets" | "Liabilities")) {
+                    let side = Self::side(&debts, &p.account);
+                    let share = share_of(c, side).or_else(|| {
+                        let (o, k) = self.postings(debt).iter().filter(|x| self.base_of(&x.account) == self.base_of(&p.account) && x.amount.commodity == *c).fold((Decimal::ZERO, Some(Decimal::ZERO)), |(o, k), x| (o + x.amount.quantity.abs(), k.zip(x.cost.as_ref().filter(|y| y.commodity == *home)).map(|(a, y)| a + y.quantity.abs())));
+                        k.filter(|_| !o.is_zero()).map(|k| (o, k))
+                    });
+                    let g = event(lots.entry((c.clone(), side_of(side))).or_default(), q, cost.quantity, share);
+                    if counts {
+                        gain += g;
+                    }
+                    continue;
+                }
                 if let Some(cost) = &p.cost {
                     // Exchanged: what went one way is worth what came the other.
                     let value = match (c == home, cost.commodity == *home) {

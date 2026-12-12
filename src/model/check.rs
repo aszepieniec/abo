@@ -524,13 +524,21 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!(@of Subject::Entry(id), "I-E0", "entry {id}'s description {:?} cannot be written on its date line", e.description);
         }
         let ps = m.postings(id);
+        // What a payment or write-off takes off its debt: at its share of the
+        // debt's cost, which may be nought, the parts before having taken it all.
+        let owed_on = match &e.kind {
+            Kind::Payment { of, .. } => m.debt(*of).map(|d| d.account),
+            _ => None,
+        };
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
         for p in &ps {
             let a = p.cost.as_ref().unwrap_or(&p.amount);
             *sums.entry(&a.commodity).or_default() += a.quantity;
             if let Some(c) = &p.cost {
+                let share = c.quantity.is_zero() && owed_on.as_ref() == Some(&p.account) && !p.amount.quantity.is_zero();
                 let same_sign = (c.quantity > Decimal::ZERO && p.amount.quantity > Decimal::ZERO)
-                    || (c.quantity < Decimal::ZERO && p.amount.quantity < Decimal::ZERO);
+                    || (c.quantity < Decimal::ZERO && p.amount.quantity < Decimal::ZERO)
+                    || share;
                 if c.commodity == p.amount.commodity || !same_sign {
                     no!(@of Subject::Entry(id), "I-E2", "entry {id}: a cost is in another commodity, with the amount's sign");
                 }

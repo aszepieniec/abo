@@ -758,7 +758,12 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, e: &mut Entry) -> Result<
         let earlier: Vec<Posting> = before.iter().flat_map(|&i| m.postings(i)).filter(|q| m.base_of(&q.account) == vat && q.amount.commodity == c).collect();
         let already: Decimal = earlier.iter().map(|q| q.amount.quantity).sum();
         let share = -round(booked * credited / total, m.places(&c)) - already;
-        let cost = cost.map(|k| -round(k * credited / total, m.places(&x)) - earlier.iter().filter_map(|q| q.cost.as_ref()).map(|k| k.quantity).sum::<Decimal>());
+        // At the share's part of the posting's cost, so that what it gives
+        // back realises nothing (N3); all of what is left with the last.
+        let cost = cost.map(|k| match -(already + share) == booked {
+            true => -k - earlier.iter().filter_map(|q| q.cost.as_ref()).map(|k| k.quantity).sum::<Decimal>(),
+            false => round(share * k / booked, m.places(&x)),
+        });
         if share.is_zero() && cost.is_none_or(|k| k.is_zero()) {
             continue;
         }
@@ -956,16 +961,19 @@ fn booked(m: &Books, debt: EntryId, amount: Decimal) -> Option<Amount> {
     let standing = m.standing();
     // Divided first where the product would pass what a decimal holds.
     let share = |q: Decimal| q.checked_mul(k).and_then(|x| x.checked_div(o)).or_else(|| q.checked_div(o)?.checked_mul(k)).map(|x| round(x, places));
-    if amount < m.open(debt, &standing) {
-        return Some(Amount { quantity: share(amount)?, commodity: c.commodity });
-    }
     // What the payments standing took off it at cost: their own, or their share.
     let taken: Decimal = (1..=m.entries.len())
         .filter(|&p| standing[p] && matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt))
         .flat_map(|p| m.postings(p).into_iter().filter(|x| x.account == d.account))
         .map(|x| x.cost.filter(|k| k.commodity == c.commodity).map_or_else(|| share(x.amount.quantity.abs()), |k| Some(k.quantity.abs())))
         .sum::<Option<Decimal>>()?;
-    Some(Amount { quantity: c.quantity.abs() - taken, commodity: c.commodity })
+    let left = (k - taken).max(Decimal::ZERO);
+    // A part no more than is left: nought, once those before took it all.
+    let quantity = match amount < m.open(debt, &standing) {
+        true => share(amount)?.min(left),
+        false => left,
+    };
+    Some(Amount { quantity, commodity: c.commodity })
 }
 
 /// What debt `debt` owes, and what it was booked at, both above nought:

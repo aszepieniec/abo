@@ -28,7 +28,7 @@ pub const OUTPUT: &str = "Liabilities:VAT:Output";
 pub const PAYABLE: &str = "Liabilities:Payable";
 pub const PLAIN: [&str; 5] = ["Assets:Bank", "Expenses:Hosting", "Expenses:Other", "Equity:Opening", "Income:Sales"];
 
-fn fresh() -> Books {
+pub fn fresh() -> Books {
     let config: Config = toml::from_str(&format!(
         r#"
         [company]

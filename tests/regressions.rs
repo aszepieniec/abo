@@ -6648,3 +6648,93 @@ fn a_reworded_commit_of_abos_is_abos_last_commit() {
     assert!(!read(&dir, "journal/2027.journal").contains("Ink") && j.contains("Ink"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// compare-books said a bill paid when it came, on a day the old books
+/// post another bill of that supplier's to its account, as a partner
+/// difference: NEW's postings were netted only on days OLD posts nothing
+/// there. A debt and its payments of its own date, by abo's tags, are
+/// netted in NEW, and the same quantities that day in OLD; every other
+/// posting counts as it is, so a bill to the wrong supplier is said still.
+#[test]
+fn compare_books_nets_a_bill_paid_when_it_came_by_its_tags() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-paid-came-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-05-12 KPN mobile, not paid yet\n    Expenses:General  50.00 EUR\n    Liabilities:Payables:KPN  -50.00 EUR\n2027-05-12 KPN prepaid card, paid by card\n    Expenses:General  20.00 EUR\n    Assets:Bank  -20.00 EUR\n").unwrap();
+    for (name, to, code) in [("compare-paid-came-right", "kpn", 0), ("compare-paid-came-wrong", "ziggo", 1)] {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["partner", "add", "kpn", "--name", "KPN", "--ni"]);
+        ok(&dir, &["partner", "add", "ziggo", "--name", "Ziggo", "--ni"]);
+        ok(&dir, &["bill", "--date", "2027-05-12", "--desc", "Mobile", "--partner", to, "Expenses:General 50.00", "Liabilities:Payable"]);
+        ok(&dir, &["bill", "--date", "2027-05-12", "--desc", "Prepaid card", "--partner", "kpn", "Expenses:General 20.00", "Assets:Bank"]);
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Liabilities:Payables:KPN=Liabilities:Payable", "--partner", "Liabilities:Payables:KPN=kpn"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(code), "{said}{}", err(&o));
+        assert_eq!(said.contains("debited"), false, "{said}");
+        assert_eq!(said.contains("2027-05-31 Liabilities:Payables:KPN (partner kpn) EUR credited in the month: OLD -50.00, NEW 0, difference 50.00\n"), code == 1, "{said}");
+    }
+}
+
+/// A credit of 50 GLD on a bill of 100 GLD and 8 GLD input VAT, booked at
+/// 10 EUR each: the VAT's share, 4 GLD, was taken back at 37.04 EUR, its
+/// cost's share of the credit, and realised 2.96 EUR. It goes at that share
+/// of the VAT's cost, 40.00 EUR; and, out of a cost not in whole cents, the
+/// VAT's lot gives it back at that, so that a credit realises nothing (N3).
+#[test]
+fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
+    let dir = books("r8-vat-credit", &[]);
+    ok(&dir, &["commodity", "add", "GLD", "0"]);
+    ok(&dir, &["price", "add", "2027-01-01", "GLD", "10", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-01", "--desc", "Gold", "Expenses:General 100 GLD", "Assets:VAT:Input 8 GLD", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", "1", "--credit", "--amount", "50", "--to", "Expenses:General", "--date", "2027-04-05"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input -4 GLD @@ 40.00 EUR"), "{}", flat(&dir));
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+    // 8.10 USD of VAT booked at 6.59097 EUR: half of 50 at 3.05 EUR.
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-01", "--desc", "Cloud", "Expenses:General 100.00 USD", "Assets:VAT:Input 8.10 USD", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", "3", "--credit", "--amount", "50", "--to", "Expenses:General", "--date", "2027-04-05"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -3.75 USD @@ 3.05 EUR"), "{}", flat(&dir));
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+    ok(&dir, &["write-off", "3", "--credit", "--to", "Expenses:General", "--date", "2027-04-06"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -4.35 USD @@ 3.54097 EUR"), "{}", flat(&dir));
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+}
+
+/// A bill of 100.00 USD booked at 81.37 EUR, paid 0.02 USD at its share
+/// 0.02 EUR and then 99.97 USD at its share 81.35 EUR: 0.01 USD was left
+/// at a cost of 0.00 EUR, and every payment and write-off of it refused
+/// (I-E2). The rest is taken at a cost of nought; and a part never takes
+/// more than is left of the cost, so that none is left below nought (I-K1).
+#[test]
+fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
+    let dir = books("r8-rest-nought", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
+    ok(&dir, &["account", "add", "Income:Forgiven"]);
+    for (bill, desc) in [("1", "Cloud"), ("4", "Hosting")] {
+        let date = "2027-04-01";
+        ok(&dir, &["bill", "--date", date, "--desc", desc, "--again", "Expenses:General 100.00 USD", "Liabilities:Payable"]);
+        ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--amount", "0.02", "--cost", "0.02 EUR", "--date", date]);
+        ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--amount", "99.97", "--cost", "81.35 EUR", "--date", date]);
+    }
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "0.01 EUR", "--date", "2027-04-03"]);
+    ok(&dir, &["write-off", "4", "--to", "Income:Forgiven", "--date", "2027-04-03"]);
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 2, "{}", flat(&dir));
+    // 0.04 USD booked at 0.02 EUR, written off a cent at a time: each at
+    // 0.01 EUR, until none is left; the last two at nought.
+    ok(&dir, &["price", "add", "2027-04-04", "USD", "0.5", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-04", "--desc", "Tool", "Expenses:General 0.04 USD", "Liabilities:Payable"]);
+    for _ in 0..4 {
+        ok(&dir, &["write-off", "9", "--to", "Income:Forgiven", "--amount", "0.01", "--date", "2027-04-05"]);
+    }
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 4, "{}", flat(&dir));
+    ok(&dir, &["check"]);
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+}

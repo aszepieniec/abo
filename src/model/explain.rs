@@ -243,9 +243,10 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
     for code in codes {
         let these: Vec<&Violation> = new.iter().filter(|x| x.code == code).collect();
         let mut said = say(m, n, op, code, &these);
-        // Nothing better to say than `check` did: its words, as they are.
+        // Nothing better to say than `check` did: its words, the entry
+        // being added named as this one, not by an id it does not have yet.
         if said.is_empty() {
-            said = these.iter().map(|x| x.what.clone()).collect();
+            said = these.iter().map(|x| of_this(m, n, &x.what)).collect();
         }
         // Said one for one, each keeps what it is of, for whoever words it again.
         let of: Vec<Subject> = match (code, op) {
@@ -344,6 +345,26 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// `check`'s words of the books `n` an operation would make, the entry it
+/// adds, if it adds one, called by its kind: `this bill`, not `bill 37`.
+fn of_this(m: &Books, n: &Books, what: &str) -> String {
+    let next = m.entries.len() + 1;
+    let Some(e) = n.entries.get(next - 1).filter(|_| n.entries.len() > m.entries.len()) else { return what.to_string() };
+    let this = match e.kind {
+        Kind::Invoice { .. } | Kind::External(..) => "this invoice",
+        Kind::CreditNote { .. } => "this credit note",
+        Kind::Bill(..) => "this bill",
+        Kind::Reversal { .. } => "this reversal",
+        _ => "this entry",
+    };
+    let named = regex::Regex::new(&format!(r"\b(entry|reversal) {next}\b")).unwrap();
+    // Named in full where it is more than `entry N`: a bill's description,
+    // an invoice's number.
+    let full = name(n, next);
+    let what = if full.starts_with("entry ") { what.to_string() } else { what.replace(&full, this) };
+    named.replace_all(&what, this).into_owned()
 }
 
 /// The violations of one code, said of the operation; none where there is
@@ -1188,4 +1209,22 @@ fn naming_agreement(m: &Books, a: &str) -> Vec<String> {
     let mut v: Vec<String> = (1..=m.entries.len()).filter(|&id| m.agreement_of(id).is_some_and(|x| x == a)).map(|id| name(m, id)).collect();
     v.extend(m.agreements.iter().filter(|(_, x)| matches!(&x.status, AgreementStatus::Subsumed { by, .. } if by == a)).map(|(id, _)| format!("agreement {id}")));
     v
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A refusal in `check`'s words names the entry being added by its
+    /// kind, not by an id it does not have yet (G-O10).
+    #[test]
+    fn the_entry_being_added_is_this_one() {
+        let m = tests::fresh();
+        let mut n = m.clone();
+        let e = |kind| Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind };
+        n.entries.push(e(Kind::Plain(vec![], Default::default())));
+        assert_eq!(of_this(&m, &n, "entry 1: a cost is in another commodity, with the amount's sign"), "this entry: a cost is in another commodity, with the amount's sign");
+        assert_eq!(of_this(&m, &n, "entry 11 and entry 1's date"), "entry 11 and this entry's date");
+        assert_eq!(of_this(&n, &n, "entry 1: a cost"), "entry 1: a cost");
+    }
 }
