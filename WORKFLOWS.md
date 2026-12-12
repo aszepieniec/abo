@@ -960,6 +960,14 @@ of letters outside ASCII. The scripted tester ran 2886 hand edits; round
   falling on the exchange account; decided by default, the user to confirm
   (9).
 
+**Mended** so: the author by the walk above, the list of commits passed
+over gone; tag lines under a date line read as hledger reads them; the
+indexes compared line for line; an untracked file said not committed; the
+two-lines advice names a hash on this copy's own line; a part made again
+capped at what is left. Rough, left: a report dated between two remakes
+of one part takes its later share; a text restore wrote that no readable
+commit held is said written by restore.
+
 ## Swarm round 11, on 9fd7a37: found 2026-12-12
 
 Eight findings wrong, none stuck, each reproduced twice; five brought by
