@@ -6322,3 +6322,29 @@ fn a_posting_left_out_is_worked_out_to_its_commoditys_places() {
     ok(&dir, &["post", "--date", "2027-02-16", "--desc", "Fee", "Expenses:General 0.125", "Assets:Bank"]);
     assert!(flat(&dir).contains("Assets:Bank -0.125 EUR"), "{}", flat(&dir));
 }
+
+/// compare-books passed an invoice booked to the wrong customer and paid
+/// the day it was booked: each day's postings to a partner were netted in
+/// both books, and came to nought. OLD's count as they are, and NEW's are
+/// netted only on a day OLD posts nothing to the partner's account.
+#[test]
+fn compare_books_names_an_invoice_to_the_wrong_partner_paid_the_same_day() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let old = std::env::temp_dir().join(format!("abo-reg-compare-same-day-{}.journal", std::process::id()));
+    std::fs::write(&old, "2027-05-20 Globex\n    Assets:Receivables:Globex  EUR 300.00\n    Income:Sales\n2027-05-20 Globex paid\n    Assets:Bank  EUR 300.00\n    Assets:Receivables:Globex\n").unwrap();
+    for (name, to, code) in [("compare-same-day-wrong", "initech", 1), ("compare-same-day-right", "globex", 0)] {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
+        ok(&dir, &["book-invoice", "--number", "2027-006", "--date", "2027-05-20", "--desc", "Services", "--partner", to, "Assets:Receivable 300.00", "Income:Sales -300.00"]);
+        ok(&dir, &["pay", "--number", "2027-006", "--from", "Assets:Bank", "--date", "2027-05-20"]);
+        let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(code), "{said}{}", err(&o));
+        assert_eq!(said.contains("2027-05-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 300.00, NEW 0, difference -300.00\n"), code == 1, "{said}");
+    }
+}
