@@ -766,6 +766,7 @@ wrong and stuck findings, each verified before it is counted):
 | 8, d1162e8 | 10 | 5 (50%) | 1 | 9 |
 | 9, 8d75f2d | 8 | 5 (62%) | 1 | 7 |
 | 10, c6b4cc0 | 11 | 7 (64%) | 1 | 6 |
+| 11, 9fd7a37 | 8 | 5 (62%) | 0 | 8 |
 
 **Families**, as of 2026-12-07:
 
@@ -907,6 +908,49 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 11, on 9fd7a37: found 2026-12-12
+
+Eight findings wrong, none stuck, each reproduced twice; five brought by
+round 10's changes. compare-books and the import held: one tester's 510
+generated cases found no false agreement or difference. The scripted
+tester ran about 2400 hand edits.
+
+**Findings.**
+1. A comment put back by restore said as written by another person: who
+   last hand-edited another comment, or the hand commit before restore.
+   git blame, told to pass over restore's commit, guesses an older line.
+2. A form-only change to a comment's line (indentation), tidied as
+   advised, makes the hand commit the comment's author.
+3. Documents named `index`, `*.json` in a subdirectory, `.keep`, or any
+   file at the top of `contracts/`, no index line naming them, taken in by
+   abo's next commit.
+4. Restore wrote the year's last entry below the notes at the year's end.
+5. An id line moved into another entry's block: restore gave both entries
+   that block's notes and left the id-less block beside them, the invoice
+   read twice.
+6. A comment's two lines pasted twice: restore merged both texts into one
+   comment, text neither abo's last commit nor the person wrote.
+7. `abo pay --cost '0 EUR'` accepted on a debt booked at a cost in EUR
+   (I-E2: a cost typed is never nought).
+8. Reverting an earlier part of a foreign debt settled in parts realised
+   the cent between its share and the last part's.
+
+**To mend as MODEL says**, by mechanism:
+- A comment's author is the latest commit in HEAD's history that changed
+  its text as abo reads it, form aside, passing over abo's tidy and
+  restore commits; read by abo through `roles`, not guessed by git blame
+  (1, 2).
+- What is a document is said by the index alone: every file under `bills/`
+  and `contracts/` but abo's own named files is a document, filed where an
+  index line names it (3).
+- Restore writes an entry back in the block that held it: the notes of a
+  block go with the entry whose id was there before, an entry's own lines
+  found in another block are taken out of it, and a tag or text line
+  repeated is one line (4, 5, 6).
+- Money: a cost typed is refused at nought in every commodity (7); a
+  reversal gives the debt back the cost share its part took, realising
+  nothing on the debt's own side (8).
 
 ## Swarm round 10, on c6b4cc0: found 2026-12-12
 
