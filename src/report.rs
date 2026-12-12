@@ -84,7 +84,7 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
 /// where that is another, at the latest price or at cost (statement::
 /// valued); exchanges' conversion as one line; the total in the company's.
 fn two_figures(s: &Store, args: &[String]) -> Result<String> {
-    use crate::statement::{amounts, money, rounded, valued, Bag, EXCHANGES};
+    use crate::statement::{amounts, money, valued, Bag, EXCHANGES};
     let home = &s.books.config.company.currency;
     let mut query = vec![];
     let mut flags: Vec<&str> = vec![];
@@ -130,7 +130,7 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
             }
             continue;
         }
-        let (name, valued) = (cut(&account), rounded(&s.books, &valued));
+        let name = cut(&account);
         if accounts.last().is_none_or(|(n, ..)| *n != name) {
             accounts.push((name.clone(), Bag::new(), Bag::new()));
         }
@@ -152,15 +152,16 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
     if exchanged {
         let line: Bag = match whole {
             true => total.iter().map(|(c, q)| (c.clone(), -q)).collect(),
-            false => rounded(&s.books, &conversion),
+            false => conversion,
         };
         line.iter().for_each(|(c, q)| *total.entry(c.clone()).or_default() += q);
-        if line.values().any(|q| !q.is_zero()) {
+        if line.iter().any(|(c, q)| !crate::model::round(*q, s.books.places(c)).is_zero()) {
             rows.push((money(&amounts(&s.books, &line)), String::new(), EXCHANGES.into()));
         }
     }
-    // A commodity come to nought, `0.00000000 BTC`, is not said beside the rest.
-    let total: Bag = total.into_iter().filter(|(_, q)| !q.is_zero()).collect();
+    // A commodity come to nought, `0.00000000 BTC`, is not said beside the
+    // rest; summed exact, the total is rounded once, where it is shown.
+    let total: Bag = total.into_iter().filter(|(c, q)| !crate::model::round(*q, s.books.places(c)).is_zero()).collect();
     let width = |f: fn(&(String, String, String)) -> usize| rows.iter().map(f).max().unwrap_or(0);
     let (w1, w2) = (width(|r| r.0.chars().count()).max(20), width(|r| r.1.chars().count()));
     let mut out = String::new();

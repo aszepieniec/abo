@@ -297,17 +297,15 @@ fn window(extra: &[&str]) -> Result<(Option<crate::model::Date>, Option<crate::m
 /// a reader wants both columns positive, so one side is turned over. Each
 /// account in its own commodity, and in the company's where that is
 /// another; the total in the company's. Exchanges' conversion, which is
-/// equity, is one line: what they come to valued. Each line valued to the
-/// cent, and the total theirs; besides, the total not rounded.
-fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) -> Result<(Section, Bag, Bag)> {
+/// equity, is one line: what they come to valued. The total is the sum of
+/// the lines not rounded, rounded once where it is shown (MODEL.md §7.4).
+fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) -> Result<(Section, Bag)> {
     let sign = if invert { Decimal::NEGATIVE_ONE } else { Decimal::ONE };
     let home = &s.books.config.company.currency;
-    let (mut total, mut exact) = (Bag::new(), Bag::new());
+    let mut total = Bag::new();
     let mut lines = Vec::new();
     // Exchanges' conversion is said apart, from what they gained (balance_sheet).
     for (name, bag, valued) in valued(s, &top(account), extra)?.into_iter().filter(|(n, ..)| !n.starts_with("equity:conversion:")) {
-        add(&mut exact, &valued, sign);
-        let valued = rounded(&s.books, &valued);
         add(&mut total, &valued, sign);
         let mut shown = Bag::new();
         add(&mut shown, &bag, sign);
@@ -320,7 +318,7 @@ fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) 
         lines.push(line);
     }
     let t = amounts(&s.books, &total);
-    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total, exact))
+    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total))
 }
 
 /// Equity's line for what exchanges come to, valued at the latest prices
@@ -352,12 +350,13 @@ fn shift(b: &crate::model::Books, lines: &mut Vec<Line>, label: &str, before: &s
     }
 }
 
-/// What exchanges realised from `from` through `to`, to the cent, as a bag.
+/// What exchanges realised from `from` through `to`, as a bag: nothing
+/// where it comes to nought to the cent.
 fn realised(s: &Store, from: Option<&str>, to: Option<&str>) -> Bag {
     let day = |d: Option<&str>| d.and_then(crate::model::ymd);
     let home = &s.books.config.company.currency;
-    let r = crate::model::round(s.books.realised(day(from), day(to)), s.books.places(home));
-    [(home.clone(), r)].into_iter().filter(|(_, q)| !q.is_zero()).collect()
+    let r = s.books.realised(day(from), day(to));
+    [(home.clone(), r)].into_iter().filter(|(_, q)| !crate::model::round(*q, s.books.places(home)).is_zero()).collect()
 }
 
 fn period_flags(period: &str) -> Vec<&str> {
@@ -506,14 +505,15 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
     checked_period(&hp)?;
     let (from, to) = days(&hp)?;
     let extra = period_flags(&hp);
-    let (mut income, mut income_total, _) = section(s, "Income", "income", &extra, true)?;
+    let (mut income, mut income_total) = section(s, "Income", "income", &extra, true)?;
     let gained = realised(s, from.as_deref(), to.as_deref());
     if !gained.is_empty() {
         shift(&s.books, &mut income.lines, REALISED, "", &gained);
-        add(&mut income_total, &gained, Decimal::ONE);
-        income.total = amounts(&s.books, &income_total);
     }
-    let (expenses, expense_total, _) = section(s, "Expenses", "expenses", &extra, false)?;
+    let day = |d: &Option<String>| d.as_deref().and_then(crate::model::ymd);
+    *income_total.entry(s.books.config.company.currency.clone()).or_default() += s.books.realised(day(&from), day(&to));
+    income.total = amounts(&s.books, &income_total);
+    let (expenses, expense_total) = section(s, "Expenses", "expenses", &extra, false)?;
 
     let mut profit = Bag::new();
     add(&mut profit, &income_total, Decimal::ONE);
@@ -551,21 +551,20 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     // the latest price, or at cost where there is none (`valued`).
     let extra = vec!["-H", "-e", end.as_str()];
 
-    let (assets, asset_total, asset_exact) = section(s, "Assets", "assets", &extra, false)?;
-    let (liabilities, liability_total, liability_exact) = section(s, "Liabilities", "liabilities", &extra, true)?;
-    let (mut equity, mut equity_total, mut equity_exact) = section(s, "Equity", "equity", &extra, true)?;
+    let (assets, asset_total) = section(s, "Assets", "assets", &extra, false)?;
+    let (liabilities, liability_total) = section(s, "Liabilities", "liabilities", &extra, true)?;
+    let (mut equity, mut equity_total) = section(s, "Equity", "equity", &extra, true)?;
     // What exchanges gained on what is held or owed still: its value less its cost.
     let day = crate::model::ymd(date);
     let home = s.books.config.company.currency.clone();
     let open = s.books.not_realised(day);
-    if !open.is_zero() {
+    if !crate::model::round(open, s.books.places(&home)).is_zero() {
         let bag: Bag = [(home.clone(), open)].into();
-        add(&mut equity_exact, &bag, Decimal::ONE);
-        let bag = rounded(&s.books, &bag);
         add(&mut equity_total, &bag, Decimal::ONE);
         equity.lines.push(Line::new(NOT_REALISED, amounts(&s.books, &bag)));
+    } else {
+        *equity_total.entry(home.clone()).or_default() += open;
     }
-    let mut retained_exact = Bag::new();
 
     // Profit that has not been closed into equity is still equity. Without
     // this line a balance sheet drawn from a journal simply does not balance,
@@ -574,8 +573,6 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     let mut net = Vec::new();
     for account in ["income", "expenses"] {
         for (name, _, valued) in valued(s, &top(account), &extra)? {
-            add(&mut retained_exact, &valued, Decimal::NEGATIVE_ONE);
-            let valued = rounded(&s.books, &valued);
             add(&mut retained, &valued, Decimal::NEGATIVE_ONE);
             let mut part = Bag::new();
             add(&mut part, &valued, Decimal::NEGATIVE_ONE);
@@ -584,36 +581,21 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     }
     // What exchanges realised is income, in net income.
     let gained = realised(s, None, Some(date));
-    let exact_gain = s.books.realised(None, day);
-    *retained_exact.entry(home.clone()).or_default() += exact_gain;
+    *retained.entry(home.clone()).or_default() += s.books.realised(None, day);
     if !gained.is_empty() {
-        add(&mut retained, &gained, Decimal::ONE);
         net.push(Line::new(REALISED, amounts(&s.books, &gained)));
     }
-    if retained.values().any(|v| !v.is_zero()) {
+    if retained.values().any(|v| !crate::model::round(*v, 8).is_zero()) {
         equity.lines.push(Line::new(NET_INCOME, amounts(&s.books, &retained)));
         equity.net = net;
-        add(&mut equity_total, &retained, Decimal::ONE);
-        equity.total = amounts(&s.books, &equity_total);
     }
+    add(&mut equity_total, &retained, Decimal::ONE);
 
-    // What the books do not balance by, not rounded; what the lines, each
-    // to the cent, do not balance by besides is the rounding of foreign
-    // amounts valued: an exchange difference, on that line.
-    let net = |a: &Bag, l: &Bag, e: &[&Bag]| {
-        let mut d = Bag::new();
-        add(&mut d, a, Decimal::ONE);
-        add(&mut d, l, Decimal::NEGATIVE_ONE);
-        e.iter().for_each(|e| add(&mut d, e, Decimal::NEGATIVE_ONE));
-        d
-    };
-    let difference = net(&asset_exact, &liability_exact, &[&equity_exact, &retained_exact]);
-    let mut cents = net(&asset_total, &liability_total, &[&equity_total]);
-    add(&mut cents, &rounded(&s.books, &difference), Decimal::NEGATIVE_ONE);
-    if cents.values().any(|q| !q.is_zero()) {
-        shift(&s.books, &mut equity.lines, NOT_REALISED, NET_INCOME, &cents);
-        add(&mut equity_total, &cents, Decimal::ONE);
-    }
+    // What the books do not balance by, not rounded.
+    let mut difference = Bag::new();
+    add(&mut difference, &asset_total, Decimal::ONE);
+    add(&mut difference, &liability_total, Decimal::NEGATIVE_ONE);
+    add(&mut difference, &equity_total, Decimal::NEGATIVE_ONE);
     equity.total = amounts(&s.books, &equity_total);
 
     Ok(Statement {

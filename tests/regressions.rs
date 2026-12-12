@@ -5973,3 +5973,19 @@ fn a_foreign_debt_balanced_by_costs_in_its_commodity_is_booked_as_given() {
     assert!(read(&dir, "journal/2027.journal").contains("Expenses:ExchangeLosses                        0.053 EUR"), "{}", read(&dir, "journal/2027.journal"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// `abo pl` summed its lines rounded: a profit of 1.01 where it is 1.002,
+/// and `abo bs` an exchange difference in books of one commodity. A total
+/// is the sum of the amounts not rounded, rounded once (MODEL §7.4).
+#[test]
+fn a_total_is_summed_exact_and_rounded_once() {
+    let dir = books("totals-exact", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Sale", "Assets:Bank 1.006", "Income:Sales -1.006"]);
+    ok(&dir, &["post", "--date", "2027-01-06", "--desc", "Pens", "Expenses:General 0.004", "Assets:Bank -0.004"]);
+    let pl = ok(&dir, &["pl"]);
+    assert!(pl.lines().any(|l| l.contains("Profit for the period") && l.ends_with(" 1.00 EUR")), "{pl}");
+    let bs = ok(&dir, &["bs"]);
+    assert!(!bs.contains("Exchange differences") && bs.lines().any(|l| l.contains("Net income") && l.ends_with(" 1.00 EUR")), "{bs}");
+    let bal = ok(&dir, &["bal"]);
+    assert!(!bal.contains("Exchange differences") && bal.trim_end().ends_with(" 0.00 EUR"), "{bal}");
+}

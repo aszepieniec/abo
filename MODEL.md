@@ -1927,7 +1927,10 @@ it is added, but for the comments under it (§2.10).
 - An amount is shown — in reports, pages and lists, and their JSON — rounded
   half away from nought to its commodity's places; a refusal says it with
   every digit it has, and the journal writes it padded to them, never rounded
-  (I-K1).
+  (I-K1). A total, a profit or a difference is the sum of the amounts not
+  rounded, rounded once where it is shown: the lines above it, each
+  rounded, may come to a unit more or less. A line summing them rounded
+  would show a profit of 1.01 EUR where it is 1.002.
 - Years are written with four digits.
 - Every posting's amount is written. Today one may be left off and hledger
   infers it; then abo's reading of an amount and hledger's could differ.
