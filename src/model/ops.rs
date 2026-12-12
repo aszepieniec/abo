@@ -955,7 +955,7 @@ pub fn exchange(m: &Books, a: &str) -> bool {
 /// nothing at cost on its account.
 fn booked(m: &Books, debt: EntryId, amount: Decimal) -> Option<Amount> {
     let standing = m.standing();
-    let (o, c, took) = parts(m, debt)?;
+    let (o, c, _, took) = parts_before(m, debt, m.entries.len() + 1)?;
     let taken: Decimal = took.iter().filter(|(p, _)| standing[**p]).map(|(_, t)| *t).sum();
     let quantity = part(m, o, &c, taken, amount, amount < m.open(debt, &standing))?;
     Some(Amount { quantity, commodity: c.commodity })
@@ -978,20 +978,27 @@ fn part(m: &Books, o: Decimal, c: &Amount, taken: Decimal, amount: Decimal, some
 }
 
 /// What debt `debt` owes and was booked at (`booked_whole`), and the share
-/// of that cost each of its payments and write-offs took when it was made,
-/// as a magnitude: its posting's own cost there, or, paid in the debt's
-/// own commodity at none, what `booked` would have given it then, among
-/// the parts standing that day. A part reverted, and a reversal of it, so
-/// gives back what it took, and the parts after it keep theirs. A part made
-/// again, its reversal reverted, takes its share again as any new part
-/// does, then: the one it took first, no more than is left of the cost, or
-/// what is left, being all that is open (§5.2, I-K1).
+/// of that cost each interval a payment or write-off stands took, keyed by
+/// the entry that makes it stand: the part itself, or a reversal that makes
+/// it stand again. A part made takes its share then, as a magnitude: its
+/// posting's own cost there, or, paid in the debt's own commodity at none,
+/// what `booked` would have given it then, among the parts standing that
+/// day. It keeps that share for every day it stands, whatever is made
+/// after. A part reverted, and a reversal of it, so gives back what it
+/// took, and the parts after it keep theirs. A part made again, its
+/// reversal reverted, takes a share of its own from the reversal that makes
+/// it stand again, as any new part does: the one it took first, no more
+/// than is left of the cost, or what is left, being all that is open (§5.2,
+/// I-K1). A report dated while the part first stood so takes the share it
+/// took first.
 pub fn parts(m: &Books, debt: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>)> {
-    parts_before(m, debt, m.entries.len() + 1)
+    parts_before(m, debt, m.entries.len() + 1).map(|(o, c, made, _)| (o, c, made))
 }
 
-/// `parts`, of the entries before `end`.
-fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>)> {
+/// `parts`, of the entries before `end`; and, besides, the share each part
+/// holds after them, keyed by the part: that of the latest entry to make it
+/// stand.
+fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>, BTreeMap<EntryId, Decimal>)> {
     let d = m.debt(debt)?;
     let (o, c) = booked_whole(m, debt)?;
     // The books as they stood before `p`: what stood, and was open.
@@ -1008,9 +1015,10 @@ fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amou
         then
     };
     let own = |p: EntryId| m.postings(p).into_iter().find(|x| x.account == d.account);
+    // Of each part, the share it holds now.
     let mut took = BTreeMap::new();
-    // The share each part took when it was first made.
-    let mut first: BTreeMap<EntryId, Decimal> = BTreeMap::new();
+    // Of each entry that makes a part stand, the share it took.
+    let mut made: BTreeMap<EntryId, Decimal> = BTreeMap::new();
     for p in debt + 1..end.min(m.entries.len() + 1) {
         if matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt) {
             let Some(x) = own(p) else { continue };
@@ -1024,20 +1032,21 @@ fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amou
                 }
             };
             took.insert(p, t);
-            first.insert(p, t);
-        } else if let Some(a) = remakes(m, p).filter(|a| first.contains_key(a)) {
+            made.insert(p, t);
+        } else if let Some(a) = remakes(m, p).filter(|a| made.contains_key(a)) {
             let Some(x) = own(a) else { continue };
             let then = before(p);
             let taken: Decimal = took.iter().filter(|(q, _)| then[**q] && **q != a).map(|(_, t)| *t).sum();
             let left = (c.quantity - taken).max(Decimal::ZERO);
             let t = match x.amount.quantity.abs() < m.open(debt, &then) {
-                true => first[&a].min(left),
+                true => made[&a].min(left),
                 false => left,
             };
             took.insert(a, t);
+            made.insert(p, t);
         }
     }
-    Some((o, c, took))
+    Some((o, c, made, took))
 }
 
 /// The payment or write-off reversal `r` makes stand again: `r` reverts
@@ -1066,11 +1075,11 @@ pub fn remade(m: &Books, r: EntryId) -> Option<Vec<Posting>> {
     let mut ps = m.postings(a);
     let i = ps.iter().position(|x| x.account == d.account)?;
     let cost = ps[i].cost.clone()?;
-    let (_, c, took) = parts_before(m, debt, r + 1)?;
+    let (_, c, made, _) = parts_before(m, debt, r + 1)?;
     if cost.commodity != c.commodity {
         return None;
     }
-    let t = *took.get(&a)?;
+    let t = *made.get(&r)?;
     let at = if cost.quantity.is_sign_negative() { -t } else { t };
     let difference = cost.quantity - at;
     if difference.is_zero() {

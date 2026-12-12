@@ -1703,7 +1703,12 @@ paid from. So the shares of the parts standing sum to the cost, and
 nothing is realised on the debt's own side: of the same debt, the first
 and the last part reverted and 1 USD paid again at 0.67 EUR, the first
 made again takes 0.66 EUR, what is left; with the last not paid again,
-it takes 0.67 EUR, its first share. Parts that took all of it leave the rest at a cost
+it takes 0.67 EUR, its first share. A share is of an interval a part
+stands, from the entry that makes it stand: the part keeps the share it
+took for every day it first stood, and the share it takes when made again
+holds from that day. A report dated on any day takes the share of the
+interval standing that day, so a closed year's figures do not change when
+a part of it is made again later. Parts that took all of it leave the rest at a cost
 of nought, which I-E2 allows: it is paid or written off as any part is,
 and what its payment cost is an exchange loss; its reversal gives the part
 back at a cost of nought, which I-E2 allows too. What a credit

@@ -1433,11 +1433,28 @@ impl Books {
         let mut costed: BTreeMap<PostingRef, Decimal> = BTreeMap::new();
         let mut unvalued: BTreeSet<(Commodity, usize)> = BTreeSet::new();
         let gone = self.taken_back(to);
-        // Of each debt, the cost share each part took when it was made
-        // (ops::parts): what a part paid in the debt's own commodity, at
-        // no cost, gives back to its lot, whatever parts before it were
-        // reverted since.
+        // Of each debt, the cost share each interval a part stands took,
+        // keyed by the entry that makes it stand (ops::parts): what a part
+        // paid in the debt's own commodity, at no cost, gives back to its
+        // lot, whatever parts before it were reverted since.
         let mut parts: BTreeMap<EntryId, BTreeMap<EntryId, Decimal>> = BTreeMap::new();
+        // Of each part, the entry that makes it stand by `to`: the latest
+        // reversal making it stand again, taken back with the reversal it
+        // reverts, so that the part stands on as that reversal made it; the
+        // part itself where there is none. A report dated while the part
+        // first stood so takes the share it took then, and one dated after
+        // it was made again the share it took again.
+        let mut maker: BTreeMap<EntryId, EntryId> = BTreeMap::new();
+        for &r in &gone {
+            if let Some(a) = ops::remakes(self, r) {
+                let m = maker.entry(a).or_insert(r);
+                *m = (*m).max(r);
+            }
+        }
+        let mut share = |debt: EntryId, id: EntryId| -> Option<Decimal> {
+            let of = parts.entry(debt).or_insert_with(|| ops::parts(self, debt).filter(|(_, k, _)| k.commodity == *home).map(|(.., t)| t).unwrap_or_default());
+            of.get(maker.get(&id).unwrap_or(&id)).copied()
+        };
         let mut order: Vec<EntryId> = (1..=self.entries.len()).filter(|id| !gone.contains(id)).collect();
         order.sort_by_key(|&id| self.entries[id - 1].date);
         for id in order {
@@ -1459,7 +1476,7 @@ impl Books {
             // commodity at no cost: the commodity, and the share it took.
             let took: Option<(Commodity, Decimal)> = match (&self.entries[id - 1].kind, self.debt(debt)) {
                 (Kind::Payment { .. }, Some(d)) if self.postings(id).iter().any(|p| p.account == d.account && p.cost.is_none()) => {
-                    let t = parts.entry(debt).or_insert_with(|| ops::parts(self, debt).filter(|(_, k, _)| k.commodity == *home).map(|(.., t)| t).unwrap_or_default()).get(&id).copied();
+                    let t = share(debt, id);
                     t.map(|t| (d.owed.commodity, t))
                 }
                 _ => None,
@@ -1511,11 +1528,12 @@ impl Books {
                         let l = held.remove(i).expect("found");
                         held.push_front(l);
                     }
-                    // A part made again, its reversal reverted, at the
-                    // share it took again (ops::parts), what it booked
-                    // besides on the exchange account.
+                    // The part at the share of the entry making it stand
+                    // by `to` (ops::parts): its own, or that of a reversal
+                    // making it stand again, with what that booked besides
+                    // on the exchange account (ops::remade).
                     let k = match self.debt(debt).filter(|d| d.account == p.account && id != debt) {
-                        Some(_) => parts.entry(debt).or_insert_with(|| ops::parts(self, debt).filter(|(_, k, _)| k.commodity == *home).map(|(.., t)| t).unwrap_or_default()).get(&id).map_or(cost.quantity, |t| if cost.quantity.is_sign_negative() { -*t } else { *t }),
+                        Some(_) => share(debt, id).map_or(cost.quantity, |t| if cost.quantity.is_sign_negative() { -t } else { t }),
                         None => cost.quantity,
                     };
                     let g = event(held, q, k, None, true);
