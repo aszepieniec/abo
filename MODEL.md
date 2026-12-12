@@ -1157,11 +1157,17 @@ not reused: those missing below were rules about a value now derived.
   with one sum to nought, exactly. hledger checks it to the places shown; a
   difference below them is a posting of its own (§2.3).
 - **I-E2** A posting's cost is in another commodity than its amount, and both
-  are above nought or both below; or, a payment's or write-off's posting
-  on its debt's account, at a cost of nought: its share of the debt's
-  cost, where the parts before took all of it (§5.2); or that posting
-  negated, by a reversal of the payment or write-off, or of a reversal of
-  it.
+  are above nought or both below; or the posting is one of a payment's or
+  write-off's on an account its debt posts to, in the commodity the debt
+  posts there, at a cost of nought in the commodity the debt was booked at
+  (§5.2); or that posting negated, by a reversal of the payment or
+  write-off, or of a reversal of it. Such a posting's
+  cost is one abo works out as a share of what the debt booked there: a
+  part of the debt's cost (§5.2), or a credit's part of the cost of the
+  debt's VAT (N3); worked out to the cost's places (I-K1), it is nought
+  where the part is too small to come to one of them, or the parts before
+  took all of it. A cost typed is never nought, what a payment is given as
+  paid included.
 - **I-E3** An entry that names another names one with a smaller id, and is
   dated on or after it.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
@@ -1652,7 +1658,8 @@ of nought, which I-E2 allows: it is paid or written off as any part is,
 and what its payment cost is an exchange loss; its reversal gives the part
 back at a cost of nought, which I-E2 allows too. What a credit
 takes back of the debt's VAT at a cost is given out at that cost, its
-share of what the VAT was booked at (N3), and realises nothing either; by
+share of what the VAT was booked at (N3), and realises nothing either:
+a share of nought, `-1 KRW @@ 0.00 EUR`, as I-E2 allows; by
 `fifo`, out of what the bill took in of the VAT first, whatever else the
 company holds of the commodity, so that what is left of each keeps its
 own cost.

@@ -112,7 +112,10 @@ abo partner add ID --name NAME --ni  # each partner, with --employee or --shareh
   The payable likewise. Each account renamed is given to compare-books as
   one `--alias OLD=NEW`, and each customer's or supplier's account as one
   `--partner OLD=ID` too, ID the partner's id, so that what each partner
-  owes and is owed is compared, not only the receivable's sum.
+  owes and is owed is compared, not only the receivable's sum. A partner
+  with two accounts in the old journal, `Assets:Receivables:Acme` and
+  `Assets:Receivables:Acme Ltd`, has a `--partner` for each, both with
+  their ID: compare-books sums them.
 - **The order of the aliases.** compare-books passes them to hledger, which
   applies them in the order given, each to the name the ones before it
   made. Of two where one renames accounts under the other's, the longer,
@@ -259,9 +262,10 @@ this file proposes first.
    customer's or one supplier's, ID their partner id in NEW (an account no
    posting of OLD is in and no declaration hledger reads in OLD names, or
    an ID no partner of NEW has, is an error at once), prints for each month end each account and commodity whose
-   balance differs, and each partner whose account in OLD holds other than
-   the postings of their entries to the account it is renamed to in NEW, as
-   `OLD (partner ID)`; for each month, each partner whose debits in the
+   balance differs, and each partner whose accounts in OLD, the OLDs given
+   their ID summed, hold other than the postings of their entries to the
+   accounts those are renamed to in NEW, as `OLD (partner ID)`, two OLDs
+   of one ID joined by ` + `; for each month, each partner whose debits in the
    month, or credits, differ between the two. A day's gross, of a
    partner's account in a commodity, is what is debited to it that day and
    what is credited. A pair of NEW is a bill or invoice and its payments
@@ -270,13 +274,14 @@ this file proposes first.
    and its credits off both sums of the day's gross. The two books agree on
    a partner's day where OLD's gross is NEW's with the pairs of some set
    netted, none or all among them; OLD's postings that day then count in
-   both, and otherwise OLD's as they are and NEW's with every pair netted.
+   both, and otherwise each book's postings count as they are, none
+   netted, so that a pair both books hold counts alike in both.
    So the old books may settle a day's debts with postings of other sizes,
    one payment for two invoices or two payments for one; an invoice booked to another partner
    and paid within its month, even on its day, is found; and a bill paid
    when it came is not, whether OLD books it straight to the expense or
-   through the supplier's account, and whatever else OLD posts to that
-   account that day. A NEW that is a journal without abo's `id:` and
+   through the supplier's account, on a day whose other postings agree; on
+   a day that differs, it is among the postings NEW counts. A NEW that is a journal without abo's `id:` and
    `pays:` tags has no pairs: each of its postings counts as it is. Then
    each value
    in the company's currency that differs, then the accounts whose value it
