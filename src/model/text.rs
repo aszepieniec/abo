@@ -812,7 +812,8 @@ pub fn roles(block: &[&str]) -> Vec<Role> {
 /// off, as a comment's text has none (§5). A line under a date line and
 /// above its first posting that hledger reads as one of abo's tags, as
 /// `; comment:2` or `;id: 1`, written as abo writes a tag, `; comment: 2`:
-/// the spaces about its colon are form; one whose `;` is followed by three
+/// the spaces about its colon are form, and so is a comma ending its value,
+/// as hledger reads it (`; comment: 1,`); one whose `;` is followed by three
 /// spaces or more is a line of a comment's text in its form, and is as it
 /// is (§7.2). A line of a comment, or blank, is as it is. The lines keep
 /// their numbers.
@@ -850,6 +851,13 @@ fn tag_form(body: &str) -> Option<String> {
     }
     let (name, value) = c.trim_start_matches(hs_space).split_once(':')?;
     if !TAGS.contains(&name) {
+        return None;
+    }
+    // Its value ends at a comma, as hledger reads it: what follows, blank,
+    // is form; else a tag or text abo does not write, and the line is as
+    // it is.
+    let (value, rest) = value.split_once(',').unwrap_or((value, ""));
+    if !rest.trim_matches(hs_space).is_empty() {
         return None;
     }
     let value = value.trim_matches(hs_space);

@@ -280,31 +280,7 @@ impl Store {
         // The lines set aside, by file, to name each problem at its line.
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
-            for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
-                // Read in its form, `; id:7` as `; id: 7` (§7.2); its lines
-                // keep their numbers.
-                let form = model::formed(text);
-                let lines: Vec<&str> = form.lines().collect();
-                // Each block, begun at its date line (§8), with an id above
-                // those given: set aside whole, with the blank line after it.
-                let mut out = vec![false; lines.len()];
-                let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
-                for s in last::spans(&lines) {
-                    let id = lines[s.clone()].iter().take_while(|l| !model::posted(l)).any(|l| l.strip_prefix("    ; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
-                    if id {
-                        // Last in its file, with the blank line before.
-                        let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
-                        out[from..to].iter_mut().for_each(|x| *x = true);
-                    }
-                }
-                let typed = |i: usize| out[i];
-                let at: Vec<usize> = (0..lines.len()).filter(|&i| typed(i)).map(|i| i + 1).collect();
-                if !at.is_empty() {
-                    let new: String = text.split_inclusive('\n').enumerate().filter(|(i, _)| !typed(*i)).map(|(_, l)| l).collect();
-                    *text = new;
-                    aside.push((k.clone(), at));
-                }
-            }
+            aside = set_aside(&mut files, g);
         }
         let reads = hledger_reads(&root);
         let (books, mut problems) = read_files(&root, &files, reads.clone());
@@ -1178,7 +1154,8 @@ impl Store {
     /// Who wrote each comment and when (MODEL.md §2.10). HEAD's history is
     /// walked from HEAD, a commit before its parents. A commit where the
     /// comment is not read — absent, on another entry, no line of it saying
-    /// something, or its books unreadable — is passed over. The walk stops
+    /// something, or its books unreadable, abo reading nothing of them, a
+    /// rule broken elsewhere aside — is passed over. The walk stops
     /// at the first commit holding the comment, on its entry, with another
     /// text; the writing commit is the earliest commit walked before that
     /// stop that holds HEAD's text. Texts are compared as abo reads them,
@@ -1219,7 +1196,20 @@ impl Store {
             out
         };
         let mut seen: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-        let mut unreadable = |c: &str| *seen.entry(c.to_string()).or_insert_with(|| files_at(&self.root, c).map_or(true, |f| read_files(&self.root, &f, None).0.is_none()));
+        // A commit's books are unreadable where abo cannot read them at all,
+        // as `open` reads them: a block with an id above those abo gave set
+        // aside; one with a rule broken, read (§2.10).
+        let given = last::abo_last(&self.root).and_then(|(l, _)| files_at_in(&self.root, &l, &["journal"]).ok()).map(|f| last::given(&f));
+        let mut unreadable = |c: &str| {
+            *seen.entry(c.to_string()).or_insert_with(|| {
+                files_at(&self.root, c).map_or(true, |mut f| {
+                    if let Some(g) = given {
+                        set_aside(&mut f, g);
+                    }
+                    read_files(&self.root, &f, None).0.is_none()
+                })
+            })
+        };
         // Each comment's commits holding HEAD's text, latest first.
         let mut held: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for c in log.lines().map(str::trim).filter(|c| !c.is_empty()) {
@@ -1712,7 +1702,8 @@ fn read_otherwise(root: &Path, files: &Files, books: &Books, stopped: &mut Optio
     // An invoice's or credit note's abo issued: its postings follow from
     // its .json, and tidy writes them back as it says, which is said.
     let derived = |t: &serde_json::Value| {
-        let id = t["tcomment"].as_str().unwrap_or_default().lines().find_map(|l| l.trim().strip_prefix("id: ")).and_then(|n| n.trim().parse::<usize>().ok());
+        // Its id as hledger reads the tag, `id:3` as `id: 3` (§7.2).
+        let id = t["ttags"].as_array().into_iter().flatten().find(|p| p[0] == "id").and_then(|p| p[1].as_str()?.trim().parse::<usize>().ok());
         id.and_then(|id| books.entry(id)).is_some_and(|e| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. }))
     };
     // Of those, what tidy does not write back: its dates and its postings'.
@@ -1784,6 +1775,39 @@ fn hledger_entries(root: &Path, files: &Files) -> std::result::Result<serde_json
     let _ = std::fs::remove_dir_all(&dir);
     // Its error names the books where they are.
     r.map_err(|e| hledger_cannot(&[dir.clone()].into_iter().chain(std::fs::canonicalize(&dir).ok()).fold(e, |e, d| e.replace(&d.display().to_string(), &root.display().to_string()))))
+}
+
+/// Of `files`, each block of a journal with an id above `g`, those abo
+/// gave, written by hand: none of abo's whatever its tags, set aside whole
+/// (§8, P3). The lines set aside, by file, numbered from 1.
+fn set_aside(files: &mut Files, g: usize) -> Vec<(String, Vec<usize>)> {
+    let mut aside = vec![];
+    for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
+        // Read in its form, `; id:7` as `; id: 7` (§7.2); its lines
+        // keep their numbers.
+        let form = model::formed(text);
+        let lines: Vec<&str> = form.lines().collect();
+        // Each block, begun at its date line (§8), with an id above
+        // those given: set aside whole, with the blank line after it.
+        let mut out = vec![false; lines.len()];
+        let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
+        for s in last::spans(&lines) {
+            let id = lines[s.clone()].iter().take_while(|l| !model::posted(l)).any(|l| l.strip_prefix("    ; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
+            if id {
+                // Last in its file, with the blank line before.
+                let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
+                out[from..to].iter_mut().for_each(|x| *x = true);
+            }
+        }
+        let typed = |i: usize| out[i];
+        let at: Vec<usize> = (0..lines.len()).filter(|&i| typed(i)).map(|i| i + 1).collect();
+        if !at.is_empty() {
+            let new: String = text.split_inclusive('\n').enumerate().filter(|(i, _)| !typed(*i)).map(|(_, l)| l).collect();
+            *text = new;
+            aside.push((k.clone(), at));
+        }
+    }
+    aside
 }
 
 /// `files` read, an entry typed by hand as hledger reads it.

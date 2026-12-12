@@ -786,7 +786,8 @@ Who wrote a comment, and when, is not in the state. A comment's *text as
 read* at a commit is the entry it is on and its text, as abo reads the
 year's journals there (§2.11, §7.2): its form aside, the whitespace before
 each line's `;` and at its end, and `꞉` read as `:`. A commit *holds* the
-comment where its books can be read and a line of the comment's text under
+comment where its books can be read, whatever rule another entry breaks
+there, and a line of the comment's text under
 its tag says something there. The comment's *writing commit* is found by a
 walk of HEAD's history from HEAD, in an order that puts every commit before
 its parents. A commit that does not hold the comment, or holds it on another
@@ -813,7 +814,10 @@ a note by a hand commit whose books cannot be read, restore's commit is the
 first to hold it, and its writing commit.
 
 A comment moves nothing and is not an entry, but it is written in the
-journal, under the entry it is on (§7.2). That entry's text therefore
+journal, under the entry it is on (§7.2). The entry it is on is abo's, as
+its id is: a comment moved by hand to another entry is a difference from
+abo's last commit (§8); a text edited on the other entry, which `abo
+restore` puts back on its own, is held there first by restore's commit. That entry's text therefore
 changes when a comment on it is added or taken out, and only then.
 
 ### 2.11 The journals' comments
@@ -2002,7 +2006,8 @@ whitespace at its end none; and so is the `; id:` line. A tag line, under
 the date line and above the first posting, is read as hledger reads it:
 `; comment:2` and `;id: 1` are the tags `comment: 2` and `id: 1`, the
 spaces after `;` and about the colon form, which tidying writes as abo
-writes them. A line whose `;` is followed by three spaces or more is no
+writes them. A tag's value ends at a comma, as hledger reads it:
+`; comment: 1,` is the tag `comment: 1`, the comma form. A line whose `;` is followed by three spaces or more is no
 tag line: a line of a comment's text in its form, or a note. Which comment
 a line of text is of, and which lines are tags, §2.11 says.
 
@@ -2266,8 +2271,8 @@ or not, and what abo does with what they change otherwise:
   id dated after `company.closed_through`, which `abo tidy` books as `abo
   post` would; declarations and prices not there before; notes, in the
   places §2.11 names, none holding a tag of abo's own; and the text of a
-  comment (§2.10), whose author is then whoever edited it. A comment added
-  or taken out by hand is abo's: `abo comment` and `abo uncomment` do
+  comment (§2.10), whose author is then whoever edited it. A comment added,
+  taken out or moved to another entry by hand is abo's: `abo comment` and `abo uncomment` do
   that.
 - **P3. A difference in what is abo's holds every change up.** A
   *protected difference* is one between the files and `refs/abo/last`'s in
@@ -2276,9 +2281,12 @@ or not, and what abo does with what they change otherwise:
   not committed, an invoice's `.json` or PDF it does not hold added, a
   document under `bills/` or `contracts/` committed that no line of its
   index at `refs/abo/last` names, a comment no line of whose text under its
-  tag says something, a setting or a declaration changed. An index is
+  tag says something, a comment moved to another entry, a setting or a
+  declaration changed. An index is
   compared line for line as written, not as read: a line's path changed
-  by hand is a protected difference, whatever it says of the books.
+  by hand is a protected difference, whatever it says of the books, and
+  so are its line endings, a carriage return or the last newline, which
+  `abo restore` puts back byte for byte.
   While one stands, abo makes no change but `abo restore`, tidying
   included; reading goes on. `abo restore` puts back each part that
   differs as `refs/abo/last` holds it — an entry as an entry, among the
@@ -2365,8 +2373,12 @@ place it among the others; one placed after the year's last entry, above
 the year's end, the lines of their own after that entry (§2.11), which
 stay last. A comment's text is a person's (P2): it is
 the block's lines of that comment's text (§2.11), where one of them says
-something; where none does, as where its line was taken out, moved above
-its tag or garbled, it is the text of the latest commit in HEAD's
+something; where none does, the lines of its text on another entry's
+block, where one of them says something: the entry a comment is on is
+abo's, and a comment moved by hand to another entry is a difference, which
+`abo restore` puts back on its entry, its text the person's, and takes out
+of the other; where none does there either, as where its line was taken
+out, moved above its tag or garbled, it is the text of the latest commit in HEAD's
 history where a line of it did, or, where none did, the text
 `refs/abo/last` holds. A comment's tag written twice in a block is one tag, and a line of its
 text under the second that the text under the first holds is one line: a

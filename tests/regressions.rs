@@ -7860,3 +7860,204 @@ fn a_part_made_again_takes_no_more_than_is_left() {
         }
     }
 }
+// ---- swarm round 13: policy ----
+
+/// Two bills, Paper (1) and Ink (2), and alice's comment 1 on Paper.
+fn r13_commented(name: &str) -> PathBuf {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 10", "Liabilities:Payable"]);
+    ok(&dir, &["bill", "--date", "2027-03-02", "--desc", "Ink", "Expenses:General 20", "Liabilities:Payable"]);
+    r11_as(&dir, "alice", "2027-03-03T10:00:00", &[abo, "comment", "1", "Ask the accountant"]);
+    dir
+}
+
+/// The journal with comment 1's tag and text moved from Paper to under
+/// Ink's tags, its text `text`; its tag kept or not.
+fn r13_moved(dir: &Path, text: &str, tag: bool) -> String {
+    let j = read(dir, "journal/2027.journal");
+    let block = "    ; comment: 1\n    ;   Ask the accountant\n";
+    assert!(j.contains(block), "{j}");
+    let moved = format!("{}    ;   {text}\n", if tag { "    ; comment: 1\n" } else { "" });
+    let j = j.replacen(block, "", 1);
+    let at = j.find("    ; id: 2\n    ; bill:\n").unwrap() + "    ; id: 2\n    ; bill:\n".len();
+    format!("{}{moved}{}", &j[..at], &j[at..])
+}
+
+/// The entry comment `id` is on, as `abo comments` says, and its text.
+fn r13_comment(dir: &Path, id: usize) -> (u64, String) {
+    let v = json(dir, &["comments"]);
+    let c = v["comments"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("no comment {id}: {v}"));
+    (c["of"].as_u64().unwrap(), c["text"].as_str().unwrap().to_string())
+}
+
+/// A comment moved by hand to another entry: no difference, the mover said
+/// its author. The entry a comment is on is abo's: compared by id and
+/// entry, a moved comment is a protected difference; `abo restore` puts it
+/// back on its entry, takes it out of the other, its text the person's;
+/// its writer unchanged where its text is (MODEL §2.10, §8). With another
+/// entry changed too, restore put back that entry alone and refused, "two
+/// comments have id 1", without end.
+#[test]
+fn a_comment_moved_to_another_entry_is_put_back_on_its_own() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    // Moved as it is: alice's still.
+    let dir = r13_commented("r13-moved");
+    std::fs::write(dir.join("journal/2027.journal"), r13_moved(&dir, "Ask the accountant", true)).unwrap();
+    r11_as(&dir, "bob", "2027-03-04T10:00:00", &["git", "commit", "-qam", "bob moves the comment"]);
+    let said = checked(&dir);
+    assert!(said.contains("comment 1 on entry 1, which abo's last commit holds, was moved by hand to entry 2") && said.contains("`abo restore`"), "{said}");
+    r11_as(&dir, "carol", "2027-03-05T10:00:00", &[abo, "restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant".into()));
+    assert_eq!(r11_writer(&dir, 1), "alice");
+    clean(&dir);
+    // Moved and edited, then another entry changed: both put back, the
+    // edited text on its entry.
+    let dir = r13_commented("r13-moved-edited");
+    std::fs::write(dir.join("journal/2027.journal"), r13_moved(&dir, "Eve's own text", true)).unwrap();
+    r11_as(&dir, "eve", "2027-03-04T10:00:00", &["git", "commit", "-qam", "eve moves and edits the comment"]);
+    let j = read(&dir, "journal/2027.journal").replacen("10.00 EUR", "11.00 EUR", 1).replacen("-10.00 EUR", "-11.00 EUR", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    by_hand(&dir, "oops");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Eve's own text".into()));
+    assert!(!read(&dir, "journal/2027.journal").contains("10.00 EUR\n    Liabilities:Payable:EUR                       -11.00"));
+    clean(&dir);
+    // Moved, then its tag lost: no line of comment 1 left, its text a note
+    // on Ink; restore puts the comment back, the note kept, and ends.
+    let dir = r13_commented("r13-moved-tagless");
+    std::fs::write(dir.join("journal/2027.journal"), r13_moved(&dir, "Eve asks the accountant", true)).unwrap();
+    by_hand(&dir, "move");
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal").replacen("    ; comment: 1\n", "", 1)).unwrap();
+    by_hand(&dir, "lose its tag");
+    let said = checked(&dir);
+    assert!(said.contains("comment 1 on entry 1, which abo's last commit holds, was taken out by hand"), "{said}");
+    ok(&dir, &["restore"]);
+    let said = checked(&dir);
+    assert!(!said.contains("two comments") && !said.contains("abo restore"), "{said}");
+    if !said.contains("No problems") {
+        ok(&dir, &["tidy"]);
+    }
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant".into()));
+    assert!(read(&dir, "journal/2027.journal").contains("Eve asks the accountant"));
+    // Moved under Ink's own comment, its tag lost: its text joins that one's.
+    let dir = r13_commented("r13-moved-joined");
+    r11_as(&dir, "alice", "2027-03-03T11:00:00", &[abo, "comment", "2", "Ink note"]);
+    let j = r13_moved(&dir, "Eve asks the accountant", false).replacen("    ;   Eve asks the accountant\n    ; comment: 2\n    ;   Ink note\n", "    ; comment: 2\n    ;   Ink note\n    ;   Eve asks the accountant\n", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    by_hand(&dir, "move, tag lost");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant".into()));
+}
+
+/// The same on books abo cannot read: restore put the moved comment back
+/// with its text before the edit, dropping the person's.
+#[test]
+fn a_moved_comment_keeps_its_text_where_the_books_cannot_be_read() {
+    let dir = r13_commented("r13-moved-unreadable");
+    std::fs::write(dir.join("journal/2027.journal"), r13_moved(&dir, "Eve's own text", true)).unwrap();
+    by_hand(&dir, "eve moves and edits the comment");
+    std::fs::write(dir.join("abo.toml"), format!("{}\nnot toml\n", read(&dir, "abo.toml"))).unwrap();
+    by_hand(&dir, "oops");
+    assert!(checked(&dir).contains("cannot be read"));
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Eve's own text".into()));
+    let j = read(&dir, "journal/2027.journal");
+    assert_eq!(j.matches("; comment: 1").count(), 1, "{j}");
+}
+
+/// A tag line ending in a comma, `; comment: 1,` or `; id: 1,`: hledger
+/// reads the tag, its value ended at the comma, and abo said the books
+/// unreadable. The comma is form, which tidy writes as abo writes the tag
+/// (MODEL §7.2).
+#[test]
+fn a_tag_value_ends_at_a_comma() {
+    for line in ["    ; comment: 1", "    ; id: 1"] {
+        let dir = r13_commented(&format!("r13-comma-{}", line.len()));
+        let j = read(&dir, "journal/2027.journal");
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&format!("{line}\n"), &format!("{line},\n"), 1)).unwrap();
+        by_hand(&dir, "a comma");
+        let said = checked(&dir);
+        assert!(!said.contains("cannot be read") && said.contains(&format!("it says `{line},`")) && said.contains("`abo tidy`"), "{said}");
+        ok(&dir, &["tidy"]);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+        assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant".into()));
+        assert_eq!(r11_writer(&dir, 1), "alice");
+    }
+}
+
+/// An index differing from abo's last commit only in its line endings, a
+/// carriage return or no last newline: the search for the first differing
+/// line had no end, and check, bills and restore looped. It is searched
+/// within the lines, the difference said so, and restore puts the index
+/// back byte for byte (MODEL §8, P3).
+#[test]
+fn an_index_differing_only_in_its_line_endings_is_put_back() {
+    let dir = books("r13-endings", &["--vat", "none"]);
+    file(&dir, "Acme", "2027-03-01");
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme GmbH", "--ni"]);
+    let scan = dir.parent().unwrap().join("c1.pdf");
+    std::fs::write(&scan, "%PDF-1.4\n% contract\n%%EOF\n").unwrap();
+    ok(&dir, &["agreement", "add", "--ni", "--partner", "acme", "--from", "2027-01-01", "--scan", scan.to_str().unwrap(), "--signed", "2027-01-01", "acme-hosting"]);
+    for i in ["bills/index", "contracts/index"] {
+        let index = read(&dir, i);
+        for changed in [index.replace('\n', "\r\n"), index.strip_suffix('\n').unwrap().to_string()] {
+            std::fs::write(dir.join(i), &changed).unwrap();
+            by_hand(&dir, "line endings");
+            let said = checked(&dir);
+            assert!(said.contains(&format!("{i}:")) && said.contains("its line endings are not abo's last commit's") && said.contains("`abo restore`"), "{i}: {said}");
+            ok(&dir, &["bills"]);
+            ok(&dir, &["restore"]);
+            assert_eq!(read(&dir, i), index, "{i}");
+            assert!(ok(&dir, &["check"]).contains("No problems"), "{i}");
+            clean(&dir);
+        }
+    }
+}
+
+/// An invoice's `; id: 1` typed `; id:1`: said read otherwise by hledger,
+/// the postings abo derives not found by the id, and the `abo tidy` check
+/// offered refused. `id:1` is the tag `id: 1` on every entry, as hledger
+/// reads it, its spacing form (MODEL §7.2).
+#[test]
+fn an_invoices_id_typed_without_its_space_is_form() {
+    let dir = books("r13-invoice-id", &["--vat", "none"]);
+    let id = invoice(&dir, "2027-0001", "2027-02-01", "100");
+    let j = read(&dir, "journal/2027.journal");
+    let line = format!("    ; id: {id}\n");
+    assert!(j.contains(&line), "{j}");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen(&line, &format!("    ; id:{id}\n"), 1)).unwrap();
+    by_hand(&dir, "id spaced by hand");
+    let said = checked(&dir);
+    assert!(!said.contains("hledger reads it otherwise") && said.contains("`abo tidy`"), "{said}");
+    ok(&dir, &["tidy"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+}
+
+/// A commit whose books abo reads, with another entry breaking a rule (a
+/// second id typed on bill 2, set aside as none of abo's), was passed over
+/// by the author's walk as unreadable: restore's committer said the author
+/// of a comment edited there. Only a commit whose books abo cannot read at
+/// all is passed over (MODEL §2.10).
+#[test]
+fn a_rule_broken_elsewhere_passes_no_commit_over() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = r13_commented("r13-author-readable");
+    let j = read(&dir, "journal/2027.journal").replacen("    ; id: 2\n    ; bill:\n", "    ; id: 2\n    ; bill:\n    ; id: 9\n", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    r11_as(&dir, "dan", "2027-03-04T10:00:00", &["git", "commit", "-qam", "dan: a second id"]);
+    let j = read(&dir, "journal/2027.journal").replacen(";   Ask the accountant", ";   Ask the accountant twice", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    r11_as(&dir, "eve", "2027-03-05T10:00:00", &["git", "commit", "-qam", "eve edits comment 1"]);
+    r11_as(&dir, "fay", "2027-03-06T10:00:00", &[abo, "restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant twice".into()));
+    assert_eq!(r11_writer(&dir, 1), "eve");
+}

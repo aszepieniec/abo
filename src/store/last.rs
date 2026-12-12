@@ -526,6 +526,14 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
         let file = now.get(&Key::Id(c.of)).map_or("journal/", |(f, _)| f.as_str());
         add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds no comment of, was added by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
     }
+    // The entry a comment is on is abo's: one moved by hand to another
+    // entry, its text the person's, which `abo restore` puts back on its
+    // entry (§2.10).
+    for (cid, c) in h.books.comments.iter() {
+        let Some(n) = books.comments.get(cid).filter(|n| n.of != c.of) else { continue };
+        let file = now.get(&Key::Id(n.of)).or(then.get(&Key::Id(c.of))).map_or("journal/", |(f, _)| f.as_str());
+        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds, was moved by hand to entry {}; {RESTORE}", c.of, n.of), Part::Block(Key::Id(c.of)));
+    }
     // A comment no line of whose text under its tag says something, a line
     // deleted, moved or garbled: its text is the latest committed where one
     // did (§8), which `abo restore` writes.
@@ -650,8 +658,19 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
             continue;
         }
         let (a, b): (Vec<&str>, Vec<&str>) = (was.map_or(vec![], |t| t.lines().collect()), is.map_or(vec![], |t| t.lines().collect()));
-        let at = (0..).find(|&n| a.get(n) != b.get(n)).unwrap_or(0);
+        // The first line that differs, searched within the lines; the same
+        // lines but for their endings, the first line whose ending differs.
+        let n = a.len().max(b.len());
+        fn ended(t: Option<&String>) -> Vec<&str> {
+            t.map_or(vec![], |t| t.split_inclusive('\n').collect())
+        }
+        let at = (0..n).find(|&k| a.get(k) != b.get(k)).unwrap_or_else(|| {
+            let (x, y) = (ended(was), ended(is));
+            (0..x.len().max(y.len())).find(|&k| x.get(k) != y.get(k)).unwrap_or(0).min(n.saturating_sub(1))
+        });
+        let at_end = (0..n).all(|k| a.get(k) == b.get(k));
         let how = match (a.get(at), b.get(at)) {
+            _ if at_end => "its line endings are not abo's last commit's".into(),
             (Some(x), Some(y)) => format!("it says `{y}`, where abo's last commit holds `{x}`"),
             (Some(x), None) => format!("abo's last commit holds `{x}` there"),
             (None, Some(y)) => format!("abo's last commit holds no line `{y}`"),
@@ -909,6 +928,40 @@ fn commented(then: &str, now: &str, before: impl Fn(&str) -> Option<Vec<String>>
     out.join("\n")
 }
 
+/// `text`, a year's journal, with comment `cid` taken out of each block
+/// not of entry `id`: its tag and the lines of its text, as `model::roles`
+/// reads them. Its text, the first of them a line of which says something.
+fn moved(text: &str, cid: &str, id: model::EntryId) -> (String, Option<Vec<String>>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut drop = vec![false; lines.len()];
+    let mut found = None;
+    for s in spans(&lines) {
+        let block = &lines[s.clone()];
+        if ids(block).contains(&id) {
+            continue;
+        }
+        let (mut at, mut mine) = (false, vec![]);
+        for (i, (l, role)) in block.iter().zip(model::roles(block)).enumerate() {
+            match role {
+                model::Role::Comment => {
+                    at = l.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
+                    drop[s.start + i] |= at;
+                }
+                model::Role::Text if at => {
+                    drop[s.start + i] = true;
+                    mine.push(*l);
+                }
+                model::Role::Tag => {}
+                _ => at = false,
+            }
+        }
+        if found.is_none() && says(&mine) {
+            found = Some(mine.iter().map(|l| l.to_string()).collect());
+        }
+    }
+    (text.split_inclusive('\n').enumerate().filter(|(i, _)| !drop.get(*i).copied().unwrap_or(false)).map(|(_, l)| l).collect(), found)
+}
+
 /// The text of comment `cid` on entry `id`, in the year's journal `file`,
 /// as the latest commit in HEAD's history where a line of it says
 /// something holds it (§8): its lines, if one does.
@@ -1158,6 +1211,23 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
             }
         }
     }
+    // The entry a comment is on is abo's (§2.10): each comment of a block
+    // put back, found on another entry, taken out there, its text the
+    // person's, kept where its own block holds none that says something.
+    let mut elsewhere: BTreeMap<(model::EntryId, String), Vec<String>> = BTreeMap::new();
+    for p in parts {
+        let Part::Block(Key::Id(id)) = p else { continue };
+        let Some((_, block)) = then.get(&Key::Id(*id)) else { continue };
+        for cid in comments(block).keys() {
+            for text in years.values_mut() {
+                let (t, found) = moved(text, cid, *id);
+                *text = t;
+                if let Some(f) = found {
+                    elsewhere.entry((*id, cid.clone())).or_insert(f);
+                }
+            }
+        }
+    }
     for key in parts.iter().filter_map(|p| match p {
         Part::Block(k) => Some(k),
         _ => None,
@@ -1209,7 +1279,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                 of_copy = taken.iter().find(|b| copy(&b.lines().collect::<Vec<_>>())).cloned();
             }
             let block = match (key, of_copy.as_deref().or(kept(block, now.get(key)))) {
-                (Key::Id(id), Some(n)) => noted(&commented(block, n, |c| said_before(root, file, *id, c)), n),
+                (Key::Id(id), Some(n)) => noted(&commented(block, n, |c| elsewhere.get(&(*id, c.to_string())).cloned().or_else(|| said_before(root, file, *id, c))), n),
                 _ => block.clone(),
             };
             let text = years.entry(file.clone()).or_default();
