@@ -7276,3 +7276,133 @@ fn compare_books_sums_a_partners_old_accounts() {
     let Some((passed, said)) = compare_books(&dir, &old.replace("40.00", "45.00"), &args) else { return };
     assert!(!passed && said.contains("2027-01-31 Assets:Receivables:Acme + Assets:Receivables:Acme Ltd (partner acme) EUR: OLD 145.00, NEW 140.00, difference -5.00"), "{said}");
 }
+
+// ---- found by the careless-user swarm on 9fd7a37 (round 11): money ----
+
+/// `abo pay --cost '0 EUR'` on a debt booked at a cost in EUR was taken:
+/// the part took its share of the debt's cost, 0.00 EUR went from the bank,
+/// and the share was booked as an exchange gain or loss. What a payment is
+/// given as paid is a cost typed, and is never nought (I-E2), in every
+/// commodity, for a bill and an invoice alike; a share of nought abo works
+/// out stays allowed.
+#[test]
+fn a_payment_given_as_paid_nought_is_refused() {
+    let dir = books("r11-paid-nought", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["commodity", "add", "JPY", "0"]);
+    ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "US", "Expenses:General 100.00 USD @@ 90.00 EUR", "Liabilities:Payable -100.00 USD @@ 90.00 EUR"]);
+    for cost in ["0 EUR", "0.00 EUR", "0 CHF", "0.00000000 EUR"] {
+        refused(&dir, &["pay", "1", "--amount", "1", "--cost", cost, "--date", "2027-02-02"], "I-E2");
+    }
+    ok(&dir, &["invoice", "--to", "Nordlicht", "--item", "1|100|Consulting", "--currency", "CHF", "--date", "2027-02-01", "--vat-rate", "0", "--vat-reason", "Export"]);
+    for cost in ["0 EUR", "0.00 EUR", "0 USD"] {
+        refused(&dir, &["pay", "2", "--amount", "50", "--cost", cost, "--date", "2027-02-02"], "I-E2");
+    }
+    // Every part of a bill whose cost the parts before took all of: the
+    // part at a share of nought, paid with more than nought.
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 10 JPY @@ 0.05 EUR", "Liabilities:Payable -10 JPY @@ 0.05 EUR"]);
+    for _ in 0..5 {
+        ok(&dir, &["pay", "3", "--amount", "1", "--cost", "0.01 EUR", "--date", "2027-03-02"]);
+    }
+    refused(&dir, &["pay", "3", "--amount", "1", "--cost", "0 EUR", "--date", "2027-03-02"], "I-E2");
+    ok(&dir, &["pay", "3", "--amount", "1", "--cost", "0.01 EUR", "--date", "2027-03-02"]);
+    assert!(flat(&dir).contains("Liabilities:Payable:JPY 1 JPY @@ 0.00 EUR"), "{}", flat(&dir));
+    ok(&dir, &["write-off", "3", "--amount", "1", "--to", "Expenses:General", "--date", "2027-03-03"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// Exchange differences, realised and not, from `pl` and `bs`: each line's
+/// amount, `None` where the line is not shown.
+fn exchange_differences(dir: &Path) -> (Option<String>, Option<String>) {
+    let line = |out: String, label: &str| out.lines().find(|l| l.contains(label)).map(|l| l.split_whitespace().rev().nth(1).unwrap_or_default().to_string());
+    (line(ok(dir, &["pl"]), "differences realised"), line(ok(dir, &["bs", "2027-12-31"]), "not realised"))
+}
+
+/// Reverting an earlier part of a foreign debt settled in parts realised
+/// the cent between its share and the last part's: of 3 USD booked at
+/// 2.00 EUR, paid in parts of 1 USD at 0.67, 0.67 and 0.66, the first
+/// reverted realised 0.01 EUR, the parts after it worked out again as
+/// though it had never been. The parts keep the shares they took: the
+/// reversal gives back 0.67, realising nothing, and 1 USD is owed again at
+/// 0.67 EUR (§5.2). The same for parts paid in USD at no cost, for the last
+/// part, and for a reversal of a reversal.
+#[test]
+fn a_part_reverted_gives_back_the_share_it_took() {
+    // The bill's cost, the payments' way, the parts reverted, and what is
+    // then realised and not: paid in USD held at 0.90, what the dollars
+    // given fetched, the parts' shares, less what they cost.
+    type Case = (&'static str, bool, &'static [usize], Option<&'static str>, &'static str);
+    let cases: [Case; 7] = [
+        ("2.00", true, &[2], None, "-0.23"),
+        ("0.02", true, &[2], None, "-0.89"),
+        ("2.00", true, &[3], None, "-0.23"),
+        ("2.00", true, &[4], None, "-0.24"),
+        ("2.00", true, &[2, 5], None, ""),
+        ("2.00", false, &[3], Some("-0.47"), "-0.23"),
+        ("2.00", false, &[5], Some("-0.46"), "-0.24"),
+    ];
+    for (i, (cost, at_cost, reverted, realised_then, not_realised)) in cases.into_iter().enumerate() {
+        let dir = books(&format!("r11-revert-part-{i}"), &[]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+        ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+        ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+        if !at_cost {
+            ok(&dir, &["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Bank 10 USD @@ 9.00 EUR", "Equity:Opening"]);
+        }
+        let bill = if at_cost { "1" } else { "2" };
+        ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "T", &format!("Expenses:General 3.00 USD @@ {cost} EUR"), &format!("Liabilities:Payable -3.00 USD @@ {cost} EUR")]);
+        for day in ["02", "03", "04"] {
+            match at_cost {
+                true => ok(&dir, &["pay", bill, "--amount", "1", "--cost", "0.90 EUR", "--date", &format!("2027-02-{day}")]),
+                false => ok(&dir, &["pay", bill, "--amount", "1", "--from", "Assets:Bank", "--date", &format!("2027-02-{day}")]),
+            };
+        }
+        let realised_before = exchange_differences(&dir).0;
+        for r in reverted {
+            ok(&dir, &["revert", &r.to_string(), "--date", "2027-02-05"]);
+        }
+        let (realised, not) = exchange_differences(&dir);
+        assert_eq!(realised.as_deref(), realised_then, "case {i}: the reversal realises nothing on the debt's side");
+        assert_eq!(not.unwrap_or_default(), not_realised, "case {i}");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        // What is left paid off: the debt's cost all given back.
+        if !not_realised.is_empty() {
+            match at_cost {
+                true => ok(&dir, &["pay", bill, "--cost", "0.90 EUR", "--date", "2027-02-06"]),
+                false => ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--date", "2027-02-06"]),
+            };
+            assert_eq!(exchange_differences(&dir), (realised_before.clone(), None), "case {i}");
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+/// Of 2 USD booked at 2.01 EUR, paid in two parts at 1.01 and 1.00 EUR,
+/// the first reverted: 1 USD is owed again at 1.01 EUR, as hledger reads
+/// it at cost, not realised 0.11 EUR at 0.90; nothing realised.
+#[test]
+fn a_part_reverted_is_owed_at_its_share() {
+    let dir = books("r11-revert-share", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "T", "Expenses:General 2.00 USD @@ 2.01 EUR", "Liabilities:Payable -2.00 USD @@ 2.01 EUR"]);
+    ok(&dir, &["pay", "1", "--amount", "1", "--cost", "0.90 EUR", "--date", "2027-02-02"]);
+    ok(&dir, &["pay", "1", "--amount", "1", "--cost", "0.90 EUR", "--date", "2027-02-03"]);
+    ok(&dir, &["revert", "2", "--date", "2027-02-05"]);
+    assert_eq!(exchange_differences(&dir), (None, Some("0.11".to_string())));
+    let o = Command::new("hledger").args(["-f", "journal/main.journal", "bal", "-B", "-N", "Liabilities"]).current_dir(&dir).output();
+    if let Ok(o) = o {
+        assert!(String::from_utf8_lossy(&o.stdout).contains("-1.01 EUR"), "{}", String::from_utf8_lossy(&o.stdout));
+    }
+    // A reversal of the reversal: both parts stand again, the debt settled.
+    ok(&dir, &["revert", "4", "--date", "2027-02-06"]);
+    assert_eq!(exchange_differences(&dir), (None, None));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
