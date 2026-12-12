@@ -7166,6 +7166,7 @@ fn restore_takes_an_entrys_own_lines_as_its_own() {
         assert_eq!(read(&dir, "journal/2027.journal"), j, "{name}");
         assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
     }
+}
 
 // ---- found by the careless-user swarm on c6b4cc0 (round 10): money ----
 
