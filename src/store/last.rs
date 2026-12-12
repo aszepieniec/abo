@@ -288,10 +288,11 @@ fn claims(f: &Files) -> BTreeMap<Key, Vec<(String, String)>> {
 }
 
 /// Of the blocks of `key` now, the one whose notes are kept: the one that
-/// says what abo's last commit's block, `then`, says, else the first.
+/// says what abo's last commit's block, `then`, says, its tags too, else
+/// its date, description and postings, else the first.
 fn kept<'a>(then: &str, now: Option<&'a Vec<(String, String)>>) -> Option<&'a str> {
     let now = now?;
-    now.iter().find(|(_, t)| told(t) == told(then)).or(now.first()).map(|(_, t)| t.as_str())
+    now.iter().find(|(_, t)| told(t) == told(then)).or_else(|| now.iter().find(|(_, t)| bare(t) == bare(then))).or(now.first()).map(|(_, t)| t.as_str())
 }
 
 /// The blocks abo writes in the year's journals of `f`, by their key: each
@@ -597,35 +598,63 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
 }
 
 /// `text`, a year's journal, with the blocks `out` says taken out, or the
-/// first of them alone; and whether one was.
-fn without(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, bool) {
-    let (t, taken) = taking(text, out, first);
-    (t, taken.is_some())
+/// first of them alone; and the first taken out, if one was.
+fn taking(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, Option<String>) {
+    let (t, all) = takings(text, out, first);
+    (t, all.into_iter().next())
 }
 
-/// `without`, and the first block taken out, if one was.
-fn taking(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, Option<String>) {
+/// `taking`, and every block taken out.
+fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut drop = vec![false; lines.len()];
-    let mut found = None;
+    let mut found = vec![];
     for s in spans(&lines).into_iter().filter(|s| out(&lines[s.clone()])) {
-        if first && found.is_some() {
+        if first && !found.is_empty() {
             break;
         }
-        found.get_or_insert_with(|| lines[s.clone()].join("\n"));
+        found.push(lines[s.clone()].join("\n"));
         // With the blank line after it, or, last, the one before.
-        let (from, to) = if s.end < lines.len() { (s.start, s.end + 1) } else { (s.start.saturating_sub(usize::from(s.start > 0)), s.end) };
+        let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
+        let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
         drop[from..to].iter_mut().for_each(|d| *d = true);
     }
     (joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect()), found)
 }
 
-/// Whether `l`, in a block with no `; id:` line, is its id line garbled:
-/// `; id`, under the date line, and one word at most after it, as `; id 2`
-/// or `; id=2` (§8).
+/// Of `l`, in a block with no `; id:` line, its id line garbled: the word
+/// after it, if any. An indented line whose comment is `id` and one word at
+/// most after it, as `; id 2` or `; id=2`, or with a posting typed before
+/// its `;`, as ` 7  ; id: 3` (§8).
+fn id_word(l: &str) -> Option<&str> {
+    let rest = l.strip_prefix([' ', '\t'])?.split_once(';')?.1.trim_start().strip_prefix("id")?;
+    if rest.starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let words: Vec<&str> = rest.trim_start_matches([':', '=', ' ', '\t']).split_whitespace().collect();
+    (words.len() <= 1).then(|| words.first().copied().unwrap_or(""))
+}
+
 fn id_line(l: &str) -> bool {
-    let Some(rest) = l.strip_prefix([' ', '\t']).and_then(|l| l.trim_start().strip_prefix(';')).and_then(|c| c.trim_start().strip_prefix("id")) else { return false };
-    !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_') && rest.trim_start_matches([':', ' ', '\t']).split_whitespace().count() <= 1
+    id_word(l).is_some()
+}
+
+/// The id a block's id line, garbled, gives: where it has no `; id:` line,
+/// and its first garbled one names a number (§8).
+fn garbled(block: &[&str]) -> Option<model::EntryId> {
+    if tagged(block).any(|l| l.starts_with("    ; id: ")) {
+        return None;
+    }
+    let date = block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*']))?;
+    for l in &block[date + 1..] {
+        if let Some(w) = id_word(l) {
+            return w.parse().ok();
+        }
+        if model::posted(l) {
+            return None;
+        }
+    }
+    None
 }
 
 fn joined(lines: Vec<&str>) -> String {
@@ -752,6 +781,12 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
         n.inline = c.map(|c| c.trim_end().to_string());
     }
     for l in lines.iter().skip(date + 1) {
+        // The id line garbled into a posting, ` 7  ; id: 3`, is no posting:
+        // abo's, and dropped (§8).
+        if postings.is_empty() && !idd && !ours && model::posted(l) && id_line(l) {
+            ours = true;
+            continue;
+        }
         if let Some(t) = l.trim_start().strip_prefix(';') {
             // The id line garbled, where the block has none, is abo's, not
             // a note.
@@ -891,14 +926,27 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     }) {
         let mut had = false;
         for text in years.values_mut() {
-            let (t, found) = without(text, |b| of(b, key), false);
-            (*text, had) = (t, had || found);
+            let (t, found) = takings(text, |b| of(b, key), false);
+            had |= !found.is_empty();
+            *text = t;
+            // One of them may be another entry's, its id changed by hand.
+            taken.extend(found);
         }
         if let Some((file, block)) = then.get(key) {
             // Taken out under its own key, it may be there under another,
-            // as an id changed by hand, or none: that copy is it.
+            // as an id changed by hand to one abo's last commit does not
+            // hold, or another entry's, or none; or under its id line
+            // garbled: that copy is it.
             let was = bare(block);
-            let copy = |b: &[&str]| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&b.join("\n")) == was;
+            let id = match key {
+                Key::Id(n) => Some(*n),
+                _ => None,
+            };
+            let copy = |b: &[&str]| {
+                let text = bare(&b.join("\n"));
+                let theirs = self::key(b).is_none_or(|k| then.get(&k).is_none_or(|(_, t)| bare(t) != text));
+                theirs && (text == was || (id.is_some() && garbled(b) == id))
+            };
             // That copy's notes are kept, as of the block of its id.
             let mut of_copy: Option<String> = None;
             for text in years.values_mut().filter(|_| !had) {

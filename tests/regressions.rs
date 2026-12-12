@@ -6560,6 +6560,20 @@ fn a_blank_line_taken_out_after_an_invoice_drops_no_entry() {
     assert_eq!(read(&dir, "journal/2027.journal"), j);
 }
 
+/// An invoice's `; id:` line garbled into a posting, ` 7  ; id: 1`:
+/// `abo restore` wrote the invoice again beside the garbled block, and
+/// hledger counted it twice. The block is the invoice's, its id line
+/// garbled: written back in its place, once (MODEL §8).
+#[test]
+fn an_id_line_garbled_into_a_posting_is_put_back_in_its_place() {
+    let (dir, j) = two_entries("r8-garbled-posting", |d| drop(invoice(d, "2027-0001", "2027-02-01", "100")));
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; id: 1\n", " 7  ; id: 1\n", 1)).unwrap();
+    by_hand(&dir, "a typo");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
 /// A character typed on the blank line between two entries, `:`: restore
 /// wrote the next entry's `; id:` line under the one above, a line abo's
 /// last commit never held. hledger cannot read it: said at its line, and
@@ -6576,4 +6590,18 @@ fn a_character_on_the_blank_line_between_entries_is_said_at_its_line() {
     assert!(!abo(&dir, &["restore"]).status.success());
     assert_eq!(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&dir).output().unwrap().stdout, head);
     assert_eq!(read(&dir, "journal/2027.journal"), typed);
+}
+
+/// A note added to an entry whose id was then typed as another entry's:
+/// `abo restore` put both back and dropped every note on it. The block,
+/// which says what the entry says, is the entry's: written back, its
+/// notes kept (MODEL §8, §2.11).
+#[test]
+fn restore_keeps_the_notes_on_an_entry_given_another_entrys_id() {
+    let (dir, j) = two_entries("r8-other-id", |d| drop(ok(d, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"])));
+    let noted = j.replacen("2027-02-04 Ink\n", "2027-02-04 Ink  ; inline\n    ; my note on ink\n", 1);
+    std::fs::write(dir.join("journal/2027.journal"), noted.replacen("    ; id: 2\n", "    ; id: 1\n", 1)).unwrap();
+    by_hand(&dir, "a note, and a slip");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), noted);
 }
