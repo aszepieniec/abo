@@ -7276,3 +7276,158 @@ fn compare_books_sums_a_partners_old_accounts() {
     let Some((passed, said)) = compare_books(&dir, &old.replace("40.00", "45.00"), &args) else { return };
     assert!(!passed && said.contains("2027-01-31 Assets:Receivables:Acme + Assets:Receivables:Acme Ltd (partner acme) EUR: OLD 145.00, NEW 140.00, difference -5.00"), "{said}");
 }
+
+// ---- found by the careless-user swarm on 9fd7a37 (round 11), policy ----
+
+/// `args` run in `dir` by `name`, author and committer, at `date`.
+fn r11_as(dir: &Path, name: &str, date: &str, args: &[&str]) {
+    let o = Command::new(args[0]).args(&args[1..]).current_dir(dir).env("ABO_TODAY", TODAY).stdin(Stdio::null())
+        .env("GIT_AUTHOR_NAME", name).env("GIT_AUTHOR_EMAIL", format!("{name}@example.invalid")).env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_NAME", name).env("GIT_COMMITTER_EMAIL", format!("{name}@example.invalid")).env("GIT_COMMITTER_DATE", date)
+        .output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", err(&o));
+}
+
+/// Who `abo comments` says wrote comment `id`.
+fn r11_writer(dir: &Path, id: usize) -> String {
+    let v = json(dir, &["comments"]);
+    let c = v["comments"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("no comment {id}: {v}"));
+    c["by"].as_str().unwrap_or_default().to_string()
+}
+
+/// A comment taken out by hand and put back by restore was said as
+/// written by whoever last hand-edited another comment, or by the hand
+/// commit before restore: git blame, passing over restore's commit,
+/// guessed an older line. A comment's writer is the latest commit in
+/// HEAD's history that made its text, as abo reads it, what it is, abo's
+/// tidy, restore and undo passed over; abo walks the history itself
+/// (MODEL §2.10).
+#[test]
+fn a_restored_comment_is_its_writers_whoever_edited_another() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = books("r11-writer-restored", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "sup", "--name", "Supplier", "--ni"]);
+    r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-03", "--desc", "Rent", "--partner", "sup", "Expenses:General 800", "Liabilities:Payable"]);
+    r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-04", "--desc", "Rent2", "Expenses:General 100", "Liabilities:Payable"]);
+    r11_as(&dir, "anna", "2027-03-01T10:01:00", &[abo, "comment", "1", "Ask landlord about the deposit"]);
+    r11_as(&dir, "bob", "2027-03-01T10:02:00", &[abo, "comment", "2", "Cancelled"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("Ask landlord", "Ask the landlord", 1)).unwrap();
+    r11_as(&dir, "anna", "2027-03-02T10:00:00", &["git", "commit", "-qam", "anna's own comment corrected"]);
+    let j = read(&dir, "journal/2027.journal");
+    // Taken out whole; then the tag line joined to the tag above it.
+    for (n, from, to) in [(0, "    ; comment: 2\n    ;   Cancelled\n", ""), (1, "    ; bill:\n    ; comment: 2\n", "    ; bill:    ; comment: 2\n")] {
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        r11_as(&dir, "dan", &format!("2027-03-0{}T10:00:00", 3 + 2 * n), &["git", "commit", "-qam", "a comment's line"]);
+        r11_as(&dir, "carol", &format!("2027-03-0{}T10:00:00", 4 + 2 * n), &[abo, "restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{n}");
+        assert_eq!((r11_writer(&dir, 1).as_str(), r11_writer(&dir, 2).as_str()), ("anna", "bob"), "{n}");
+    }
+}
+
+/// A comment's line given other indentation by hand, form alone, and
+/// tidied as advised: the hand commit became the comment's writer. Its
+/// text as abo reads it is unchanged, so its writer is (MODEL §2.10).
+#[test]
+fn a_comments_form_changed_leaves_its_writer() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = books("r11-writer-form", &["--vat", "none"]);
+    r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-03", "--desc", "Rent", "Expenses:General 800", "Liabilities:Payable"]);
+    r11_as(&dir, "anna", "2027-03-01T10:01:00", &[abo, "comment", "1", "Checked by T"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ;   Checked by T\n", "  ;   Checked by T  \n", 1)).unwrap();
+    r11_as(&dir, "hand", "2027-03-02T10:00:00", &["git", "commit", "-qam", "re-indented"]);
+    assert_eq!(r11_writer(&dir, 1), "anna");
+    r11_as(&dir, "tidier", "2027-03-03T10:00:00", &[abo, "tidy"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert_eq!(r11_writer(&dir, 1), "anna");
+    // Its text changed by hand: the hand commit wrote it.
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("Checked by T", "Checked by H", 1)).unwrap();
+    r11_as(&dir, "hand", "2027-03-04T10:00:00", &["git", "commit", "-qam", "corrected"]);
+    assert_eq!(r11_writer(&dir, 1), "hand");
+}
+
+/// A file under bills/ or contracts/ named `index`, `*.json` below the
+/// top, `.keep`, or any at the top of contracts/ but an agreement's
+/// `.toml`, no index line naming it: no protected difference, and taken in
+/// by abo's next commit; check said "its line taken out" of a line that
+/// never was. Every file there but abo's own is a document (MODEL §8, P2):
+/// one no index line names is held up until `abo restore` takes it out.
+#[test]
+fn every_file_under_bills_and_contracts_but_abos_own_is_a_document() {
+    for p in ["bills/2027/index", "bills/2027/receipt.json", "contracts/terms.json", "contracts/signed.pdf", "bills/2027/.keep", "bills/.keep"] {
+        let dir = books(&format!("r11-document-{}", p.replace(['/', '.'], "-")), &["--vat", "none"]);
+        std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(p), "%PDF-1.4\nx\n%%EOF\n").unwrap();
+        git(&dir, &["add", "-f", p]);
+        by_hand(&dir, "a file by hand");
+        let said = checked(&dir);
+        assert!(said.contains(&format!("{p}: a document committed that no line of")) && said.contains("`abo restore`") && !said.contains("its line taken out"), "{p}: {said}");
+        refused(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 3", "Assets:Bank"], "abo restore");
+        assert!(!git_out(&dir, &["ls-tree", "-r", "--name-only", "refs/abo/last"]).contains(p), "{p}");
+        ok(&dir, &["restore"]);
+        assert!(!dir.join(p).exists(), "{p}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{p}");
+        clean(&dir);
+    }
+}
+
+/// A note after the year's last entry, that entry changed by hand: restore
+/// wrote the entry back below the note, which then stood above it as its
+/// own. An entry put back after the last is written above the year's end,
+/// which stays last (MODEL §2.11, §8).
+#[test]
+fn restore_keeps_the_years_end_last() {
+    let dir = books("r11-year-end", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Pens", "Expenses:General 3", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Later", "Expenses:General 1", "Assets:Bank"]);
+    let j = format!("{}\n; my note at the year's end\n", read(&dir, "journal/2027.journal"));
+    std::fs::write(dir.join("journal/2027.journal"), &j).unwrap();
+    by_hand(&dir, "a note at the end");
+    ok(&dir, &["tidy"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.ends_with("-1.00 EUR\n\n; my note at the year's end\n"), "{j}");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("    Expenses:General                                1.00 EUR", "    Expenses:General                                2.00 EUR").replace("-1.00 EUR", "-2.00 EUR")).unwrap();
+    by_hand(&dir, "a careless amount");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An entry's id line moved into the next entry's block: restore gave
+/// both entries that block's notes and left the block without an id
+/// beside them, the entry read twice. A block that says what another
+/// entry's said in abo's last commit is that entry's, with its notes; the
+/// moved line is taken out of it, and the first entry written back from
+/// its own block (MODEL §8).
+#[test]
+fn an_id_line_moved_into_another_block_goes_back() {
+    let (dir, _) = commented_bill("r11-id-moved");
+    ok(&dir, &["bill", "--date", "2027-02-06", "--desc", "Hosting", "Expenses:General 7", "Liabilities:Payable"]);
+    let j = read(&dir, "journal/2027.journal").replacen("    Liabilities:Payable:EUR                        -7.00 EUR\n", "    Liabilities:Payable:EUR                        -7.00 EUR\n    ; a note on hosting's payable\n", 1);
+    assert!(j.contains("; a note on hosting's payable"), "{j}");
+    std::fs::write(dir.join("journal/2027.journal"), &j).unwrap();
+    by_hand(&dir, "a note");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; id: 1\n", "", 1).replacen("2027-02-06 Hosting\n", "2027-02-06 Hosting\n    ; id: 1\n", 1)).unwrap();
+    by_hand(&dir, "an id line moved");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A comment's tag and text pasted twice: restore merged both texts into
+/// one comment, text neither abo's last commit nor the person wrote. A
+/// comment's tag written again is one tag, and a line of its text under it
+/// that the text above holds already is one line (MODEL §8).
+#[test]
+fn a_comment_pasted_twice_is_the_comment_once() {
+    let (dir, j) = commented_bill("r11-comment-twice");
+    let c = "    ; comment: 1\n    ;   Checked by T\n";
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen(c, &format!("{c}{c}"), 1)).unwrap();
+    by_hand(&dir, "pasted twice");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert!(ok(&dir, &["comments"]).matches("Checked by T").count() == 1);
+}

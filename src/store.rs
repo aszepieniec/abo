@@ -25,21 +25,67 @@ fn bare() -> Vec<(&'static str, String)> {
     vec![("GIT_CONFIG_GLOBAL", "/dev/null".into()), ("GIT_CONFIG_NOSYSTEM", "1".into())]
 }
 
-/// `git blame --porcelain`, line by line: the commit that wrote each, and
-/// the line's place in that commit; none where it is not committed (a hash
-/// of noughts, of any length).
-fn blamed(porcelain: &str) -> Vec<Option<(String, usize)>> {
-    let mut out = vec![];
-    let mut commit = None;
-    for l in porcelain.lines() {
-        if l.starts_with('\t') {
-            out.push(commit.clone());
-        } else if let Some((h, rest)) = l.split_once(' ').filter(|(h, _)| h.len() >= 40 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
-            let at = rest.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-            commit = h.bytes().any(|b| b != b'0').then(|| (h.to_string(), at));
+/// The texts git holds, asked for one at a time by `<commit>:<path>`, each
+/// blob read once: two `git cat-file` kept running, one saying a path's
+/// blob, the other giving a blob's bytes.
+struct Blobs {
+    check: (std::process::Child, std::io::BufReader<std::process::ChildStdout>),
+    batch: (std::process::Child, std::io::BufReader<std::process::ChildStdout>),
+    read: std::collections::HashMap<String, Option<String>>,
+}
+
+impl Blobs {
+    fn new(root: &Path) -> Result<Blobs> {
+        let run = |how: &str| -> Result<(std::process::Child, std::io::BufReader<std::process::ChildStdout>)> {
+            let mut c = repo::git()
+                .current_dir(root)
+                .args(["cat-file", how])
+                .envs(bare())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .context("running git")?;
+            let out = std::io::BufReader::new(c.stdout.take().context("git cat-file gave no output")?);
+            Ok((c, out))
+        };
+        Ok(Blobs { check: run("--batch-check")?, batch: run("--batch")?, read: Default::default() })
+    }
+
+    /// The text at `spec`, if git holds one there.
+    fn text(&mut self, spec: &str) -> Option<String> {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let ask = |(c, out): &mut (std::process::Child, std::io::BufReader<std::process::ChildStdout>), q: &str| -> Option<String> {
+            writeln!(c.stdin.as_mut()?, "{q}").ok()?;
+            let mut l = String::new();
+            out.read_line(&mut l).ok()?;
+            Some(l.trim_end().to_string())
+        };
+        let head = ask(&mut self.check, spec)?;
+        let [oid, kind, _] = head.split(' ').collect::<Vec<_>>()[..] else { return None };
+        if kind != "blob" {
+            return None;
+        }
+        if let Some(t) = self.read.get(oid) {
+            return t.clone();
+        }
+        let size: usize = ask(&mut self.batch, oid)?.split(' ').nth(2)?.parse().ok()?;
+        let mut bytes = vec![0; size + 1];
+        self.batch.1.read_exact(&mut bytes).ok()?;
+        bytes.pop();
+        let t = String::from_utf8(bytes).ok();
+        self.read.insert(oid.to_string(), t.clone());
+        t
+    }
+}
+
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        for (c, _) in [&mut self.check, &mut self.batch] {
+            drop(c.stdin.take());
+            let _ = c.wait();
         }
     }
-    out
 }
 
 mod last;
@@ -331,13 +377,12 @@ impl Store {
         let issued = |f: &str| f == "invoices/index" || f.rsplit('/').next().is_some_and(|n| n.len() < 10 || n.as_bytes().get(10) != Some(&b'-') || n.ends_with(".json"));
         for f in kept.split('\0').filter(|f| !f.is_empty() && !filed.contains(f) && !(f.starts_with("invoices/") && issued(f))) {
             let index = if f.starts_with("bills/") { "bills/index" } else if f.starts_with("invoices/") { "invoices/index" } else { "contracts/index" };
-            let own = f == index || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/'));
             // Under bills/ or contracts/, one abo's last commit's index
             // does not name is a difference, which `abo restore` takes out;
             // one whose line was taken out, the index's.
             let restored = differences.iter().any(|d| matches!(&d.part, last::Part::File(p) | last::Part::Document(p) if p == f || p == index));
-            if !own && !f.ends_with("/.keep") && !restored {
-                problems.push(format!("{f}: a document committed that no line of {index} names, its line taken out by hand: put the line back (git log -p -- {index} shows it), or take the file out with git rm"));
+            if !last::own(f) && !restored {
+                problems.push(format!("{f}: a document committed that no line of {index} names, where abo files a document only where a line of its index names it: put the line back if one was taken out by hand (git log -p -- {index} shows it), or take the file out with git rm"));
             }
         }
         // Numbered anew by a hand edit, said already: not where its PDF is.
@@ -1145,150 +1190,96 @@ impl Store {
         self.books.documents.iter().any(|(h, d)| d.path(h) == path).then(|| std::fs::read(self.root.join(path)).ok()).flatten()
     }
 
-    /// Who wrote each comment and when (MODEL.md §2.10): of the commits that
-    /// wrote its lines in the journal, the latest committed, its author and
-    /// their date, as the commit holds them: no mailmap, no revisions blame
-    /// is told to pass over. abo's own rewrites are passed over: a line
-    /// `tidy` wrote is its parent's; one `undo` wrote, which makes the files
-    /// what they were before the change it takes back, is as it was then. A
-    /// comment with a line not committed, a hand edit say, has none.
+    /// Who wrote each comment and when (MODEL.md §2.10): the latest commit
+    /// in HEAD's history that made its text what it is, as abo reads it,
+    /// form aside, on the entry it is on — one whose text is that and none
+    /// of whose parents' is — its author and their date, as the commit
+    /// holds them: no mailmap. abo's tidy, restore and undo commits are
+    /// passed over: none writes a comment's text a person did not write
+    /// before, and an undo makes the files what they were before the
+    /// change it takes back. A comment whose text on disk is not HEAD's,
+    /// a hand edit not committed say, has none.
     pub fn written(&self) -> Result<std::collections::BTreeMap<usize, Written>> {
-        // abo's own commits, by what their message says was run.
-        let ours = |cmd: &str| -> Result<std::collections::BTreeSet<String>> {
-            let out = repo::git_env(&self.root, &["log", "--format=%H%x00%B%x1e"], &bare())?;
-            Ok(out.split('\x1e').filter_map(|c| {
-                let (h, body) = c.trim_start().split_once('\0')?;
-                body.lines().any(|l| l == cmd).then(|| h.to_string())
-            }).collect())
+        use std::collections::BTreeMap;
+        type Said = BTreeMap<usize, (model::EntryId, Vec<String>)>;
+        let read = |f: &Files| -> Said {
+            let mut out = Said::new();
+            for (_, t) in f.iter().filter(|(k, _)| last::year(k)) {
+                for (c, s) in last::comment_texts(t) {
+                    out.entry(c).or_insert(s);
+                }
+            }
+            out
         };
-        // abo's rewrites, passed over: tidy's, and restore's (§2.10).
-        let (undos, mut tidies, restores) = (ours("abo undo")?, ours("abo tidy")?, ours("abo restore")?); // not said
-        tidies.extend(restores.iter().cloned());
-        let mut blame = vec!["blame", "--porcelain"];
-        for t in &tidies {
-            blame.extend(["--ignore-rev", t.as_str()]);
+        let head = read(&files_at_in(&self.root, "HEAD", &["journal"]).unwrap_or_default());
+        let mut want: Said = read(&text_files(&self.root)?).into_iter().filter(|(c, s)| head.get(c) == Some(s)).collect();
+        if want.is_empty() {
+            return Ok(Default::default());
         }
-        // Each comment's commits; none, once a line of it is not committed.
-        let mut by: std::collections::BTreeMap<usize, Option<Vec<String>>> = std::collections::BTreeMap::new();
-        let Ok(dir) = std::fs::read_dir(self.root.join("journal")) else { return Ok(Default::default()) };
-        for f in dir.flatten() {
-            let name = f.file_name().to_string_lossy().to_string();
-            let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
-            if !name.ends_with(".journal") || !text.contains("    ; comment: ") {
+        let years: Vec<String> = files_at_in(&self.root, "HEAD", &["journal"]).unwrap_or_default().into_keys().filter(|k| last::year(k)).collect();
+        // HEAD's history, latest first, a commit before its parents; abo's
+        // own rewrites by what their message says was run.
+        let log = repo::git_env(&self.root, &["log", "--topo-order", "--format=%H%x00%P%x00%B%x1e", "HEAD"], &bare())?;
+        let rewrite = |body: &str| body.lines().any(|l| ["abo tidy", "abo restore", "abo undo"].contains(&l)); // not said
+        let mut blobs = Blobs::new(&self.root)?;
+        let mut at: std::collections::HashMap<String, std::rc::Rc<Said>> = std::collections::HashMap::new();
+        let mut said = |c: &str, blobs: &mut Blobs| -> std::rc::Rc<Said> {
+            if let Some(s) = at.get(c) {
+                return s.clone();
+            }
+            let mut out = Said::new();
+            for y in &years {
+                let Some(text) = blobs.text(&format!("{c}:{y}")) else { continue };
+                for (k, s) in last::comment_texts(&text) {
+                    out.entry(k).or_insert(s);
+                }
+            }
+            let out = std::rc::Rc::new(out);
+            at.insert(c.to_string(), out.clone());
+            out
+        };
+        let mut by: BTreeMap<usize, String> = BTreeMap::new();
+        for entry in log.split('\x1e') {
+            if want.is_empty() {
+                break;
+            }
+            let mut parts = entry.trim_start().splitn(3, '\0');
+            let (Some(c), Some(parents), Some(body)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if c.is_empty() || rewrite(body) {
                 continue;
             }
-            let path = format!("journal/{name}");
-            let mut args = blame.clone();
-            args.extend(["--", path.as_str()]);
-            let lines_blamed = blamed(&repo::git_env(&self.root, &args, &bare())?);
-            // A comment's lines: its tag, then those of its text, as abo
-            // reads them (`model::roles`).
-            let formed = model::formed(&text);
-            let lines: Vec<&str> = formed.lines().collect();
-            let mut of: Vec<Option<usize>> = vec![None; lines.len()];
-            for span in last::spans(&lines) {
-                let mut current: Option<usize> = None;
-                for (i, role) in span.clone().zip(model::roles(&lines[span])) {
-                    match role {
-                        model::Role::Comment => current = lines[i].strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()),
-                        model::Role::Text => {}
-                        model::Role::Tag => continue,
-                        _ => current = None,
-                    }
-                    of[i] = current;
-                }
+            let here = said(c, &mut blobs);
+            let made: Vec<usize> = want.iter().filter(|(k, s)| here.get(k) == Some(s)).map(|(k, _)| *k).collect();
+            if made.is_empty() {
+                continue;
             }
-            for (i, line) in lines.iter().enumerate() {
-                let Some(id) = of[i] else { continue };
-                let commit = match lines_blamed.get(i).cloned().flatten() {
-                    Some((c, at)) => self.origin(&blame, &path, c, at, &undos, &restores, id, line)?,
-                    None => None,
-                };
-                let commits = by.entry(id).or_insert(Some(vec![]));
-                match (commit, commits.as_mut()) {
-                    (Some(c), Some(v)) => v.push(c),
-                    _ => *commits = None,
+            let before: Vec<std::rc::Rc<Said>> = parents.split_whitespace().map(|p| said(p, &mut blobs)).collect();
+            for k in made {
+                if before.iter().all(|b| b.get(&k) != want.get(&k)) {
+                    want.remove(&k);
+                    by.insert(k, c.to_string());
                 }
             }
         }
-        let mut all: Vec<&str> = by.values().flatten().flatten().map(String::as_str).collect();
+        let mut all: Vec<&str> = by.values().map(String::as_str).collect();
         all.sort();
         all.dedup();
         if all.is_empty() {
             return Ok(Default::default());
         }
         // %an and %ae, not %aN: as the commit records them, whatever a mailmap says.
-        let mut args = vec!["show", "-s", "--no-patch", "--format=%H%x00%an%x00%ae%x00%at%x00%ct%x00%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1e"];
+        let mut args = vec!["show", "-s", "--no-patch", "--format=%H%x00%an%x00%ae%x00%at%x00%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1e"];
         args.extend(&all);
         let shown = repo::git_env(&self.root, &args, &bare())?;
-        let commits: std::collections::BTreeMap<&str, (Written, i64)> = shown
+        let commits: BTreeMap<&str, Written> = shown
             .split('\x1e')
             .filter_map(|l| {
-                let [h, n, e, at, ct, user] = l.trim_start().split('\0').collect::<Vec<_>>()[..] else { return None };
+                let [h, n, e, at, user] = l.trim_start().split('\0').collect::<Vec<_>>()[..] else { return None };
                 let user = user.split('\x01').map(str::trim).find(|u| !u.is_empty()).map(String::from);
-                Some((h, (Written { name: n.into(), email: e.into(), user, time: at.parse().ok()? }, ct.parse().ok()?)))
+                Some((h, Written { name: n.into(), email: e.into(), user, time: at.parse().ok()? }))
             })
             .collect();
-        // The latest by when it was committed: an author's date may be any.
-        Ok(by
-            .into_iter()
-            .filter_map(|(id, cs)| Some((id, cs?.iter().filter_map(|c| commits.get(c.as_str())).max_by_key(|(_, ct)| *ct)?.0.clone())))
-            .collect())
-    }
-
-    /// The commit that wrote line `at` of `path` as commit `c` has it, past
-    /// abo's undos and restores: an undo makes the files what they were
-    /// before the change it takes back, its parent, so the line is as it was
-    /// in that change's parent, at the same place; a restore writes a line
-    /// of comment `cid`, `text`, as the latest commit before it that holds
-    /// that line of that comment has it (§2.10, §8). None where that is not
-    /// committed.
-    #[allow(clippy::too_many_arguments)]
-    fn origin(&self, blame: &[&str], path: &str, mut c: String, mut at: usize, undos: &std::collections::BTreeSet<String>, restores: &std::collections::BTreeSet<String>, cid: usize, text: &str) -> Result<Option<String>> {
-        // Each step goes to an older commit of abo's: as many as there are.
-        for _ in 0..=undos.len() + restores.len() {
-            let from = match (undos.contains(&c), restores.contains(&c)) {
-                (true, _) => Some((format!("{c}~2"), at)),
-                (_, true) => self.restored_from(&c, path, cid, text),
-                _ => return Ok(Some(c)),
-            };
-            let Some((before, line)) = from else { return Ok(Some(c)) };
-            let range = format!("{line},{line}");
-            let mut args = blame.to_vec();
-            args.extend(["-L", range.as_str(), before.as_str(), "--", path]);
-            let Ok(out) = repo::git_env(&self.root, &args, &bare()) else { return Ok(Some(c)) };
-            match blamed(&out).into_iter().next().flatten() {
-                Some((d, l)) => (c, at) = (d, l),
-                None => return Ok(Some(c)),
-            }
-        }
-        Ok(Some(c))
-    }
-
-    /// Where restore's commit `c` took line `text` of comment `cid` in
-    /// `path` from: the latest commit before it that holds that line of
-    /// that comment, and the line's number there.
-    fn restored_from(&self, c: &str, path: &str, cid: usize, text: &str) -> Option<(String, usize)> {
-        let log = repo::git_in(&self.root, &["log", "--format=%H", &format!("{c}^@"), "--", path]).ok()?;
-        for x in log.lines() {
-            let Ok(t) = repo::git_in(&self.root, &["show", &format!("{x}:{path}")]) else { continue };
-            let t = model::formed(&t);
-            let lines: Vec<&str> = t.lines().collect();
-            for span in last::spans(&lines) {
-                let mut current: Option<usize> = None;
-                for (i, role) in span.clone().zip(model::roles(&lines[span])) {
-                    match role {
-                        model::Role::Comment => current = lines[i].strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()),
-                        model::Role::Text | model::Role::Tag => {}
-                        _ => current = None,
-                    }
-                    if current == Some(cid) && role != model::Role::Tag && lines[i] == text {
-                        return Some((x.to_string(), i + 1));
-                    }
-                }
-            }
-        }
-        None
+        Ok(by.into_iter().filter_map(|(id, c)| Some((id, commits.get(c.as_str())?.clone()))).collect())
     }
 
     pub fn diff(&self, commit: &str) -> Result<String> {
@@ -1523,7 +1514,7 @@ fn files_at_in(root: &Path, rev: &str, paths: &[&str]) -> Result<Files> {
     let names = repo::git_in(root, &ls)?;
     let mut f = Files::new();
     let contract = |n: &str| n == "contracts/index" || n.strip_prefix("contracts/").is_some_and(|c| c.ends_with(".toml") && !c.contains('/'));
-    for rel in names.lines().filter(|n| ["abo.toml", "bills/index", "invoices/index", "partners.toml"].contains(n) || contract(n) || n.ends_with(".journal") || n.ends_with(".json")) {
+    for rel in names.lines().filter(|n| ["abo.toml", "bills/index", "invoices/index", "partners.toml"].contains(n) || contract(n) || n.ends_with(".journal") || (n.starts_with("invoices/") && n.ends_with(".json"))) {
         f.insert(rel.to_string(), repo::git_in(root, &["show", &format!("{rev}:{rel}")])?);
     }
     Ok(f)

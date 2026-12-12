@@ -776,20 +776,24 @@ A comment's id is one more than the highest id held; the id of the last
 comment taken out is therefore given again. Nothing but `uncomment` names a
 comment.
 
-Who wrote a comment, and when, is not in the state. It is what git records
-of the commit that wrote the comment's lines: of those commits, the latest
-committed, its author and its author's date, as the commit holds them,
-whatever a mailmap or a list of revisions for blame to pass over says. abo's
-own rewrites are passed over: a line `tidy` wrote is taken as its parent
-had it; one `undo` wrote — which makes the files what they were before
-the change it takes back — as it was there; and one `abo restore` wrote,
-a line of a comment's tag or text, as the latest commit before it that
-holds that line of that comment has it (§8). So undoing a comment's
-removal, or redoing it, or restoring it, gives it back to whoever wrote
-it. A comment's lines are written by `comment`, in one
-commit stamped as every operation's is (§5.4), and by nothing after but a
-hand edit; so the latest commit is the one that added it, or a hand edit of
-it. A comment not yet committed has neither.
+Who wrote a comment, and when, is not in the state. A comment's *text as
+read* at a commit is the entry it is on and its text, as abo reads the
+year's journals there (§2.11, §7.2), its form aside: the whitespace before
+each line's `;` and at its end. The comment's *writing commit* is the
+latest commit in HEAD's history, in an order that puts every commit before
+its parents, that is not abo's `tidy`, `undo` or `abo restore`, whose text
+as read is the comment's at HEAD, and none of whose parents' is. Who wrote
+the comment, and when, is that commit's author and its author's date, as
+the commit holds them, whatever a mailmap says. The three are passed over
+because none writes a text that no earlier commit holds: `tidy` changes
+form, `undo` makes the files what they were before the change it takes
+back, and `abo restore` writes a text an earlier commit holds (§8). So a
+comment's lines indented anew and tidied, its removal undone or redone, or
+the comment restored, leave it its writer's. A comment's text is written by
+`comment`, in one commit stamped as every operation's is (§5.4), and by
+nothing after but a hand edit; so the writing commit is the one that added
+it, or a hand edit of its text. A comment whose text as read on disk is not
+HEAD's, a hand edit not committed, has neither.
 
 A comment moves nothing and is not an entry, but it is written in the
 journal, under the entry it is on (§7.2). That entry's text therefore
@@ -993,7 +997,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
-| G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, through any undo, redo or tidy since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
+| G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, through any undo, redo, tidy or restore since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
 | G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin; behind the gateway, whoever wrote it is known by their user name, which each commit made for them says | §5 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
 | G-N4 | A comment hledger reads in a year's journal or in `accounts.journal` is written back where it was, through every operation and tidy; no rule reads it, and no operation is taken or refused for it | §2.11 | `comments_are_kept_and_read_by_nothing` |
 
@@ -2206,8 +2210,12 @@ or not, and what abo does with what they change otherwise:
   with an id, and every entry dated on or before `company.closed_through`;
   `abo.toml`; `partners.toml`, `contracts/`, and the indexes; an invoice's
   `.json` and PDF, and every document filed; and every declaration and
-  price `refs/abo/last` holds. A document under `bills/` or `contracts/`
-  is filed where a line of its index names it, and abo commits no other. A person adds, by hand: entries without an
+  price `refs/abo/last` holds. Every file under `bills/` and `contracts/`
+  but abo's own there — `bills/index`, `contracts/index` and an
+  agreement's `contracts/<id>.toml` (§7.6) — is a document, whatever its
+  name: a `.keep`, an `index` or a `.json` in a directory below them too.
+  A document is filed where a line of its index names it, and abo commits
+  no other. A person adds, by hand: entries without an
   id dated after `company.closed_through`, which `abo tidy` books as `abo
   post` would; declarations and prices not there before; notes, in the
   places §2.11 names, none holding a tag of abo's own; and the text of a
@@ -2298,12 +2306,16 @@ committed. `abo restore` waits, as every command does, on a change not
 committed, which its commit would take in. It writes what is
 abo's of an entry's block as `refs/abo/last` holds it — its date,
 description, postings, tags and comments (§2.10) — where its date and id
-place it among the others. A comment's text is a person's (P2): it is
+place it among the others; one placed after the year's last entry, above
+the year's end, the lines of their own after that entry (§2.11), which
+stay last. A comment's text is a person's (P2): it is
 the block's lines of that comment's text (§2.11), where one of them says
 something; where none does, as where its line was taken out, moved above
 its tag or garbled, it is the text of the latest commit in HEAD's
 history where a line of it did, or, where none did, the text
-`refs/abo/last` holds. The notes on the entry (§2.11) stay as the files hold
+`refs/abo/last` holds. A comment's tag written twice in a block is one tag, and a line of its
+text under the second that the text under the first holds is one line: a
+comment pasted twice is the comment once. The notes on the entry (§2.11) stay as the files hold
 them, above it, on its date line, under it and on each posting by its
 place, one on a posting it does not hold under its last; so does a line of
 a comment's text that §2.11 reads as a note, never dropped. A note that
@@ -2315,7 +2327,14 @@ written in its place, and not kept as a note beside it. An entry taken
 out whose date, description and postings a block still says, under an id
 abo's last commit does not hold, or none, or a `; id:` line that gives no
 id, or the id of another entry whose block says otherwise, is that block,
-written back, the notes on it kept as on a block of its id. In a block with
+written back, the notes on it kept as on a block of its id. A block of
+an entry's id that says what the block of another id it holds said in
+abo's last commit, and not what the entry's said, is that other entry's:
+the lines of the entry's own there — its id line, tags and comments, as
+abo's last commit holds them and not as it holds the other's — are taken
+out of it, the block and its notes stay with the other entry, and the
+entry is written back from the block that says what its block said, as
+above, where one does. In a block with
 no `; id:` line, a line under the date line whose comment is `id` with one
 word at most after it, as `; id 2`, is its id line garbled, not a note;
 so is one with a posting typed before its `;`, as ` 7  ; id: 3`, which is

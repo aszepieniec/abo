@@ -214,7 +214,7 @@ pub(super) fn formed(mut f: Files) -> Files {
 }
 
 /// A year's journal of `f`, by its name.
-fn year(k: &str) -> bool {
+pub(super) fn year(k: &str) -> bool {
     k.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -380,14 +380,24 @@ pub(super) fn held(root: &Path, rev: &str) -> Option<Held> {
     Some(Held { rev: rev.to_string(), abos: books.entries.len().saturating_sub(typed), files, books })
 }
 
+/// Whether `path`, under `bills/`, `contracts/` or `invoices/`, is one of
+/// abo's own files there, which it names (§7.1, §7.6): the three indexes,
+/// an agreement's `contracts/<id>.toml`, an invoice's `.json`. Every other
+/// file there is a document, whatever its name: `.keep`, `index` or
+/// `.json` in a directory below too (§8).
+pub(super) fn own(path: &str) -> bool {
+    ["bills/index", "contracts/index", "invoices/index"].contains(&path)
+        || path.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
+        || (path.starts_with("invoices/") && path.ends_with(".json"))
+}
+
 /// The documents commit `rev` holds, by path: each one's blob.
 fn documents_at(root: &Path, rev: &str) -> BTreeMap<String, String> {
     let out = repo::git_in(root, &["ls-tree", "-r", "-z", rev, "--", "bills", "contracts", "invoices"]).unwrap_or_default();
     out.split('\0')
         .filter_map(|e| {
             let (meta, path) = e.split_once('\t')?;
-            let text = path.ends_with("/index") || path.ends_with(".json") || path.ends_with("/.keep") || path.strip_prefix("contracts/").is_some_and(|r| !r.contains('/'));
-            (!text).then(|| (path.to_string(), meta.split_whitespace().nth(2).unwrap_or_default().to_string()))
+            (!own(path)).then(|| (path.to_string(), meta.split_whitespace().nth(2).unwrap_or_default().to_string()))
         })
         .collect()
 }
@@ -761,34 +771,69 @@ fn with(text: &str, block: &str) -> String {
             out.push("");
             out.extend(&lines[spans[i].start..]);
         }
+        // After the last entry: above the lines of the year's end, the
+        // blocks of no entry after it, which stay last (§2.11).
         None => {
-            out.extend(&lines);
+            let end = (0..spans.len()).rev().take_while(|&i| orders[i].is_none()).last().map_or(lines.len(), |i| spans[i].start);
+            out.extend(&lines[..end]);
             if out.last().is_some_and(|l| !l.trim().is_empty()) {
                 out.push("");
             }
             out.extend(&mine);
             out.push("");
+            out.extend(&lines[end..]);
         }
     }
     joined(out)
 }
 
 /// The lines of each comment of a block by its id: its tag's, then those of
-/// its text, as `model::roles` reads them.
+/// its text, as `model::roles` reads them. A comment's tag written again is
+/// one tag, and a line of its text under it that the text above holds
+/// already is one line (§8): a comment pasted twice is the comment once.
 fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
     let lines: Vec<&str> = block.lines().collect();
     let mut out: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    let mut at: Option<String> = None;
+    // The comment whose text the lines are, and whether its tag is one
+    // written again.
+    let mut at: Option<(String, bool)> = None;
+    let text = |l: &str| model::comment_text(l).map(|t| t.trim_end().to_string());
     for (l, role) in lines.iter().zip(model::roles(&lines)) {
         match role {
             model::Role::Comment => {
                 let c = l.strip_prefix("    ; comment: ").unwrap_or_default().trim().to_string();
+                let again = out.contains_key(&c);
                 out.entry(c.clone()).or_default();
-                at = Some(c);
+                at = Some((c, again));
             }
-            model::Role::Text => out.entry(at.clone().unwrap_or_default()).or_default().push(l),
+            model::Role::Text => {
+                let (c, again) = at.clone().unwrap_or_default();
+                let held = out.entry(c).or_default();
+                if !(again && held.iter().any(|h| text(h) == text(l))) {
+                    held.push(l);
+                }
+            }
             model::Role::Tag => {}
             _ => at = None,
+        }
+    }
+    out
+}
+
+/// Each comment of a year's journal `text`, by its id, as abo reads it
+/// (`comments`): the entry it is on, and its text, a line each, its form
+/// aside. A comment's id in two blocks is the first's.
+pub(super) fn comment_texts(text: &str) -> BTreeMap<usize, (model::EntryId, Vec<String>)> {
+    let text = model::formed(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = BTreeMap::new();
+    for s in spans(&lines) {
+        let block = &lines[s];
+        let Some(&id) = ids(block).first() else { continue };
+        for (c, ls) in comments(&block.join("\n")) {
+            let Ok(c) = c.parse::<usize>() else { continue };
+            let t = ls.iter().filter_map(|l| model::comment_text(l)).map(|t| t.trim_end().to_string()).collect();
+            out.entry(c).or_insert((id, t));
         }
     }
     out
@@ -974,6 +1019,35 @@ fn noted(then: &str, now: &str) -> String {
     out.join("\n")
 }
 
+/// `text`, a year's journal, with the lines of entry `id`'s own, as abo's
+/// last commit holds its block, `mine` — its id line, tags and comments —
+/// taken out of each block that holds its id but is another entry's: one
+/// that says what that entry's block says in abo's last commit, `then`,
+/// and not what `mine` says. A line both entries hold stays.
+fn unclaimed(text: &str, id: model::EntryId, mine: &str, then: &BTreeMap<Key, (String, String)>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut drop = vec![false; lines.len()];
+    let own = split(mine).2;
+    for s in spans(&lines) {
+        let block = &lines[s.clone()];
+        let b = bare(&block.join("\n"));
+        if !ids(block).contains(&id) || b == bare(mine) {
+            continue;
+        }
+        let Some((_, theirs)) = ids(block).into_iter().filter(|j| *j != id).find_map(|j| then.get(&Key::Id(j)).filter(|(_, t)| bare(t) == b)) else { continue };
+        let theirs = split(theirs).2;
+        for l in own.iter().filter(|l| !theirs.contains(l)) {
+            if let Some(i) = s.clone().find(|&i| !drop[i] && lines[i].trim_end() == l.as_str()) {
+                drop[i] = true;
+            }
+        }
+    }
+    if !drop.contains(&true) {
+        return text.to_string();
+    }
+    joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect())
+}
+
 /// `text` with the lines of `block` taken out where they first stand
 /// together, and a blank line by them; and whether they were.
 fn cut(text: &str, block: &str) -> (String, bool) {
@@ -1052,6 +1126,16 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
         Part::Block(k) => Some(k),
         _ => None,
     }) {
+        // A block of the key that abo's last commit held as another
+        // entry's, which says what that one's said there, is that entry's:
+        // the lines of this entry's own found in it, as its id line moved
+        // there, are taken out of it, and the block and its notes stay
+        // with that entry (§8).
+        if let (Key::Id(id), Some((_, mine))) = (key, then.get(key)) {
+            for text in years.values_mut() {
+                *text = unclaimed(text, *id, mine, &then);
+            }
+        }
         let mut had = false;
         for text in years.values_mut() {
             let (t, found) = takings(text, |b| of(b, key), false);
@@ -1115,7 +1199,9 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     }
     for p in parts {
         match p {
-            Part::File(f) => match h.files.get(f) {
+            // A document no line of its index names is taken out, whatever
+            // abo's last commit holds at its path (§8).
+            Part::File(f) => match h.files.get(f).filter(|_| whole(f)) {
                 Some(t) => drop(puts.insert(f.clone(), t.clone().into_bytes())),
                 None => gone.push(f.clone()),
             },
@@ -1146,9 +1232,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
 /// Whether `k` is a file abo alone writes whole (P2): the settings, the
 /// partners, an agreement, an index, an invoice's `.json`.
 fn whole(k: &str) -> bool {
-    ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&k)
-        || k.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
-        || (k.starts_with("invoices/") && k.ends_with(".json"))
+    ["abo.toml", "partners.toml"].contains(&k) || own(k)
 }
 
 /// What `abo restore` writes where the books cannot be read, read from no
