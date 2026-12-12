@@ -1202,7 +1202,9 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
                 // The same lines, but for a carriage return: the line that has it.
                 let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).or_else(|| a.split('\n').position(|l| l.ends_with('\r'))).unwrap_or(a.lines().count().min(b.lines().count()));
                 let line = (at + 1).min(a.lines().count().max(1));
-                problems.push(format!("{name}:{line}: not as abo writes it{}{}", differs(a, b, at), derived(a, line - 1)));
+                let how = differs(a, b, at);
+                let derived = if how.starts_with(": abo writes a blank line") { "" } else { derived(a, line - 1) };
+                problems.push(format!("{name}:{line}: not as abo writes it{how}{derived}"));
             }
             (None, _) => problems.push(format!("{name}: missing")),
             // A journal of its own, included by hand: tidying would take
@@ -1225,6 +1227,9 @@ fn differs(a: &str, b: &str, at: usize) -> String {
     let q = |l: &str| format!("`{}`", l.chars().map(|c| if c.is_control() { c.escape_debug().to_string() } else { c.to_string() }).collect::<String>());
     // Split at newlines alone, so that a carriage return shows, as `\r`.
     match (a.split('\n').nth(at).filter(|l| !l.is_empty() || at + 1 < a.split('\n').count()), b.split('\n').nth(at).filter(|l| !l.is_empty() || at + 1 < b.split('\n').count())) {
+        // Entries begin at their date lines; the blank line between them
+        // is form alone (MODEL.md §7.2).
+        (Some(x), Some("")) if !x.trim().is_empty() => format!(": abo writes a blank line above {}", q(x)),
         (Some(x), Some(y)) => format!(": it says {}, where abo writes {}", q(x), q(y)),
         (Some(x), None) => format!(": {} and what follows it abo does not write", q(x)),
         (None, Some(y)) => format!(": abo writes {} after it", q(y)),

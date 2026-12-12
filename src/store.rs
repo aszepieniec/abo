@@ -235,19 +235,16 @@ impl Store {
         if let Some(g) = by_abo {
             for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
                 let lines: Vec<&str> = text.lines().collect();
-                // Each block, between blank lines, with an id above those
-                // given: set aside whole, with the blank line after it.
+                // Each block, begun at its date line (§8), with an id above
+                // those given: set aside whole, with the blank line after it.
                 let mut out = vec![false; lines.len()];
-                let mut start = 0;
-                for i in 0..=lines.len() {
-                    if i == lines.len() || lines[i].trim().is_empty() {
-                        let id = lines[start..i].iter().take_while(|l| !model::posted(l)).any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
-                        if id {
-                            // Last in its file, with the blank line before.
-                            let (from, to) = if i < lines.len() { (start, i + 1) } else { (start - usize::from(start > 0), i) };
-                            out[from..to].iter_mut().for_each(|x| *x = true);
-                        }
-                        start = i + 1;
+                let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
+                for s in last::spans(&lines) {
+                    let id = lines[s.clone()].iter().take_while(|l| !model::posted(l)).any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
+                    if id {
+                        // Last in its file, with the blank line before.
+                        let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
+                        out[from..to].iter_mut().for_each(|x| *x = true);
                     }
                 }
                 let typed = |i: usize| out[i];
@@ -511,6 +508,12 @@ impl Store {
         let said: Vec<String> = self.differences.iter().map(|d| d.said.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default().to_string()).collect();
         if paths.is_empty() {
             bail!("`abo restore` found nothing to write back, where the books differ from abo's last commit:\n  {}\nthis is a bug in abo", said.join("\n  "));
+        }
+        // It commits no books abo cannot read: what cannot be read so is a
+        // person's (§8).
+        let after = last::applied(text_files(&self.root)?, &(puts.clone(), gone.clone()));
+        if let (None, problems) = read_files(&self.root, &after, None) {
+            bail!("`abo restore` writes nothing: what abo's last commit holds put back, the books could not be read:\n  {}\nWhat cannot be read is not abo's alone: mend it by hand at the line named, and commit that; `abo restore` then puts back the rest", problems.join("\n  "));
         }
         let what = "Put back what abo's last commit holds";
         let argv = vec!["restore".to_string()];
@@ -1738,7 +1741,11 @@ fn once_each<'a>(root: &Path, files: impl Iterator<Item = &'a String>) -> Option
 /// terms, `journal/2026.journal:15`, with the reason it gives, the lines of
 /// text it shows and its advice on troubleshooting left out.
 fn hledger_cannot(e: &str) -> String {
-    let e = e.strip_prefix("hledger: Error: ").unwrap_or(e);
+    let mut e = e.strip_prefix("hledger: Error: ").unwrap_or(e);
+    // The file that includes it, named first, is not where it is.
+    while let Some((_, r)) = e.split_once('\n').filter(|(l, _)| l.starts_with("in file included from ")) {
+        e = r;
+    }
     let (first, rest) = e.split_once('\n').unwrap_or((e, ""));
     // `/…/journal/2026.journal:15:62:`, or a reason on that line.
     let place = first.trim_end_matches(':').rsplit_once("/journal/").and_then(|(_, f)| {

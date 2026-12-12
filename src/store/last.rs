@@ -198,19 +198,29 @@ fn year(k: &str) -> bool {
     k.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The runs of lines of `lines` between blank lines, each as the range of
-/// its lines.
-fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
+/// The blocks of a year's journal `lines`, each as the range of its lines,
+/// as hledger reads entries: one begins at each date line, a line at the
+/// line's start that is no comment, with the lines of their own begun by
+/// `;`, `#` or `*` directly above it; a blank line ends one and begins none
+/// (MODEL.md §8).
+pub(super) fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let mut out = vec![];
-    let mut start = None;
+    let mut start: Option<usize> = None;
+    // Whether the block begun holds its date line yet.
+    let mut dated = false;
     for (i, l) in lines.iter().enumerate() {
-        match (l.trim().is_empty(), start) {
-            (false, None) => start = Some(i),
-            (true, Some(s)) => {
+        let blank = l.trim().is_empty();
+        let own = l.starts_with([';', '#', '*']);
+        let head = !blank && !own && !l.starts_with([' ', '\t']);
+        if blank || ((own || head) && dated) {
+            if let Some(s) = start.take() {
                 out.push(s..i);
-                start = None;
             }
-            _ => {}
+            dated = false;
+        }
+        if !blank {
+            start.get_or_insert(i);
+            dated |= head;
         }
     }
     if let Some(s) = start {
@@ -651,6 +661,9 @@ fn with(text: &str, block: &str) -> String {
     match place {
         Some(i) => {
             out.extend(&lines[..spans[i].start]);
+            if out.last().is_some_and(|l| !l.trim().is_empty()) {
+                out.push("");
+            }
             out.extend(&mine);
             out.push("");
             out.extend(&lines[spans[i].start..]);
@@ -1019,12 +1032,21 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
         }
     }
     let (puts, gone) = restored(root, h, None, &parts)?;
-    let mut files = disk;
-    for (k, b) in &puts {
-        files.insert(k.clone(), String::from_utf8_lossy(b).into_owned());
-    }
-    for k in &gone {
-        files.remove(k);
-    }
+    let files = applied(disk, &(puts.clone(), gone.clone()));
     Ok(((puts, gone), said, files))
+}
+
+/// The text files `disk` with what `abo restore` writes, `r`, written:
+/// the books it would leave, to be read before anything is written.
+pub(super) fn applied(mut disk: Files, r: &Restored) -> Files {
+    let (puts, gone) = r;
+    for (k, b) in puts {
+        if disk.contains_key(k) || k.starts_with("journal/") || whole(k) {
+            disk.insert(k.clone(), String::from_utf8_lossy(b).into_owned());
+        }
+    }
+    for k in gone {
+        disk.remove(k);
+    }
+    disk
 }

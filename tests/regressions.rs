@@ -6516,3 +6516,64 @@ fn restore_writes_again_an_include_line_typed_with_a_space() {
     assert_eq!(read(&dir, "journal/main.journal"), main);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+// ---- found by the careless-user swarm on d1162e8 (round 8) ----
+
+/// Two entries of abo's, the second `rest`, `Ink` on 2027-02-04, after
+/// `first`; the year's journal as abo wrote it.
+fn two_entries(name: &str, first: impl Fn(&Path)) -> (PathBuf, String) {
+    let dir = books(name, &["--vat", "none"]);
+    first(&dir);
+    ok(&dir, &["post", "--date", "2027-02-04", "--desc", "Ink", "Expenses:General 3", "Assets:Bank"]);
+    (dir.clone(), read(&dir, "journal/2027.journal"))
+}
+
+/// The blank line between two entries of abo's taken out: the second was
+/// said as changed by hand, and the restore advised wrote it again beside
+/// itself, committing books abo could not read. hledger begins an entry
+/// at its date line: the blank line is form, which tidy writes back
+/// (MODEL §8, §7.2).
+#[test]
+fn a_blank_line_taken_out_between_entries_is_form() {
+    let (dir, j) = two_entries("r8-blank", |d| drop(ok(d, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"])));
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("\n\n2027-02-04", "\n2027-02-04", 1)).unwrap();
+    by_hand(&dir, "no blank line");
+    let said = checked(&dir);
+    assert!(said.contains("journal/2027.journal:5: not as abo writes it: abo writes a blank line above `2027-02-04 Ink`") && !said.contains("abo restore"), "{said}");
+    ok(&dir, &["tidy"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// The same after an invoice: restore dropped the entry after it, its
+/// tags read as notes of the invoice's last posting, and the next entry
+/// named a debt no longer there. No entry is dropped, and nothing is
+/// said of the invoice's postings.
+#[test]
+fn a_blank_line_taken_out_after_an_invoice_drops_no_entry() {
+    let (dir, j) = two_entries("r8-blank-invoice", |d| drop(invoice(d, "2027-0001", "2027-02-01", "100")));
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("\n\n2027-02-04", "\n2027-02-04", 1)).unwrap();
+    by_hand(&dir, "no blank line");
+    let said = checked(&dir);
+    assert!(said.contains("abo writes a blank line above `2027-02-04 Ink`") && !said.contains("postings follow") && !said.contains("abo restore"), "{said}");
+    ok(&dir, &["tidy"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+}
+
+/// A character typed on the blank line between two entries, `:`: restore
+/// wrote the next entry's `; id:` line under the one above, a line abo's
+/// last commit never held. hledger cannot read it: said at its line, and
+/// restore writes nothing.
+#[test]
+fn a_character_on_the_blank_line_between_entries_is_said_at_its_line() {
+    let (dir, j) = two_entries("r8-colon", |d| drop(ok(d, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"])));
+    let typed = j.replacen("\n\n2027-02-04", "\n:\n2027-02-04", 1);
+    std::fs::write(dir.join("journal/2027.journal"), &typed).unwrap();
+    by_hand(&dir, "a colon");
+    let said = checked(&dir);
+    assert!(said.contains("journal/2027.journal:5: hledger cannot read it: unexpected ':'"), "{said}");
+    let head = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&dir).output().unwrap().stdout;
+    assert!(!abo(&dir, &["restore"]).status.success());
+    assert_eq!(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&dir).output().unwrap().stdout, head);
+    assert_eq!(read(&dir, "journal/2027.journal"), typed);
+}
