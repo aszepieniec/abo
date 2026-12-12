@@ -180,10 +180,12 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     Ok(reread(s, query, extra)?.0)
 }
 
-/// `valued`, and by how much hledger's cost of what is held or owed at a
-/// price, `-B`, differs from abo's reading of its postings' costs: where
-/// hledger reads an entry at another cost, a balance sheet's exchange
-/// differences not realised are of hledger's cost (MODEL.md §8).
+/// `valued`, and what is held or owed at a price comes to not realised:
+/// each such line's value less its cost, the one price its line is at
+/// found once, for both (MODEL.md §5.2). Its cost abo's share of its lots',
+/// moved by as much as hledger's cost of it, `-B`, differs from abo's
+/// reading of its postings' costs: where hledger reads an entry at another
+/// cost, the difference is of hledger's cost (MODEL.md §8).
 fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, Bag)>, Decimal)> {
     let home = s.books.config.company.currency.clone();
     let with = |more: &[&str]| -> Result<BTreeMap<String, Bag>> {
@@ -254,6 +256,20 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
         }
         Some(v)
     };
+    // Of what is held, or owed, abo's share of its lots' cost, those taken
+    // in with no cost at none. None where abo holds no lot of a commodity
+    // there, which hledger alone reads: at its value, as its line.
+    // ponytail: an account holding such a commodity beside another is all at its value
+    let lots_cost = |a: &str, bag: &Bag| -> Option<Decimal> {
+        let side = crate::model::Books::side(&debts, a);
+        bag.iter().filter(|(_, q)| !q.is_zero()).try_fold(Decimal::ZERO, |v, (c, q)| {
+            if *c == home {
+                return Some(v + q);
+            }
+            let (held, cost) = lots.get(&(c.clone(), side))?.iter().fold((Decimal::ZERO, Decimal::ZERO), |(h, k), l| (h + l.0, k + l.1));
+            (!held.is_zero()).then(|| v + q * (cost / held))
+        })
+    };
     // An exchange's conversion, `equity:conversion:EUR-USD:USD`, by its pair.
     let pair = |a: &str| a.starts_with("equity:conversion:").then(|| a.rsplit_once(':').map_or(a, |(p, _)| p).to_string());
     let priced = |a: &str| match pair(a) {
@@ -275,7 +291,7 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
         let home_of = |m: &BTreeMap<String, Bag>| m.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default();
         (home_of(&at_cost) - home_of(&own)) - (home_of(&read_cost) - home_of(&read))
     };
-    let mut moved = Decimal::ZERO;
+    let mut open = Decimal::ZERO;
     // Of those, income, expenses and equity at what they cost, else at the
     // price of their day, as abo values its own.
     let then = format!("--value=then,{home}");
@@ -285,7 +301,9 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
         .map(|(a, bag)| {
             let valued = match crate::model::class(a) {
                 "Assets" | "Liabilities" if priced(a) => {
-                    moved += reread(a);
+                    if let Some(cost) = lots_cost(a, bag) {
+                        open += at_price.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default() - cost - reread(a);
+                    }
                     at_price.get(a).cloned()
                 }
                 "Assets" | "Liabilities" => at_lot_cost(a, bag)
@@ -303,7 +321,7 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
         })
         .filter(|(_, bag, valued)| !nought(bag) || !nought(valued))
         .collect();
-    Ok((lines, moved))
+    Ok((lines, open))
 }
 
 /// The days hledger's `extra` flags report on, as far as abo reads them:
@@ -342,7 +360,7 @@ fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) 
     let mut total = Bag::new();
     let mut lines = Vec::new();
     // Exchanges' conversion is said apart, from what they gained (balance_sheet).
-    let (lines_valued, moved) = reread(s, &top(account), extra)?;
+    let (lines_valued, open) = reread(s, &top(account), extra)?;
     for (name, bag, valued) in lines_valued.into_iter().filter(|(n, ..)| !n.starts_with("equity:conversion:")) {
         add(&mut total, &valued, sign);
         let mut shown = Bag::new();
@@ -356,7 +374,7 @@ fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) 
         lines.push(line);
     }
     let t = amounts(&s.books, &total);
-    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total, moved))
+    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total, open))
 }
 
 /// Equity's line for what exchanges come to, valued at the latest prices
@@ -589,14 +607,15 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     // the latest price, or at cost where there is none (`valued`).
     let extra = vec!["-H", "-e", end.as_str()];
 
-    let (assets, asset_total, moved_a) = section(s, "Assets", "assets", &extra, false)?;
-    let (liabilities, liability_total, moved_l) = section(s, "Liabilities", "liabilities", &extra, true)?;
+    let (assets, asset_total, open_a) = section(s, "Assets", "assets", &extra, false)?;
+    let (liabilities, liability_total, open_l) = section(s, "Liabilities", "liabilities", &extra, true)?;
     let (mut equity, mut equity_total, _) = section(s, "Equity", "equity", &extra, true)?;
     // What exchanges gained on what is held or owed still: its value less its cost.
     let day = crate::model::ymd(date);
     let home = s.books.config.company.currency.clone();
-    // Of hledger's cost, where it reads an entry at another (`reread`).
-    let open = s.books.not_realised(day) - moved_a - moved_l;
+    // Each line at a price less its cost, of hledger's cost where it reads
+    // an entry at another (`reread`).
+    let open = open_a + open_l;
     if !crate::model::round(open, s.books.places(&home)).is_zero() {
         let bag: Bag = [(home.clone(), open)].into();
         add(&mut equity_total, &bag, Decimal::ONE);

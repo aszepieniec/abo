@@ -1945,13 +1945,21 @@ impl Books {
         self.config.payment.values().next().map_or_else(|| self.moved_to("Assets:Bank").unwrap_or("Assets:Bank".into()), |o| o.account.clone())
     }
 
+    /// Whether payment `p` writes off what it takes off its debt, in part or
+    /// whole: it posts to income or an expense, the exchange accounts aside,
+    /// where a payment books the difference its cost makes. abo's one test,
+    /// for a debt's status and whoever says how each payment settled it.
+    pub fn writes_off(&self, p: EntryId) -> bool {
+        self.postings(p).iter().any(|x| matches!(class(&x.account), "Income" | "Expenses") && !ops::exchange(self, &x.account))
+    }
+
     /// Debt `d`'s status: none but for a bill or an invoice.
     pub fn status(&self, d: EntryId, standing: &[bool]) -> Option<Status> {
         let owed = self.debt(d)?.owed.quantity;
         let open = self.open(d, standing);
         Some(match () {
             _ if !standing[d] => Status::Cancelled,
-            _ if open.is_zero() && self.payments(d, standing).iter().any(|&p| self.postings(p).iter().any(|x| matches!(class(&x.account), "Income" | "Expenses") && x.account != ops::EXCHANGE_GAINS && x.account != ops::EXCHANGE_LOSSES)) => Status::WrittenOff,
+            _ if open.is_zero() && self.payments(d, standing).iter().any(|&p| self.writes_off(p)) => Status::WrittenOff,
             _ if open.is_zero() => Status::Settled,
             _ if open < owed => Status::PartPaid,
             _ => Status::Open,
