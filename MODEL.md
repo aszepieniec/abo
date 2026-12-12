@@ -2225,9 +2225,13 @@ it; a date line is any line at the line's start that is no comment, as
 hledger begins an entry at each. A blank line, or one of spaces alone, ends a block
 and begins none. One missing between two entries, or one too many, is a
 matter of form, which tidying writes as abo writes it, and changes nothing
-compared. A date line that is no date, as `:` typed on the blank line
-between two entries, is a block of no entry: hledger cannot read it, and
-it is said at its line; `abo restore` writes nothing in its place.
+compared. A line at the line's start begun by no date, directly under a
+block's lines and above none that begins a block, as `7` typed before a
+posting's account, is a line of that block, garbled: the entry differs,
+and `abo restore` puts it back. One that stands alone, as `:` typed on
+the blank line between two entries, is a block of no entry: hledger
+cannot read it, and it is said at its line; `abo restore` writes nothing
+in its place.
 
 An entry is compared as read: its date,
 description, postings and tags, its comments apart; an invoice's or credit
@@ -2248,7 +2252,8 @@ written back, the notes on it kept as on a block of its id. In a block with
 no `; id:` line, a line under the date line whose comment is `id` with one
 word at most after it, as `; id 2`, is its id line garbled, not a note;
 so is one with a posting typed before its `;`, as ` 7  ; id: 3`, which is
-no posting either. A block so garbled is of the id its line gives, where
+no posting either; and a `; id:` line with more after its id, as a
+posting run into it, gives that id. A block so garbled is of the id its line gives, where
 abo's last commit holds that entry and no other block is of it: `abo
 restore` writes the entry in its place, never beside it.
 A year's journal it writes is included in `main.journal`. A block is of

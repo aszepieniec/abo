@@ -212,17 +212,20 @@ fn year(k: &str) -> bool {
 /// The blocks of a year's journal `lines`, each as the range of its lines,
 /// as hledger reads entries: one begins at each date line, a line at the
 /// line's start that is no comment, with the lines of their own begun by
-/// `;`, `#` or `*` directly above it; a blank line ends one and begins none
-/// (MODEL.md §8).
+/// `;`, `#` or `*` directly above it; a blank line ends one and begins none.
+/// A line at the line's start begun by no date, under a block's lines, is
+/// one of them garbled, where the next line begins no block (MODEL.md §8).
 pub(super) fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let mut out = vec![];
     let mut start: Option<usize> = None;
     // Whether the block begun holds its date line yet.
     let mut dated = false;
+    let begins = |l: &str| !l.trim().is_empty() && !l.starts_with([' ', '\t']);
     for (i, l) in lines.iter().enumerate() {
         let blank = l.trim().is_empty();
         let own = l.starts_with([';', '#', '*']);
-        let head = !blank && !own && !l.starts_with([' ', '\t']);
+        let garbled = dated && !own && !dates(l) && !lines.get(i + 1).is_some_and(|n| begins(n));
+        let head = !blank && !own && !l.starts_with([' ', '\t']) && !garbled;
         if blank || ((own || head) && dated) {
             if let Some(s) = start.take() {
                 out.push(s..i);
@@ -238,6 +241,13 @@ pub(super) fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
         out.push(s..lines.len());
     }
     out
+}
+
+/// Whether `l` begins with what hledger may read as a date: digits, a
+/// separator, `-`, `/` or `.`, and a digit.
+fn dates(l: &str) -> bool {
+    let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < l.len() && rest.strip_prefix(['-', '/', '.']).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// A block's date line: its first that is neither indented nor a comment.
@@ -653,8 +663,10 @@ fn id_line(l: &str) -> bool {
 /// The id a block's id line, garbled, gives: where it has no `; id:` line,
 /// and its first garbled one names a number (§8).
 fn garbled(block: &[&str]) -> Option<model::EntryId> {
-    if tagged(block).any(|l| l.starts_with("    ; id: ")) {
-        return None;
+    // One that gives no id, `; id: 7` with a posting run into it, gives
+    // its first word.
+    if let Some(l) = tagged(block).find_map(|l| l.strip_prefix("    ; id: ")) {
+        return ids(block).is_empty().then(|| l.split_whitespace().next()?.parse().ok()).flatten();
     }
     let date = block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*']))?;
     for l in &block[date + 1..] {

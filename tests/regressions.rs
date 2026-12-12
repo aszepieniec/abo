@@ -6577,7 +6577,8 @@ fn an_id_line_garbled_into_a_posting_is_put_back_in_its_place() {
 /// A character typed on the blank line between two entries, `:`: restore
 /// wrote the next entry's `; id:` line under the one above, a line abo's
 /// last commit never held. hledger cannot read it: said at its line, and
-/// restore writes nothing.
+/// restore writes nothing. One typed before a posting's account, under
+/// it, is of that entry, which restore puts back (MODEL §8).
 #[test]
 fn a_character_on_the_blank_line_between_entries_is_said_at_its_line() {
     let (dir, j) = two_entries("r8-colon", |d| drop(ok(d, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"])));
@@ -6590,6 +6591,12 @@ fn a_character_on_the_blank_line_between_entries_is_said_at_its_line() {
     assert!(!abo(&dir, &["restore"]).status.success());
     assert_eq!(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&dir).output().unwrap().stdout, head);
     assert_eq!(read(&dir, "journal/2027.journal"), typed);
+    // A character typed before a posting's account is of the entry above:
+    // put back.
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    Assets:Bank", "7   Assets:Bank", 1)).unwrap();
+    by_hand(&dir, "a seven");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
 }
 
 /// A note added to an entry whose id was then typed as another entry's:
