@@ -525,9 +525,17 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
         let ps = m.postings(id);
         // What a payment or write-off takes off its debt: at its share of the
-        // debt's cost, which may be nought, the parts before having taken it all.
-        let owed_on = match &e.kind {
-            Kind::Payment { of, .. } => m.debt(*of).map(|d| d.account),
+        // debt's cost, which may be nought, the parts before having taken it all;
+        // and what its reversal, or a reversal of that, gives back.
+        let mut taken = id;
+        while let Some(Kind::Reversal { of, .. }) = m.entry(taken).map(|e| &e.kind) {
+            if *of >= taken {
+                break;
+            }
+            taken = *of;
+        }
+        let owed_on = match m.entry(taken).map(|e| &e.kind) {
+            Some(Kind::Payment { of, .. }) => m.debt(*of).map(|d| d.account),
             _ => None,
         };
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
