@@ -183,11 +183,11 @@ pub(super) fn given(f: &Files) -> usize {
     f.iter()
         .filter(|(k, _)| k.starts_with("journal/"))
         .flat_map(|(k, t)| {
-            let main = k == "journal/main.journal";
-            t.lines().filter_map(move |l| match main {
-                true => l.strip_prefix("; next id: ")?.trim().parse::<usize>().ok().map(|n| n.saturating_sub(1)),
-                false => l.strip_prefix("    ; id: ")?.trim().parse().ok(),
-            })
+            let lines: Vec<&str> = t.lines().collect();
+            match k == "journal/main.journal" {
+                true => lines.iter().filter_map(|l| l.strip_prefix("; next id: ")?.trim().parse::<usize>().ok().map(|n| n.saturating_sub(1))).collect::<Vec<_>>(),
+                false => spans(&lines).into_iter().flat_map(|s| ids(&lines[s])).collect(),
+            }
         })
         .max()
         .unwrap_or(0)
@@ -226,18 +226,25 @@ fn date_line<'a>(block: &[&'a str]) -> Option<&'a str> {
 
 /// The key of a block abo writes, if it is one.
 fn key(block: &[&str]) -> Option<Key> {
-    if let Some(id) = block.iter().find_map(|l| l.strip_prefix("    ; id: ")?.trim().parse().ok()) {
+    if let Some(&id) = ids(block).first() {
         return Some(Key::Id(id));
     }
-    let balance = block.iter().find_map(|l| l.strip_prefix("    ; statement: "))?;
+    let balance = tagged(block).find_map(|l| l.strip_prefix("    ; statement: "))?;
     let head = date_line(block)?;
     let (date, rest) = head.split_once(' ')?;
     Some(Key::Statement(rest.strip_prefix("Statement of ")?.trim().to_string(), balance.split_whitespace().last()?.to_string(), date.parse().ok()?))
 }
 
-/// Each id a block's `; id:` lines give, in their order.
+/// The lines of a block that may hold its entry's tags: those before its
+/// first posting (§2.11).
+fn tagged<'a>(block: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    block.iter().copied().take_while(|l| !model::posted(l))
+}
+
+/// Each id a block's `; id:` lines give, in their order: those between its
+/// date line and its first posting; one under a posting is a note.
 fn ids(block: &[&str]) -> Vec<model::EntryId> {
-    block.iter().filter_map(|l| l.strip_prefix("    ; id: ")?.trim().parse().ok()).collect()
+    tagged(block).filter_map(|l| l.strip_prefix("    ; id: ")?.trim().parse().ok()).collect()
 }
 
 /// Whether `block` is of `key`: an entry's, of each id its `; id:` lines
@@ -958,7 +965,7 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
         let lines: Vec<&str> = text.lines().collect();
         for s in spans(&lines) {
             let block = &lines[s];
-            if ids(block).is_empty() && block.iter().any(|l| l.starts_with("    ; id: ")) {
+            if ids(block).is_empty() && tagged(block).any(|l| l.starts_with("    ; id: ")) {
                 let head = date_line(block).unwrap_or_default();
                 said.push(format!("{k}: {:?}, an entry whose `; id:` gives no id, taken out", head.split(';').next().unwrap_or_default().trim_end()));
                 parts.push(Part::Typed(k.clone(), block.join("\n")));

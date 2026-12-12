@@ -824,7 +824,9 @@ struct DeclNotes {
 
 The places are hledger's. An indented comment line under a date line, before
 the first posting, belongs to the entry; one under a posting, to that
-posting. Under `; id:` and above the postings, a line `; k: v` whose key
+posting. An entry's tags are on the lines between its date line and its
+first posting: a line `; id: N` under a posting is a note of that posting,
+which holds a tag of abo's own, and gives no id. Under `; id:` and above the postings, a line `; k: v` whose key
 is a tag of abo's own (§7.2) is one of the entry's tags, not a note; any
 other comment line there is a note of the entry, which `render` writes
 above `; id:`. A line of its own between entries, begun by `;`, `#` or `*`,
@@ -2200,7 +2202,8 @@ them, above it, on its date line, under it and on each posting by its
 place, one on a posting it does not hold under its last. One taken out, and there under an id
 abo's last commit does not hold or none, is that block written back; a
 year's journal it writes is included in `main.journal`. A block is of
-each id its `; id:` lines give. A block of an id abo's last commit holds
+each id its `; id:` lines between its date line and its first posting
+give. A block of an id abo's last commit holds
 is abo's, whatever its tags say: one whose tags were changed to name no
 kind, or another, or that was given a second `; id:` line, is put back.
 More than one block of one id, as a copy of the block leaves, or a commit

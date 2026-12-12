@@ -736,7 +736,15 @@ fn own_tags(f: &Files) -> Vec<String> {
 pub const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
 
 fn by_hand(block: &[(usize, &str)]) -> bool {
-    !block.iter().any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
+    !block.iter().take_while(|(_, l)| !posted(l)).any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
+}
+
+/// Whether `l`, a line of a block, is a posting's: indented, and no
+/// comment. An entry's tags are on the lines between its date line and its
+/// first posting; a comment line under a posting is that posting's note,
+/// never one of the entry's tags (MODEL §2.11).
+pub fn posted(l: &str) -> bool {
+    l.starts_with([' ', '\t']) && !l.trim().is_empty() && !l.trim_start().starts_with(';')
 }
 
 /// Every entry typed by hand into the journal, as hledger reads one: in a
@@ -789,7 +797,7 @@ pub fn hand_ids(f: &Files) -> Vec<(String, usize, String)> {
     let id = |l: &str| l.split_once(';').is_some_and(|(_, c)| tags(c).iter().any(|(k, _)| *k == "id"));
     hand_entries(f)
         .into_iter()
-        .filter(|(_, _, b)| b.iter().any(|(_, l)| id(l)))
+        .filter(|(_, _, b)| b.iter().take_while(|(_, l)| !posted(l)).any(|(_, l)| id(l)))
         .map(|(n, at, b)| (n, at, b.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n")))
         .collect()
 }
@@ -957,7 +965,7 @@ fn parse_block<'a>(
         if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && postings.is_empty()) {
             return Err(format!("`; id: {v}` gives no id: abo gives each entry a number; `abo restore` takes out an entry with an id abo's last commit does not hold"));
         }
-        ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
+        ours |= postings.is_empty() && (line.starts_with("    ; id: ") || line.starts_with("    ; statement: "));
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
         if let (Some(t), false) = (&note, ours) {
             said.on.lines.push(t.clone());
@@ -1143,7 +1151,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
     let mut renumbered = false;
     for (name, text) in f.iter().filter(|(k, _)| read_year(f, k)) {
         for block in blocks(text) {
-            let said: Vec<(usize, &str, &str)> = block.iter().filter_map(|(at, l)| l.trim_start().strip_prefix(';').map(|c| (*at, c))).flat_map(|(at, c)| tags(c).into_iter().map(move |(k, v)| (at, k, v))).collect();
+            let said: Vec<(usize, &str, &str)> = block.iter().take_while(|(_, l)| !posted(l)).filter_map(|(at, l)| l.trim_start().strip_prefix(';').map(|c| (*at, c))).flat_map(|(at, c)| tags(c).into_iter().map(move |(k, v)| (at, k, v))).collect();
             let (Some(id), Some(&(at, _, issued))) = (said.iter().find(|t| t.1 == "id").and_then(|t| t.2.parse::<usize>().ok()), said.iter().find(|t| t.1 == "invoice")) else { continue };
             let Some(now) = m.number_text(id).filter(|n| n != issued) else { continue };
             renumbered = true;
@@ -1261,9 +1269,10 @@ fn place(f: &Files, of: &super::check::Subject, first_by_hand: EntryId) -> Optio
             let tag = format!("    ; id: {id}");
             journals().find_map(|(name, text)| {
                 let lines: Vec<&str> = text.lines().collect();
-                let at = lines.iter().position(|l| *l == tag)?;
-                // The date line: the last before it that is not indented.
-                let start = (0..at).rev().find(|&i| !lines[i].starts_with(' ')).unwrap_or(at);
+                // Its tag, between its date line and its first posting.
+                let start = |at: usize| (0..at).rev().find(|&i| !lines[i].starts_with(' ')).unwrap_or(at);
+                let at = (0..lines.len()).find(|&i| lines[i] == tag && !lines[start(i)..i].iter().any(|l| posted(l)))?;
+                let start = start(at);
                 Some(format!("{name}:{}", start + 1))
             })
         }

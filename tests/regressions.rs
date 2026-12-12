@@ -6284,3 +6284,34 @@ fn an_entry_replaced_by_a_rebased_commit_of_another_copy_is_put_back() {
     assert!(!dir.join("invoices/2027/2027-0002.json").exists() && !dir.join("invoices/2027/2027-0002.pdf").exists());
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// A note `; id: 9` under a posting of abo's entry: read as the entry's
+/// id, so check said the entry taken out and restore found nothing ("a
+/// bug in abo"); or, the entry changed too, restore committed it and the
+/// next entry took id 10. An entry's tags are on the lines between its
+/// date line and its first posting: the line is a note that holds a tag
+/// of abo's own, said at its line, kept by restore (MODEL §2.11).
+#[test]
+fn a_note_id_under_a_posting_is_no_id() {
+    let dir = books("r7-posting-id", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-02-04", "--desc", "Ink", "Expenses:General 3", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    let bank = j.lines().find(|l| l.contains("Assets:Bank")).unwrap();
+    let noted = j.replacen(&format!("{bank}\n"), &format!("{bank}\n    ; id: 9\n"), 1);
+    for changed in [false, true] {
+        let text = if changed { noted.replacen("12.50 EUR", "12.60 EUR", 1) } else { noted.clone() };
+        std::fs::write(dir.join("journal/2027.journal"), text).unwrap();
+        by_hand(&dir, "a note under a posting");
+        let said = checked(&dir);
+        assert!(said.contains("journal/2027.journal:5: a note holds `id:`") && !said.contains("was taken out"), "{said}");
+        if changed {
+            ok(&dir, &["restore"]);
+            assert_eq!(read(&dir, "journal/2027.journal"), noted);
+        }
+        std::fs::write(dir.join("journal/2027.journal"), noted.replace("; id: 9", "; id 9")).unwrap();
+        by_hand(&dir, "the note mended");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+    assert_eq!(entry(&dir, &["post", "--date", "2027-03-01", "--desc", "Tea", "Expenses:General 1", "Assets:Bank"]), "3");
+}

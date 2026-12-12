@@ -241,7 +241,7 @@ impl Store {
                 let mut start = 0;
                 for i in 0..=lines.len() {
                     if i == lines.len() || lines[i].trim().is_empty() {
-                        let id = lines[start..i].iter().any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
+                        let id = lines[start..i].iter().take_while(|l| !model::posted(l)).any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
                         if id {
                             // Last in its file, with the blank line before.
                             let (from, to) = if i < lines.len() { (start, i + 1) } else { (start - usize::from(start > 0), i) };
