@@ -352,7 +352,13 @@ For the others it is defined:
   total. Its accounts are those its content names, which `invoice` sets
   where a posting to them in the company's currency goes on its day (N12):
   `Liabilities:VAT:Output:EUR` while `Liabilities:VAT:Output` holds USD.
-- **A reversal's**: those of the entry it names, negated.
+- **A reversal's**: those of the entry it names, negated; but one that
+  makes a payment or write-off stand again, its posting to the debt at a
+  cost, books the part's postings, that posting at the share the part
+  takes again (§5.2) and the difference on the exchange account,
+  `Expenses:ExchangeLosses` above nought, `Income:ExchangeGains` below. A
+  reversal makes a part stand again where it reverts the part's reversal,
+  or the reversal of a reversal that does.
 - **A credit note's**: those of the invoice it names, negated; each to its
   account's account in its commodity, `Liabilities:VAT:Output:EUR`, where
   the account holds another commodity on the credit note's day or a later
@@ -1135,8 +1141,9 @@ not reused: those missing below were rules about a value now derived.
   amounts are shown (§7.4). What abo works out itself, rather than is
   given, is worked out to the commodity's places: an invoice's lines and
   VAT, as printed (G-I1); a payment's or write-off's share of a debt's
-  cost, no more than is left of it, the last part taking what is left, so
-  that the parts sum to the cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
+  cost, no more than is left of it, the last part taking what is left, a
+  part made again by reverting its reversal as a new part is (§5.2), so
+  that the parts standing sum to the cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
   and the amount of a
   posting typed without one, to the places of the amounts typed in its
   commodity where those are more (§2.3).
@@ -1669,7 +1676,19 @@ neither were, and the parts after it keep the shares they took: none is
 worked out again. So the reversal gives the debt back the share the part
 took, realising nothing on the debt's own side, and what is owed again
 holds that share: of 3 USD booked at 2.00 EUR, paid in three parts at
-0.67, 0.67 and 0.66 EUR, the first reverted, 1 USD is owed at 0.67 EUR. Parts that took all of it leave the rest at a cost
+0.67, 0.67 and 0.66 EUR, the first reverted, 1 USD is owed at 0.67 EUR.
+A part made again, by reverting its reversal, takes its share that day
+as a new part of its amount does, with the one it took first for the
+part times the cost over the amount: that share, no more than is left of
+the cost, or what is left, its amount being all that is open. A part
+made at a cost is made again at that share, and what it cost besides is
+booked to the exchange account, a loss above nought, a gain below; one
+paid in the debt's own commodity realises the difference on what it was
+paid from. So the shares of the parts standing sum to the cost, and
+nothing is realised on the debt's own side: of the same debt, the first
+and the last part reverted and 1 USD paid again at 0.67 EUR, the first
+made again takes 0.66 EUR, what is left; with the last not paid again,
+it takes 0.67 EUR, its first share. Parts that took all of it leave the rest at a cost
 of nought, which I-E2 allows: it is paid or written off as any part is,
 and what its payment cost is an exchange loss; its reversal gives the part
 back at a cost of nought, which I-E2 allows too. What a credit

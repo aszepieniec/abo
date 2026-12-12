@@ -7573,3 +7573,81 @@ fn reports_are_made_under_the_c_locale() {
     let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["bs"]).current_dir(&dir).env("ABO_TODAY", TODAY).env("LC_ALL", "C").env("LANG", "C").stdin(Stdio::null()).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
+
+// ---- found by the careless-user swarm on 7dd58a5 (round 12): money ----
+
+/// The posting of entry `id` to the payable, its words one space apart.
+fn payable_of(dir: &Path, id: usize) -> String {
+    let journal = read(dir, "journal/2027.journal");
+    let block = journal.split("\n\n").find(|b| b.lines().any(|l| l.trim() == format!("; id: {id}"))).unwrap_or_else(|| panic!("no entry {id}: {journal}"));
+    block.lines().find(|l| l.contains("Liabilities:Payable")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// A part's reversal reverted after a later part took a share: of 3 USD
+/// booked at 2.00 EUR, paid in parts A, B and C at 0.67, 0.67 and 0.66, A
+/// and C reverted and 1 USD paid again at 0.67, A made again by reverting
+/// its reversal took 0.67 once more, the shares summing to 2.01, a cent
+/// realised on the debt. A part made again takes its share as a new part
+/// does: the one it took first, no more than is left of the cost, or what
+/// is left, being all that is open (I-K1, §5.2). So A takes 0.66, the
+/// cent its share is short booked on the exchange account where it was
+/// paid at a cost, and nothing is realised on the debt's own side. With
+/// room left, a part made again takes the share it took first, at any
+/// depth of reversals.
+#[test]
+fn a_part_made_again_takes_no_more_than_is_left() {
+    // The parts, paid in EUR at a cost or in USD at none: `p` 1 USD, `C`
+    // the rest at a cost of 1 EUR, `r N` entry N reverted; then the entries
+    // whose posting to the payable is at a cost said, in EUR at a cost (by
+    // `p` at a cost too) or in USD (by `p` at none).
+    type Case = (&'static [&'static str], &'static [(usize, &'static str)], &'static [(usize, &'static str)]);
+    let cases: [Case; 5] = [
+        // The swarm's: A (3), B (4), C (5); A back (6), C back (7); D (8); A again (9).
+        (&["p", "p", "p", "r3", "r5", "p", "r6"], &[(9, "1.00 USD @@ 0.66 EUR")], &[]),
+        // So, and then D back (10): the rest at what A and B left, 0.67.
+        (&["p", "p", "p", "r3", "r5", "p", "r6", "r8", "C"], &[(9, "1.00 USD @@ 0.66 EUR"), (11, "1.00 USD @@ 0.67 EUR")], &[(11, "1.00 USD @@ 0.67 EUR")]),
+        // Room left: A again (6) at the share it took, the rest at 0.66.
+        (&["p", "p", "r3", "r5", "C"], &[(6, "1.00 USD @@ 0.67 EUR"), (7, "1.00 USD @@ 0.66 EUR")], &[(7, "1.00 USD @@ 0.66 EUR")]),
+        // A again before D's reversal (9, at 0.66), back (10), D back
+        // (11), A again (12) with room left, at 0.67, the rest at 0.66.
+        (&["p", "p", "p", "r3", "r5", "p", "r6", "r9", "r8", "r10", "C"], &[(9, "1.00 USD @@ 0.66 EUR"), (10, "-1.00 USD @@ 0.66 EUR"), (12, "1.00 USD @@ 0.67 EUR"), (13, "1.00 USD @@ 0.66 EUR")], &[(13, "1.00 USD @@ 0.66 EUR")]),
+        // A again with all that is open: what is left, 0.67.
+        (&["p", "p", "p", "r3", "r6"], &[(7, "1.00 USD @@ 0.67 EUR")], &[]),
+    ];
+    for (i, (steps, at_cost, in_usd)) in cases.into_iter().enumerate() {
+        for usd in [false, true] {
+            let dir = books(&format!("r12-made-again-{i}-{usd}"), &[]);
+            ok(&dir, &["commodity", "add", "USD", "2"]);
+            ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+            ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+            ok(&dir, &["account", "add", "Assets:Dollars"]);
+            ok(&dir, &["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Dollars 10 USD @@ 10.00 EUR", "Equity:Opening"]);
+            ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "T", "Expenses:General 3.00 USD @@ 2.00 EUR", "Liabilities:Payable -3.00 USD @@ 2.00 EUR"]);
+            for (n, step) in steps.iter().enumerate() {
+                let date = format!("2027-02-{:02}", n + 2);
+                match *step {
+                    "p" if usd => ok(&dir, &["pay", "2", "--amount", "1", "--from", "Assets:Dollars", "--date", &date]),
+                    "p" => ok(&dir, &["pay", "2", "--amount", "1", "--cost", "1 EUR", "--date", &date]),
+                    "C" => ok(&dir, &["pay", "2", "--cost", "1 EUR", "--date", &date]),
+                    r => ok(&dir, &["revert", &r[1..], "--date", &date]),
+                };
+            }
+            for (id, posting) in if usd { in_usd } else { at_cost } {
+                assert_eq!(payable_of(&dir, *id), format!("Liabilities:Payable:USD {posting}"), "case {i}, in USD {usd}: entry {id}");
+            }
+            // Settled: the debt's cost all given back, nothing realised on
+            // its side; in USD, what the dollars cost, 1.00 EUR each, less
+            // the shares, 2.00 EUR, less what the rest paid at a cost took.
+            let (realised, not) = exchange_differences(&dir);
+            assert_eq!(not, None, "case {i}, in USD {usd}");
+            let expected = match (usd, steps.last() == Some(&"C")) {
+                (false, _) => None,
+                (true, false) => Some("-1.00"),
+                (true, true) => Some(if i == 1 { "-0.67" } else { "-0.66" }),
+            };
+            assert_eq!(realised.as_deref(), expected, "case {i}, in USD {usd}");
+            assert!(ok(&dir, &["check"]).contains("No problems"), "case {i}, in USD {usd}");
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+}

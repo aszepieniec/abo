@@ -1219,11 +1219,12 @@ fn exchange_notes(b: &model::Books) -> Vec<String> {
 
 /// What a payment booked as an exchange gain or loss, said: it cost more,
 /// or less, than its debt was booked at; or brought in less, or more. A
-/// reversal takes it back.
+/// reversal takes it back; one that makes a part stand again books it as
+/// the part does.
 fn exchanged(b: &model::Books, id: usize) -> String {
     let e = &b.entries[id - 1];
-    let of = match e.kind {
-        model::Kind::Payment { of, .. } => Some(of),
+    let of = match model::remakes(b, id).map_or(&e.kind, |a| &b.entries[a - 1].kind) {
+        model::Kind::Payment { of, .. } => Some(*of),
         _ => None,
     };
     let invoice = of.and_then(|d| b.debt(d)).is_some_and(|d| d.sign > rust_decimal::Decimal::ZERO);
