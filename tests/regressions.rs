@@ -6499,3 +6499,20 @@ fn compare_books_names_an_invoice_to_the_wrong_partner_paid_the_same_day() {
         assert_eq!(said.contains("2027-05-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 300.00, NEW 0, difference -300.00\n"), code == 1, "{said}");
     }
 }
+
+/// A space typed before `include 2027.journal` in main.journal: hledger
+/// reads the year's entries no more, said as taken out by hand, and
+/// `abo restore` found nothing to write back ("a bug in abo"). Restore
+/// writes the line again as abo writes it. Found by the property test
+/// `hand_edits_are_checked_and_tidied`.
+#[test]
+fn restore_writes_again_an_include_line_typed_with_a_space() {
+    let dir = books("r7-include-space", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    let main = read(&dir, "journal/main.journal");
+    std::fs::write(dir.join("journal/main.journal"), main.replace("include 2027", " include 2027")).unwrap();
+    by_hand(&dir, "a space");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/main.journal"), main);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}

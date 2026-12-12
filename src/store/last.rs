@@ -816,9 +816,11 @@ fn cut(text: &str, block: &str) -> (String, bool) {
 /// does not: among the years in their order.
 fn including(text: &str, name: &str) -> String {
     let line = format!("include {name}");
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.iter().any(|l| l.trim() == line) {
-        return text.to_string();
+    // A line that says it only once trimmed, ` include 2025.journal`, hledger
+    // reads otherwise: it is written again as abo writes it.
+    let lines: Vec<&str> = text.lines().filter(|l| *l == line || l.trim() != line).collect();
+    if lines.iter().any(|l| *l == line) {
+        return joined(lines);
     }
     let later = lines.iter().position(|l| l.strip_prefix("include ").is_some_and(|n| year(&format!("journal/{}", n.trim())) && n.trim() > name));
     let at = later.unwrap_or_else(|| lines.iter().rposition(|l| l.starts_with("include ")).map_or(0, |i| i + 1));
