@@ -26,10 +26,13 @@ compared as an account of its own, `OLD (partner ID)`, at every month end
 as the others are; and, for each month, by what is debited to it in the
 month, the sum of the quantities above nought posted to it, and what is
 credited, the sum of those below nought, so that a debt opened and settled
-between two month ends is compared too. An OLD that no posting of OLD is
-in, or an ID no partner of NEW has, is an error: the partners of abo's
-books are those partners.toml declares, of a journal those its `partner:`
-tags name.
+between two month ends is compared too. Each day's postings to it are
+netted first, per commodity: a day on which they come to nought is neither
+debited nor credited, as a bill paid when it came, which abo books as the
+bill and its payment through the payable, and the old books by neither. An OLD that no posting of OLD is in and no declaration hledger
+reads in OLD names, its included files' too, or an ID no partner of NEW
+has, is an error: the partners of abo's books are those partners.toml
+declares, of a journal those its `partner:` tags name.
 
 For every month end from the first entry of either to the last, the script
 prints each account and commodity whose balance in OLD and NEW differ, and
@@ -59,7 +62,6 @@ import contextlib
 import io
 import json
 import subprocess
-import re
 import sys
 import tempfile
 import tomllib
@@ -111,6 +113,14 @@ def read(journal, aliases=()):
     return postings, places, who
 
 
+def declared_accounts(journal):
+    """The accounts hledger reads declared in `journal`, and in the files it includes."""
+    out = subprocess.run(["hledger", "-f", str(journal), "accounts", "--declared"], capture_output=True, text=True)
+    if out.returncode:
+        sys.exit(f"hledger cannot read {journal}:\n{out.stderr}")
+    return set(out.stdout.split())
+
+
 def renamed(accounts, aliases):
     """Each account as hledger's aliases rename it."""
     if not accounts:
@@ -130,13 +140,20 @@ def under(acct, top):
 
 
 def owed(old, new, who, partners, renames):
-    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`."""
+    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and the same netted per day and commodity, for what is debited and credited."""
     o, n = [], []
     for (acct, pid), to in zip(partners, renames):
         label = f"{acct} (partner {pid})"
         o += [(day, label, c, q, cost) for day, a, c, q, cost in old if under(a, acct)]
         n += [(day, label, c, q, cost) for (day, a, c, q, cost), w in zip(new, who) if w == pid and under(a, to)]
-    return o, n
+
+    def netted(ps):
+        sums = defaultdict(Decimal)
+        for day, label, c, q, _ in ps:
+            sums[(day, label, c)] += q
+        return [(day, label, c, q, None) for (day, label, c), q in sums.items()]
+
+    return o, n, netted(o), netted(n)
 
 
 def unsplit(postings, commodities):
@@ -188,13 +205,14 @@ def moved(postings, accounts, ends):
     return out
 
 
-def compare(old, new, currency, places, partners=()):
-    """Lines to print, and whether any difference is at least a smallest unit. Of each account in `partners`, also what is debited and credited in each month."""
+def compare(old, new, currency, places, partners=(), flows=None):
+    """Lines to print, and whether any difference is at least a smallest unit. Of each account in `partners`, also what is debited and credited in each month, of `flows`, old's and new's postings netted per entry, where given."""
     days = [p[0] for p in old + new]
     ends = list(month_ends(min(days), max(days)))
     lines, failed = [], False
     both = list(zip(balances(old, currency, ends), balances(new, currency, ends)))
-    flows = list(zip(moved(old, partners, ends), moved(new, partners, ends)))
+    of, nf = flows or (old, new)
+    flows = list(zip(moved(of, partners, ends), moved(nf, partners, ends)))
     for ((end, oq, _), (_, nq, _)), (of, nf) in zip(both, flows):
         for key in sorted(set(oq) | set(nq)):
             d = nq.get(key, Decimal(0)) - oq.get(key, Decimal(0))
@@ -260,6 +278,7 @@ def main(argv):
     old_p, old_places, _ = read(a.old, a.alias)
     new_p, new_places, who = read(new)
     unaliased = read(a.old)[0] if partners else []
+    named = declared_accounts(a.old) if partners else set()
     # The partners abo's books declare; of a journal, those its entries name.
     ids = set(who) - {None}
     if declared and declared.is_file():
@@ -268,18 +287,20 @@ def main(argv):
         except tomllib.TOMLDecodeError as e:
             sys.exit(f"{declared}: not read ({e})")
     for acct, pid in partners:
-        if not any(under(p[1], acct) for p in unaliased) and not re.search(rf"^account\s+{re.escape(acct)}(\s|$)", Path(a.old).read_text(), re.M):
+        if not any(under(p[1], acct) for p in unaliased) and not any(under(x, acct) for x in named):
             sys.exit(f"--partner {acct}={pid}: {acct} is in no posting or declaration of {a.old}")
         if pid not in ids:
             sys.exit(f"--partner {acct}={pid}: {pid} is no partner of {a.new}")
     commodities = set(new_places)
     places = {c: max(old_places.get(c, 0), new_places.get(c, 0)) for c in old_places.keys() | new_places.keys()}
     old_p, new_p = unsplit(old_p, commodities), unsplit(new_p, commodities)
+    flows = None
     if partners:
-        o, n = owed(unaliased, new_p, who, partners, renamed([p[0] for p in partners], a.alias))
+        o, n, of, nf = owed(unaliased, new_p, who, partners, renamed([p[0] for p in partners], a.alias))
         old_p, new_p = old_p + o, new_p + n
+        flows = (of, nf)
     labels = {f"{acct} (partner {pid})" for acct, pid in partners}
-    lines, failed = compare(old_p, new_p, currency, places, labels)
+    lines, failed = compare(old_p, new_p, currency, places, labels, flows)
     print("\n".join(lines) if lines else "The books agree at every month end.")
     return 1 if failed else 0
 
@@ -388,6 +409,32 @@ commodity 1000.00 USD
                 raise AssertionError(more)
             except SystemExit as e:
                 assert says in str(e) and "\n" not in str(e), e
+        # a bill paid when it came: abo's bill and payment through the
+        # payable on one day, the old books through neither
+        once = """2026-01-28 c
+    ; id: 3
+    ; partner: globex
+    Expenses:General  30.00 EUR
+    Assets:Receivable:EUR  -30.00 EUR
+2026-01-28 d
+    ; id: 4
+    ; pays: 3
+    Assets:Receivable:EUR  30.00 EUR
+    Assets:Bank
+"""
+        p_new += once
+        p_once = p_paid + "2026-01-28 c\n    Expenses:General  30.00 EUR\n    Assets:Bank\n"
+        status, out = run(p_once, "globex")
+        assert status == 0, out
+        # paid on another day than the bill: what is debited and credited differs
+        p_new = p_new.replace("2026-01-28 d", "2026-02-02 d")
+        status, out = run(p_once, "globex")
+        assert status == 1 and "2026-01-31 Assets:Receivables:Globex (partner globex) EUR credited in the month: OLD -100.00, NEW -130.00" in out, out
+        p_new = p_new.replace("2026-02-02 d", "2026-01-28 d")
+        # an account declared in a file the old books include, in no posting
+        (Path(d) / "accounts.journal").write_text("account Assets:Receivables:Hooli\n")
+        status, out = run(f"include {Path(d) / 'accounts.journal'}\n" + p_once, "globex", "--partner", "Assets:Receivables:Hooli=initech")
+        assert status == 0, out
         o, _, _ = read(Path(d) / "old.journal", [alias])
         n, places, _ = read(Path(d) / "new.journal")
     c = set(places)

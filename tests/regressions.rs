@@ -6031,3 +6031,30 @@ fn a_debt_takes_no_exchange_posting_but_a_bill_paid_when_it_came_does() {
     assert!(pay.contains("Assets:Bank                                 -1137.41 EUR") && pay.contains("Expenses:ExchangeLosses                     0.000659 EUR"), "{j}");
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// compare-books said a bill paid when it came, which abo books as the
+/// bill and its payment through the payable and the old books through
+/// neither, was a partner's difference in what was debited and credited
+/// in the month; and read a `--partner` account's declaration from the
+/// main file's text alone. A day's postings to a partner are netted
+/// first; the declarations are hledger's, included files' too.
+#[test]
+fn compare_books_takes_a_bill_paid_when_it_came_and_an_included_declaration() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let dir = books("compare-paid-at-once", &["--vat", "none"]);
+    let old = dir.parent().unwrap().join("old.journal");
+    let accounts = dir.parent().unwrap().join("accounts.journal");
+    std::fs::write(&accounts, "account Liabilities:Payables:Acme\naccount Liabilities:Payables:Hooli\n").unwrap();
+    std::fs::write(&old, format!("include {}\n2027-01-05 Acme\n    Expenses:General  EUR 50.00\n    Liabilities:Payables:Acme\n2027-01-20 Acme paid\n    Liabilities:Payables:Acme  EUR 50.00\n    Assets:Bank\n2027-02-03 Acme at once\n    Expenses:General  EUR 30.00\n    Assets:Bank\n", accounts.display())).unwrap();
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
+    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Acme", "--partner", "acme", "Expenses:General 50", "Liabilities:Payable -50"]);
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--date", "2027-01-20"]);
+    ok(&dir, &["bill", "--date", "2027-02-03", "--desc", "Acme at once", "--partner", "acme", "Expenses:General 30", "Assets:Bank -30"]);
+    let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Liabilities:Payables:Acme=Liabilities:Payable", "--partner", "Liabilities:Payables:Acme=acme", "--partner", "Liabilities:Payables:Hooli=acme"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("The books agree at every month end."), "{said}{}", err(&o));
+}
