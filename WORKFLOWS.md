@@ -770,6 +770,7 @@ wrong and stuck findings, each verified before it is counted):
 | 12, 7dd58a5 | 11 | 9 (82%) | 0 | 10 |
 | 13, c5960f5 | 8 | 6 (75%) | 1 | 7 |
 | 14, c6d947d | 9 | 5 (56%) | 2 | 7 |
+| 15, 07a0eea | 3 | 2 (67%) | 1 | 2 |
 
 **Families**, as of 2026-12-07:
 
@@ -911,6 +912,34 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 15, on 07a0eea: found 2026-12-12
+
+Three findings wrong, none stuck, each reproduced twice; two brought by
+round 14's changes. Line endings, comma notes on every tag, the author
+walk (about 1490 fuzzed cases), reports against hledger, import, abo-web
+and closed years held. Rough, newly seen: check and tidy take time
+growing as the square of the entries typed by hand and not yet tidied (8 s
+at 1000, 183 s at 5000).
+
+**Findings.**
+1. An uncommitted hand edit, or a copy whose git converts line endings:
+   a check line offered `abo restore`, which refused (round 14's offer
+   mend reached tidy only).
+2. A comment moved by hand, its tag typed `; comment: 4, moved here`:
+   restore put the comment back and dropped what followed the comma (two
+   testers).
+3. A price dated on or before `closed_through` typed by hand: tidy took it
+   in, the closed year's balance sheet changed; `abo price add` refuses it
+   (N2).
+
+**To mend as MODEL says**, by mechanism:
+- Every offer within a check line is tried as at the head of one: made
+  only if it would run (1).
+- Restore taking a moved comment out of another entry keeps what follows
+  its tag's comma as a note there, as every comma note (2).
+- A price dated in a closed period is abo's: one typed by hand there is a
+  protected difference, restore takes it out (3).
 
 ## Swarm round 14, on c6d947d: found 2026-12-12
 
