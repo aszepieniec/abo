@@ -6738,3 +6738,71 @@ fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
     ok(&dir, &["check"]);
     assert!(!ok(&dir, &["pl"]).contains("realised"));
 }
+
+// ---- found by the careless-user swarm on 8d75f2d (round 9): money ----
+
+/// A credit's VAT, taken back at its cost in BTC, was given out of the
+/// earliest lot of BTC the company held, a wallet's bought at 100 EUR, not
+/// out of the VAT the bill took in at 150 EUR: the payment from the wallet
+/// then realised 31.58 EUR where it realises 30.00. By `fifo` the credit
+/// gives out of the bill's own VAT first (N3, §5.2).
+#[test]
+fn a_credits_vat_is_given_out_of_what_its_bill_took_in() {
+    let dir = books("r9-credit-vat-lot", &[]);
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["post", "--date", "2027-01-01", "--desc", "buy", "Assets:Wallet 2 BTC @@ 200.00 EUR", "Assets:Bank"]);
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "Miner", "Expenses:General 1 BTC @@ 150.00 EUR", "Assets:VAT:Input 0.2 BTC @@ 30.00 EUR", "Liabilities:Payable -1.2 BTC @@ 180.00 EUR"]);
+    ok(&dir, &["write-off", "2", "--credit", "--amount", "0.6", "--to", "Expenses:General", "--date", "2027-02-02"]);
+    ok(&dir, &["pay", "2", "--from", "Assets:Wallet", "--date", "2027-02-03"]);
+    let pl = ok(&dir, &["pl"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(pl.contains("Exchange differences realised 30.00 EUR"), "{pl}");
+}
+
+/// A bill in JPY whose VAT in JPY has a cost of its own, 500 JPY at 4.00
+/// EUR beside an expense of 500 JPY at 1.00 EUR: the VAT was held at the
+/// expense's rate, 1.00 EUR, and a credit on the bill then realised 0.20
+/// EUR. Each posting to an asset or a liability is taken in at its own cost.
+#[test]
+fn a_bills_vat_is_held_at_its_own_cost() {
+    let dir = books("r9-bill-vat-cost", &[]);
+    ok(&dir, &["commodity", "add", "JPY", "0"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 500 JPY @@ 1.00 EUR", "Assets:VAT:Input 500 JPY @@ 4.00 EUR", "Liabilities:Payable -1000 JPY @@ 5.00 EUR"]);
+    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(bs.contains("Assets:VAT:Input 500 JPY (4.00 EUR)") && bs.contains("1 000 JPY (5.00 EUR)"), "{bs}");
+    ok(&dir, &["write-off", "1", "--credit", "--amount", "300", "--to", "Expenses:General", "--date", "2027-03-03"]);
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+    // 10000 JPY at 61.20 EUR, its VAT 1000 JPY at 6.25: half credited, the
+    // half left of each at what it was booked at less what went.
+    let dir = books("r9-bill-vat-cost-2", &[]);
+    ok(&dir, &["commodity", "add", "JPY", "0"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 10000 JPY @@ 61.20 EUR", "Assets:VAT:Input 1000 JPY @@ 6.25 EUR", "Liabilities:Payable -11000 JPY @@ 67.45 EUR"]);
+    ok(&dir, &["write-off", "1", "--credit", "--amount", "5500", "--to", "Expenses:General", "--date", "2027-03-03"]);
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(bs.contains("Assets:VAT:Input 500 JPY (3.12 EUR)") && bs.contains("5 500 JPY (33.72 EUR)"), "{bs}");
+}
+
+/// A payment and a write-off of a part of a debt at a cost of nought, the
+/// parts before having taken all its cost, which I-E2 allows, could not be
+/// reverted: their reversals were refused by I-E2. A reversal of such a
+/// posting, and a reversal of that, is allowed too.
+#[test]
+fn a_part_at_a_cost_of_nought_is_reverted() {
+    let dir = books("r9-revert-nought", &[]);
+    ok(&dir, &["commodity", "add", "JPY", "0"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 10 JPY @@ 0.05 EUR", "Liabilities:Payable -10 JPY @@ 0.05 EUR"]);
+    for _ in 0..6 {
+        ok(&dir, &["pay", "1", "--amount", "1", "--cost", "0.01 EUR", "--date", "2027-03-02"]);
+    }
+    assert!(flat(&dir).contains("Liabilities:Payable:JPY 1 JPY @@ 0.00 EUR"), "{}", flat(&dir));
+    ok(&dir, &["revert", "7", "--date", "2027-03-04"]);
+    ok(&dir, &["revert", "8", "--date", "2027-03-04"]);
+    ok(&dir, &["revert", "9", "--date", "2027-03-04"]);
+    ok(&dir, &["write-off", "1", "--to", "Expenses:General", "--date", "2027-03-05"]);
+    ok(&dir, &["revert", "11", "--date", "2027-03-05"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}

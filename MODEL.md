@@ -1151,7 +1151,9 @@ not reused: those missing below were rules about a value now derived.
 - **I-E2** A posting's cost is in another commodity than its amount, and both
   are above nought or both below; or, a payment's or write-off's posting
   on its debt's account, at a cost of nought: its share of the debt's
-  cost, where the parts before took all of it (§5.2).
+  cost, where the parts before took all of it (§5.2); or that posting
+  negated, by a reversal of the payment or write-off, or of a reversal of
+  it.
 - **I-E3** An entry that names another names one with a smaller id, and is
   dated on or after it.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
@@ -1607,9 +1609,13 @@ abo config unset <key>
 `fifo` (the default) or `average`, says what a commodity given out cost
 (`Books::exchanged`): the earliest taken in first, or a part of all of it
 at its average cost. What is held, on assets, and what is owed, on
-liabilities, keep their costs apart. What comes in or goes out costs what
-it is exchanged for: the company's currency given or fetched; another
-commodity, income or an expense, at its price that day, the latest by
+liabilities, keep their costs apart. A posting to an asset or a liability
+at a cost in the company's currency takes in, or gives out, at that cost,
+each posting of an entry at its own, where the entry moves none of that
+commodity between what is held and what is owed; so a bill's VAT in its
+commodity is held at what it was booked at, whatever the expense's rate.
+What else comes in or goes out costs what it is exchanged for: the
+company's currency given or fetched; another commodity, income or an expense, at its price that day, the latest by
 then; with none, what was given for it, a commodity spent or exchanged at
 its cost, and so a debt paid in another commodity at what that cost; a debt
 in the commodity paid in it, what the debt was booked at.
@@ -1635,9 +1641,13 @@ of the cost, and the last part at what is left (I-K1): so a debt settled
 in parts realises nothing on its own side, and what is still owed holds
 the rest of its cost. Parts that took all of it leave the rest at a cost
 of nought, which I-E2 allows: it is paid or written off as any part is,
-and what its payment cost is an exchange loss. What a credit
+and what its payment cost is an exchange loss; its reversal gives the part
+back at a cost of nought, which I-E2 allows too. What a credit
 takes back of the debt's VAT at a cost is given out at that cost, its
-share of what the VAT was booked at (N3), and realises nothing either.
+share of what the VAT was booked at (N3), and realises nothing either; by
+`fifo`, out of what the bill took in of the VAT first, whatever else the
+company holds of the commodity, so that what is left of each keeps its
+own cost.
 `vat.input`,
 `invoice.terms_days` and the like set what they name; each payment option is
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
