@@ -220,7 +220,9 @@ this file proposes first.
   booked to, or to income; for an invoice, to the income it was booked
   to, which it takes down: a customer's credit note on an invoice written
   elsewhere is `abo write-off --number N --credit --to <income account>`.
-  `--credit` takes back the VAT the debt booked, in proportion. The debt
+  `--credit` takes back the VAT the debt booked, in proportion, at what
+  the debt booked it at: on a debt in another commodity, VAT and income in
+  the company's currency at their share of the debt's cost. The debt
   keeps its
   date, due date, number and document, and a payment before or after the
   credit stands. The credit's own document, its credit note, if any, is
@@ -260,10 +262,12 @@ this file proposes first.
    balance differs, and each partner whose account in OLD holds other than
    the postings of their entries to the account it is renamed to in NEW, as
    `OLD (partner ID)`; for each month, each partner whose debits in the
-   month, or credits, differ between the two, each day's postings to the
-   partner netted first, so that an invoice booked to another partner and
-   paid within its month is found too, and a bill paid when it came, which
-   NEW books through the payable on its day, is not; then each value
+   month, or credits, differ between the two, NEW's postings to the
+   partner netted per day on the days OLD posts nothing to the partner's
+   account, so that an invoice booked to another partner and paid within
+   its month, even on its day, is found too, and a bill paid when it came,
+   which NEW books through the payable on its day and OLD straight to the
+   expense, is not; then each value
    in the company's currency that differs, then the accounts whose value it
    cannot know: those a posting in another commodity without a cost
    reaches, a debt paid in its own commodity say. Their value is `abo bs`

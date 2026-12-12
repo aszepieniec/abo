@@ -264,7 +264,10 @@ states, `1234.57 USD @@ 1137.41 EUR`; where its other side is not at a
 cost and several postings are, their costs sum to that total, each
 worked out to its commodity's places and the last written taking the
 rest. An exchange difference arises when it is paid, and its payment
-books it. A cost has its
+books it. A posting typed without an amount takes what balances the others,
+worked out to its commodity's places (I-K1): beside `210.37 GBP @ 1.1713
+EUR` it is −246.41 EUR, and the entry is refused, and offered, as it is
+with −246.41 EUR typed. A cost has its
 amount's sign (I-E2); hledger takes it from the amount, so it is written
 without one.
 
@@ -1119,9 +1122,11 @@ not reused: those missing below were rules about a value now derived.
   as it was given and rounds none; a commodity's places say only how its
   amounts are shown (§7.4). What abo works out itself, rather than is
   given, is worked out to the commodity's places: an invoice's lines and
-  VAT, as printed (G-I1); and a payment's or write-off's share of a debt's
+  VAT, as printed (G-I1); a payment's or write-off's share of a debt's
   cost, the last part taking what is left, so that the parts sum to the
-  cost exactly.
+  cost exactly; a credit's share of the debt's VAT; and the amount of a
+  posting typed without one, to the places of the amounts typed in its
+  commodity where those are more (§2.3).
 - **I-K2** A price is above nought, and in another commodity than its own.
 - **I-K3** Every number the state holds — an amount, a cost, a price, a
   statement's balance, an invoice line's quantity and unit price — is below
@@ -1278,10 +1283,19 @@ neither for an entry made long ago.
   the VAT was booked with the debt, and writing a bill off to input VAT would
   change what is reclaimed — but a write-off as a credit, which takes back
   the VAT the debt booked, in proportion to what it credits of the debt's
-  total: a price reduced reduces its VAT. A credit on a debt owed in another
-  commodity than the company's is refused: its VAT, at the debt's cost, is
-  taken back by a plain entry. An invoice books output VAT as the method in force
-  says, which `invoice` does by construction.
+  total: a price reduced reduces its VAT. A VAT posting's share is its
+  amount times what the credits of the debt credit, this one with those
+  before it, over the debt's total, worked out to its commodity's places
+  (I-K1), less what those before took back; at its own cost where it has
+  one, the cost's share worked out alike; and, in the debt's commodity at
+  no cost on a debt written off at a cost, at its share of the debt's
+  cost. What the credit writes off to `to` is the write-off's share of the
+  debt's cost less the VAT's: the entry balances in the commodity the debt
+  was booked at, and realises nothing. So a credit on a debt owed in
+  another commodity takes turnover and VAT down as the debt booked them.
+  A credit goes to no account exchange differences are booked to (N16).
+  An invoice books output VAT as the method in force says, which `invoice`
+  does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
   receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
@@ -1609,7 +1623,12 @@ is at its cost. Income, expenses and equity in another commodity are at
 what they cost, or the price of their day, as they were booked. A debt
 paid in the company's currency is paid at what it was booked at, so its
 payment realises nothing there: its difference is booked by the payment
-itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. `vat.input`,
+itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. A part
+of a debt, paid or written off, is given back to it at its share of what
+the debt was booked at, the part times the debt's cost over its amount,
+worked out to the places of the cost's commodity, and the last part at
+what is left (I-K1): so a debt settled in parts realises nothing on its
+own side, and what is still owed holds the rest of its cost. `vat.input`,
 `invoice.terms_days` and the like set what they name; each payment option is
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
 `abo.toml`'s schema, and its value is read as that shape and nothing else: a

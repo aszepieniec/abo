@@ -247,12 +247,21 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
 /// An entry's postings, one per text, as hledger reads them: one may leave
 /// its amount out, and is given what balances the others, at cost, one
 /// posting for each commodity that does not come to nought.
+/// What abo works out is worked out to the commodity's places, or to the
+/// places of the amounts typed in it where those are more (MODEL.md I-K1):
+/// beside `210.37 GBP @ 1.1713 EUR`, -246.41 EUR, not -246.406381 EUR,
+/// refused as it is typed so.
 pub fn postings<S: AsRef<str>>(b: &Books, texts: impl IntoIterator<Item = S>) -> Result<Vec<model::Posting>> {
-    postings_in(Some(&b.config.company.currency), texts)
+    postings_with(Some(&b.config.company.currency), |c| b.is_commodity(c).then(|| b.places(c)), texts)
 }
 
-/// `postings`, with no commodity `default`'s: none, as a journal is read.
+/// `postings`, with no commodity `default`'s: none, as a journal is read,
+/// and what is left out balancing the others exactly, as hledger reads it.
 pub fn postings_in<S: AsRef<str>>(default: Option<&str>, texts: impl IntoIterator<Item = S>) -> Result<Vec<model::Posting>> {
+    postings_with(default, |_| None, texts)
+}
+
+fn postings_with<S: AsRef<str>>(default: Option<&str>, places: impl Fn(&str) -> Option<u32>, texts: impl IntoIterator<Item = S>) -> Result<Vec<model::Posting>> {
     let read = texts.into_iter().map(|t| posting(default, t.as_ref())).collect::<Result<Vec<_>>>()?;
     let left_out: Vec<&str> = read.iter().filter(|p| p.1.is_none()).map(|p| p.0.as_str()).collect();
     // `Expenses:General 12.50` typed unquoted is two words, each read alone.
@@ -268,12 +277,20 @@ pub fn postings_in<S: AsRef<str>>(default: Option<&str>, texts: impl IntoIterato
             *sums.entry(w.commodity.clone()).or_default() += w.quantity;
         }
     }
+    // To the places of the commodity, or of the amounts typed in it.
+    let mut typed = std::collections::BTreeMap::<String, u32>::new();
+    for a in read.iter().filter_map(|p| p.1.as_ref()) {
+        let n = typed.entry(a.commodity.clone()).or_default();
+        *n = (*n).max(a.quantity.scale());
+    }
     let mut out = Vec::new();
     for (account, amount, cost) in read {
         match amount {
             Some(amount) => out.push(model::Posting { account, amount, cost }),
             None => {
-                let mut rest: Vec<_> = sums.iter().filter(|(_, q)| !q.is_zero()).map(|(c, q)| model::Amount { quantity: -q, commodity: c.clone() }).collect();
+                let typed = |c: &str| typed.get(c).copied().unwrap_or(0);
+                let to_places = |c: &str, q: Decimal| places(c).map_or(q, |n| model::round(q, n.max(typed(c))));
+                let mut rest: Vec<_> = sums.iter().filter(|(_, q)| !q.is_zero()).map(|(c, q)| model::Amount { quantity: -to_places(c, *q), commodity: c.clone() }).collect();
                 // The others balance: nought, in the company's currency. As
                 // a journal is read there is none to give it, and hledger
                 // reads an amount of no commodity: refused, as one written so.
