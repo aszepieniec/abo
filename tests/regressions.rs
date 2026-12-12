@@ -7860,3 +7860,59 @@ fn a_part_made_again_takes_no_more_than_is_left() {
         }
     }
 }
+
+// ---- swarm round 13: money ----
+
+/// A report dated on a part's own days took its later remake's capped
+/// share: of 3 USD booked at 2.00 EUR, part A paid at 0.67 in a year then
+/// closed, reverted in the next, B and C paid at 0.67 each, A made again by
+/// reverting its reversal at 0.66, what is left. The share was kept per
+/// part, so a balance sheet dated while A first stood gave A back at 0.66:
+/// off by a cent, and the closed year's figures changed. A part's share is
+/// per interval it stands: A keeps 0.67 for every day it first stood, the
+/// remake takes its own 0.66 from its own day (§5.2, I-K1). Paid in EUR at
+/// a cost, and in USD at none.
+#[test]
+fn a_report_takes_the_share_of_the_interval_standing_on_its_day() {
+    for usd in [false, true] {
+        let dir = books(&format!("r13-interval-{usd}"), &[]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90", "EUR"]);
+        ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+        ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+        ok(&dir, &["account", "add", "Assets:Dollars"]);
+        ok(&dir, &["post", "--date", "2026-01-10", "--desc", "dollars", "Assets:Dollars 10 USD @@ 9.00 EUR", "Equity:Opening"]);
+        ok(&dir, &["bill", "--date", "2026-12-01", "--desc", "T", "Expenses:General 3.00 USD @@ 2.00 EUR", "Liabilities:Payable -3.00 USD @@ 2.00 EUR"]);
+        let pay = |date: &str| match usd {
+            true => ok(&dir, &["pay", "2", "--amount", "1", "--from", "Assets:Dollars", "--date", date]),
+            false => ok(&dir, &["pay", "2", "--amount", "1", "--cost", "1 EUR", "--date", date]),
+        };
+        pay("2026-12-02");
+        ok(&dir, &["config", "set", "company.closed_through", "2026-12-31"]);
+        let closed = || (ok(&dir, &["bs", "2026-12-31"]), ok(&dir, &["pl", "-p", "2026"]));
+        let before = closed();
+        ok(&dir, &["revert", "3", "--date", "2027-01-03"]);
+        pay("2027-01-04");
+        pay("2027-01-05");
+        ok(&dir, &["revert", "4", "--date", "2027-01-06"]);
+        let a = read(&dir, "journal/2026.journal");
+        let again = read(&dir, "journal/2027.journal");
+        let block = again.split("\n\n").find(|b| b.lines().any(|l| l.trim() == "; id: 7")).unwrap_or_else(|| panic!("{again}"));
+        if !usd {
+            assert!(a.contains("1.00 USD @@ 0.67 EUR"), "{a}");
+            assert!(block.contains("1.00 USD @@ 0.66 EUR"), "{block}");
+        }
+        assert_eq!(closed(), before, "in USD {usd}: the closed year changed");
+        for day in ["2026-12-02", "2026-12-31", "2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06", "2027-12-31"] {
+            let bs = ok(&dir, &["bs", day]);
+            assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "in USD {usd}, {day}: {bs}");
+        }
+        // Settled: nothing realised on the debt's side, paid at a cost.
+        let pl = ok(&dir, &["pl", "-p", "2027"]);
+        if !usd {
+            assert!(!pl.contains("differences realised"), "{pl}");
+        }
+        assert!(ok(&dir, &["check"]).contains("No problems"), "in USD {usd}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
