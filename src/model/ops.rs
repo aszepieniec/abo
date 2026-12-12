@@ -954,26 +954,62 @@ pub fn exchange(m: &Books, a: &str) -> bool {
 /// of it when `amount` is all that is open, so that a debt paid off leaves
 /// nothing at cost on its account.
 fn booked(m: &Books, debt: EntryId, amount: Decimal) -> Option<Amount> {
+    let standing = m.standing();
+    let (o, c, took) = parts(m, debt)?;
+    let taken: Decimal = took.iter().filter(|(p, _)| standing[**p]).map(|(_, t)| *t).sum();
+    let quantity = part(m, o, &c, taken, amount, amount < m.open(debt, &standing))?;
+    Some(Amount { quantity, commodity: c.commodity })
+}
+
+/// Of a debt owing `o` booked at `c`, with `taken` of `c` taken by the
+/// parts standing, what a part of `amount` takes: its share, the amount
+/// times the cost over `o`, worked out to the places of the cost's
+/// commodity and no more than is left; or, not `some`, being all that is
+/// open, what is left (I-K1).
+fn part(m: &Books, o: Decimal, c: &Amount, taken: Decimal, amount: Decimal, some: bool) -> Option<Decimal> {
+    let k = c.quantity;
+    // Divided first where the product would pass what a decimal holds.
+    let share = amount.checked_mul(k).and_then(|x| x.checked_div(o)).or_else(|| amount.checked_div(o)?.checked_mul(k)).map(|x| round(x, m.places(&c.commodity)));
+    let left = (k - taken).max(Decimal::ZERO);
+    match some {
+        true => Some(share?.min(left)),
+        false => Some(left),
+    }
+}
+
+/// What debt `debt` owes and was booked at (`booked_whole`), and the share
+/// of that cost each of its payments and write-offs took when it was made,
+/// as a magnitude: its posting's own cost there, or, paid in the debt's
+/// own commodity at none, what `booked` would have given it then, among
+/// the parts standing that day. A part reverted, and a reversal of it, so
+/// gives back what it took, and the parts after it keep theirs (§5.2).
+pub fn parts(m: &Books, debt: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>)> {
     let d = m.debt(debt)?;
     let (o, c) = booked_whole(m, debt)?;
-    let k = c.quantity;
-    let places = m.places(&c.commodity);
-    let standing = m.standing();
-    // Divided first where the product would pass what a decimal holds.
-    let share = |q: Decimal| q.checked_mul(k).and_then(|x| x.checked_div(o)).or_else(|| q.checked_div(o)?.checked_mul(k)).map(|x| round(x, places));
-    // What the payments standing took off it at cost: their own, or their share.
-    let taken: Decimal = (1..=m.entries.len())
-        .filter(|&p| standing[p] && matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt))
-        .flat_map(|p| m.postings(p).into_iter().filter(|x| x.account == d.account))
-        .map(|x| x.cost.filter(|k| k.commodity == c.commodity).map_or_else(|| share(x.amount.quantity.abs()), |k| Some(k.quantity.abs())))
-        .sum::<Option<Decimal>>()?;
-    let left = (k - taken).max(Decimal::ZERO);
-    // A part no more than is left: nought, once those before took it all.
-    let quantity = match amount < m.open(debt, &standing) {
-        true => share(amount)?.min(left),
-        false => left,
-    };
-    Some(Amount { quantity, commodity: c.commodity })
+    let mut took = BTreeMap::new();
+    for p in (debt + 1..=m.entries.len()).filter(|&p| matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt)) {
+        let Some(x) = m.postings(p).into_iter().find(|x| x.account == d.account) else { continue };
+        let t = match x.cost.filter(|k| k.commodity == c.commodity) {
+            Some(k) => k.quantity.abs(),
+            None => {
+                // The books as they stood before `p`: what stood, and was open.
+                let mut then = vec![false; m.entries.len() + 1];
+                then[..p].fill(true);
+                for id in (1..p).rev() {
+                    if let Some(of) = m.entries[id - 1].kind.reverses().filter(|of| *of < id) {
+                        if then[id] {
+                            then[of] = false;
+                        }
+                    }
+                }
+                let taken: Decimal = took.iter().filter(|(q, _)| then[**q]).map(|(_, t)| *t).sum();
+                let q = x.amount.quantity.abs();
+                part(m, o, &c, taken, q, q < m.open(debt, &then))?
+            }
+        };
+        took.insert(p, t);
+    }
+    Some((o, c, took))
 }
 
 /// What debt `debt` owes, and what it was booked at, both above nought:

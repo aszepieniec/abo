@@ -1170,8 +1170,12 @@ not reused: those missing below were rules about a value now derived.
   part of the debt's cost (§5.2), or a credit's part of the cost of the
   debt's VAT (N3); worked out to the cost's places (I-K1), it is nought
   where the part is too small to come to one of them, or the parts before
-  took all of it. A cost typed is never nought, what a payment is given as
-  paid included.
+  took all of it. A cost typed is never nought. Nor is what a payment from
+  money (N4) is given as paid: where its posting to the debt is at a cost,
+  its other postings in that cost's commodity, at no cost and to no account
+  exchange differences are booked to (N16), do not sum to nought, whatever
+  share of the debt's cost the posting to the debt takes; in every
+  commodity, for every debt.
 - **I-E3** An entry that names another names one with a smaller id, and is
   dated on or after it.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
@@ -1657,7 +1661,15 @@ the debt was booked at, the part times the debt's cost over its amount,
 worked out to the places of the cost's commodity and no more than is left
 of the cost, and the last part at what is left (I-K1): so a debt settled
 in parts realises nothing on its own side, and what is still owed holds
-the rest of its cost. Parts that took all of it leave the rest at a cost
+the rest of its cost. A part's share is the one it took when it was made,
+among the parts standing that day: the cost its posting to the debt is at,
+or, paid in the debt's own commodity at no cost, what that rule gave it
+then. A part reverted, with what reverts it, is to exchanges as though
+neither were, and the parts after it keep the shares they took: none is
+worked out again. So the reversal gives the debt back the share the part
+took, realising nothing on the debt's own side, and what is owed again
+holds that share: of 3 USD booked at 2.00 EUR, paid in three parts at
+0.67, 0.67 and 0.66 EUR, the first reverted, 1 USD is owed at 0.67 EUR. Parts that took all of it leave the rest at a cost
 of nought, which I-E2 allows: it is paid or written off as any part is,
 and what its payment cost is an exchange loss; its reversal gives the part
 back at a cost of nought, which I-E2 allows too. What a credit
