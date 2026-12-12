@@ -939,6 +939,12 @@ own as hledger does, indentation and trailing whitespace a matter of form.
 agree where their postings, gross, equal the old books' as they stand or
 with some of abo's bill-paid-on-arrival pairs taken out.
 
+**Mended** so: 8 by `formed`, one reading of a line's form for parser and
+restore; 2 and 3 by restore on unreadable books putting back every part in
+one commit; 7 by the comment's text taken from abo's last commit; 4 and 5
+by each posting held at its own cost, a credit's VAT given out of its own
+bill's lot; 6 by I-E2 allowing the reversal; 1 by the counting rule.
+
 ## Swarm round 8, on d1162e8: found 2026-12-12
 
 Ten findings wrong or stuck, each reproduced twice; five brought by round
