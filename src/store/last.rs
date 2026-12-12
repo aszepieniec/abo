@@ -11,6 +11,9 @@ use std::path::Path;
 /// What every protected difference ends with: its one mend (P3).
 pub(super) const RESTORE: &str = "what abo writes, abo alone changes: `abo restore` puts back what abo's last commit holds";
 
+/// The same, where `abo restore` would not run: without its offer.
+pub(super) const HELD: &str = "what abo writes, abo alone changes";
+
 /// What two lines of history, HEAD's and abo's last commit's, say (P4).
 pub(super) const LINES: &str = "the books are on two lines of history";
 
@@ -20,7 +23,7 @@ pub(super) const BEHIND: &str = "is behind abo's last commit";
 /// Whether problem `p` holds every change up, `abo tidy` included, until
 /// `abo restore`, or the books put back to one line, mends it (P3, P4).
 pub fn holds_up(p: &str) -> bool {
-    p.contains(RESTORE) || p.contains(LINES) || p.contains(BEHIND)
+    p.contains(HELD) || p.contains(LINES) || p.contains(BEHIND)
 }
 
 /// A part of the books that differs from abo's last commit in what abo
@@ -664,6 +667,13 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
             Some(_) => {}
         }
     }
+    // A price dated in the period closed is abo's, as an entry there is
+    // (P2): one added by hand is a difference, which restore takes out.
+    if let Some(c) = closed {
+        for ((k, d), p) in books.prices.iter().filter(|((k, d), _)| *d <= c && !h.books.prices.contains_key(&(k.clone(), *d))) {
+            decls.push(format!("the price of {k} on {d}, {} {}, in the period abo's last commit holds closed through {c}, was added", p.quantity, p.commodity));
+        }
+    }
     for d in decls {
         add(format!("journal/accounts.journal: {d} by hand; {RESTORE}"), Part::Declarations);
     }
@@ -948,21 +958,29 @@ fn commented(then: &str, now: &str, before: impl Fn(&str) -> Option<Vec<String>>
 /// `text`, a year's journal, with comment `cid` taken out of each block
 /// not of entry `id`: its tag and the lines of its text, as `model::roles`
 /// reads them. Its text, the first of them a line of which says something.
+/// What follows its tag's comma is a note, kept on that block under its
+/// date line, as tidy writes every comma's note (§7.2).
 fn moved(text: &str, cid: &str, id: model::EntryId) -> (String, Option<Vec<String>>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut drop = vec![false; lines.len()];
+    let mut notes: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut found = None;
     for s in spans(&lines) {
         let block = &lines[s.clone()];
         if ids(block).contains(&id) {
             continue;
         }
+        let date = s.start + block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(0);
         let (mut at, mut mine) = (false, vec![]);
         for (i, (l, role)) in block.iter().zip(model::roles(block)).enumerate() {
             match role {
                 model::Role::Comment => {
-                    at = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
+                    let (tag, rest) = model::tag_end(l);
+                    at = tag.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
                     drop[s.start + i] |= at;
+                    if let Some(r) = rest.filter(|_| at) {
+                        notes.entry(date).or_default().push(format!("    ; {r}\n"));
+                    }
                 }
                 model::Role::Text if at => {
                     drop[s.start + i] = true;
@@ -976,7 +994,19 @@ fn moved(text: &str, cid: &str, id: model::EntryId) -> (String, Option<Vec<Strin
             found = Some(mine.iter().map(|l| l.to_string()).collect());
         }
     }
-    (text.split_inclusive('\n').enumerate().filter(|(i, _)| !drop.get(*i).copied().unwrap_or(false)).map(|(_, l)| l).collect(), found)
+    let mut out = String::new();
+    for (i, l) in text.split_inclusive('\n').enumerate() {
+        if !drop.get(i).copied().unwrap_or(false) {
+            out.push_str(l);
+        }
+        for n in notes.get(&i).into_iter().flatten() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(n);
+        }
+    }
+    (out, found)
 }
 
 /// The text of comment `cid` on entry `id`, in the year's journal `file`,
@@ -1346,6 +1376,13 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                 n.moved.extend(was.moved.iter().map(|(a, t)| (a.clone(), t.clone())));
                 n.commodities.extend(was.commodities.iter().map(|(c, p)| (c.clone(), *p)));
                 n.prices.extend(was.prices.iter().map(|(k, v)| (k.clone(), v.clone())));
+                // One added in the period closed taken out, its notes with it.
+                if let Some(c) = was.config.company.closed_through {
+                    n.prices.retain(|k, _| k.1 > c || was.prices.contains_key(k));
+                    let mut notes = std::mem::take(&mut n.notes);
+                    notes.prune(&n);
+                    n.notes = notes;
+                }
                 for (d, notes) in &was.notes.decls {
                     n.notes.decls.entry(d.clone()).or_insert_with(|| notes.clone());
                 }
@@ -1387,7 +1424,7 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
     }
     // Each document, as git holds it: put back, or taken out.
     for d in documents(root, &h.rev) {
-        said.push(d.said.split(&format!("; {RESTORE}")).next().unwrap_or_default().to_string());
+        said.push(d.said.split(&format!("; {HELD}")).next().unwrap_or_default().to_string());
         parts.push(d.part);
     }
     // A block of abo's by its key, whatever its tags say: its date,

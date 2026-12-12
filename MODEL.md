@@ -2281,8 +2281,8 @@ or not, and what abo does with what they change otherwise:
   wrote a comment (§2.10), and a comment's text where no line of it under
   its tag says something (§8).
 - **P2. What abo writes, abo alone changes.** These are abo's: every entry
-  with an id, and every entry dated on or before `company.closed_through`;
-  `abo.toml`; `partners.toml`, `contracts/`, and the indexes; an invoice's
+  with an id, and every entry and every price dated on or before
+  `company.closed_through`; `abo.toml`; `partners.toml`, `contracts/`, and the indexes; an invoice's
   `.json` and PDF, and every document filed; and every declaration and
   price `refs/abo/last` holds. Every file under `bills/` and `contracts/`
   but abo's own there — `bills/index`, `contracts/index` and an
@@ -2291,7 +2291,8 @@ or not, and what abo does with what they change otherwise:
   A document is filed where a line of its index names it, and abo commits
   no other. A person adds, by hand: entries without an
   id dated after `company.closed_through`, which `abo tidy` books as `abo
-  post` would; declarations and prices not there before; notes, in the
+  post` would; declarations not there before, and prices not there before
+  dated after `company.closed_through`; notes, in the
   places §2.11 names, none holding a tag of abo's own; and the text of a
   comment (§2.10), whose author is then whoever edited it. A comment added,
   taken out or moved to another entry by hand is abo's: `abo comment` and `abo uncomment` do
@@ -2304,7 +2305,8 @@ or not, and what abo does with what they change otherwise:
   document under `bills/` or `contracts/` committed that no line of its
   index at `refs/abo/last` names, a comment no line of whose text under its
   tag says something, a comment moved to another entry, a setting or a
-  declaration changed. An index is
+  declaration changed, a price dated on or before `company.closed_through`
+  added. An index is
   compared line for line as written, not as read: a line's path changed
   by hand is a protected difference, whatever it says of the books, and
   so are its line endings, a carriage return or the last newline, which
@@ -2314,7 +2316,8 @@ or not, and what abo does with what they change otherwise:
   differs as `refs/abo/last` holds it — an entry as an entry, among the
   others of its file, an entry with an id it does not hold taken out, an
   invoice's file it does not hold and a document no line of its index
-  names taken out, and a file abo's alone
+  names taken out, a price it does not hold dated on or before
+  `company.closed_through` taken out, and a file abo's alone
   whole, an index line for line — and commits that as a
   change of abo's. As no other change is made, `refs/abo/last` does not move
   while one stands, and a hand change is never taken in by abo's next
@@ -2492,10 +2495,14 @@ What follows are cases of these.
 - **What abo offers is tried first.** A command `abo check` or a refusal
   offers, at the head of its line, or an account offered in place of one
   typed, is run on a copy of the books first, and offered only if it runs.
-  One offered within a line, as `abo tidy` to write back what a change
-  typed into a derived posting changed, is offered only where it would
-  run: not while a line tidying waits on, a protected difference or a
-  rule broken stands.
+  One offered within a line is tried as one at the head of a line: offered
+  only where it would run, or said with what it runs after. `abo restore`
+  runs on no change not committed. `abo tidy` runs on none, nor while a
+  protected difference stands; to write back what a change typed into a
+  derived posting changed, not while a line tidying waits on, a protected
+  difference or a rule broken stands either. An entry typed by hand is
+  taken in by `abo tidy` once committed, after `abo restore`, and once
+  mended, as each applies.
 - **Reading never stops on a problem.** Pages and reports show the books, and
   every page says that the books hold problems, with a link to the list.
   Where hledger reads an account otherwise than abo, a report is hledger's

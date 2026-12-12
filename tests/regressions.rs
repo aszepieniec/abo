@@ -4722,7 +4722,13 @@ fn an_invoice_taken_out_is_put_back_from_abos_last_change_alone() {
     std::fs::write(dir.join("journal/2027.journal"), kept.join("\n\n")).unwrap();
     let o = abo(&dir, &["check"]);
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+    // Not committed, restore refuses, and is not offered (round 15).
+    assert!(!said.contains("git checkout ") && !said.contains("`abo restore`"), "{said}");
+    by_hand(&dir, "rm entry");
+    let said = checked(&dir);
     assert!(!said.contains("git checkout ") && said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
 /// A bill and its document squashed into one commit by hand, the document
@@ -8357,4 +8363,127 @@ fn a_reversals_cost_edited_by_hand_leaves_the_balance_sheet_nil() {
         }
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
+}
+
+// ---- swarm round 15 ----
+
+/// A hand edit not committed, a protected difference by it: check offered
+/// `abo restore` within its line, which refused, as abo runs no command
+/// over a change not committed; and `abo tidy` to take in an entry typed
+/// by hand, which refused so too. Every offer within a line is tried as
+/// one at the head of a line: made only if it runs, or said with what it
+/// runs after (MODEL §8).
+#[test]
+fn check_offers_within_a_line_only_what_would_run() {
+    let dir = books("r15-offer", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 10", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("2027-03-01 Paper", "2027-03-02 Paper", 1)).unwrap();
+    let said = checked(&dir);
+    assert!(said.contains("was changed by hand") && said.contains("what abo writes, abo alone changes") && !said.contains("`abo restore` puts back"), "{said}");
+    refused(&dir, &["restore"], "a change abo did not make");
+    // Committed, restore runs, and is offered.
+    by_hand(&dir, "a date");
+    assert!(checked(&dir).contains("`abo restore` puts back"));
+    ok(&dir, &["restore"]);
+    // An entry typed by hand, not committed: tidy taken it in once committed.
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-05 Hand\n    Expenses:General  5.00 EUR\n    Assets:Bank\n")).unwrap();
+    let said = checked(&dir);
+    assert!(said.contains("`abo tidy` takes it in, once committed, as entry 2"), "{said}");
+    refused(&dir, &["tidy"], "a change abo did not make");
+    // Committed, beside a protected difference: after `abo restore`.
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("2027-03-01 Paper", "2027-03-02 Paper", 1)).unwrap();
+    by_hand(&dir, "typed, and a date");
+    let said = checked(&dir);
+    assert!(said.contains("`abo tidy` takes it in, after `abo restore`, as entry 2") && said.contains("`abo restore` puts back"), "{said}");
+    refused(&dir, &["tidy"], "abo restore");
+    ok(&dir, &["restore"]);
+    assert!(checked(&dir).contains("`abo tidy` takes it in as entry 2"));
+    ok(&dir, &["tidy"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A clone whose git writes CRLF: check offered `abo restore` within its
+/// line, which refused on the change git's conversion made (MODEL §8).
+#[test]
+fn check_offers_no_restore_in_a_copy_whose_git_converts_line_endings() {
+    let dir = books("r15-crlf", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 10", "Liabilities:Payable"]);
+    file(&dir, "hoster", "2027-03-02");
+    let base = dir.parent().unwrap();
+    r14_git(base, &["clone", "-q", "-c", "core.autocrlf=true", "test-ltd", "clone"]);
+    let clone = base.join("clone");
+    r14_git(&clone, &["fetch", "-q", "origin", "refs/abo/*:refs/abo/*"]);
+    let said = checked(&clone);
+    assert!(said.contains("converts line endings") && !said.contains("`abo restore` puts back"), "{said}");
+    refused(&clone, &["restore"], "core.autocrlf false");
+}
+
+/// A comment moved by hand to another entry, its tag typed `; comment: 1,
+/// moved here by M`: restore put the comment back and dropped what
+/// followed the comma. It is kept as a note on the entry it was moved to,
+/// as every comma's note is (MODEL §7.2, §8).
+#[test]
+fn restore_keeps_the_comma_note_of_a_moved_comment() {
+    for text in ["Ask the accountant", "Ask the accountant!"] {
+        let dir = r13_commented(&format!("r15-move-{}", text.len()));
+        let j = read(&dir, "journal/2027.journal").replacen("    ; comment: 1\n    ;   Ask the accountant\n", "", 1);
+        let at = j.find("2027-03-02 Ink").unwrap();
+        let (head, tail) = j.split_at(at);
+        let tail = tail.replacen("    ; bill:\n", &format!("    ; bill:\n    ; comment: 1, moved here by M\n    ;   {text}\n"), 1);
+        std::fs::write(dir.join("journal/2027.journal"), format!("{head}{tail}")).unwrap();
+        by_hand(&dir, "M moves the comment");
+        assert!(checked(&dir).contains("was moved by hand to entry 2"));
+        ok(&dir, &["restore"]);
+        let j = read(&dir, "journal/2027.journal");
+        let ink = &j[j.find("2027-03-02 Ink").unwrap()..];
+        assert!(ink.contains("    ; moved here by M\n") && !ink.contains("comment: 1"), "{j}");
+        assert_eq!(r13_comment(&dir, 1), (1, text.into()));
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
+
+/// A price dated in the closed period typed by hand: tidy took it in, and
+/// the closed year's balance sheet changed, where `abo price add` refuses
+/// it (N2). A price dated on or before `closed_through` is abo's: one added
+/// by hand is a protected difference, which restore takes out; one taken
+/// out or changed is put back (MODEL §8, P2).
+#[test]
+fn a_price_in_the_closed_period_is_abos() {
+    let dir = books("r15-price", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Buy USD", "Assets:Wallet 10.00 USD @@ 5.00 EUR", "Assets:Bank"]);
+    ok(&dir, &["price", "add", "2026-06-30", "USD", "0.60", "EUR"]);
+    close(&dir, "2026-12-31");
+    let bs = ok(&dir, &["bs", "2026-12-31"]);
+    refused(&dir, &["price", "add", "2026-12-31", "USD", "0.90", "EUR"], "N2");
+    let a = read(&dir, "journal/accounts.journal");
+    std::fs::write(dir.join("journal/accounts.journal"), format!("{a}P 2026-12-31 USD 0.90 EUR\n")).unwrap();
+    by_hand(&dir, "year-end price");
+    let said = checked(&dir);
+    assert!(said.contains("the price of USD on 2026-12-31, 0.90 EUR, in the period abo's last commit holds closed through 2026-12-31, was added by hand") && said.contains("`abo restore`"), "{said}");
+    refused(&dir, &["tidy"], "abo restore");
+    ok(&dir, &["restore"]);
+    assert!(!read(&dir, "journal/accounts.journal").contains("0.90"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(ok(&dir, &["bs", "2026-12-31"]), bs);
+    // Changed, or taken out, by hand: put back.
+    for to in ["P 2026-06-30 USD 0.70 EUR\n", ""] {
+        let a = read(&dir, "journal/accounts.journal");
+        let line = a.lines().find(|l| l.starts_with("P 2026-06-30 USD")).unwrap().to_string();
+        std::fs::write(dir.join("journal/accounts.journal"), a.replacen(&format!("{line}\n"), to, 1)).unwrap();
+        by_hand(&dir, "the price");
+        assert!(checked(&dir).contains("the price of USD on 2026-06-30"));
+        ok(&dir, &["restore"]);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        assert_eq!(ok(&dir, &["bs", "2026-12-31"]), bs);
+    }
+    // After the period closed, a price typed by hand is a person's.
+    let a = read(&dir, "journal/accounts.journal");
+    std::fs::write(dir.join("journal/accounts.journal"), format!("{a}\nP 2027-01-31 USD 0.90 EUR\n")).unwrap();
+    by_hand(&dir, "a price");
+    assert!(!checked(&dir).contains("abo restore"));
 }

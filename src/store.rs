@@ -402,22 +402,41 @@ impl Store {
             problems = vec![d.said.clone()];
         }
         let mut s = Store { root, books, problems, last, differences };
-        // An entry typed by hand that tidy would not take in: no `abo tidy`
-        // offered for it.
-        if s.problems.iter().any(|p| p.contains("is an entry abo did not write")) && model::check(&s.books).is_empty() && matches!(s.taken_in(), Ok(Err(_))) {
-            for p in s.problems.iter_mut() {
-                *p = p.replace("; `abo tidy` takes it in as entry", "; `abo tidy` takes it in, once mended, as entry");
-            }
+        s.offers();
+        Ok(s)
+    }
+
+    /// Each offer within a line tried as at the head of one (§8): made
+    /// only if the command it names would run. Where it would not, it is
+    /// struck, or said with what it runs after.
+    fn offers(&mut self) {
+        if !self.problems.iter().any(|p| p.contains("`abo ")) {
+            return;
         }
-        // An offer stands only if it runs (§8): `abo tidy` is not offered
-        // where it would refuse, a line it waits on, a difference `abo
-        // restore` puts back, or a rule broken standing.
-        if s.problems.iter().any(|p| waits(p)) || !s.differences.is_empty() || !model::check(&s.books).is_empty() {
-            for p in s.problems.iter_mut() {
+        // A change not committed: abo runs no command, `abo restore` and
+        // `abo tidy` included, until it is committed or taken out.
+        let uncommitted = self.edited().map_or(true, |f| !f.is_empty());
+        let broken = !model::check(&self.books).is_empty();
+        // An entry typed by hand that tidy would not take in: mended first.
+        let mended = self.problems.iter().any(|p| p.contains("is an entry abo did not write")) && !broken && matches!(self.taken_in(), Ok(Err(_)));
+        // `abo tidy` waits on what `abo restore` puts back: after it.
+        let after: Vec<&str> = [(uncommitted, "once committed"), (!self.differences.is_empty(), "after `abo restore`"), (mended, "once mended")].into_iter().filter(|(c, _)| *c).map(|(_, w)| w).collect();
+        let after = after.join(" and ");
+        // Written back once committed: not where a line tidy waits on, a
+        // difference `abo restore` puts back, or a rule broken stands.
+        let back = self.problems.iter().any(|p| waits(p)) || !self.differences.is_empty() || broken;
+        let (restore, held) = (format!("; {}", last::RESTORE), format!("; {}", last::HELD));
+        for p in self.problems.iter_mut() {
+            if uncommitted {
+                *p = p.replace(&restore, &held);
+            }
+            if back {
                 *p = p.replace(model::TIDY_BACK, "");
             }
+            if !after.is_empty() {
+                *p = p.replace("; `abo tidy` takes it in as entry", &format!("; `abo tidy` takes it in, {after}, as entry")).replace("; `abo tidy` writes `; next id:", &format!("; `abo tidy`, {after}, writes `; next id:"));
+            }
         }
-        Ok(s)
     }
 
     /// Apply `op`, write what changed, with `also` — documents and PDFs, by
@@ -548,7 +567,7 @@ impl Store {
         let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
         paths.sort();
         paths.dedup();
-        let said: Vec<String> = self.differences.iter().map(|d| d.said.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default().to_string()).collect();
+        let said: Vec<String> = self.differences.iter().map(|d| d.said.split(&format!("; {}", last::HELD)).next().unwrap_or_default().to_string()).collect();
         if paths.is_empty() {
             bail!("`abo restore` found nothing to write back, where the books differ from abo's last commit:\n  {}\nthis is a bug in abo", said.join("\n  "));
         }
@@ -605,7 +624,7 @@ impl Store {
         let more: Vec<last::Difference> = last::differences(&root, &rev, &files, &books, written, false).into_iter().filter(|d| !parts.contains(&d.part)).collect();
         if !more.is_empty() {
             for d in more {
-                said.push(d.said.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default().to_string());
+                said.push(d.said.split(&format!("; {}", last::HELD)).next().unwrap_or_default().to_string());
                 if !parts.contains(&d.part) {
                     parts.push(d.part);
                 }
@@ -800,7 +819,7 @@ impl Store {
             let held = last::differences(&self.root, l, &head_files, head, head_abos, false);
             // Said for information alone: no abo command is a way out of a
             // change not committed.
-            let what = |p: &str| format!("{}; {}", p.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default(), last::RESTORE.split(':').next().unwrap_or_default());
+            let what = |p: &str| format!("{}; {}", p.split(&format!("; {}", last::HELD)).next().unwrap_or_default(), last::HELD);
             broken.extend(self.differences.iter().filter(|d| !matches!(d.part, last::Part::Lines | last::Part::Behind) && !held.iter().any(|h| h.part == d.part)).map(|d| what(&d.said)));
         }
         Ok(broken)

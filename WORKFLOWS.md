@@ -941,6 +941,20 @@ at 1000, 183 s at 5000).
 - A price dated in a closed period is abo's: one typed by hand there is a
   protected difference, restore takes it out (3).
 
+**Mended** so: one gate over every offer within a check line, as abo
+opens the books: `abo restore` offered nowhere a change not committed
+stands, its line ending at "what abo writes, abo alone changes"; `abo
+tidy` taking in an entry typed by hand, or writing `; next id:`, said
+"once committed", "after `abo restore`" or "once mended", as each applies;
+a moved comment's tag, taken out of the entry it was moved to, leaves what
+followed its comma as a note under that entry's date line; a price dated
+on or before `closed_through` that abo's last commit does not hold is a
+protected difference, restore taking it out, its notes with it, MODEL P2
+and P3 saying so. Rough, left: an offer is still judged by abo's own
+reasoning of the command, not run on a copy as one at the head of a line
+is; a `; next id:` or typed entry beside a difference restore renumbers
+names the entry it would be before restore.
+
 ## Swarm round 14, on c6d947d: found 2026-12-12
 
 Nine findings, eight wrong and one stuck, each reproduced twice; five
