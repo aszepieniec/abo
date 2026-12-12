@@ -8117,3 +8117,43 @@ fn a_report_takes_the_share_of_the_interval_standing_on_its_day() {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
+
+// ---- swarm round 14: money ----
+
+/// A reversal's cost share edited by hand: of 3 USD booked at 2.00 EUR, 1
+/// paid at 0.70 EUR, the payment reverted, then the reversal's `@@ 0.67`
+/// typed `@@ 0.68` and its loss -0.03 typed -0.02, committed. Net income
+/// was hledger's figure, -2.01, the debt at abo's own cost, 2.00: the
+/// balance sheet's Difference 0.01. Where hledger reads an entry
+/// otherwise, a report is hledger's throughout, the debt's cost included
+/// (§8, G-H5): the debt at 2.01, or, at a price, what is not realised of
+/// hledger's cost. With no price and with one.
+#[test]
+fn a_reversals_cost_edited_by_hand_leaves_the_balance_sheet_nil() {
+    for priced in [false, true] {
+        let dir = books(&format!("r14-share-{priced}"), &["--vat", "none"]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+        ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Capital", "Assets:Bank 100.00", "Equity:Opening"]);
+        ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Devtools", "Expenses:General 2.00", "Liabilities:Payable -3.00 USD @@ 2.00 EUR"]);
+        ok(&dir, &["pay", "2", "--amount", "1", "--cost", "0.70 EUR", "--from", "Assets:Bank", "--date", "2026-04-01"]);
+        if priced {
+            ok(&dir, &["price", "add", "2026-04-15", "USD", "0.80", "EUR"]);
+        }
+        ok(&dir, &["revert", "3", "--date", "2026-05-01"]);
+        let j = read(&dir, "journal/2026.journal");
+        let (head, rev) = j.split_once("; reverses: 3").unwrap();
+        assert!(rev.contains("-1.00 USD @@ 0.67 EUR") && rev.contains("-0.03 EUR"), "{rev}");
+        let rev = rev.replace("-1.00 USD @@ 0.67 EUR", "-1.00 USD @@ 0.68 EUR").replace("-0.03 EUR", "-0.02 EUR");
+        std::fs::write(dir.join("journal/2026.journal"), format!("{head}; reverses: 3{rev}")).unwrap();
+        by_hand(&dir, "hand: share");
+        let bs = ok(&dir, &["bs", "2026-05-01"]);
+        assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "priced {priced}: {bs}");
+        assert!(bs.contains("Net income                                               -2.01 EUR"), "priced {priced}: {bs}");
+        match priced {
+            false => assert!(bs.contains("3.00 USD (2.01 EUR)"), "{bs}"),
+            true => assert!(bs.contains("3.00 USD (2.40 EUR)") && bs.contains("not realised                        -0.39 EUR"), "{bs}"),
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}

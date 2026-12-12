@@ -177,6 +177,14 @@ fn top(account: &str) -> String {
 /// sides are. Each account with its own bag and its bag in the company's
 /// currency.
 pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag, Bag)>> {
+    Ok(reread(s, query, extra)?.0)
+}
+
+/// `valued`, and by how much hledger's cost of what is held or owed at a
+/// price, `-B`, differs from abo's reading of its postings' costs: where
+/// hledger reads an entry at another cost, a balance sheet's exchange
+/// differences not realised are of hledger's cost (MODEL.md §8).
+fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, Bag)>, Decimal)> {
     let home = s.books.config.company.currency.clone();
     let with = |more: &[&str]| -> Result<BTreeMap<String, Bag>> {
         let mut args: Vec<&str> = extra.to_vec();
@@ -204,11 +212,21 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     // And what abo reads there, each in its own commodity, to tell where
     // hledger reads the books otherwise (MODEL.md §8).
     let mut read: BTreeMap<String, Bag> = BTreeMap::new();
+    // And at what it cost, as `-B` reads it: what is held or owed, of an
+    // entry hledger reads at another cost (a part's share edited by hand),
+    // is so told apart.
+    let mut read_cost: BTreeMap<String, Bag> = BTreeMap::new();
     for (r, d, p) in s.books.all_postings() {
         if begin.is_some_and(|b| d < b) || end.is_some_and(|e| d > e) || !own.contains_key(&p.account) {
             continue;
         }
         *read.entry(p.account.clone()).or_default().entry(p.amount.commodity.clone()).or_default() += p.amount.quantity;
+        let (c, q) = match &p.cost {
+            Some(k) if p.amount.quantity.is_sign_negative() => (&k.commodity, -k.quantity.abs()),
+            Some(k) => (&k.commodity, k.quantity.abs()),
+            None => (&p.amount.commodity, p.amount.quantity),
+        };
+        *read_cost.entry(p.account.clone()).or_default().entry(c.clone()).or_default() += q;
         let bag = booked.entry(p.account.clone()).or_default();
         match exchanged.costed.get(&r).copied().or_else(|| s.books.worth(&p, d)) {
             Some(v) => *bag.entry(home.clone()).or_default() += v,
@@ -248,16 +266,34 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     // currency as it is, else at what it cost (`-B`), never abo's postings.
     let same = |a: &Bag, b: &Bag| a.iter().chain(b.iter()).all(|(c, _)| a.get(c).copied().unwrap_or_default() == b.get(c).copied().unwrap_or_default());
     let otherwise: Vec<&String> = own.iter().filter(|(a, bag)| booked.contains_key(*a) || !nought(bag)).filter(|(a, bag)| !same(bag, read.get(*a).unwrap_or(&Bag::new()))).map(|(a, _)| a).collect();
+    // Of what is held or owed in another commodity, what hledger's cost of
+    // it, `-B` less what is in the company's currency itself, comes to more
+    // than abo's reading of its postings' costs: a part's share edited by
+    // hand. abo's share of a lot's cost, and with it what is not realised,
+    // is moved by as much.
+    let reread = |a: &str| -> Decimal {
+        let home_of = |m: &BTreeMap<String, Bag>| m.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default();
+        (home_of(&at_cost) - home_of(&own)) - (home_of(&read_cost) - home_of(&read))
+    };
+    let mut moved = Decimal::ZERO;
     // Of those, income, expenses and equity at what they cost, else at the
     // price of their day, as abo values its own.
     let then = format!("--value=then,{home}");
     let at_then = if otherwise.iter().any(|a| !in_home(own.get(*a))) { with(&["-B", &then])? } else { BTreeMap::new() };
-    Ok(own
+    let lines = own
         .iter()
         .map(|(a, bag)| {
             let valued = match crate::model::class(a) {
-                "Assets" | "Liabilities" if priced(a) => at_price.get(a).cloned(),
-                "Assets" | "Liabilities" => at_lot_cost(a, bag).or_else(|| at_cost.get(a).cloned()),
+                "Assets" | "Liabilities" if priced(a) => {
+                    moved += reread(a);
+                    at_price.get(a).cloned()
+                }
+                "Assets" | "Liabilities" => at_lot_cost(a, bag)
+                    .map(|mut v| {
+                        *v.entry(home.clone()).or_default() += reread(a);
+                        v
+                    })
+                    .or_else(|| at_cost.get(a).cloned()),
                 _ if pair(a).is_some() => if priced(a) { at_price.get(a) } else { at_cost.get(a) }.cloned(),
                 _ if otherwise.contains(&a) && in_home(Some(bag)) => Some(bag.clone()),
                 _ if otherwise.contains(&a) => at_then.get(a).cloned(),
@@ -266,7 +302,8 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
             (a.clone(), bag.clone(), valued.unwrap_or_default())
         })
         .filter(|(_, bag, valued)| !nought(bag) || !nought(valued))
-        .collect())
+        .collect();
+    Ok((lines, moved))
 }
 
 /// The days hledger's `extra` flags report on, as far as abo reads them:
@@ -299,13 +336,14 @@ fn window(extra: &[&str]) -> Result<(Option<crate::model::Date>, Option<crate::m
 /// another; the total in the company's. Exchanges' conversion, which is
 /// equity, is one line: what they come to valued. The total is the sum of
 /// the lines not rounded, rounded once where it is shown (MODEL.md §7.4).
-fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) -> Result<(Section, Bag)> {
+fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) -> Result<(Section, Bag, Decimal)> {
     let sign = if invert { Decimal::NEGATIVE_ONE } else { Decimal::ONE };
     let home = &s.books.config.company.currency;
     let mut total = Bag::new();
     let mut lines = Vec::new();
     // Exchanges' conversion is said apart, from what they gained (balance_sheet).
-    for (name, bag, valued) in valued(s, &top(account), extra)?.into_iter().filter(|(n, ..)| !n.starts_with("equity:conversion:")) {
+    let (lines_valued, moved) = reread(s, &top(account), extra)?;
+    for (name, bag, valued) in lines_valued.into_iter().filter(|(n, ..)| !n.starts_with("equity:conversion:")) {
         add(&mut total, &valued, sign);
         let mut shown = Bag::new();
         add(&mut shown, &bag, sign);
@@ -318,7 +356,7 @@ fn section(s: &Store, title: &str, account: &str, extra: &[&str], invert: bool) 
         lines.push(line);
     }
     let t = amounts(&s.books, &total);
-    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total))
+    Ok((Section { title: title.into(), lines, total: t, net: vec![] }, total, moved))
 }
 
 /// Equity's line for what exchanges come to, valued at the latest prices
@@ -505,7 +543,7 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
     checked_period(&hp)?;
     let (from, to) = days(&hp)?;
     let extra = period_flags(&hp);
-    let (mut income, mut income_total) = section(s, "Income", "income", &extra, true)?;
+    let (mut income, mut income_total, _) = section(s, "Income", "income", &extra, true)?;
     let gained = realised(s, from.as_deref(), to.as_deref());
     if !gained.is_empty() {
         shift(&s.books, &mut income.lines, REALISED, "", &gained);
@@ -513,7 +551,7 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
     let day = |d: &Option<String>| d.as_deref().and_then(crate::model::ymd);
     *income_total.entry(s.books.config.company.currency.clone()).or_default() += s.books.realised(day(&from), day(&to));
     income.total = amounts(&s.books, &income_total);
-    let (expenses, expense_total) = section(s, "Expenses", "expenses", &extra, false)?;
+    let (expenses, expense_total, _) = section(s, "Expenses", "expenses", &extra, false)?;
 
     let mut profit = Bag::new();
     add(&mut profit, &income_total, Decimal::ONE);
@@ -551,13 +589,14 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     // the latest price, or at cost where there is none (`valued`).
     let extra = vec!["-H", "-e", end.as_str()];
 
-    let (assets, asset_total) = section(s, "Assets", "assets", &extra, false)?;
-    let (liabilities, liability_total) = section(s, "Liabilities", "liabilities", &extra, true)?;
-    let (mut equity, mut equity_total) = section(s, "Equity", "equity", &extra, true)?;
+    let (assets, asset_total, moved_a) = section(s, "Assets", "assets", &extra, false)?;
+    let (liabilities, liability_total, moved_l) = section(s, "Liabilities", "liabilities", &extra, true)?;
+    let (mut equity, mut equity_total, _) = section(s, "Equity", "equity", &extra, true)?;
     // What exchanges gained on what is held or owed still: its value less its cost.
     let day = crate::model::ymd(date);
     let home = s.books.config.company.currency.clone();
-    let open = s.books.not_realised(day);
+    // Of hledger's cost, where it reads an entry at another (`reread`).
+    let open = s.books.not_realised(day) - moved_a - moved_l;
     if !crate::model::round(open, s.books.places(&home)).is_zero() {
         let bag: Bag = [(home.clone(), open)].into();
         add(&mut equity_total, &bag, Decimal::ONE);
