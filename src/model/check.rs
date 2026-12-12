@@ -524,9 +524,12 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!(@of Subject::Entry(id), "I-E0", "entry {id}'s description {:?} cannot be written on its date line", e.description);
         }
         let ps = m.postings(id);
-        // What a payment or write-off takes off its debt: at its share of the
-        // debt's cost, which may be nought, the parts before having taken it all;
-        // and what its reversal, or a reversal of that, gives back.
+        // What abo works out as a share of a cost the debt booked: a payment's
+        // or write-off's part of the debt, and a credit's part of the debt's
+        // VAT, each of which may be nought, the parts before having taken it
+        // all; and what its reversal, or a reversal of that, gives back. Each
+        // is on an account the debt posted to, in the commodity it posted, at
+        // a cost in the commodity the debt was booked at.
         let mut taken = id;
         while let Some(Kind::Reversal { of, .. }) = m.entry(taken).map(|e| &e.kind) {
             if *of >= taken {
@@ -534,16 +537,23 @@ pub fn check(m: &Books) -> Vec<Violation> {
             }
             taken = *of;
         }
-        let owed_on = match m.entry(taken).map(|e| &e.kind) {
-            Some(Kind::Payment { of, .. }) => m.debt(*of).map(|d| d.account),
-            _ => None,
+        // A cost typed, a payment's of a debt booked at none, is not one.
+        let (shared, whole): (Vec<Posting>, Option<Commodity>) = match m.entry(taken).map(|e| &e.kind) {
+            Some(Kind::Payment { of, .. }) => match super::ops::booked_whole(m, *of) {
+                Some((_, k)) => (m.postings(*of), Some(k.commodity)),
+                None => (vec![], None),
+            },
+            _ => (vec![], None),
         };
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
         for p in &ps {
             let a = p.cost.as_ref().unwrap_or(&p.amount);
             *sums.entry(&a.commodity).or_default() += a.quantity;
             if let Some(c) = &p.cost {
-                let share = c.quantity.is_zero() && owed_on.as_ref() == Some(&p.account) && !p.amount.quantity.is_zero();
+                let share = c.quantity.is_zero()
+                    && !p.amount.quantity.is_zero()
+                    && whole.as_ref() == Some(&c.commodity)
+                    && shared.iter().any(|q| m.base_of(&q.account) == m.base_of(&p.account) && q.amount.commodity == p.amount.commodity);
                 let same_sign = (c.quantity > Decimal::ZERO && p.amount.quantity > Decimal::ZERO)
                     || (c.quantity < Decimal::ZERO && p.amount.quantity < Decimal::ZERO)
                     || share;

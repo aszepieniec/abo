@@ -6980,6 +6980,39 @@ fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
 
 // ---- found by the careless-user swarm on c6b4cc0 (round 10): money ----
 
+/// A credit whose share of the bill's VAT has a cost of nought was refused
+/// by I-E2, the bill left uncreditable: 11 KRW of 110 000 takes back 1 KRW
+/// of VAT, at 0.00065 EUR, 0.00 to the cent; and the last credit of a bill
+/// whose VAT's cost the one before took all of. I-E2 allows a cost of
+/// nought wherever abo works it out as a share of what the debt booked,
+/// and on the reversal of it; a cost of nought typed is refused still.
+#[test]
+fn a_credits_vat_at_a_cost_of_nought_is_taken() {
+    let dir = books("r10-vat-nought", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "KRW", "0"]);
+    ok(&dir, &["account", "add", "Expenses:Software"]);
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "K", "Expenses:Software 100000 KRW @@ 65.00 EUR", "Assets:VAT:Input 10000 KRW @@ 6.50 EUR", "Liabilities:Payable -110000 KRW @@ 71.50 EUR"]);
+    ok(&dir, &["write-off", "1", "--credit", "--amount", "11", "--to", "Expenses:Software", "--date", "2027-02-02"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input -1 KRW @@ 0.00 EUR"), "{}", flat(&dir));
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "U", "Expenses:Software 1.00 USD @@ 0.01 EUR", "Assets:VAT:Input 0.10 USD @@ 0.01 EUR", "Liabilities:Payable -1.10 USD @@ 0.02 EUR"]);
+    ok(&dir, &["write-off", "3", "--credit", "--amount", "0.55", "--to", "Expenses:Software", "--date", "2027-02-03"]);
+    ok(&dir, &["write-off", "3", "--credit", "--to", "Expenses:Software", "--date", "2027-02-04"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -0.05 USD @@ 0.00 EUR"), "{}", flat(&dir));
+    // The VAT and its cost back exactly, the last part at what is left.
+    let o = Command::new("hledger").args(["-f", "journal/main.journal", "bal", "-B", "-N", "--flat", "Assets:VAT:Input:USD", "Liabilities:Payable:USD"]).current_dir(&dir).output();
+    if let Ok(o) = o {
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).trim().lines().all(|l| l.trim_start().starts_with('0')), "{}", String::from_utf8_lossy(&o.stdout));
+    }
+    ok(&dir, &["revert", "5", "--date", "2027-02-05"]);
+    ok(&dir, &["revert", "2", "--date", "2027-02-05"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    // A cost of nought typed: refused.
+    refused(&dir, &["bill", "--date", "2027-02-06", "--desc", "T", "Expenses:Software 1.00 USD @@ 0.00 EUR", "Liabilities:Payable -1.00 USD @@ 0.00 EUR"], "I-E2");
+    ok(&dir, &["bill", "--date", "2027-02-06", "--desc", "N", "Assets:Bank 10.00 USD", "Liabilities:Payable -10.00 USD"]);
+    refused(&dir, &["pay", "8", "--from", "Assets:Cash", "--cost", "0.00 EUR", "--date", "2027-02-07"], "I-E2");
+}
+
 /// compare-books, of compare-books.py for the old and new books given,
 /// with `--alias` and `--partner` as given: whether it passed, and what it
 /// said. None where python3 is not there.
