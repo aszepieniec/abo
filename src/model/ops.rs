@@ -982,34 +982,108 @@ fn part(m: &Books, o: Decimal, c: &Amount, taken: Decimal, amount: Decimal, some
 /// as a magnitude: its posting's own cost there, or, paid in the debt's
 /// own commodity at none, what `booked` would have given it then, among
 /// the parts standing that day. A part reverted, and a reversal of it, so
-/// gives back what it took, and the parts after it keep theirs (§5.2).
+/// gives back what it took, and the parts after it keep theirs. A part made
+/// again, its reversal reverted, takes its share again as any new part
+/// does, then: the one it took first, no more than is left of the cost, or
+/// what is left, being all that is open (§5.2, I-K1).
 pub fn parts(m: &Books, debt: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>)> {
+    parts_before(m, debt, m.entries.len() + 1)
+}
+
+/// `parts`, of the entries before `end`.
+fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amount, BTreeMap<EntryId, Decimal>)> {
     let d = m.debt(debt)?;
     let (o, c) = booked_whole(m, debt)?;
-    let mut took = BTreeMap::new();
-    for p in (debt + 1..=m.entries.len()).filter(|&p| matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt)) {
-        let Some(x) = m.postings(p).into_iter().find(|x| x.account == d.account) else { continue };
-        let t = match x.cost.filter(|k| k.commodity == c.commodity) {
-            Some(k) => k.quantity.abs(),
-            None => {
-                // The books as they stood before `p`: what stood, and was open.
-                let mut then = vec![false; m.entries.len() + 1];
-                then[..p].fill(true);
-                for id in (1..p).rev() {
-                    if let Some(of) = m.entries[id - 1].kind.reverses().filter(|of| *of < id) {
-                        if then[id] {
-                            then[of] = false;
-                        }
-                    }
+    // The books as they stood before `p`: what stood, and was open.
+    let before = |p: EntryId| {
+        let mut then = vec![false; m.entries.len() + 1];
+        then[..p].fill(true);
+        for id in (1..p).rev() {
+            if let Some(of) = m.entries[id - 1].kind.reverses().filter(|of| *of < id) {
+                if then[id] {
+                    then[of] = false;
                 }
-                let taken: Decimal = took.iter().filter(|(q, _)| then[**q]).map(|(_, t)| *t).sum();
-                let q = x.amount.quantity.abs();
-                part(m, o, &c, taken, q, q < m.open(debt, &then))?
             }
-        };
-        took.insert(p, t);
+        }
+        then
+    };
+    let own = |p: EntryId| m.postings(p).into_iter().find(|x| x.account == d.account);
+    let mut took = BTreeMap::new();
+    // The share each part took when it was first made.
+    let mut first: BTreeMap<EntryId, Decimal> = BTreeMap::new();
+    for p in debt + 1..end.min(m.entries.len() + 1) {
+        if matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt) {
+            let Some(x) = own(p) else { continue };
+            let t = match x.cost.filter(|k| k.commodity == c.commodity) {
+                Some(k) => k.quantity.abs(),
+                None => {
+                    let then = before(p);
+                    let taken: Decimal = took.iter().filter(|(q, _)| then[**q]).map(|(_, t)| *t).sum();
+                    let q = x.amount.quantity.abs();
+                    part(m, o, &c, taken, q, q < m.open(debt, &then))?
+                }
+            };
+            took.insert(p, t);
+            first.insert(p, t);
+        } else if let Some(a) = remakes(m, p).filter(|a| first.contains_key(a)) {
+            let Some(x) = own(a) else { continue };
+            let then = before(p);
+            let taken: Decimal = took.iter().filter(|(q, _)| then[**q] && **q != a).map(|(_, t)| *t).sum();
+            let left = (c.quantity - taken).max(Decimal::ZERO);
+            let t = match x.amount.quantity.abs() < m.open(debt, &then) {
+                true => first[&a].min(left),
+                false => left,
+            };
+            took.insert(a, t);
+        }
     }
     Some((o, c, took))
+}
+
+/// The payment or write-off reversal `r` makes stand again: `r` reverts
+/// its reversal, or the reversal of a reversal that does (§2.4).
+pub fn remakes(m: &Books, r: EntryId) -> Option<EntryId> {
+    let (mut id, mut n) = (r, 0);
+    while let Some(Kind::Reversal { of, .. }) = m.entry(id).map(|e| &e.kind) {
+        if *of >= id {
+            return None;
+        }
+        (id, n) = (*of, n + 1);
+    }
+    (n >= 2 && n % 2 == 0 && matches!(m.entry(id)?.kind, Kind::Payment { .. })).then_some(id)
+}
+
+/// What reversal `r` books, where it makes a part of a debt stand again
+/// that took its share at a cost: the part's postings, its posting to the
+/// debt at the share it takes again (`parts`), what that changes on the
+/// exchange account, a loss above nought and a gain below; the part's own,
+/// where that share is the cost it was made at. None for any other
+/// reversal, which books its entry's postings negated.
+pub fn remade(m: &Books, r: EntryId) -> Option<Vec<Posting>> {
+    let a = remakes(m, r)?;
+    let Kind::Payment { of: debt, .. } = m.entry(a)?.kind else { return None };
+    let d = m.debt(debt)?;
+    let mut ps = m.postings(a);
+    let i = ps.iter().position(|x| x.account == d.account)?;
+    let cost = ps[i].cost.clone()?;
+    let (_, c, took) = parts_before(m, debt, r + 1)?;
+    if cost.commodity != c.commodity {
+        return None;
+    }
+    let t = *took.get(&a)?;
+    let at = if cost.quantity.is_sign_negative() { -t } else { t };
+    let difference = cost.quantity - at;
+    if difference.is_zero() {
+        return Some(ps);
+    }
+    ps[i].cost = Some(Amount { quantity: at, ..cost });
+    let on = |x: &Posting| exchange(m, &x.account) && x.amount.commodity == c.commodity && x.cost.is_none();
+    let rest = ps.iter().filter(|x| on(x)).map(|x| x.amount.quantity).sum::<Decimal>() + difference;
+    ps.retain(|x| !on(x));
+    if !rest.is_zero() {
+        ps.push(Posting::new(if rest > Decimal::ZERO { EXCHANGE_LOSSES } else { EXCHANGE_GAINS }, rest, &c.commodity));
+    }
+    Some(ps)
 }
 
 /// What debt `debt` owes, and what it was booked at, both above nought:

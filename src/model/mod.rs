@@ -21,7 +21,7 @@ pub mod tests;
 pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
-pub use ops::{apply, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
+pub use ops::{apply, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
 pub use text::{comment_text, formed, roles, Role, hand_ids, posted, parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
 
 pub use jiff::civil::Date;
@@ -1067,7 +1067,7 @@ impl Books {
             Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::Payment { postings: p, .. } | Kind::External(p, _) => p.clone(),
             Kind::Invoice { content, .. } => self.invoice_postings(content),
             Kind::CreditNote { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).map(|p| Posting { account: self.credited_to(id, e.date, &p), ..p }).collect(),
-            Kind::Reversal { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).collect(),
+            Kind::Reversal { of, .. } if *of < id => ops::remade(self, id).unwrap_or_else(|| self.postings(*of).iter().map(Posting::negated).collect()),
             _ => vec![],
         }
     }
@@ -1511,7 +1511,14 @@ impl Books {
                         let l = held.remove(i).expect("found");
                         held.push_front(l);
                     }
-                    let g = event(held, q, cost.quantity, None, true);
+                    // A part made again, its reversal reverted, at the
+                    // share it took again (ops::parts), what it booked
+                    // besides on the exchange account.
+                    let k = match self.debt(debt).filter(|d| d.account == p.account && id != debt) {
+                        Some(_) => parts.entry(debt).or_insert_with(|| ops::parts(self, debt).filter(|(_, k, _)| k.commodity == *home).map(|(.., t)| t).unwrap_or_default()).get(&id).map_or(cost.quantity, |t| if cost.quantity.is_sign_negative() { -*t } else { *t }),
+                        None => cost.quantity,
+                    };
+                    let g = event(held, q, k, None, true);
                     if let Some(i) = own.filter(|_| held.front().is_some_and(|l| l.2 == debt)) {
                         let l = held.pop_front().expect("found");
                         held.insert(i, l);
