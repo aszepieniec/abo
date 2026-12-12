@@ -952,6 +952,15 @@ tester ran about 2400 hand edits.
   reversal gives the debt back the cost share its part took, realising
   nothing on the debt's own side (8).
 
+**Mended** so (263fff1): a comment's author found by abo walking HEAD's
+history through `roles`; `last::own` names abo's files under `bills/` and
+`contracts/`, every other a document; restore writes an entry back in its
+own block; I-E2 refuses a payment given as paid nought; a part's share is
+the one it took when made, a reversal giving it back. Found while
+merging: hledger, under the `C` locale of a service or cron, could not
+read books holding a letter outside ASCII; abo now runs it in a UTF-8
+locale (670a86b).
+
 ## Swarm round 10, on c6b4cc0: found 2026-12-12
 
 Eleven findings wrong or stuck, each reproduced twice; seven brought by
