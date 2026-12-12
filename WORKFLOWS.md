@@ -769,6 +769,7 @@ wrong and stuck findings, each verified before it is counted):
 | 11, 9fd7a37 | 8 | 5 (62%) | 0 | 8 |
 | 12, 7dd58a5 | 11 | 9 (82%) | 0 | 10 |
 | 13, c5960f5 | 8 | 6 (75%) | 1 | 7 |
+| 14, c6d947d | 9 | 5 (56%) | 2 | 7 |
 
 **Families**, as of 2026-12-07:
 
@@ -910,6 +911,51 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 14, on c6d947d: found 2026-12-12
+
+Nine findings, eight wrong and one stuck, each reproduced twice; five
+brought by round 13's changes. Moved comments, a part's share per
+interval, import, abo-web and closed years held. The scripted tester ran
+about 2100 hand edits in 993 cases.
+
+**Findings.**
+1. A clone where git writes CRLF (`core.autocrlf`, or `.gitattributes`
+   `eol=crlf`), once git's cache is refreshed: the index's CRs no
+   protected difference, restore finding nothing, `abo tidy` saying
+   "Nothing to tidy." while rewriting files on disk, uncommitted.
+2. The same clone just after cloning: the advised `git restore` writes the
+   CRs again, "commit it yourself" commits nothing. Stuck.
+3. A bill's `; partner: bobs, notes here`: abo read partner
+   `bobs, notes here` (I-T2, `abo bills`), hledger `bobs`.
+4. `; comment: 4, seen` committed: the books said unreadable, so the
+   author walk passed over that commit and named a later writer.
+5. `; comment: 1, moved by M`: unreadable, and restore dropped the text
+   after the comma.
+6. `; bill: urgent, who: M`, which hledger reads as two tags: called form,
+   `abo tidy` deleted both.
+7. A comment taken out by `abo uncomment` and given again, same text on
+   the same entry: signed by the earlier writer, not who wrote it again
+   (G-N2).
+8. A reversal's postings edited by hand to another balanced amount: check
+   offered `abo tidy` mid-line, which refused.
+9. A reversal's cost share edited by hand: the balance sheet's
+   Difference 0.01, income at hledger's figure, the debt at abo's cost.
+
+**To mend as MODEL says**, by mechanism:
+- abo compares the bytes on disk with HEAD's itself, never through git's
+  cache or its line-ending conversion; a copy whose git converts line
+  endings is said so, the setting and the checkout that mend it named
+  (1, 2).
+- A tag's value ends at the first comma, every tag, as hledger reads it;
+  what follows is the person's, never dropped: tidy writes it on a note
+  line of its own (3–5). A value on abo's own tag (`bill: urgent`) is not
+  form: a protected difference (6).
+- A commit of abo's that took a comment out ends the author walk: the
+  comment given again is new (7).
+- An offer stands in check's advice only if it runs (8). Where hledger
+  reads an entry otherwise, a report takes hledger's figures throughout,
+  the debt's cost included (9).
 
 ## Swarm round 13, on c5960f5: found 2026-12-12
 
