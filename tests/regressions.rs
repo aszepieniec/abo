@@ -7561,3 +7561,15 @@ fn a_part_reverted_is_owed_at_its_share() {
     assert_eq!(exchange_differences(&dir), (None, None));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+// ---- found while merging round 11: hledger run in the C locale ----
+
+/// Books holding a letter outside ASCII are read, and reported, where abo is
+/// run under the `C` locale, as a service or cron runs it.
+#[test]
+fn reports_are_made_under_the_c_locale() {
+    let dir = books("c-locale", &[]);
+    ok(&dir, &["post", "--desc", "Crème brûlée", "Expenses:General  5.00", "Assets:Bank"]);
+    let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["bs"]).current_dir(&dir).env("ABO_TODAY", TODAY).env("LC_ALL", "C").env("LANG", "C").stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}

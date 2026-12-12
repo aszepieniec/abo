@@ -62,6 +62,18 @@ const DEPS: &[Dep] = &[
     },
 ];
 
+/// hledger, run as abo runs it: in a locale that reads UTF-8. Under `C` or
+/// `POSIX`, as a service or cron often has, hledger cannot read a journal
+/// holding any letter outside ASCII.
+pub(crate) fn hledger() -> std::process::Command {
+    let mut c = std::process::Command::new("hledger");
+    let set = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()));
+    if !set.is_some_and(|s| s.to_lowercase().replace('-', "").contains("utf8")) {
+        c.env("LC_ALL", "C.UTF-8");
+    }
+    c
+}
+
 fn installed(name: &str) -> bool {
     !matches!(
         std::process::Command::new(name).arg("--version").output(),

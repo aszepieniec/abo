@@ -422,7 +422,7 @@ fn days(period: &str) -> Result<(Option<String>, Option<String>)> {
     if let Some(end) = period.strip_prefix("to ").and_then(crate::model::ymd) {
         return Ok((None, Some(end.yesterday()?.to_string())));
     }
-    let out = std::process::Command::new("hledger").args(["--no-conf", "-f", "-", "balance", "-D", "-O", "json", "-p", period]).stdin(std::process::Stdio::null()).output().context("running hledger")?;
+    let out = crate::hledger().args(["--no-conf", "-f", "-", "balance", "-D", "-O", "json", "-p", period]).stdin(std::process::Stdio::null()).output().context("running hledger")?;
     let v: Value = serde_json::from_slice(&out.stdout).context("hledger's dates of the period")?;
     let dates = v["prDates"].as_array().cloned().unwrap_or_default();
     let day = |d: &Value| d["contents"].as_str().and_then(|s| s.parse::<jiff::civil::Date>().ok());
@@ -432,7 +432,7 @@ fn days(period: &str) -> Result<(Option<String>, Option<String>)> {
     // the books' last day, here the first: none. A period holding the first
     // day there is, or the last, leaves that end open.
     let bounds = "0001-01-01 first\n  a  1\n  b\n9999-12-31 last\n  a  1\n  b\n";
-    let mut hledger = std::process::Command::new("hledger").args(["--no-conf", "-f", "-", "print", "-p", period])
+    let mut hledger = crate::hledger().args(["--no-conf", "-f", "-", "print", "-p", period])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().context("running hledger")?;
     std::io::Write::write_all(&mut hledger.stdin.take().context("hledger's input")?, bounds.as_bytes())?;
     let held = String::from_utf8_lossy(&hledger.wait_with_output()?.stdout).into_owned();
@@ -472,7 +472,7 @@ pub(crate) fn checked_period(period: &str) -> Result<()> {
     }
     // Read against no books, so that books hledger cannot read are not
     // blamed on the period.
-    let read = || std::process::Command::new("hledger").args(["--no-conf", "-f", "-", "balance", "-p", period]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
+    let read = || crate::hledger().args(["--no-conf", "-f", "-", "balance", "-p", period]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
     // A month or a day that is not there, 2026-13 or 2026-02-30, hledger
     // takes for some other period, or for none, without a word.
     let real = |w: &str| {

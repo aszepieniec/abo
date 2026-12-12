@@ -1571,7 +1571,7 @@ fn hledger_reads(root: &Path) -> Option<Vec<String>> {
     if let Some(p) = plain {
         return Some(p);
     }
-    let out = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(root.join("journal/main.journal")).arg("files").output().ok().filter(|o| o.status.success())?;
+    let out = crate::hledger().arg("--no-conf").arg("-f").arg(root.join("journal/main.journal")).arg("files").output().ok().filter(|o| o.status.success())?;
     let dirs: Vec<String> = [Some(root.join("journal")), std::fs::canonicalize(root.join("journal")).ok()].into_iter().flatten().map(|d| format!("{}/", d.display())).collect();
     Some(
         String::from_utf8_lossy(&out.stdout)
@@ -1605,7 +1605,7 @@ fn read_otherwise(root: &Path, files: &Files, books: &Books, stopped: &mut Optio
         return None;
     }
     let print_as = |main: &Path, more: &[&str]| -> std::result::Result<serde_json::Value, String> {
-        let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(main).args(["print", "-O", "json"]).args(more).output().map_err(|e| e.to_string())?;
+        let o = crate::hledger().arg("--no-conf").arg("-f").arg(main).args(["print", "-O", "json"]).args(more).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
         }
@@ -1740,7 +1740,7 @@ fn hledger_entries(root: &Path, files: &Files) -> std::result::Result<serde_json
             std::fs::create_dir_all(path.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
             std::fs::write(&path, v).map_err(|e| e.to_string())?;
         }
-        let o = std::process::Command::new("hledger").arg("--no-conf").arg("-f").arg(dir.join("journal/main.journal")).args(["print", "-I", "-O", "json"]).output().map_err(|e| format!("hledger cannot be run: {e}"))?;
+        let o = crate::hledger().arg("--no-conf").arg("-f").arg(dir.join("journal/main.journal")).args(["print", "-I", "-O", "json"]).output().map_err(|e| format!("hledger cannot be run: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
         }
@@ -2192,7 +2192,7 @@ impl Store {
             let mend = if self.problems.iter().any(|p| waits(p)) { "`abo tidy` writes it once, run after what `abo check` says to mend by hand" } else { "`abo tidy` writes it once" };
             return Err(amiss(AmissKind::Unreportable, format!("journal/main.journal includes {} twice, which hledger reads twice and abo once: {mend}", f.strip_prefix("journal/").unwrap_or(&f))));
         }
-        let out = std::process::Command::new("hledger")
+        let out = crate::hledger()
             .arg("--no-conf")
             .arg("-f")
             .arg(self.root.join("journal/main.journal"))
