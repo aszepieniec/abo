@@ -129,9 +129,10 @@ pub(super) fn abo_last(root: &Path) -> Option<(String, Line)> {
     // alone beside it, as an amend or a squash of abo's commit leaves, is
     // compared as P1 says.
     let above = abo_commits(root, &format!("{last}..{head}"));
-    if above.iter().any(|c| !below(root, &last, c)) || merged(root, &last) {
+    if above.iter().any(|c| !below(root, &last, c)) || merged(root, &last, &head) {
+        let own = short(root, &own_line(root, &last, &head));
         let said = format!(
-            "HEAD: {LINES}: HEAD, {h}, and abo's last commit, {l}, are on two lines that each hold commits of abo's, as a branch, a reset onto another copy's line or a merge of one leaves them, so an id or an invoice number may be given twice (MODEL §8, P4), and `abo restore` does not mend it. The books have one copy that changes them; another takes its commits by fast-forward only. abo makes no change until HEAD is back on this copy's own line: git reset --hard {LAST}, or the branch that holds {l} checked out. A change of the other line is made again by whoever made it, in a fresh clone of the books so mended"
+            "HEAD: {LINES}: HEAD, {h}, and abo's last commit, {l}, are on two lines that each hold commits of abo's, as a branch, a reset onto another copy's line or a merge of one leaves them, so an id or an invoice number may be given twice (MODEL §8, P4), and `abo restore` does not mend it. The books have one copy that changes them; another takes its commits by fast-forward only. abo makes no change until HEAD is back on this copy's own line, at its last commit before the other line joined it, {own}: git reset --hard {own}, or the branch that holds {own} checked out. A change of the other line is made again by whoever made it, in a fresh clone of the books so mended"
         );
         return Some((last, Line::Apart(said)));
     }
@@ -175,10 +176,27 @@ pub(super) fn descend(root: &Path, last: &str) -> anyhow::Result<Option<String>>
 /// What `abo restore` does where HEAD moved back (P4).
 pub(super) const RESTORE_FORWARD: &str = "`abo restore` moves it forward to abo's last commit, as git merge --ff-only does, and loses nothing";
 
-/// Whether a merge since abo's last commit, `last`, joins two lines that
-/// each hold commits of abo's since their common commit (P4).
-fn merged(root: &Path, last: &str) -> bool {
-    let merges = repo::git_in(root, &["rev-list", "--merges", "--parents", &format!("{last}..HEAD")]).unwrap_or_default();
+/// This copy's own last commit, where HEAD, `head`, and abo's last commit,
+/// `last`, are on two lines (P4): the latest commit on HEAD's first
+/// parents that is on one line with `last` — `last` or a commit after it,
+/// with no commit of abo's off its line and no merge of two lines between
+/// — as the commit HEAD was at before the other line joined it, its own
+/// commits by hand kept; else `last`.
+fn own_line(root: &Path, last: &str, head: &str) -> String {
+    let firsts = repo::git_in(root, &["rev-list", "--first-parent", head]).unwrap_or_default();
+    firsts
+        .lines()
+        .map(str::trim)
+        .take_while(|c| *c != last)
+        .find(|c| below(root, last, c) && abo_commits(root, &format!("{last}..{c}")).iter().all(|a| below(root, last, a)) && !merged(root, last, c))
+        .unwrap_or(last)
+        .to_string()
+}
+
+/// Whether a merge since abo's last commit, `last`, up to `tip`, joins two
+/// lines that each hold commits of abo's since their common commit (P4).
+fn merged(root: &Path, last: &str, tip: &str) -> bool {
+    let merges = repo::git_in(root, &["rev-list", "--merges", "--parents", &format!("{last}..{tip}")]).unwrap_or_default();
     merges.lines().any(|m| {
         let parents: Vec<&str> = m.split_whitespace().skip(1).collect();
         let mut base = vec!["merge-base", "--octopus"];
@@ -624,6 +642,23 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     for d in decls {
         add(format!("journal/accounts.journal: {d} by hand; {RESTORE}"), Part::Declarations);
     }
+    // An index is abo's, line for line: compared as written, and put back
+    // so, whatever it says of the books (P2).
+    for i in ["bills/index", "contracts/index", "invoices/index"] {
+        let (was, is) = (h.files.get(i), files.get(i));
+        if was == is || out.iter().any(|d| d.part == Part::File(i.into())) {
+            continue;
+        }
+        let (a, b): (Vec<&str>, Vec<&str>) = (was.map_or(vec![], |t| t.lines().collect()), is.map_or(vec![], |t| t.lines().collect()));
+        let at = (0..).find(|&n| a.get(n) != b.get(n)).unwrap_or(0);
+        let how = match (a.get(at), b.get(at)) {
+            (Some(x), Some(y)) => format!("it says `{y}`, where abo's last commit holds `{x}`"),
+            (Some(x), None) => format!("abo's last commit holds `{x}` there"),
+            (None, Some(y)) => format!("abo's last commit holds no line `{y}`"),
+            (None, None) => "its line endings are not abo's last commit's".into(),
+        };
+        out.push(Difference { said: format!("{i}:{}: {how}, changed by hand; {RESTORE}", at + 1), part: Part::File(i.into()) });
+    }
     out.extend(documents(root, last));
     out
 }
@@ -822,7 +857,8 @@ fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
 
 /// Each comment of a year's journal `text`, by its id, as abo reads it
 /// (`comments`): the entry it is on, and its text, a line each, its form
-/// aside. A comment's id in two blocks is the first's.
+/// aside, `꞉` read as `:` (§7.2). A comment's id in two blocks is the
+/// first's.
 pub(super) fn comment_texts(text: &str) -> BTreeMap<usize, (model::EntryId, Vec<String>)> {
     let text = model::formed(text);
     let lines: Vec<&str> = text.lines().collect();
@@ -832,7 +868,7 @@ pub(super) fn comment_texts(text: &str) -> BTreeMap<usize, (model::EntryId, Vec<
         let Some(&id) = ids(block).first() else { continue };
         for (c, ls) in comments(&block.join("\n")) {
             let Ok(c) = c.parse::<usize>() else { continue };
-            let t = ls.iter().filter_map(|l| model::comment_text(l)).map(|t| t.trim_end().to_string()).collect();
+            let t = ls.iter().filter_map(|l| model::comment_text(l)).map(|t| t.trim_end().replace(model::COLON, ":")).collect();
             out.entry(c).or_insert((id, t));
         }
     }

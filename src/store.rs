@@ -52,8 +52,9 @@ impl Blobs {
         Ok(Blobs { check: run("--batch-check")?, batch: run("--batch")?, read: Default::default() })
     }
 
-    /// The text at `spec`, if git holds one there.
-    fn text(&mut self, spec: &str) -> Option<String> {
+    /// The blob at `spec`, if git holds one there: its id, and its text if
+    /// it is one.
+    fn blob(&mut self, spec: &str) -> Option<(String, Option<String>)> {
         use std::io::{BufRead as _, Read as _, Write as _};
         let ask = |(c, out): &mut (std::process::Child, std::io::BufReader<std::process::ChildStdout>), q: &str| -> Option<String> {
             writeln!(c.stdin.as_mut()?, "{q}").ok()?;
@@ -67,7 +68,7 @@ impl Blobs {
             return None;
         }
         if let Some(t) = self.read.get(oid) {
-            return t.clone();
+            return Some((oid.to_string(), t.clone()));
         }
         let size: usize = ask(&mut self.batch, oid)?.split(' ').nth(2)?.parse().ok()?;
         let mut bytes = vec![0; size + 1];
@@ -75,7 +76,7 @@ impl Blobs {
         bytes.pop();
         let t = String::from_utf8(bytes).ok();
         self.read.insert(oid.to_string(), t.clone());
-        t
+        Some((oid.to_string(), t))
     }
 }
 
@@ -280,13 +281,16 @@ impl Store {
         let mut aside: Vec<(String, Vec<usize>)> = vec![];
         if let Some(g) = by_abo {
             for (k, text) in files.iter_mut().filter(|(k, _)| k.starts_with("journal/") && *k != "journal/main.journal") {
-                let lines: Vec<&str> = text.lines().collect();
+                // Read in its form, `; id:7` as `; id: 7` (§7.2); its lines
+                // keep their numbers.
+                let form = model::formed(text);
+                let lines: Vec<&str> = form.lines().collect();
                 // Each block, begun at its date line (§8), with an id above
                 // those given: set aside whole, with the blank line after it.
                 let mut out = vec![false; lines.len()];
                 let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
                 for s in last::spans(&lines) {
-                    let id = lines[s.clone()].iter().take_while(|l| !model::posted(l)).any(|l| l.starts_with([' ', '\t']) && l.trim_start().strip_prefix("; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
+                    let id = lines[s.clone()].iter().take_while(|l| !model::posted(l)).any(|l| l.strip_prefix("    ; id: ").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > g));
                     if id {
                         // Last in its file, with the blank line before.
                         let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
@@ -326,6 +330,7 @@ impl Store {
                 let mend = match (under_way(&root), &line) {
                     (Some(w), _) => format!("Mend it so: {w}."),
                     (None, last::Line::Behind(said)) => format!("{said}."),
+                    (None, _) if !untracked(&root).is_empty() => untracked_mend(&root, &untracked(&root)),
                     (None, _) if rescues(&root, last.as_deref()) => "What cannot be read is what abo alone writes: `abo restore` puts it back as abo's last commit holds it (MODEL §8, P3).".to_string(),
                     (None, _) => unreadable_mend(&root, &problems),
                 };
@@ -587,7 +592,7 @@ impl Store {
         };
         let Some(root) = e.downcast_ref::<Amiss>().filter(|a| a.kind == AmissKind::Unreadable).and_then(|_| repo::books_root(dir).ok().flatten()) else { return Err(e) };
         // A change not committed, or one under way: as `open` says.
-        if under_way(&root).is_some() || !repo::git_in(&root, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty() {
+        if under_way(&root).is_some() || !repo::git_in(&root, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty() || !untracked(&root).is_empty() {
             return Err(e);
         }
         let Some((rev, line)) = last::abo_last(&root) else { return Err(e) };
@@ -800,27 +805,7 @@ impl Store {
     /// The books' files that hold a change not committed: another file is
     /// not abo's to sign or to hold up.
     pub fn edited(&self) -> Result<Vec<String>> {
-        let ours = ["status", "--porcelain", "-z", "--untracked-files=no", "--", "abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml", "templates", "corporate"];
-        let mut files = porcelain(&repo::git_in(&self.root, &ours)?);
-        // Not committed, and read as the books all the same: an agreement,
-        // an invoice's content, an index, the partners, a journal. Committed
-        // on, the books would hold what their history lacks; a journal's
-        // entries typed by hand are taken in once it is committed, so that
-        // the log, replayed, finds them (G-O8).
-        let read = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "abo.toml", "partners.toml", "invoices", "bills/index", "contracts", "journal"];
-        let state = |f: &str| {
-            ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&f)
-                || (f.starts_with("journal/") && f.ends_with(".journal"))
-                || (f.starts_with("invoices/") && f.ends_with(".json"))
-                || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
-        };
-        let untracked = repo::git_in(&self.root, &read)?;
-        for f in porcelain(&untracked).into_iter().filter(|f| state(f)) {
-            if !files.contains(&f) && repo::git_in(&self.root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &f]).is_err() {
-                files.push(f);
-            }
-        }
-        Ok(files)
+        edited(&self.root)
     }
 
     /// Whether `abo tidy` takes in the entries typed by hand: as `abo post`
@@ -1190,14 +1175,15 @@ impl Store {
         self.books.documents.iter().any(|(h, d)| d.path(h) == path).then(|| std::fs::read(self.root.join(path)).ok()).flatten()
     }
 
-    /// Who wrote each comment and when (MODEL.md §2.10): the latest commit
-    /// in HEAD's history that made its text what it is, as abo reads it,
-    /// form aside, on the entry it is on — one whose text is that and none
-    /// of whose parents' is — its author and their date, as the commit
-    /// holds them: no mailmap. abo's tidy, restore and undo commits are
-    /// passed over: none writes a comment's text a person did not write
-    /// before, and an undo makes the files what they were before the
-    /// change it takes back. A comment whose text on disk is not HEAD's,
+    /// Who wrote each comment and when (MODEL.md §2.10). HEAD's history is
+    /// walked from HEAD, a commit before its parents. A commit where the
+    /// comment is not read — absent, on another entry, no line of it saying
+    /// something, or its books unreadable — is passed over. The walk stops
+    /// at the first commit holding the comment, on its entry, with another
+    /// text; the writing commit is the earliest commit walked before that
+    /// stop that holds HEAD's text. Texts are compared as abo reads them,
+    /// `꞉` as `:`, form aside. Its author and their date, as the commit
+    /// holds them: no mailmap. A comment whose text on disk is not HEAD's,
     /// a hand edit not committed say, has none.
     pub fn written(&self) -> Result<std::collections::BTreeMap<usize, Written>> {
         use std::collections::BTreeMap;
@@ -1217,50 +1203,50 @@ impl Store {
             return Ok(Default::default());
         }
         let years: Vec<String> = files_at_in(&self.root, "HEAD", &["journal"]).unwrap_or_default().into_keys().filter(|k| last::year(k)).collect();
-        // HEAD's history, latest first, a commit before its parents; abo's
-        // own rewrites by what their message says was run.
-        let log = repo::git_env(&self.root, &["log", "--topo-order", "--format=%H%x00%P%x00%B%x1e", "HEAD"], &bare())?;
-        let rewrite = |body: &str| body.lines().any(|l| ["abo tidy", "abo restore", "abo undo"].contains(&l)); // not said
+        let log = repo::git_env(&self.root, &["log", "--topo-order", "--format=%H", "HEAD"], &bare())?;
         let mut blobs = Blobs::new(&self.root)?;
-        let mut at: std::collections::HashMap<String, std::rc::Rc<Said>> = std::collections::HashMap::new();
-        let mut said = |c: &str, blobs: &mut Blobs| -> std::rc::Rc<Said> {
-            if let Some(s) = at.get(c) {
-                return s.clone();
-            }
+        // Each year's journal read once a blob.
+        let mut by_blob: std::collections::HashMap<String, std::rc::Rc<Said>> = std::collections::HashMap::new();
+        let mut said = |c: &str, blobs: &mut Blobs| -> Said {
             let mut out = Said::new();
             for y in &years {
-                let Some(text) = blobs.text(&format!("{c}:{y}")) else { continue };
-                for (k, s) in last::comment_texts(&text) {
-                    out.entry(k).or_insert(s);
+                let Some((oid, text)) = blobs.blob(&format!("{c}:{y}")) else { continue };
+                let read = by_blob.entry(oid).or_insert_with(|| std::rc::Rc::new(text.map(|t| last::comment_texts(&t)).unwrap_or_default())).clone();
+                for (k, s) in read.iter() {
+                    out.entry(*k).or_insert_with(|| s.clone());
                 }
             }
-            let out = std::rc::Rc::new(out);
-            at.insert(c.to_string(), out.clone());
             out
         };
-        let mut by: BTreeMap<usize, String> = BTreeMap::new();
-        for entry in log.split('\x1e') {
+        let mut seen: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+        let mut unreadable = |c: &str| *seen.entry(c.to_string()).or_insert_with(|| files_at(&self.root, c).map_or(true, |f| read_files(&self.root, &f, None).0.is_none()));
+        // Each comment's commits holding HEAD's text, latest first.
+        let mut held: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for c in log.lines().map(str::trim).filter(|c| !c.is_empty()) {
             if want.is_empty() {
                 break;
             }
-            let mut parts = entry.trim_start().splitn(3, '\0');
-            let (Some(c), Some(parents), Some(body)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            if c.is_empty() || rewrite(body) {
-                continue;
-            }
             let here = said(c, &mut blobs);
-            let made: Vec<usize> = want.iter().filter(|(k, s)| here.get(k) == Some(s)).map(|(k, _)| *k).collect();
-            if made.is_empty() {
-                continue;
-            }
-            let before: Vec<std::rc::Rc<Said>> = parents.split_whitespace().map(|p| said(p, &mut blobs)).collect();
-            for k in made {
-                if before.iter().all(|b| b.get(&k) != want.get(&k)) {
-                    want.remove(&k);
-                    by.insert(k, c.to_string());
+            let mut stopped = vec![];
+            let mut read: Option<bool> = None;
+            for (k, (of, text)) in &want {
+                match here.get(k) {
+                    Some((o, t)) if o == of && t == text => held.entry(*k).or_default().push(c.to_string()),
+                    Some((o, t)) if o == of && t.iter().any(|l| !l.trim().is_empty()) => {
+                        if !*read.get_or_insert_with(|| unreadable(c)) {
+                            stopped.push(*k);
+                        }
+                    }
+                    _ => {}
                 }
             }
+            for k in stopped {
+                want.remove(&k);
+            }
         }
+        // The earliest of them whose books can be read: one that cannot be
+        // is passed over.
+        let by: BTreeMap<usize, String> = held.into_iter().filter_map(|(k, cs)| Some((k, cs.iter().rev().find(|c| !unreadable(c)).or(cs.first())?.clone()))).collect();
         let mut all: Vec<&str> = by.values().map(String::as_str).collect();
         all.sort();
         all.dedup();
@@ -1382,6 +1368,46 @@ fn under_way(root: &Path) -> Option<String> {
         return None;
     };
     Some(format!("finish the {what} git is in the middle of — settle each file it names, git add it, then {go_on} — or call it off ({off}), which puts the books back as they were before it"))
+}
+
+/// The books' files that hold a change not committed: another file is
+/// not abo's to sign or to hold up.
+fn edited(root: &Path) -> Result<Vec<String>> {
+    let ours = ["status", "--porcelain", "-z", "--untracked-files=no", "--", "abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml", "templates", "corporate"];
+    let mut files = porcelain(&repo::git_in(root, &ours)?);
+    // Not committed, and read as the books all the same: an agreement,
+    // an invoice's content, an index, the partners, a journal. Committed
+    // on, the books would hold what their history lacks; a journal's
+    // entries typed by hand are taken in once it is committed, so that
+    // the log, replayed, finds them (G-O8).
+    let read = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "abo.toml", "partners.toml", "invoices", "bills/index", "contracts", "journal"];
+    let state = |f: &str| {
+        ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&f)
+            || (f.starts_with("journal/") && f.ends_with(".journal"))
+            || (f.starts_with("invoices/") && f.ends_with(".json"))
+            || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/') && r.ends_with(".toml"))
+    };
+    let untracked = repo::git_in(root, &read)?;
+    for f in porcelain(&untracked).into_iter().filter(|f| state(f)) {
+        if !files.contains(&f) && repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &f]).is_err() {
+            files.push(f);
+        }
+    }
+    Ok(files)
+}
+
+/// Those of `edited` git does not track: a change not committed whatever
+/// it says, never one `abo restore` puts back (§8).
+fn untracked(root: &Path) -> Vec<String> {
+    edited(root).unwrap_or_default().into_iter().filter(|f| repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", f]).is_err()).collect()
+}
+
+/// What is said of `files`, which git does not track, where the books
+/// cannot be read: a change not committed, to commit or take out.
+fn untracked_mend(root: &Path, files: &[String]) -> String {
+    let these = files.iter().map(|f| crate::command::quoted(f)).collect::<Vec<_>>().join(" ");
+    let verb = if files.len() == 1 { "is" } else { "are" };
+    format!("{these} {verb} not committed: git does not track {}, a change abo did not make, and abo runs no command while it is there. Please commit it yourself ({}); or {}.", if files.len() == 1 { "it" } else { "them" }, commit_command(root, files), taken_out(root, files))
 }
 
 /// How what cannot be read is mended: by hand at the line named; or the
@@ -1849,7 +1875,7 @@ fn forward(root: &Path, rev: &str, said: &str) -> Result<(String, Vec<String>)> 
 /// read: what cannot be read is what abo alone writes, and no change is
 /// there not committed (§8, P3).
 fn rescues(root: &Path, last: Option<&str>) -> bool {
-    if !repo::git_in(root, &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|s| s.trim().is_empty()) {
+    if !repo::git_in(root, &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|s| s.trim().is_empty()) || !untracked(root).is_empty() {
         return false;
     }
     let Some(h) = last.and_then(|l| last::held(root, l)) else { return false };

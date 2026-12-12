@@ -778,22 +778,33 @@ comment.
 
 Who wrote a comment, and when, is not in the state. A comment's *text as
 read* at a commit is the entry it is on and its text, as abo reads the
-year's journals there (§2.11, §7.2), its form aside: the whitespace before
-each line's `;` and at its end. The comment's *writing commit* is the
-latest commit in HEAD's history, in an order that puts every commit before
-its parents, that is not abo's `tidy`, `undo` or `abo restore`, whose text
-as read is the comment's at HEAD, and none of whose parents' is. Who wrote
-the comment, and when, is that commit's author and its author's date, as
-the commit holds them, whatever a mailmap says. The three are passed over
-because none writes a text that no earlier commit holds: `tidy` changes
-form, `undo` makes the files what they were before the change it takes
-back, and `abo restore` writes a text an earlier commit holds (§8). So a
-comment's lines indented anew and tidied, its removal undone or redone, or
+year's journals there (§2.11, §7.2): its form aside, the whitespace before
+each line's `;` and at its end, and `꞉` read as `:`. A commit *holds* the
+comment where its books can be read and a line of the comment's text under
+its tag says something there. The comment's *writing commit* is found by a
+walk of HEAD's history from HEAD, in an order that puts every commit before
+its parents. A commit that does not hold the comment, or holds it on another
+entry, is passed over. The walk stops at the first commit that holds it, on
+its entry, with another text than HEAD's. The writing commit is the earliest
+commit walked before that stop whose text as read is HEAD's. Who wrote the
+comment, and when, is that commit's author and its author's date, as the
+commit holds them, whatever a mailmap says. A comment whose text as read on
+disk is not HEAD's, a hand edit not committed, has neither.
+
+`tidy`, `undo` and `abo restore` need no rule of their own. `tidy` changes
+form, which the text as read leaves aside. `undo` makes the files what they
+were before the change it takes back, a text an earlier commit holds, or
+none. `abo restore` writes a text an earlier commit holds (§8), over a
+commit that took the comment's tag out, which is passed over, or one whose
+books cannot be read, passed over too. So a comment's colon typed `:` by
+hand, its lines indented anew and tidied, its removal undone or redone, or
 the comment restored, leave it its writer's. A comment's text is written by
 `comment`, in one commit stamped as every operation's is (§5.4), and by
 nothing after but a hand edit; so the writing commit is the one that added
-it, or a hand edit of its text. A comment whose text as read on disk is not
-HEAD's, a hand edit not committed, has neither.
+it, or the hand edit that gave it its text. Where the text `abo restore`
+writes is held by no commit whose books can be read, as a line of it made
+a note by a hand commit whose books cannot be read, restore's commit is the
+first to hold it, and its writing commit.
 
 A comment moves nothing and is not an entry, but it is written in the
 journal, under the entry it is on (§7.2). That entry's text therefore
@@ -997,7 +1008,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
-| G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, through any undo, redo, tidy or restore since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
+| G-N2 | Who wrote a comment, and when, is the author and date of its writing commit: the earliest in HEAD's history, walked from HEAD, that holds its text as read, after the latest that holds it on its entry with another text; so the commit that added it, through any undo, redo, tidy or restore since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
 | G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin; behind the gateway, whoever wrote it is known by their user name, which each commit made for them says | §5 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
 | G-N4 | A comment hledger reads in a year's journal or in `accounts.journal` is written back where it was, through every operation and tidy; no rule reads it, and no operation is taken or refused for it | §2.11 | `comments_are_kept_and_read_by_nothing` |
 
@@ -1968,8 +1979,13 @@ or `    ;` for a blank one:
 
 A comment's line is read as every line under a date line is: the
 whitespace before its `;` is any, four spaces canonical, and the
-whitespace at its end none; and so is the `; id:` line. Which comment a
-line of text is of, and which lines are tags, §2.11 says.
+whitespace at its end none; and so is the `; id:` line. A tag line, under
+the date line and above the first posting, is read as hledger reads it:
+`; comment:2` and `;id: 1` are the tags `comment: 2` and `id: 1`, the
+spaces after `;` and about the colon form, which tidying writes as abo
+writes them. A line whose `;` is followed by three spaces or more is no
+tag line: a line of a comment's text in its form, or a note. Which comment
+a line of text is of, and which lines are tags, §2.11 says.
 
 hledger reads a tag wherever a word is followed by a colon in a comment, and
 so would read `Note: id: 7` in a comment's text as two tags of the entry,
@@ -2241,14 +2257,16 @@ or not, and what abo does with what they change otherwise:
   not committed, an invoice's `.json` or PDF it does not hold added, a
   document under `bills/` or `contracts/` committed that no line of its
   index at `refs/abo/last` names, a comment no line of whose text under its
-  tag says something, a setting or a declaration changed.
+  tag says something, a setting or a declaration changed. An index is
+  compared line for line as written, not as read: a line's path changed
+  by hand is a protected difference, whatever it says of the books.
   While one stands, abo makes no change but `abo restore`, tidying
   included; reading goes on. `abo restore` puts back each part that
   differs as `refs/abo/last` holds it — an entry as an entry, among the
   others of its file, an entry with an id it does not hold taken out, an
   invoice's file it does not hold and a document no line of its index
   names taken out, and a file abo's alone
-  whole — and commits that as a
+  whole, an index line for line — and commits that as a
   change of abo's. As no other change is made, `refs/abo/last` does not move
   while one stands, and a hand change is never taken in by abo's next
   commit. Every protected difference is said with the one mend, `abo
@@ -2267,8 +2285,14 @@ or not, and what abo does with what they change otherwise:
      commit, as `git merge --ff-only` does, and loses nothing.
   3. Otherwise HEAD and abo's last commit are on two lines: a branch with
      commits of its own, a reset onto another copy's line, a merge. Two
-     lines are mended one way: HEAD back to this copy's own line (`git
-     reset --hard refs/abo/last`, or its branch checked out). A change of
+     lines are mended one way: HEAD back to this copy's own line, at its
+     last commit before the other line joined it, named by its hash (`git
+     reset --hard <hash>`, or its branch checked out). That commit is the
+     latest on HEAD's first parents whose history holds abo's last commit,
+     with no commit of abo's off that commit's line and no merge of two
+     lines since: a merge's first parent, where this copy pulled the other
+     line in; else abo's last commit. A commit by hand on this copy's own
+     line after abo's last is so kept, and compared by P3. A change of
      the other line is made again by whoever made it, in a fresh clone of
      the books so mended. abo makes no change until then, `abo restore`
      included. This is said before the books are read, so a merge whose
@@ -2456,11 +2480,17 @@ What follows are cases of these.
   and the rest), or not at all.
 - **The books are a git repository of their own**, `.git` at their root,
   and a journal or other state git does not track is a change not
-  committed, holding every operation up, tidying included. A document
+  committed, holding every operation up, tidying included: said so, with
+  its mends, to commit it or to take it out, whether the books can be read
+  or not, and whatever its path, an agreement's `contracts/<id>.toml`
+  too. `abo restore` is never offered for it, and writes nothing while it
+  stands: it would commit or delete a file no commit holds. A document
   committed under `bills/` or `contracts/` that no line of its index at
   abo's last commit names is a protected difference (P3), as abo commits
   none such: `abo restore` takes it out. One whose line was taken out of
-  the index by hand is the index's: `abo restore` puts the line back.
+  the index by hand is the index's: `abo restore` puts the line back. The
+  index it compares with is abo's last commit's, and it puts that index
+  back line for line, so it never commits a line abo's last commit lacks.
 
 This replaces both today's refusal to read an `abo.toml` it would not have
 written, and its sweeping a hand edit into its own commit.

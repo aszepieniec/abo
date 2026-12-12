@@ -809,10 +809,16 @@ pub fn roles(block: &[&str]) -> Vec<Role> {
 /// A year's journal `text` as hledger reads its form (MODEL.md §8): each
 /// line of a block indented by any spaces and tabs, indented by four
 /// spaces, as abo writes it; and each line's whitespace at its end taken
-/// off, as a comment's text has none (§5). A line of a comment, or blank,
-/// is as it is. The lines keep their numbers.
+/// off, as a comment's text has none (§5). A line under a date line and
+/// above its first posting that hledger reads as one of abo's tags, as
+/// `; comment:2` or `;id: 1`, written as abo writes a tag, `; comment: 2`:
+/// the spaces about its colon are form; one whose `;` is followed by three
+/// spaces or more is a line of a comment's text in its form, and is as it
+/// is (§7.2). A line of a comment, or blank, is as it is. The lines keep
+/// their numbers.
 pub fn formed(text: &str) -> String {
     let c = commented(text);
+    let mut posting = true;
     text.split_inclusive('\n')
         .enumerate()
         .map(|(i, l)| {
@@ -821,12 +827,33 @@ pub fn formed(text: &str) -> String {
                 return l.to_string();
             }
             let body = body.trim_end_matches([' ', '\t']);
-            match body.starts_with([' ', '\t']) {
-                true => format!("    {}{end}", body.trim_start_matches([' ', '\t'])),
-                false => format!("{body}{end}"),
+            if !body.starts_with([' ', '\t']) {
+                posting = false;
+                return format!("{body}{end}");
             }
+            let body = body.trim_start_matches([' ', '\t']);
+            posting |= posted(&format!(" {body}"));
+            if let Some(tag) = Some(body).filter(|_| !posting).and_then(tag_form) {
+                return format!("    {tag}{end}");
+            }
+            format!("    {body}{end}")
         })
         .collect()
+}
+
+/// `body`, a line under a date line with its indentation taken off, as abo
+/// writes the tag of its own hledger reads there: `; <name>: <value>`.
+fn tag_form(body: &str) -> Option<String> {
+    let c = body.strip_prefix(';')?;
+    if c.starts_with("   ") {
+        return None;
+    }
+    let (name, value) = c.trim_start_matches(hs_space).split_once(':')?;
+    if !TAGS.contains(&name) {
+        return None;
+    }
+    let value = value.trim_matches(hs_space);
+    Some(if value.is_empty() { format!("; {name}:") } else { format!("; {name}: {value}") })
 }
 
 /// Whether `l`, a line of a block, is a posting's: indented, and no
