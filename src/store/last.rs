@@ -287,7 +287,7 @@ fn key(block: &[&str]) -> Option<Key> {
     if let Some(&id) = ids(block).first() {
         return Some(Key::Id(id));
     }
-    let balance = tagged(block).find_map(|l| l.strip_prefix("    ; statement: "))?;
+    let balance = tagged(block).find_map(|l| model::tag_end(l).0.strip_prefix("    ; statement: "))?;
     let head = date_line(block)?;
     let (date, rest) = head.split_once(' ')?;
     Some(Key::Statement(rest.strip_prefix("Statement of ")?.trim().to_string(), balance.split_whitespace().last()?.to_string(), date.parse().ok()?))
@@ -302,7 +302,7 @@ fn tagged<'a>(block: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
 /// Each id a block's `; id:` lines give, in their order: those between its
 /// date line and its first posting; one under a posting is a note.
 fn ids(block: &[&str]) -> Vec<model::EntryId> {
-    tagged(block).filter_map(|l| l.strip_prefix("    ; id: ")?.trim().parse().ok()).collect()
+    tagged(block).filter_map(|l| model::tag_end(l.strip_prefix("    ; id: ")?).0.trim().parse().ok()).collect()
 }
 
 /// Whether `block` is of `key`: an entry's, of each id its `; id:` lines
@@ -373,11 +373,19 @@ fn told(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.iter().position(|l| l.starts_with("    ; id: ")).unwrap_or(0);
     let tags = tagged(&lines[from..]).filter_map(|l| {
-        let t = l.trim_start().strip_prefix("; ")?;
+        let t = model::tag_end(l).0.trim_start().strip_prefix("; ")?;
         let (k, _) = t.split_once(':')?;
         (k != "id" && model::TAGS.contains(&k)).then(|| t.split_whitespace().collect::<Vec<_>>().join(" "))
     });
     std::iter::once(bare(text)).chain(tags).collect::<Vec<_>>().join("\n")
+}
+
+/// A tag of abo's own that abo writes with no value, `; bill:`, given one
+/// in `text`, a block: the tag so written, its value cut at the comma that
+/// ends it (§7.2).
+fn valued(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines.iter().zip(model::roles(&lines)).filter(|(_, r)| *r == model::Role::Tag).map(|(l, _)| model::tag_end(l).0).find(|t| t.strip_prefix("    ; bill:").is_some_and(|v| !v.trim().is_empty())).map(|t| t.trim().to_string())
 }
 
 /// abo's last commit's files and books: the files that differ from them
@@ -428,13 +436,17 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     // Nothing differs from abo's last commit where git says so: no file
     // need be read.
     let paths = ["abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml"];
-    let mut diff = vec!["diff", "--quiet", "--no-ext-diff", last];
-    if !disk {
-        diff.push("HEAD");
-    }
-    diff.push("--");
-    diff.extend(paths);
-    if repo::git_in(root, &diff).is_ok() {
+    // On disk, the bytes, compared by abo: not through git's stat cache nor
+    // its line-ending conversion (§8).
+    let same = match disk {
+        true => super::unlike(root, last, &paths).is_empty(),
+        false => {
+            let mut diff = vec!["diff", "--quiet", "--no-ext-diff", last, "HEAD", "--"];
+            diff.extend(paths);
+            repo::git_in(root, &diff).is_ok()
+        }
+    };
+    if same {
         // But a document abo's last commit holds that no line of its index
         // names, as an abo from before took in: none of abo's.
         return documents(root, last);
@@ -459,9 +471,14 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
         // An invoice's postings, which its entry does not hold, follow
         // from what it says: as written, compared too.
         let derived = |e: &model::Entry| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. });
+        // A value given by hand to a tag abo writes with none, `; bill:
+        // urgent`, is no form: abo reads it nowhere, and tidy would drop it.
+        let valued = now.get(&key).and_then(|(_, t)| valued(t));
         match (was, is) {
-            (Some(w), Some(i)) if w != i || (derived(w) && text(&then) != text(&now)) => {
-                let how = if w.date != i.date {
+            (Some(w), Some(i)) if w != i || (derived(w) && text(&then) != text(&now)) || valued.is_some() => {
+                let how = if let Some(t) = valued.clone().filter(|_| w == i) {
+                    format!(": its tag `{t}` was given a value, which abo writes none of and reads nowhere")
+                } else if w.date != i.date {
                     format!(": it is dated {}, where it held {}", i.date, w.date)
                 } else if w.description != i.description {
                     format!(": it is described {:?}, where it held {:?}", i.description, w.description)
@@ -855,7 +872,7 @@ fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
     for (l, role) in lines.iter().zip(model::roles(&lines)) {
         match role {
             model::Role::Comment => {
-                let c = l.strip_prefix("    ; comment: ").unwrap_or_default().trim().to_string();
+                let c = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim().to_string();
                 let again = out.contains_key(&c);
                 out.entry(c.clone()).or_default();
                 at = Some((c, again));
@@ -912,7 +929,7 @@ fn commented(then: &str, now: &str, before: impl Fn(&str) -> Option<Vec<String>>
         match role {
             model::Role::Comment => {
                 out.push(l.to_string());
-                let c = l.strip_prefix("    ; comment: ").unwrap_or_default().trim();
+                let c = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim();
                 match text.get(c).filter(|t| says(t)) {
                     Some(t) => out.extend(t.iter().map(|l| l.to_string())),
                     None => match before(c) {
@@ -944,7 +961,7 @@ fn moved(text: &str, cid: &str, id: model::EntryId) -> (String, Option<Vec<Strin
         for (i, (l, role)) in block.iter().zip(model::roles(block)).enumerate() {
             match role {
                 model::Role::Comment => {
-                    at = l.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
+                    at = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
                     drop[s.start + i] |= at;
                 }
                 model::Role::Text if at => {
@@ -1021,7 +1038,14 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
             continue;
         }
         match roles[i] {
-            model::Role::Tag | model::Role::Comment | model::Role::Text => {
+            // What follows the comma that ends a tag's value is a note.
+            model::Role::Tag | model::Role::Comment => {
+                let (t, rest) = model::tag_end(l);
+                tags.push(t.to_string());
+                n.lines.extend(rest.map(|r| format!(" {r}")));
+                continue;
+            }
+            model::Role::Text => {
                 tags.push(l.to_string());
                 continue;
             }

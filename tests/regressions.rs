@@ -4275,7 +4275,10 @@ fn undo_writes_lf_whatever_git_is_told() {
     ok(&dir, &["post", "--date", "2027-01-06", "--desc", "B", "Expenses:General 2", "Assets:Cash"]);
     ok(&dir, &["undo"]);
     assert!(!read(&dir, "journal/2027.journal").contains('\r'));
-    assert!(ok(&dir, &["check"]).contains("No problems"));
+    // The setting alone is said, as a git that converts line endings will
+    // write them otherwise at its next checkout (MODEL §8, P0).
+    let said = checked(&dir);
+    assert!(said.contains("core.autocrlf is true") && said.contains("1 problem"), "{said}");
 }
 
 /// The output VAT account set to the payable abo takes, bill.payable
@@ -8116,4 +8119,202 @@ fn a_report_takes_the_share_of_the_interval_standing_on_its_day() {
         assert!(ok(&dir, &["check"]).contains("No problems"), "in USD {usd}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
+}
+
+// ---- swarm round 14: policy ----
+
+/// `git` in `dir`, as a person types it: its output, asserted to succeed.
+fn r14_git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.invalid").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.invalid").output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", err(&o));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// The files of `dir` that hold a carriage return, as abo's never do.
+fn r14_crs(dir: &Path) -> Vec<&'static str> {
+    ["abo.toml", "journal/main.journal", "journal/2027.journal", "bills/index"].into_iter().filter(|f| std::fs::read(dir.join(f)).is_ok_and(|b| b.contains(&b'\r'))).collect()
+}
+
+/// The checkout abo's advice `said` gives, run as a person types it.
+fn r14_mend(dir: &Path, said: &str) {
+    let at = said.find("(git rm -q --cached").unwrap_or_else(|| panic!("{said}"));
+    let cmd = &said[at + 1..at + said[at..].find(").").unwrap()];
+    let o = Command::new("sh").args(["-c", cmd]).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{cmd}: {}", err(&o));
+}
+
+/// A clone whose git writes CRLF, by `core.autocrlf` or by an attribute:
+/// once git's stat cache was refreshed, git said nothing changed, abo found
+/// no protected difference, and `abo tidy` said "Nothing to tidy." while
+/// rewriting the files, uncommitted; just after cloning, the `git restore`
+/// advised wrote the carriage returns again. abo compares the bytes on disk
+/// itself, and says the setting, its mend, and the checkout that writes
+/// the files again (MODEL §8).
+#[test]
+fn a_copy_whose_git_converts_line_endings_is_said_so() {
+    let dir = books("r14-crlf", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 10", "Liabilities:Payable"]);
+    file(&dir, "hoster", "2027-03-02");
+    let base = dir.parent().unwrap();
+    r14_git(base, &["clone", "-q", "-c", "core.autocrlf=true", "test-ltd", "clone"]);
+    let clone = base.join("clone");
+    r14_git(&clone, &["fetch", "-q", "origin", "refs/abo/*:refs/abo/*"]);
+    r14_git(&clone, &["config", "user.name", "c"]);
+    r14_git(&clone, &["config", "user.email", "c@example.invalid"]);
+    assert!(!r14_crs(&clone).is_empty());
+    // git's cache refreshed after a second: git says nothing changed.
+    std::thread::sleep(Duration::from_millis(1100));
+    r14_git(&clone, &["update-index", "-q", "--really-refresh"]);
+    assert!(r14_git(&clone, &["status", "--porcelain"]).trim().is_empty());
+    let said = checked(&clone);
+    assert!(said.contains("converts line endings, as core.autocrlf is true") && said.contains("git config core.autocrlf false") && said.contains("in line endings alone") && said.contains("git checkout HEAD --"), "{said}");
+    let crs = r14_crs(&clone);
+    let o = abo(&clone, &["tidy"]);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("Nothing to tidy") && err(&o).contains("core.autocrlf false"), "{}", err(&o));
+    assert_eq!(r14_crs(&clone), crs, "tidy wrote");
+    refused(&clone, &["restore"], "core.autocrlf false");
+    // As advised: the setting off, the files written again, a document
+    // that looks like text among them.
+    r14_git(&clone, &["config", "core.autocrlf", "false"]);
+    r14_mend(&clone, &said);
+    assert!(r14_crs(&clone).is_empty());
+    assert!(ok(&clone, &["check"]).contains("No problems"));
+    ok(&clone, &["post", "--date", "2027-03-03", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    // An attribute, committed: said by name, nothing written.
+    std::fs::write(clone.join(".gitattributes"), "index text eol=crlf\n").unwrap();
+    r14_git(&clone, &["add", ".gitattributes"]);
+    r14_git(&clone, &["commit", "-qm", "line endings"]);
+    std::fs::remove_file(clone.join("bills/index")).unwrap();
+    r14_git(&clone, &["checkout", "--", "bills/index"]);
+    assert_eq!(r14_crs(&clone), ["bills/index"]);
+    std::thread::sleep(Duration::from_millis(1100));
+    r14_git(&clone, &["update-index", "-q", "--really-refresh"]);
+    let said = checked(&clone);
+    assert!(said.contains("its attributes give bills/index `text eol=crlf`") && said.contains("out of .gitattributes"), "{said}");
+    let o = abo(&clone, &["tidy"]);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("Nothing to tidy"), "{}", err(&o));
+    assert_eq!(r14_crs(&clone), ["bills/index"]);
+    r14_git(&clone, &["rm", "-q", ".gitattributes"]);
+    r14_git(&clone, &["commit", "-qm", "no conversion"]);
+    r14_mend(&clone, &said);
+    assert!(ok(&clone, &["check"]).contains("No problems"));
+}
+
+/// Bill Paper (1), its partner bobs, and alice's comment 1 on it.
+fn r14_bill(name: &str) -> PathBuf {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "--name", "Bob's", "bobs"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "--partner", "bobs", "Expenses:General 10", "Liabilities:Payable"]);
+    r11_as(&dir, "alice", "2027-03-03T10:00:00", &[abo, "comment", "1", "Ask the accountant"]);
+    dir
+}
+
+/// `line` of the journal, `    ; <tag>`, given `rest` after it, committed
+/// by mallory.
+fn r14_typed(dir: &Path, line: &str, rest: &str) {
+    let j = read(dir, "journal/2027.journal");
+    assert!(j.contains(&format!("{line}\n")), "{j}");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen(&format!("{line}\n"), &format!("{line}{rest}\n"), 1)).unwrap();
+    r11_as(dir, "mallory", "2027-03-04T10:00:00", &["git", "commit", "-qam", "mallory types after a comma"]);
+}
+
+/// A tag's value with text after a comma, `; partner: bobs, notes here` or
+/// `; comment: 1, seen`: hledger ends every tag's value at the comma; abo
+/// read partner `bobs, notes here`, and the comment's tag as unreadable, so
+/// the author's walk passed its commit over and restore dropped the text.
+/// The value ends at the comma, every tag; what follows is the person's, a
+/// note that tidy writes on a line of its own (MODEL §7.2).
+#[test]
+fn a_tag_value_ends_at_its_first_comma_and_what_follows_is_kept() {
+    for (line, rest) in [("    ; partner: bobs", ", notes here"), ("    ; comment: 1", ", seen by M"), ("    ; id: 1", ",x")] {
+        let dir = r14_bill(&format!("r14-comma-{}", line.len()));
+        r14_typed(&dir, line, rest);
+        let said = checked(&dir);
+        assert!(!said.contains("cannot be read") && !said.contains("I-T2") && !said.contains("abo restore") && said.contains("`abo tidy`"), "{said}");
+        let v = json(&dir, &["bills"]);
+        assert!(v.to_string().contains("\"bobs\"") && !v.to_string().contains("notes here"), "{v}");
+        assert_eq!(r11_writer(&dir, 1), "alice");
+        ok(&dir, &["tidy"]);
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        let j = read(&dir, "journal/2027.journal");
+        let note = format!("    ; {}\n", rest.trim_start_matches(',').trim());
+        assert!(j.contains(&note) && j.contains(&format!("{line}\n")), "{j}");
+        assert_eq!(r13_comment(&dir, 1), (1, "Ask the accountant".into()));
+    }
+    // A comment's text edited with it, committed: the editor is its writer.
+    let dir = r14_bill("r14-comma-writer");
+    let j = read(&dir, "journal/2027.journal").replacen("    ;   Ask the accountant\n", "    ;   Ask the accountant, dan checked\n", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    r14_typed(&dir, "    ; comment: 1", ", seen");
+    assert_eq!(r11_writer(&dir, 1), "mallory");
+    // With a protected difference beside it: restore keeps what followed.
+    let dir = r14_bill("r14-comma-restore");
+    r14_typed(&dir, "    ; comment: 1", ", moved by M");
+    let j = read(&dir, "journal/2027.journal").replacen("10.00 EUR", "11.00 EUR", 1).replacen("-10.00 EUR", "-11.00 EUR", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    by_hand(&dir, "an amount");
+    ok(&dir, &["restore"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("    ; moved by M\n") && j.contains("    ; comment: 1\n") && j.contains("10.00 EUR"), "{j}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// `; bill: urgent, who: M`, which hledger reads as two tags: called form,
+/// and `abo tidy` deleted both. A value on abo's own tag is no form: a
+/// protected difference, which restore puts back, what followed the comma
+/// kept as a note (MODEL §7.2, §8 P3).
+#[test]
+fn a_value_on_the_bill_tag_is_a_protected_difference() {
+    let dir = r14_bill("r14-bill-tag");
+    r14_typed(&dir, "    ; bill:", " urgent, who: M");
+    let said = checked(&dir);
+    assert!(said.contains("its tag `; bill: urgent` was given a value") && said.contains("`abo restore`"), "{said}");
+    refused(&dir, &["tidy"], "abo restore");
+    assert!(read(&dir, "journal/2027.journal").contains("    ; bill: urgent, who: M\n"));
+    ok(&dir, &["restore"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("    ; who: M\n") && j.contains("    ; bill:\n"), "{j}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A comment taken out by `abo uncomment` and given again, the same text
+/// on the same entry: signed by the earlier writer. A commit of abo's that
+/// took a comment out ends the author's walk; one undone does not
+/// (MODEL §2.10).
+#[test]
+fn a_comment_given_again_after_uncomment_is_its_new_writers() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    let dir = r14_bill("r14-reuse");
+    r11_as(&dir, "eve", "2027-03-05T10:00:00", &[abo, "uncomment", "1"]);
+    r11_as(&dir, "dave", "2027-03-06T10:00:00", &[abo, "comment", "1", "Ask the accountant"]);
+    assert_eq!(r11_writer(&dir, 1), "dave");
+    // Taken out and undone: still dave's.
+    r11_as(&dir, "eve", "2027-03-07T10:00:00", &[abo, "uncomment", "1"]);
+    r11_as(&dir, "eve", "2027-03-07T11:00:00", &[abo, "undo"]);
+    assert_eq!(r11_writer(&dir, 1), "dave");
+    // Taken out by hand and put back by restore: still dave's.
+    let j = read(&dir, "journal/2027.journal").replacen("    ; comment: 1\n    ;   Ask the accountant\n", "", 1);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    r11_as(&dir, "mallory", "2027-03-08T10:00:00", &["git", "commit", "-qam", "mallory takes it out"]);
+    r11_as(&dir, "carol", "2027-03-09T10:00:00", &[abo, "restore"]);
+    assert_eq!(r11_writer(&dir, 1), "dave");
+}
+
+/// A reversal's postings edited by hand to another balanced amount: check
+/// offered `abo tidy` mid-line, which refused, as hledger reads the entry
+/// otherwise. An offer stands only if it runs (MODEL §8).
+#[test]
+fn check_offers_no_tidy_that_would_refuse() {
+    let dir = books("r14-offer", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100.00", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 10.00", "Assets:Bank"]);
+    ok(&dir, &["revert", "2", "--date", "2027-01-04"]);
+    let j = read(&dir, "journal/2027.journal");
+    let at = j.find("    ; reverses: 2").unwrap();
+    let (head, tail) = j.split_at(at);
+    std::fs::write(dir.join("journal/2027.journal"), format!("{head}{}", tail.replacen("-10.00 EUR", "-11.00 EUR", 1).replacen(" 10.00 EUR", " 11.00 EUR", 1))).unwrap();
+    by_hand(&dir, "a reversal's amount");
+    let said = checked(&dir);
+    assert!(said.contains("a reversal's postings follow") && said.contains("hledger reads it otherwise") && !said.contains("`abo tidy` writes them back"), "{said}");
 }

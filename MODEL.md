@@ -792,7 +792,10 @@ its tag says something there. The comment's *writing commit* is found by a
 walk of HEAD's history from HEAD, in an order that puts every commit before
 its parents. A commit that does not hold the comment, or holds it on another
 entry, is passed over. The walk stops at the first commit that holds it, on
-its entry, with another text than HEAD's. The writing commit is the earliest
+its entry, with another text than HEAD's, and at the first commit of abo's
+that does not hold it at all, as `uncomment` leaves, unless the commit
+above it is abo's undo of it: a comment given again after abo took it out
+is new, its writer whoever gave it again, whatever text it had before. The writing commit is the earliest
 commit walked before that stop whose text as read is HEAD's. Who wrote the
 comment, and when, is that commit's author and its author's date, as the
 commit holds them, whatever a mailmap says. A comment whose text as read on
@@ -802,7 +805,7 @@ disk is not HEAD's, a hand edit not committed, has neither.
 form, which the text as read leaves aside. `undo` makes the files what they
 were before the change it takes back, a text an earlier commit holds, or
 none. `abo restore` writes a text an earlier commit holds (§8), over a
-commit that took the comment's tag out, which is passed over, or one whose
+commit by hand that took the comment's tag out, which is passed over, or one whose
 books cannot be read, passed over too. So a comment's colon typed `:` by
 hand, its lines indented anew and tidied, its removal undone or redone, or
 the comment restored, leave it its writer's. A comment's text is written by
@@ -2011,8 +2014,12 @@ whitespace at its end none; and so is the `; id:` line. A tag line, under
 the date line and above the first posting, is read as hledger reads it:
 `; comment:2` and `;id: 1` are the tags `comment: 2` and `id: 1`, the
 spaces after `;` and about the colon form, which tidying writes as abo
-writes them. A tag's value ends at a comma, as hledger reads it:
-`; comment: 1,` is the tag `comment: 1`, the comma form. A line whose `;` is followed by three spaces or more is no
+writes them. A tag's value ends at its first comma, every tag's, as
+hledger reads it: `; comment: 1,` is the tag `comment: 1`, the comma form;
+what follows the comma, `; partner: bobs, notes here`, is the person's, a
+note on the entry (§2.11), never dropped, which tidying writes on a line of
+its own. A value given to a tag abo writes with none, `; bill: urgent`, is
+no form: the entry's tags differ, a protected difference (§8, P3). A line whose `;` is followed by three spaces or more is no
 tag line: a line of a comment's text in its form, or a note. Which comment
 a line of text is of, and which lines are tags, §2.11 says.
 
@@ -2256,6 +2263,16 @@ not abo's reading of include paths.
 `refs/abo/last` names (§5.4). What a person may change by hand, committed
 or not, and what abo does with what they change otherwise:
 
+- **P0. Bytes, not git's reading of them.** A file is what its bytes
+  are: abo compares the bytes on disk with HEAD's, and with
+  `refs/abo/last`'s, itself, never through git's stat cache nor its
+  line-ending conversion. A copy whose git converts line endings —
+  `core.autocrlf` true or input, or a `text`, `eol` or `crlf` attribute
+  on a file of the books — is said so, with the setting to turn off; a
+  file it wrote otherwise than its commit holds is a change not committed,
+  differing in its line endings alone, which is mended by writing it again
+  as HEAD holds it (`git rm --cached`, then `git checkout HEAD --`), as
+  git's own restore, trusting its cache, writes nothing.
 - **P1. Trees, not histories.** abo compares the files at HEAD, and on
   disk, with the files at `refs/abo/last`, and reads no other commit: no
   history of a file, no reflog. How HEAD came to hold what it holds —
@@ -2475,6 +2492,10 @@ What follows are cases of these.
 - **What abo offers is tried first.** A command `abo check` or a refusal
   offers, at the head of its line, or an account offered in place of one
   typed, is run on a copy of the books first, and offered only if it runs.
+  One offered within a line, as `abo tidy` to write back what a change
+  typed into a derived posting changed, is offered only where it would
+  run: not while a line tidying waits on, a protected difference or a
+  rule broken stands.
 - **Reading never stops on a problem.** Pages and reports show the books, and
   every page says that the books hold problems, with a link to the list.
   Where hledger reads an account otherwise than abo, a report is hledger's

@@ -688,7 +688,9 @@ fn own_tags(f: &Files) -> Vec<String> {
             for (i, ((at, line), role)) in block.iter().zip(&roles).enumerate() {
                 let note = match role {
                     _ if i == 0 => line.split_once(';').map(|(_, c)| c),
-                    Role::Tag | Role::Comment | Role::Text => continue,
+                    // What follows the comma that ends a tag's value is a note.
+                    Role::Tag | Role::Comment => tag_end(line).1,
+                    Role::Text => continue,
                     // The account's name ends at two spaces, and may hold `;`.
                     Role::Posting => line.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')).map(|(_, c)| c),
                     Role::Note | Role::Head => line.trim_start().strip_prefix(';'),
@@ -854,14 +856,23 @@ fn tag_form(body: &str) -> Option<String> {
         return None;
     }
     // Its value ends at a comma, as hledger reads it: what follows, blank,
-    // is form; else a tag or text abo does not write, and the line is as
-    // it is.
+    // is form; else it is the person's, kept after the comma (`tag_end`).
     let (value, rest) = value.split_once(',').unwrap_or((value, ""));
-    if !rest.trim_matches(hs_space).is_empty() {
-        return None;
+    let (value, rest) = (value.trim_matches(hs_space), rest.trim_matches(hs_space));
+    let tag = if value.is_empty() { format!("; {name}:") } else { format!("; {name}: {value}") };
+    Some(if rest.is_empty() { tag } else { format!("{tag}, {rest}") })
+}
+
+/// `l`, a line `roles` reads as a tag or a comment's tag, in its form
+/// (`formed`), cut at the comma that ends its value, as hledger reads every
+/// tag's (MODEL.md §7.2): the tag, and what follows the comma, if anything
+/// does. That is the person's, never dropped: a note (§2.11), which tidy
+/// writes on a line of its own.
+pub fn tag_end(l: &str) -> (&str, Option<&str>) {
+    match l.split_once(',') {
+        Some((t, r)) => (t.trim_end(), Some(r.trim()).filter(|r| !r.is_empty())),
+        None => (l, None),
     }
-    let value = value.trim_matches(hs_space);
-    Some(if value.is_empty() { format!("; {name}:") } else { format!("; {name}: {value}") })
 }
 
 /// Whether `l`, a line of a block, is a posting's: indented, and no
@@ -1090,6 +1101,16 @@ fn parse_block<'a>(
         *here = *at;
         // An id is a number: one that is none is said as such, before
         // anything after it.
+        // A tag's value ends at a comma; what follows is a note.
+        let whole: &'a str = line;
+        let (line, rest) = match role {
+            Role::Tag | Role::Comment => tag_end(whole),
+            _ => (whole, None),
+        };
+        if let Some(r) = rest {
+            seen.push((*at, whole));
+            said.on.lines.push(format!(" {r}"));
+        }
         if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && *role == Role::Tag) {
             return Err(format!("`; id: {v}` gives no id: abo gives each entry a number; `abo restore` takes out an entry with an id abo's last commit does not hold"));
         }
@@ -1343,7 +1364,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
                 let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).or_else(|| a.split('\n').position(|l| l.ends_with('\r'))).unwrap_or(a.lines().count().min(b.lines().count()));
                 let line = (at + 1).min(a.lines().count().max(1));
                 let how = differs(a, b, at);
-                let derived = if how.starts_with(": abo writes a blank line") || how.ends_with("is form") { "" } else { derived(a, line - 1) };
+                let derived = if how.starts_with(": abo writes a blank line") || how.ends_with("is form") { String::new() } else { derived(a, line - 1) };
                 problems.push(format!("{name}:{line}: not as abo writes it{how}{derived}"));
             }
             (None, _) => problems.push(format!("{name}: missing")),
@@ -1450,25 +1471,30 @@ fn place(f: &Files, of: &super::check::Subject, first_by_hand: EntryId) -> Optio
     }
 }
 
+/// The offer of `abo tidy` to write back what a change typed into what abo
+/// derives changed: struck where tidy would refuse (§8, an offer stands
+/// only if it runs).
+pub const TIDY_BACK: &str = ", or, once it is committed, `abo tidy` writes them back";
+
 /// Of a line that differs from what abo writes: whether it lies in an entry
 /// whose postings abo derives — an invoice's, a credit note's, a
 /// reversal's — which no hand edit changes, said so.
-fn derived(text: &str, at: usize) -> &'static str {
+fn derived(text: &str, at: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
-        return "";
+        return String::new();
     }
-    let Some(start) = (0..=at.min(lines.len().saturating_sub(1))).rev().find(|&i| !lines[i].starts_with(' ')) else { return "" };
+    let Some(start) = (0..=at.min(lines.len().saturating_sub(1))).rev().find(|&i| !lines[i].starts_with(' ')) else { return String::new() };
     let block = lines[start + 1..].iter().take_while(|l| l.starts_with(' '));
     for l in block {
         if l.starts_with("    ; invoice:") {
-            return ": an invoice's or credit note's postings follow from what it says (its .json), so a change typed here changes nothing: take it out (git restore), or, once it is committed, `abo tidy` writes them back";
+            return format!(": an invoice's or credit note's postings follow from what it says (its .json), so a change typed here changes nothing: take it out (git restore){TIDY_BACK}");
         }
         if l.starts_with("    ; reverses:") {
-            return ": a reversal's postings follow from the entry it reverses, so a change typed here changes nothing: take it out (git restore), or, once it is committed, `abo tidy` writes them back";
+            return format!(": a reversal's postings follow from the entry it reverses, so a change typed here changes nothing: take it out (git restore){TIDY_BACK}");
         }
     }
-    ""
+    String::new()
 }
 
 /// Whether `name` is a year's journal, `journal/2026.journal`.

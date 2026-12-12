@@ -391,6 +391,11 @@ impl Store {
                 Err(_) => problems.push(format!("{rel}: missing")),
             }
         }
+        // A git that converts line endings writes abo's files otherwise
+        // than their commits hold them: said, whether or not it has yet.
+        if let Some((what, mend)) = converts(&root) {
+            problems.push(format!("{what}; {mend}"));
+        }
         // Two lines are said alone: nothing else is mended on them, and
         // nothing offered for it, `abo tidy` say, runs.
         if let Some(d) = differences.iter().find(|d| d.part == last::Part::Lines) {
@@ -402,6 +407,14 @@ impl Store {
         if s.problems.iter().any(|p| p.contains("is an entry abo did not write")) && model::check(&s.books).is_empty() && matches!(s.taken_in(), Ok(Err(_))) {
             for p in s.problems.iter_mut() {
                 *p = p.replace("; `abo tidy` takes it in as entry", "; `abo tidy` takes it in, once mended, as entry");
+            }
+        }
+        // An offer stands only if it runs (§8): `abo tidy` is not offered
+        // where it would refuse, a line it waits on, a difference `abo
+        // restore` puts back, or a rule broken standing.
+        if s.problems.iter().any(|p| waits(p)) || !s.differences.is_empty() || !model::check(&s.books).is_empty() {
+            for p in s.problems.iter_mut() {
+                *p = p.replace(model::TIDY_BACK, "");
             }
         }
         Ok(s)
@@ -663,6 +676,13 @@ impl Store {
             n if n <= 12 => format!("\n  {}", lines.join("\n  ")),
             n => format!("\n  {}\n  ... and {} lines more (git diff shows them all)", lines[..12].join("\n  "), n - 12),
         };
+        // Line endings alone, as a git that converts them writes a file: no
+        // line of git's diff shows it; said so, and the setting with it.
+        let endings: Vec<&String> = files.iter().filter(|f| endings_only(&self.root, f)).collect();
+        let shown = match endings.is_empty() {
+            true => shown,
+            false => format!("{shown}\n  ({} {} from the last commit in line endings alone, a carriage return before a newline: abo reads the bytes, as git's diff does not)", endings.iter().map(|f| f.as_str()).collect::<Vec<_>>().join(" "), if endings.len() == 1 { "differs" } else { "differ" }),
+        };
         let breaks = self.broken_by_hand()?;
         let said = if breaks.is_empty() { String::new() } else { format!("\nIt breaks the books:\n  {}", breaks.join("\n  ")) };
         // In a merge, a rebase, a cherry-pick or a revert, git's own way out
@@ -672,6 +692,14 @@ impl Store {
         let out = taken_out(&self.root, &files);
         let ways = if let Some(w) = under_way(&self.root) {
             w
+        } else if !endings.is_empty() {
+            // Written again as HEAD holds them: out of git's index first, as
+            // its stat cache would call them unchanged and write nothing.
+            let q = endings.iter().map(|f| crate::command::quoted(f)).collect::<Vec<_>>().join(" ");
+            let git = git_for(&endings);
+            let rest = if endings.len() < files.len() { "; then settle the rest" } else { "" };
+            let first = converts(&self.root).map_or(String::new(), |(_, mend)| format!("{mend}; then "));
+            format!("{first}write {} again as the last commit holds {} ({git} rm -q --cached -- {q} && {git} checkout HEAD -- {q}){rest}", if endings.len() == 1 { "it" } else { "them" }, if endings.len() == 1 { "it" } else { "them" })
         } else if undo {
             out
         } else if files.iter().all(|f| std::fs::read(self.root.join(f)).is_ok_and(|b| repo::git_bytes(&self.root, &format!("HEAD:{f}")).is_ok_and(|h| h == b))) {
@@ -1180,7 +1208,24 @@ impl Store {
             return Ok(Default::default());
         }
         let years: Vec<String> = files_at_in(&self.root, "HEAD", &["journal"]).unwrap_or_default().into_keys().filter(|k| last::year(k)).collect();
-        let log = repo::git_env(&self.root, &["log", "--topo-order", "--format=%H", "HEAD"], &bare())?;
+        // Each commit, and whether it is abo's (§5.4); those an undo of
+        // abo's took back, `Undo <hash>` on top of them.
+        let log = repo::git_env(&self.root, &["log", "--topo-order", "--format=%H%x1f%T%x1f%P%x1f%B%x1e", "HEAD"], &bare())?;
+        let log: Vec<(&str, bool)> = log
+            .split('\x1e')
+            .filter_map(|c| {
+                let [h, t, p, b] = c.trim_start().splitn(4, '\x1f').collect::<Vec<_>>()[..] else { return None };
+                Some((h.trim(), abos(b, t, p.split_whitespace().next()), p.split_whitespace().next(), b.starts_with("Undo ")))
+            })
+            .filter(|(h, ..)| !h.is_empty())
+            .map(|(h, abo, p, undo)| (h, abo, (abo && undo).then_some(p).flatten()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .scan(std::collections::HashSet::new(), |undone: &mut std::collections::HashSet<&str>, (h, abo, of)| {
+                undone.extend(of);
+                Some((h, abo && !undone.contains(h)))
+            })
+            .collect();
         let mut blobs = Blobs::new(&self.root)?;
         // Each year's journal read once a blob.
         let mut by_blob: std::collections::HashMap<String, std::rc::Rc<Said>> = std::collections::HashMap::new();
@@ -1212,7 +1257,7 @@ impl Store {
         };
         // Each comment's commits holding HEAD's text, latest first.
         let mut held: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for c in log.lines().map(str::trim).filter(|c| !c.is_empty()) {
+        for &(c, abo) in &log {
             if want.is_empty() {
                 break;
             }
@@ -1221,6 +1266,10 @@ impl Store {
             let mut read: Option<bool> = None;
             for (k, (of, text)) in &want {
                 match here.get(k) {
+                    // A commit of abo's that took it out, `abo uncomment` or
+                    // `abo restore`, and no undo took back: the comment
+                    // given again later is new (§2.10).
+                    None if abo => stopped.push(*k),
                     Some((o, t)) if o == of && t == text => held.entry(*k).or_default().push(c.to_string()),
                     Some((o, t)) if o == of && t.iter().any(|l| !l.trim().is_empty()) => {
                         if !*read.get_or_insert_with(|| unreadable(c)) {
@@ -1383,7 +1432,109 @@ fn edited(root: &Path) -> Result<Vec<String>> {
             files.push(f);
         }
     }
+    // The bytes on disk, compared by abo: a file git's stat cache or its
+    // line-ending conversion calls unchanged may not be (MODEL §8).
+    for f in unlike(root, "HEAD", &ours[5..]) {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
     Ok(files)
+}
+
+/// The paths under `paths` that git holds at `rev`, or in its index, whose
+/// bytes on disk are not `rev`'s: one taken out or added too. Compared by
+/// abo, each file's bytes hashed as they are (`--no-filters`), never through
+/// git's stat cache nor its line-ending conversion (MODEL §8): what abo
+/// reads is the bytes. Where `rev` is none, as before the first commit,
+/// none.
+pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let listed = |args: &[&str]| -> Option<String> {
+        let mut a = args.to_vec();
+        a.push("--");
+        a.extend(paths);
+        repo::git_in(root, &a).ok()
+    };
+    let Some(tree) = listed(&["ls-tree", "-r", "-z", rev]) else { return vec![] };
+    // `<mode> blob <oid>\t<path>`: a link or a submodule is none of abo's
+    // files, nor read as one.
+    let held: BTreeMap<&str, &str> = tree
+        .split('\0')
+        .filter_map(|e| {
+            let (meta, path) = e.split_once('\t')?;
+            let mut m = meta.split(' ');
+            let (mode, kind, oid) = (m.next()?, m.next()?, m.next()?);
+            (kind == "blob" && mode.starts_with("100")).then_some((path, oid))
+        })
+        .collect();
+    let index = listed(&["ls-files", "-z"]).unwrap_or_default();
+    let mut all: BTreeSet<&str> = held.keys().copied().collect();
+    all.extend(index.split('\0').filter(|p| !p.is_empty()));
+    // A name with a newline in it is passed over: git reads the names to
+    // hash a line each.
+    all.retain(|p| !p.contains('\n'));
+    let on_disk: Vec<&str> = all.iter().copied().filter(|p| std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_file())).collect();
+    let hashed: Vec<String> = match on_disk.is_empty() {
+        true => vec![],
+        false => {
+            let out = (|| {
+                use std::io::Write as _;
+                let mut c = repo::git().current_dir(root).args(["hash-object", "--no-filters", "--stdin-paths"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+                let mut stdin = c.stdin.take()?;
+                let list: String = on_disk.iter().map(|p| format!("{p}\n")).collect();
+                let writer = std::thread::spawn(move || stdin.write_all(list.as_bytes()));
+                let out = c.wait_with_output().ok()?;
+                writer.join().ok()?.ok()?;
+                out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect::<Vec<_>>())
+            })();
+            // Not hashed: as git says, from its own reading.
+            match out.filter(|h| h.len() == on_disk.len()) {
+                Some(h) => h,
+                None => return vec![],
+            }
+        }
+    };
+    let disk: BTreeMap<&str, &str> = on_disk.iter().copied().zip(hashed.iter().map(String::as_str)).collect();
+    all.into_iter().filter(|p| held.get(p) != disk.get(p)).map(String::from).collect()
+}
+
+/// Of `f`, a file on disk, whether it differs from HEAD's in its line
+/// endings alone: a carriage return before a newline, or none where HEAD's
+/// has one, as a git that converts line endings writes it.
+fn endings_only(root: &Path, f: &str) -> bool {
+    let (Ok(disk), Ok(head)) = (std::fs::read(root.join(f)), repo::git_bytes(root, &format!("HEAD:{f}"))) else { return false };
+    let lf = |b: &[u8]| -> Vec<u8> { b.iter().enumerate().filter(|&(i, &c)| !(c == b'\r' && b.get(i + 1) == Some(&b'\n'))).map(|(_, &c)| c).collect() };
+    disk != head && lf(&disk) == lf(&head)
+}
+
+/// What makes this copy's git write abo's files otherwise than HEAD holds
+/// them, or read them otherwise than they are: `core.autocrlf` true or
+/// input, or a `text`, `eol` or `crlf` attribute on one of them. Said with
+/// how it is turned off (MODEL §8): what, and the mend.
+pub(crate) fn converts(root: &Path) -> Option<(String, String)> {
+    // As the copy's git is set, not as abo runs it.
+    let autocrlf = std::process::Command::new("git").current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
+    if ["true", "input", "yes", "on", "1"].contains(&autocrlf.as_str()) {
+        return Some((format!("this copy's git converts line endings, as core.autocrlf is {autocrlf}: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"), "turn off git's conversion of line endings in the books (git config core.autocrlf false)".into()));
+    }
+    let files = repo::git_in(root, &["ls-files", "-z", "--", "abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml"]).ok()?;
+    let files: Vec<&str> = files.split('\0').filter(|f| !f.is_empty() && !f.contains('\n')).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let mut a = vec!["--literal-pathspecs", "check-attr", "-z", "text", "eol", "crlf", "--"];
+    a.extend(&files);
+    let out = repo::git_in(root, &a).ok()?;
+    let items: Vec<&str> = out.split('\0').collect();
+    let given: Vec<(&str, &str, &str)> = items.chunks(3).filter(|c| c.len() == 3).map(|c| (c[0], c[1], c[2])).filter(|(_, _, v)| !["unspecified", "unset"].contains(v)).collect();
+    let path = given.first()?.0;
+    // Each such attribute of the first file given one, as .gitattributes writes it.
+    let said = given.iter().filter(|(p, _, _)| *p == path).map(|(_, a, v)| if *v == "set" { a.to_string() } else { format!("{a}={v}") }).collect::<Vec<_>>().join(" ");
+    Some((
+        format!("this copy's git converts line endings, as its attributes give {path} `{said}`: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"),
+        format!("take `{said}`, which makes git convert line endings, out of .gitattributes, or .git/info/attributes, where it is given, and commit that"),
+    ))
 }
 
 /// Those of `edited` git does not track: a change not committed whatever
