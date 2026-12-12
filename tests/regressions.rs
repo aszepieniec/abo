@@ -6270,3 +6270,31 @@ fn a_credit_to_an_exchange_account_is_refused() {
     ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-02-14", "--desc", "Workshop", "Assets:Receivable 100.00", "Income:Sales -100.00"]);
     refused(&dir, &["write-off", "--number", "X-1", "--amount", "10", "--credit", "--to", "Income:ExchangeGains", "--date", "2027-02-20"], "N3");
 }
+
+/// A bill owed in CHF, booked at 12.0588 EUR, written off in ten parts of
+/// 1.00 CHF, each at its share, 1.00 EUR: each realised its rounding,
+/// 0.0049 EUR, as an exchange difference until the last. A part at its
+/// share realises nothing; what is still owed holds the rest of the cost
+/// (G-H6, I-K1).
+#[test]
+fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
+    let dir = books("r7-parts", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.0049", "EUR"]);
+    ok(&dir, &["account", "add", "Income:Forgiven"]);
+    ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12.00 CHF", "Liabilities:Payable"]);
+    for _ in 0..10 {
+        ok(&dir, &["write-off", "1", "--to", "Income:Forgiven", "--amount", "1.00", "--date", "2027-02-06"]);
+    }
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:CHF 1.00 CHF @@ 1.00 EUR").count(), 10);
+    let pl = ok(&dir, &["pl"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!pl.contains("realised") && pl.contains("Loss for the period 2.06 EUR"), "{pl}");
+    // 2 CHF owed, booked at 2.0588, worth 2.0098 at the day's price.
+    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(bs.contains("Exchange differences not realised 0.05 EUR"), "{bs}");
+    // Paid in parts in EUR, each at its share, the last at what is left.
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--amount", "1.00", "--cost", "1.00 EUR", "--date", "2027-02-07"]);
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "1.0588 EUR", "--date", "2027-02-07"]);
+    assert!(flat(&dir).contains("Liabilities:Payable:CHF 1.00 CHF @@ 1.0588 EUR Assets:Bank -1.0588 EUR"), "{}", flat(&dir));
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+}

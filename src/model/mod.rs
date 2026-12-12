@@ -1356,8 +1356,15 @@ impl Books {
         type Lots = std::collections::VecDeque<(Decimal, Decimal)>;
         let home = &self.config.company.currency;
         let average = self.config.company.cost_method == CostMethod::Average;
-        // `q` taken in, or given out below nought, at `k`: what that realises.
-        let event = |held: &mut Lots, mut q: Decimal, mut k: Decimal| -> Decimal {
+        let places = self.places(home);
+        // A part of a debt's own lot, at `share`: its amount times the
+        // debt's cost over its amount, worked out to the places of the
+        // company's currency, as its payment or write-off took it (I-K1).
+        let part = |share: Option<(Decimal, Decimal)>, q: Decimal| share.and_then(|(o, k)| q.checked_mul(k).and_then(|x| x.checked_div(o)).or_else(|| q.checked_div(o)?.checked_mul(k))).map(|x| round(x, places));
+        // `q` taken in, or given out below nought, at `k`: what that
+        // realises. Of a debt's own lot, `share`, a part given back at its
+        // share, the rest staying with what is owed.
+        let event = |held: &mut Lots, mut q: Decimal, mut k: Decimal, share: Option<(Decimal, Decimal)>| -> Decimal {
             let mut gain = Decimal::ZERO;
             while !q.is_zero() {
                 let Some(lot) = held.front_mut().filter(|l| l.0.is_sign_positive() != q.is_sign_positive()) else {
@@ -1369,7 +1376,7 @@ impl Books {
                 };
                 // As much of the lot as this gives back, against what it was given for.
                 let whole = q.abs() >= lot.0.abs();
-                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (lot.1 * (-q / lot.0), k) };
+                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (part(share, -q).unwrap_or(lot.1 * (-q / lot.0)), k) };
                 gain -= lot_k + k_here;
                 let back = if whole { -lot.0 } else { q };
                 *lot = (lot.0 + back, lot.1 - lot_k);
@@ -1382,8 +1389,13 @@ impl Books {
             gain
         };
         // What giving `q` back to `held` would be given for, realising nothing.
-        let at_cost = |held: &Lots, q: Decimal| -> Option<Decimal> {
+        let at_cost = |held: &Lots, q: Decimal, share: Option<(Decimal, Decimal)>| -> Option<Decimal> {
             let lot = held.front().filter(|l| l.0.is_sign_positive() != q.is_sign_positive())?;
+            if q.abs() < lot.0.abs() {
+                if let Some(k) = part(share, q) {
+                    return Some(k);
+                }
+            }
             let mut rest = q;
             let mut k = Decimal::ZERO;
             for l in held.iter().take(if average { 1 } else { held.len() }) {
@@ -1424,6 +1436,13 @@ impl Books {
             // Held (0), owed (1), owing on each debt (2 and on, even), owed
             // on each bill (3 and on, odd).
             let side_of = |side: usize| if side >= 2 { side + 2 * debt } else { side };
+            // The debt's own commodity, its amount and what it was booked
+            // at in the company's currency: the share of each part (I-K1).
+            let owed = std::cell::OnceCell::new();
+            let share_of = |c: &str, side: usize| -> Option<(Decimal, Decimal)> {
+                let (oc, s) = owed.get_or_init(|| ops::booked_whole(self, debt).filter(|(_, k)| k.commodity == *home).zip(self.debt(debt)).map(|((o, k), d)| (d.owed.commodity, (o, k.quantity)))).as_ref()?;
+                (side >= 2 && oc == c).then_some(*s)
+            };
             let spot = |c: &str, q: Decimal| self.rate(c, date).map(|r| r * q);
             // Each commodity's flow: onto assets, onto liabilities; and from
             // elsewhere, income, expenses, equity or an exchange, with what
@@ -1500,8 +1519,8 @@ impl Books {
                     }
                     let q = sign(f[x]) * f[x].abs().min(f[y].abs());
                     let held = |side| lots.get(&key(side)).cloned().unwrap_or_default();
-                    let k = at_cost(&held(y), -q).map(|k| -k).or_else(|| at_cost(&held(x), q)).or_else(|| spot(&c, q)).unwrap_or_default();
-                    let g = event(lots.entry(key(y)).or_default(), -q, -k) + event(lots.entry(key(x)).or_default(), q, k);
+                    let k = at_cost(&held(y), -q, share_of(&c, y)).map(|k| -k).or_else(|| at_cost(&held(x), q, share_of(&c, x))).or_else(|| spot(&c, q)).unwrap_or_default();
+                    let g = event(lots.entry(key(y)).or_default(), -q, -k, share_of(&c, y)) + event(lots.entry(key(x)).or_default(), q, k, share_of(&c, x));
                     if counts {
                         gain += g;
                     }
@@ -1514,8 +1533,8 @@ impl Books {
                 if !a.is_zero() && !r.is_zero() && a.is_sign_positive() != r.is_sign_positive() {
                     let qr = sign(r) * r.abs().min(a.abs());
                     let held = |side| lots.get(&key(side)).cloned().unwrap_or_default();
-                    let k = at_cost(&held(2), qr).or_else(|| at_cost(&held(0), -qr).map(|k| -k)).or_else(|| spot(&c, qr)).unwrap_or_default();
-                    let g = event(lots.entry(key(2)).or_default(), qr, k) + event(lots.entry(key(0)).or_default(), -qr, -k);
+                    let k = at_cost(&held(2), qr, share_of(&c, 2)).or_else(|| at_cost(&held(0), -qr, None).map(|k| -k)).or_else(|| spot(&c, qr)).unwrap_or_default();
+                    let g = event(lots.entry(key(2)).or_default(), qr, k, share_of(&c, 2)) + event(lots.entry(key(0)).or_default(), -qr, -k, None);
                     if counts {
                         gain += g;
                     }
@@ -1541,7 +1560,7 @@ impl Books {
                     // Given out, from assets or towards a debt, at its cost; what
                     // comes in with no worth known takes what was given for it.
                     let out = if owes(side) { q.is_sign_positive() && !paid_with_held } else { q.is_sign_negative() };
-                    let k = match worth.map(|w| -w * (q / rest)).or_else(|| at_cost(held, q).filter(|_| out)) {
+                    let k = match worth.map(|w| -w * (q / rest)).or_else(|| at_cost(held, q, share_of(&c, side)).filter(|_| out)) {
                         Some(k) => k,
                         None => {
                             taken.push((c.clone(), side, q));
@@ -1551,7 +1570,7 @@ impl Books {
                     if worth.is_none() {
                         *given.entry(c.clone()).or_default() += k;
                     }
-                    let g = event(held, q, k);
+                    let g = event(held, q, k, share_of(&c, side));
                     if counts {
                         gain += g;
                     }
@@ -1569,7 +1588,7 @@ impl Books {
                 } else {
                     unvalued.insert((c.clone(), side));
                 }
-                let g = event(lots.entry((c, side_of(side))).or_default(), q, k);
+                let g = event(lots.entry((c.clone(), side_of(side))).or_default(), q, k, share_of(&c, side));
                 if counts {
                     gain += g;
                 }

@@ -1616,7 +1616,12 @@ is at its cost. Income, expenses and equity in another commodity are at
 what they cost, or the price of their day, as they were booked. A debt
 paid in the company's currency is paid at what it was booked at, so its
 payment realises nothing there: its difference is booked by the payment
-itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. `vat.input`,
+itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. A part
+of a debt, paid or written off, is given back to it at its share of what
+the debt was booked at, the part times the debt's cost over its amount,
+worked out to the places of the cost's commodity, and the last part at
+what is left (I-K1): so a debt settled in parts realises nothing on its
+own side, and what is still owed holds the rest of its cost. `vat.input`,
 `invoice.terms_days` and the like set what they name; each payment option is
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
 `abo.toml`'s schema, and its value is read as that shape and nothing else: a
