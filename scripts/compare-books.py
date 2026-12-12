@@ -17,12 +17,15 @@ it made, so the longer of two that overlap comes first.
 
 Each `--partner OLD=ID` names an account in OLD that holds what one partner
 owes or is owed, `Assets:Receivables:Acme=acme`, ID the partner's id in NEW.
-What it holds in OLD is the balance of OLD and the accounts under it. What
-it holds in NEW is the balance of the postings of the partner's entries to
-the account the aliases rename OLD to, and the accounts under it. A
-partner's entries are those whose `partner:` tag names them, and the
-payments, credit notes and reversals of those (MODEL.md §2.7). The two are
-compared as an account of its own, `OLD (partner ID)`, at every month end
+What a partner's accounts hold in OLD is the balance of the postings to
+the OLDs given that ID and the accounts under them, each posting once: two
+accounts of one partner, `Assets:Receivables:Acme` and `Assets:Receivables:Acme Ltd`,
+are summed. What they hold in NEW is the balance of the postings of the
+partner's entries to the accounts the aliases rename those OLDs to, and
+the accounts under them, each posting once. A partner's entries are those
+whose `partner:` tag names them, and the payments, credit notes and
+reversals of those (MODEL.md §2.7). The two are compared as an account of
+its own, `OLD (partner ID)`, its OLDs joined by ` + `, at every month end
 as the others are; and, for each month, by what is debited to it in the
 month, the sum of the quantities above nought posted to it, and what is
 credited, the sum of those below nought, so that a debt opened and settled
@@ -36,13 +39,15 @@ is nought; so netting a pair takes from both sides of the day's gross the
 less of its debits and its credits. Of each partner, day and commodity,
 the books agree where OLD's gross equals NEW's with the pairs of some set
 netted, the empty set or all of them included: OLD's postings that day
-then count in both. Where they do not, OLD's postings count as they
-are, and NEW's with every pair netted.
+then count in both. Where they do not, each book's postings count as
+they are, none netted, so that a pair both books hold counts alike in
+both and what differs is the day's difference itself.
 So the old books may settle a day's debts with postings of other sizes,
 one payment for two invoices or two for one; a bill paid when it came,
 which abo books as the bill and its payment through the payable and the
-old books straight to the expense, is not said, whatever else either
-posts to the account that day; and a debt booked to the wrong partner
+old books straight to the expense, is not said on a day whose other
+postings agree, and on a day that differs is among the postings NEW
+counts; and a debt booked to the wrong partner
 and settled the day it was booked is said, as the other partner's
 account in OLD holds postings NEW does not. A NEW without `id:` and
 `pays:` tags, a journal abo did not write, has no pairs: each of its
@@ -158,30 +163,31 @@ def under(acct, top):
 
 
 def owed(old, new, who, links, partners, renames):
-    """For each `--partner OLD=ID`, the postings of OLD in old and of ID's in what OLD is renamed to in new, as the account `OLD (partner ID)`; and, for what is debited and credited, each posting as it is, but a debt and its payments dated on its own date netted in new; and where old's debits and credits of a day in a commodity are new's with some of those pairs netted, old's postings in both."""
+    """For each partner ID of `--partner OLD=ID`, the postings of old to its OLD accounts, all of them summed, and of ID's entries in new to what those are renamed to, as one account `OLD (partner ID)`, its OLDs joined by ` + `; and, for what is debited and credited, of each day and commodity old's postings in both where old's debits and credits are new's with some of its pairs netted, a debt and its payments dated on its own date, and each book's postings as they are where not."""
     # The debts new pays on their own date: a bill or invoice paid when it came.
     dated = {i: day for day, i, _ in links if i}
     at_once = {d for day, _, d in links if d and dated.get(d) == day}
-    o, n, of, nf = [], [], [], []
+    accounts = defaultdict(list)
     for (acct, pid), to in zip(partners, renames):
-        label = f"{acct} (partner {pid})"
+        accounts[pid].append((acct, to))
+    o, n, of, nf = [], [], [], []
+    for pid, named in accounts.items():
+        label = " + ".join(dict.fromkeys(a for a, _ in named)) + f" (partner {pid})"
         mine = defaultdict(list)
         for day, a, c, q, cost in old:
-            if under(a, acct):
+            if any(under(a, acct) for acct, _ in named):
                 o.append((day, label, c, q, cost))
                 mine[(day, c)].append((day, label, c, q, cost))
-        theirs, single, pairs = defaultdict(list), defaultdict(list), defaultdict(lambda: defaultdict(list))
+        theirs, pairs = defaultdict(list), defaultdict(lambda: defaultdict(list))
         for (day, a, c, q, cost), w, (on, i, d) in zip(new, who, links):
-            if w == pid and under(a, to):
+            if w == pid and any(under(a, to) for _, to in named):
                 n.append((day, label, c, q, cost))
                 theirs[(day, c)].append((day, label, c, q, cost))
                 debt = d if d in at_once and dated[d] == on else i if i in at_once else None
                 if debt:
                     pairs[(day, c)][debt].append(q)
-                else:
-                    single[(day, c)].append((day, label, c, q, cost))
+        gross = lambda ps: (sum((p[3] for p in ps if p[3] > 0), Decimal(0)), sum((p[3] for p in ps if p[3] < 0), Decimal(0)))
         for key in sorted(set(mine) | set(theirs)):
-            gross = lambda ps: (sum((p[3] for p in ps if p[3] > 0), Decimal(0)), sum((p[3] for p in ps if p[3] < 0), Decimal(0)))
             (od, oc), (nd, nc) = gross(mine[key]), gross(theirs[key])
             # A pair netted takes as much off new's debits as off its
             # credits: the less of its debits and its credits.
@@ -191,8 +197,7 @@ def owed(old, new, who, links, partners, renames):
                 can |= {x + r for x in can}
             agree = nd - od == oc - nc and nd - od in can
             of += mine[key]
-            netted = single[key] + [(key[0], label, key[1], sum(qs, Decimal(0)), None) for qs in pairs[key].values() if sum(qs, Decimal(0))]
-            nf += mine[key] if agree else netted
+            nf += mine[key] if agree else theirs[key]
     return o, n, of, nf
 
 
@@ -339,7 +344,7 @@ def main(argv):
         o, n, of, nf = owed(unaliased, new_p, who, links, partners, renamed([p[0] for p in partners], a.alias))
         old_p, new_p = old_p + o, new_p + n
         flows = (of, nf)
-    labels = {f"{acct} (partner {pid})" for acct, pid in partners}
+    labels = {p[1] for p in flows[0] + flows[1]} if flows else set()
     lines, failed = compare(old_p, new_p, currency, places, labels, flows)
     print("\n".join(lines) if lines else "The books agree at every month end.")
     return 1 if failed else 0
@@ -503,13 +508,13 @@ commodity 1000.00 USD
         p_new = kept
         # the old books settle debts of one day with postings of other sizes:
         # one debt in two payments, two debts by one payment
-        def books_of(new_journal, old_journal):
+        def books_of(new_journal, old_journal, *more):
             (books / "journal" / "main.journal").write_text(new_journal)
             (Path(d) / "s-old.journal").write_text(old_journal)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 status = main([str(Path(d) / "s-old.journal"), str(books), "--alias", "Assets:Receivables:Globex=Assets:Receivable",
-                               "--partner", "Assets:Receivables:Globex=globex"])
+                               "--partner", "Assets:Receivables:Globex=globex", *more])
             return status, out.getvalue()
 
         def debt(i, who, day, q):
@@ -530,15 +535,44 @@ commodity 1000.00 USD
             "2026-09-07 c\n    Assets:Bank  120.00 EUR\n    Assets:Receivables:Globex  -120.00 EUR\n"
         status, out = books_of(two, two_old)
         assert status == 0, out
-        # one of the two booked to Initech that day: said
+        # one of the two booked to Initech that day: said, the day's
+        # postings of each book counted as they are
         status, out = books_of(two.replace("; id: 4\n    ; partner: globex", "; id: 4\n    ; partner: initech"), two_old)
-        assert status == 1 and "2026-09-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 0, difference -120.00\n" in out, out
+        assert status == 1 and "2026-09-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 50.00, difference -70.00\n" in out, out
         # two paid when they came, one of them through the customer's
         # account in the old books and one not: that one's pair netted
         status, out = books_of(two, "2026-09-07 a\n    Assets:Receivables:Globex  50.00 EUR\n    Income:Sales\n" +
                                "2026-09-07 b\n    Assets:Bank  50.00 EUR\n    Assets:Receivables:Globex\n" +
                                "2026-09-07 c\n    Assets:Bank  70.00 EUR\n    Income:Sales\n")
         assert status == 0, out
+        # a debt paid when it came, on a day OLD also invoices what NEW
+        # invoices the day after: the day disagrees, so neither book's pair
+        # is netted, and the month agrees
+        late = debt(1, "globex", "2026-10-05", "100.00") + pays(2, 1, "2026-10-05", "100.00") + debt(3, "globex", "2026-10-06", "30.00")
+        late_old = "2026-10-05 a\n    Assets:Receivables:Globex  100.00 EUR\n    Income:Sales\n" + \
+            "2026-10-05 b\n    Assets:Bank  100.00 EUR\n    Assets:Receivables:Globex\n" + \
+            "2026-10-05 c\n    Assets:Receivables:Globex  30.00 EUR\n    Income:Sales\n"
+        status, out = books_of(late, late_old)
+        assert status == 0, out
+        # and NEW invoices 100.00 more, paid days later, which OLD lacks:
+        # said, not hidden by the pair's day counted netted in NEW alone
+        status, out = books_of(late + debt(4, "globex", "2026-10-10", "100.00") + pays(5, 4, "2026-10-12", "100.00"), late_old)
+        assert status == 1 and "2026-10-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 130.00, NEW 230.00, difference 100.00\n" in out, out
+        # a difference on a pair's day itself: OLD invoices and is paid
+        # 30.00 more that day, which NEW books to Initech
+        status, out = books_of(debt(1, "globex", "2026-10-05", "100.00") + pays(2, 1, "2026-10-05", "100.00"),
+                               "2026-10-05 a\n    Assets:Receivables:Globex  130.00 EUR\n    Income:Sales\n" +
+                               "2026-10-05 b\n    Assets:Bank  130.00 EUR\n    Assets:Receivables:Globex\n")
+        assert status == 1 and "2026-10-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 130.00, NEW 100.00, difference -30.00\n" in out, out
+        # two accounts of OLD given one partner: summed, and compared as one
+        both = "2026-11-02 a\n    Assets:Receivables:Globex  100.00 EUR\n    Income:Sales\n" + \
+            "2026-11-20 b\n    Assets:Receivables:Globex Ltd  40.00 EUR\n    Income:Sales\n"
+        more = ["--alias", "Assets:Receivables:Globex Ltd=Assets:Receivable", "--partner", "Assets:Receivables:Globex Ltd=globex"]
+        mine = debt(1, "globex", "2026-11-02", "100.00") + debt(2, "globex", "2026-11-20", "40.00")
+        status, out = books_of(mine, both, *more)
+        assert status == 0, out
+        status, out = books_of(mine, both.replace("40.00", "45.00"), *more)
+        assert status == 1 and "2026-11-30 Assets:Receivables:Globex + Assets:Receivables:Globex Ltd (partner globex) EUR: OLD 145.00, NEW 140.00, difference -5.00\n" in out, out
         # a NEW without abo's tags has no pairs: each posting as it is
         day, label = date(2026, 1, 28), "Assets:Receivables:Globex"
         pair = [(day, label, "EUR", Decimal(q), None) for q in ("-30", "30")]

@@ -6673,8 +6673,10 @@ fn compare_books_nets_a_bill_paid_when_it_came_by_its_tags() {
         let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).args(["--alias", "Liabilities:Payables:KPN=Liabilities:Payable", "--partner", "Liabilities:Payables:KPN=kpn"]).output().unwrap();
         let said = String::from_utf8_lossy(&o.stdout).into_owned();
         assert_eq!(o.status.code(), Some(code), "{said}{}", err(&o));
-        assert_eq!(said.contains("debited"), false, "{said}");
-        assert_eq!(said.contains("2027-05-31 Liabilities:Payables:KPN (partner kpn) EUR credited in the month: OLD -50.00, NEW 0, difference 50.00\n"), code == 1, "{said}");
+        // The day disagreeing, each book's postings count as they are, the
+        // prepaid card's bill and payment in NEW too (round 10).
+        assert_eq!(said.contains("2027-05-31 Liabilities:Payables:KPN (partner kpn) EUR debited in the month: OLD 0, NEW 20.00, difference 20.00\n"), code == 1, "{said}");
+        assert_eq!(said.contains("2027-05-31 Liabilities:Payables:KPN (partner kpn) EUR credited in the month: OLD -50.00, NEW -20.00, difference 30.00\n"), code == 1, "{said}");
     }
 }
 
@@ -6971,7 +6973,83 @@ fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
         if agree {
             assert!(o.status.success() && said.contains("The books agree at every month end."), "{said}{}", err(&o));
         } else {
-            assert!(!o.status.success() && said.contains("2027-04-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 0, difference -120.00"), "{said}{}", err(&o));
+            assert!(!o.status.success() && said.contains("2027-04-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 50.00, difference -70.00"), "{said}{}", err(&o));
         }
     }
+}
+
+// ---- found by the careless-user swarm on c6b4cc0 (round 10): money ----
+
+/// compare-books, of compare-books.py for the old and new books given,
+/// with `--alias` and `--partner` as given: whether it passed, and what it
+/// said. None where python3 is not there.
+fn compare_books(dir: &Path, old: &str, args: &[&str]) -> Option<(bool, String)> {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not there: compare-books not run");
+        return None;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
+    let path = dir.parent().unwrap().join("old.journal");
+    std::fs::write(&path, old).unwrap();
+    let o = Command::new("python3").arg("-I").arg(&script).arg(&path).arg(dir).args(args).output().unwrap();
+    Some((o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o))))
+}
+
+/// compare-books, on a partner's day the books disagree, netted the new
+/// books' invoice paid when it came and counted the old books' postings
+/// as they are: an invoice the new books date a day later said as a
+/// difference, and an invoice of 100.00 the old books lack hidden by it.
+/// On such a day each book's postings count as they are.
+#[test]
+fn compare_books_counts_a_disagreeing_day_alike_in_both() {
+    let old = "account Assets:Bank\naccount Assets:Receivables:Globex\naccount Income:Services\n\n\
+        2027-01-05 Globex invoice A\n    Assets:Receivables:Globex  100.00 EUR\n    Income:Services\n\n\
+        2027-01-05 Globex pays A\n    Assets:Bank  100.00 EUR\n    Assets:Receivables:Globex\n\n\
+        2027-01-05 Globex invoice E\n    Assets:Receivables:Globex  30.00 EUR\n    Income:Services\n";
+    let args = ["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"];
+    for more in [false, true] {
+        let dir = books(&format!("r10-compare-day-{more}"), &["--vat", "none"]);
+        ok(&dir, &["account", "add", "Income:Services"]);
+        ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
+        let mut invoices = vec![("A", "2027-01-05", "100.00", Some("2027-01-05")), ("E", "2027-01-06", "30.00", None)];
+        if more {
+            invoices.push(("B", "2027-01-10", "100.00", Some("2027-01-12")));
+        }
+        for (n, date, amount, paid) in invoices {
+            ok(&dir, &["book-invoice", "--number", n, "--date", date, "--due", "2027-02-28", "--desc", n, "--partner", "globex", &format!("Assets:Receivable {amount}"), "Income:Services"]);
+            if let Some(p) = paid {
+                ok(&dir, &["pay", "--number", n, "--from", "Assets:Bank", "--date", p]);
+            }
+        }
+        let Some((passed, said)) = compare_books(&dir, old, &args) else { return };
+        if more {
+            assert!(!passed && said.contains("2027-01-31 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 130.00, NEW 230.00, difference 100.00"), "{said}");
+        } else {
+            assert!(passed && said.contains("The books agree at every month end."), "{said}");
+        }
+    }
+}
+
+/// compare-books compared each old account of one partner, two
+/// `--partner` for one id, with all that partner's postings: never
+/// agreeing. The old accounts given one id are summed.
+#[test]
+fn compare_books_sums_a_partners_old_accounts() {
+    let old = "account Assets:Receivables:Acme\naccount Assets:Receivables:Acme Ltd\naccount Income:Services\n\n\
+        2027-01-05 Acme invoice 1\n    Assets:Receivables:Acme  100.00 EUR\n    Income:Services\n\n\
+        2027-01-20 Acme invoice 2\n    Assets:Receivables:Acme Ltd  40.00 EUR\n    Income:Services\n";
+    let dir = books("r10-compare-two", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Income:Services"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
+    for (n, date, amount) in [("1", "2027-01-05", "100.00"), ("2", "2027-01-20", "40.00")] {
+        ok(&dir, &["book-invoice", "--number", n, "--date", date, "--due", "2027-02-28", "--desc", n, "--partner", "acme", &format!("Assets:Receivable {amount}"), "Income:Services"]);
+    }
+    let args = [
+        "--alias", "Assets:Receivables:Acme Ltd=Assets:Receivable", "--alias", "Assets:Receivables:Acme=Assets:Receivable",
+        "--partner", "Assets:Receivables:Acme=acme", "--partner", "Assets:Receivables:Acme Ltd=acme",
+    ];
+    let Some((passed, said)) = compare_books(&dir, old, &args) else { return };
+    assert!(passed && said.contains("The books agree at every month end."), "{said}");
+    let Some((passed, said)) = compare_books(&dir, &old.replace("40.00", "45.00"), &args) else { return };
+    assert!(!passed && said.contains("2027-01-31 Assets:Receivables:Acme + Assets:Receivables:Acme Ltd (partner acme) EUR: OLD 145.00, NEW 140.00, difference -5.00"), "{said}");
 }
