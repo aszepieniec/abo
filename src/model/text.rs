@@ -683,27 +683,15 @@ fn own_tags(f: &Files) -> Vec<String> {
     let mut out = vec![];
     for (name, text) in f.iter().filter(|(k, _)| read_year(f, k)) {
         for block in blocks(text) {
-            // abo's: the lines from its id or statement on, before its
-            // first posting, are its tags and its comments' text.
-            let mut ours = false;
-            let mut posted = false;
-            let mut said = false;
-            for (i, (at, line)) in block.iter().enumerate() {
-                let note = if i == 0 {
-                    line.split_once(';').map(|(_, c)| c)
-                } else if let Some(c) = line.trim_start().strip_prefix(';') {
-                    ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
-                    said |= ours && line.starts_with("    ; comment: ");
-                    let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k));
-                    let text = said && comment_text(line).is_some();
-                    if ours && !posted && (tag || text) {
-                        continue;
-                    }
-                    Some(c)
-                } else {
-                    posted = true;
+            // abo's: its tags and its comments' text, as `roles` reads them.
+            let roles = roles(&block.iter().map(|(_, l)| *l).collect::<Vec<_>>());
+            for (i, ((at, line), role)) in block.iter().zip(&roles).enumerate() {
+                let note = match role {
+                    _ if i == 0 => line.split_once(';').map(|(_, c)| c),
+                    Role::Tag | Role::Comment | Role::Text => continue,
                     // The account's name ends at two spaces, and may hold `;`.
-                    line.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')).map(|(_, c)| c)
+                    Role::Posting => line.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')).map(|(_, c)| c),
+                    Role::Note | Role::Head => line.trim_start().strip_prefix(';'),
                 };
                 if let Some(k) = note.and_then(own) {
                     out.push(format!("{name}:{at}: a note holds `{k}:`, a tag of abo's own, which hledger reads as abo's: write it without the colon; {wait}"));
@@ -756,6 +744,66 @@ fn by_hand(block: &[(usize, &str)]) -> bool {
 pub fn comment_text(l: &str) -> Option<&str> {
     let c = l.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']).strip_prefix(';')?;
     if c.is_empty() { Some("") } else { c.strip_prefix("   ") }
+}
+
+/// What a line of an entry's block is to abo (MODEL.md §2.11, §7.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A line of its own above the date line, or the date line.
+    Head,
+    /// A note: the entry's, or a posting's.
+    Note,
+    /// One of the entry's tags, `; id:` among them.
+    Tag,
+    /// A comment's tag, `; comment: N`.
+    Comment,
+    /// A line of the text of the comment whose tag is above it.
+    Text,
+    /// A posting, or a line under the date line that is no comment.
+    Posting,
+}
+
+/// Each line of `block`, a block of a year's journal in its form (`formed`),
+/// as abo reads it: one reading for parse, check, tidy and restore (MODEL.md
+/// §2.11, §7.2, §8). The tags are the lines from `; id:`, or `; statement:`,
+/// to the first posting whose key is a tag of abo's own; a comment's text is
+/// the lines of a comment's text under its tag, tags between passed over; any
+/// other comment line is a note, and ends the text.
+pub fn roles(block: &[&str]) -> Vec<Role> {
+    let date = block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(block.len());
+    let (mut ours, mut posted, mut open) = (false, false, false);
+    block
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if i <= date {
+                return Role::Head;
+            }
+            if !l.trim_start().starts_with(';') {
+                posted = true;
+                return Role::Posting;
+            }
+            if posted {
+                return Role::Note;
+            }
+            ours |= l.starts_with("    ; id: ") || l.starts_with("    ; statement: ");
+            if !ours {
+                return Role::Note;
+            }
+            if l.starts_with("    ; comment: ") {
+                open = true;
+                return Role::Comment;
+            }
+            if l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k)) {
+                return Role::Tag;
+            }
+            if open && comment_text(l).is_some() {
+                return Role::Text;
+            }
+            open = false;
+            Role::Note
+        })
+        .collect()
 }
 
 /// A year's journal `text` as hledger reads its form (MODEL.md §8): each
@@ -992,87 +1040,91 @@ fn parse_block<'a>(
     let mut said = EntryNotes { before, on: Said { inline, lines: vec![] }, postings: BTreeMap::new() };
     // A statement keeps none: its comments are read past, and said.
     let mut seen: Vec<(usize, &'a str)> = said.on.inline.iter().map(|_| block[0]).collect();
-    let mut ours = false;
     let (d, description) = head.split_once(' ').ok_or("not a date and a description")?;
     let d = date(d)?;
     let mut tags: Vec<(&str, &str)> = vec![];
     let mut postings = vec![];
     // Its comments: an id, and the lines under it.
     let mut comments: Vec<(usize, Vec<String>)> = vec![];
-    // A tag abo writes: its key one of these, before the postings and the
-    // comments abo keeps. Any other line hledger reads as a comment is one
-    // abo keeps none of, read past.
-    for (at, line) in &block[1..] {
+    // A tag abo writes: its key one of these, before the postings, among
+    // the comments abo keeps too. Any other line hledger reads as a comment
+    // is one abo keeps none of, read past.
+    let lines: Vec<&str> = block.iter().map(|(_, l)| *l).collect();
+    let roles = roles(&lines);
+    for ((at, line), role) in block[1..].iter().zip(&roles[1..]) {
         *here = *at;
         // An id is a number: one that is none is said as such, before
         // anything after it.
-        if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && postings.is_empty()) {
+        if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && *role == Role::Tag) {
             return Err(format!("`; id: {v}` gives no id: abo gives each entry a number; `abo restore` takes out an entry with an id abo's last commit does not hold"));
         }
-        ours |= postings.is_empty() && (line.starts_with("    ; id: ") || line.starts_with("    ; statement: "));
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
-        if let (Some(t), false) = (&note, ours) {
-            said.on.lines.push(t.clone());
-            seen.push((*at, line));
-            continue;
-        }
-        let text = comment_text(line);
-        let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).filter(|(k, _)| TAGS.contains(k) && postings.is_empty());
-        if let (Some(t), Some((_, lines)), true) = (text, comments.last_mut(), postings.is_empty()) {
-            lines.push(t.replace(COLON, ":"));
-        } else if let Some(c) = line.strip_prefix("    ; comment: ").filter(|_| postings.is_empty()) {
-            comments.push((c.trim().parse().map_err(|_| format!("{c:?} is not a comment's id"))?, vec![]));
-        } else if let (Some((k, v)), true) = (tag, comments.is_empty()) {
-            tags.push((k, v.trim_start()));
-        } else if let Some(t) = note {
-            seen.push((*at, line));
-            match postings.len() {
-                0 => said.on.lines.push(t),
-                n => said.postings.entry(n - 1).or_default().lines.push(t),
-            }
-        } else if let Some(p) = line.strip_prefix("    ") {
-            // The account's name ends at two spaces, and may hold `;`.
-            let (account, rest) = p.split_once("  ").ok_or("not a posting")?;
-            let rest = match rest.split_once(';') {
-                Some((r, c)) => {
-                    seen.push((*at, line));
-                    said.postings.entry(postings.len()).or_default().inline = Some(c.trim_end().to_string());
-                    r
-                }
-                None => rest,
-            };
-            let rest = rest.trim();
-            // The assertion, in any of hledger's forms (`=`, `==`, `=*`,
-            // `==*`), is what `whole` says; render writes it back.
-            let rest = rest.split_once('=').map_or(rest, |(r, _)| r);
-            // A lot's price or date, `{…}` or `[…]`, hledger reads past.
-            let mut plain = String::new();
-            let mut depth = 0;
-            for c in rest.chars() {
-                match c {
-                    '{' | '[' => depth += 1,
-                    '}' | ']' if depth > 0 => depth -= 1,
-                    _ if depth == 0 => plain.push(c),
-                    _ => {}
+        match role {
+            Role::Text => {
+                if let (Some(t), Some((_, lines))) = (comment_text(line), comments.last_mut()) {
+                    lines.push(t.replace(COLON, ":"));
                 }
             }
-            // A cost, `@@` its total or `@` each unit's, with a space or none.
-            let (a, cost) = match plain.split_once('@') {
-                Some((a, c)) => {
-                    let a = amt(a.trim())?;
-                    let (total, c) = match c.strip_prefix('@') {
-                        Some(c) => (true, amt(c.trim())?),
-                        None => (false, amt(c.trim())?),
-                    };
-                    let q = if total { c.quantity } else { c.quantity * a.quantity.abs() };
-                    (a, Some(Amount { quantity: q, ..c }))
+            Role::Comment => {
+                let c = line.strip_prefix("    ; comment: ").unwrap_or_default();
+                comments.push((c.trim().parse().map_err(|_| format!("{c:?} is not a comment's id"))?, vec![]));
+            }
+            Role::Tag => {
+                if let Some((k, v)) = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')) {
+                    tags.push((k, v.trim_start()));
                 }
-                None => (amt(plain.trim())?, None),
-            };
-            let cost = cost.map(|c| Amount { quantity: if a.quantity < Decimal::ZERO { -c.quantity } else { c.quantity }, ..c });
-            postings.push(Posting { account: account.into(), amount: a, cost });
-        } else {
-            return Err(format!("{line:?} is neither a tag nor a posting"));
+            }
+            Role::Note | Role::Head => {
+                let t = note.unwrap_or_default();
+                seen.push((*at, line));
+                match postings.len() {
+                    0 => said.on.lines.push(t),
+                    n => said.postings.entry(n - 1).or_default().lines.push(t),
+                }
+            }
+            Role::Posting => {
+                let Some(p) = line.strip_prefix("    ") else { return Err(format!("{line:?} is neither a tag nor a posting")) };
+                // The account's name ends at two spaces, and may hold `;`.
+                let (account, rest) = p.split_once("  ").ok_or("not a posting")?;
+                let rest = match rest.split_once(';') {
+                    Some((r, c)) => {
+                        seen.push((*at, line));
+                        said.postings.entry(postings.len()).or_default().inline = Some(c.trim_end().to_string());
+                        r
+                    }
+                    None => rest,
+                };
+                let rest = rest.trim();
+                // The assertion, in any of hledger's forms (`=`, `==`, `=*`,
+                // `==*`), is what `whole` says; render writes it back.
+                let rest = rest.split_once('=').map_or(rest, |(r, _)| r);
+                // A lot's price or date, `{…}` or `[…]`, hledger reads past.
+                let mut plain = String::new();
+                let mut depth = 0;
+                for c in rest.chars() {
+                    match c {
+                        '{' | '[' => depth += 1,
+                        '}' | ']' if depth > 0 => depth -= 1,
+                        _ if depth == 0 => plain.push(c),
+                        _ => {}
+                    }
+                }
+                // A cost, `@@` its total or `@` each unit's, with a space or none.
+                let (a, cost) = match plain.split_once('@') {
+                    Some((a, c)) => {
+                        let a = amt(a.trim())?;
+                        let (total, c) = match c.strip_prefix('@') {
+                            Some(c) => (true, amt(c.trim())?),
+                            None => (false, amt(c.trim())?),
+                        };
+                        let q = if total { c.quantity } else { c.quantity * a.quantity.abs() };
+                        (a, Some(Amount { quantity: q, ..c }))
+                    }
+                    None => (amt(plain.trim())?, None),
+                };
+                let cost = cost.map(|c| Amount { quantity: if a.quantity < Decimal::ZERO { -c.quantity } else { c.quantity }, ..c });
+                postings.push(Posting { account: account.into(), amount: a, cost });
+            }
         }
     }
     // What follows is the entry's, said at its date line.
@@ -1158,6 +1210,12 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
         Ok(m) => m,
         Err(e) => return (None, e),
     };
+    // One reading of a block for parse and for what is said of it: a year's
+    // journal in its form as hledger reads it, its id line as every line
+    // (MODEL §8). The text as it is, compared with abo's below.
+    let raw = f;
+    let formed_files: Files = f.iter().map(|(k, v)| (k.clone(), if is_year(k) { formed(v.strip_prefix('\u{feff}').unwrap_or(v)) } else { v.clone() })).collect();
+    let f = &formed_files;
     let violations = check(&m);
     let first_by_hand = m.entries.len() + 1 - hand_entries(f).len();
     let mut problems: Vec<String> = violations.iter().map(|v| place(f, &v.of, first_by_hand).map_or_else(|| v.to_string(), |at| format!("{at}: {v}"))).collect();
@@ -1238,6 +1296,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
     if renumbered || dropped || !hand.is_empty() || !owns.is_empty() || !notes.is_empty() || !read_past.is_empty() {
         return (Some(m), problems);
     }
+    let f = raw;
     for name in canonical.keys().chain(f.keys().filter(|k| !canonical.contains_key(*k))) {
         match (f.get(name), canonical.get(name)) {
             (Some(a), Some(b)) if a == b => {}

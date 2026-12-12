@@ -407,7 +407,9 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     diff.push("--");
     diff.extend(paths);
     if repo::git_in(root, &diff).is_ok() {
-        return out;
+        // But a document abo's last commit holds that no line of its index
+        // names, as an abo from before took in: none of abo's.
+        return documents(root, last);
     }
     let Some(h) = held(root, last) else { return out };
     let files = &formed(files.clone());
@@ -495,6 +497,13 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     for (cid, c) in books.comments.iter().filter(|(cid, c)| !h.books.comments.contains_key(*cid) && c.of <= h.abos) {
         let file = now.get(&Key::Id(c.of)).map_or("journal/", |(f, _)| f.as_str());
         add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds no comment of, was added by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
+    }
+    // A comment no line of whose text under its tag says something, a line
+    // deleted, moved or garbled: its text is the latest committed where one
+    // did (§8), which `abo restore` writes.
+    for (cid, c) in h.books.comments.iter().filter(|(cid, c)| books.comments.get(*cid).is_some_and(|n| n.of == c.of && n.text.trim().is_empty())) {
+        let file = now.get(&Key::Id(c.of)).or(then.get(&Key::Id(c.of))).map_or("journal/", |(f, _)| f.as_str());
+        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds, has no line of its text under its tag that says something, as by a line taken out, moved or garbled by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
     }
     for k in h.books.statements.keys().chain(books.statements.keys().filter(|k| !h.books.statements.contains_key(*k))).collect::<BTreeSet<_>>() {
         let how = match (h.books.statements.get(k), books.statements.get(k)) {
@@ -616,10 +625,24 @@ fn documents(root: &Path, last: &str) -> Vec<Difference> {
     let mut out = vec![];
     let mut add = |said: String, part: Part| out.push(Difference { said, part });
     let head = documents_at(root, "HEAD");
-    let held = documents_at(root, last);
+    let mut held = documents_at(root, last);
     // An invoice's PDF abo's last commit does not hold: taken out.
     for p in head.keys().filter(|p| p.starts_with("invoices/") && !held.contains_key(*p)) {
         add(format!("{p}: an invoice's PDF abo's last commit does not hold, added by hand; {RESTORE}"), Part::Document(p.clone()));
+    }
+    // A document under bills/ or contracts/ that no line of its index at
+    // abo's last commit names is none of abo's: one HEAD holds, taken out,
+    // as abo commits none (P2, P3).
+    let named: BTreeSet<String> = ["bills/index", "contracts/index"]
+        .iter()
+        .filter_map(|i| repo::git_in(root, &["show", &format!("{last}:{i}")]).ok())
+        .flat_map(|t| t.lines().filter_map(|l| l.split(' ').nth(1).map(str::to_string)).collect::<Vec<_>>())
+        .collect();
+    let unnamed = |p: &str| (p.starts_with("bills/") || p.starts_with("contracts/")) && !named.contains(p);
+    held.retain(|p, _| !unnamed(p));
+    for p in head.keys().filter(|p| unnamed(p)) {
+        let index = if p.starts_with("bills/") { "bills/index" } else { "contracts/index" };
+        add(format!("{p}: a document committed that no line of {index} names at abo's last commit, which abo commits none of; {RESTORE}"), Part::File(p.clone()));
     }
     for (p, blob) in held {
         let how = match head.get(&p) {
@@ -750,52 +773,78 @@ fn with(text: &str, block: &str) -> String {
     joined(out)
 }
 
-/// The lines of each comment of a block, `then`, by its id: from the
-/// first line after `; comment: N` up to the next tag or posting.
+/// The lines of each comment of a block by its id: its tag's, then those of
+/// its text, as `model::roles` reads them.
 fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
+    let lines: Vec<&str> = block.lines().collect();
     let mut out: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut at: Option<String> = None;
-    for l in block.lines() {
-        if let Some(c) = l.strip_prefix("    ; comment: ") {
-            at = Some(c.trim().to_string());
-            out.entry(c.trim().to_string()).or_default();
-        } else if let (Some(c), true) = (&at, model::comment_text(l).is_some()) {
-            out.entry(c.clone()).or_default().push(l);
-        } else {
-            at = None;
+    for (l, role) in lines.iter().zip(model::roles(&lines)) {
+        match role {
+            model::Role::Comment => {
+                let c = l.strip_prefix("    ; comment: ").unwrap_or_default().trim().to_string();
+                out.entry(c.clone()).or_default();
+                at = Some(c);
+            }
+            model::Role::Text => out.entry(at.clone().unwrap_or_default()).or_default().push(l),
+            model::Role::Tag => {}
+            _ => at = None,
         }
     }
     out
 }
 
+/// Whether a comment's lines say something: one of them not blank.
+fn says(lines: &[&str]) -> bool {
+    lines.iter().any(|l| model::comment_text(l).is_some_and(|t| !t.trim().is_empty()))
+}
+
 /// `then`, a block as abo's last commit holds it, with the text of each of
-/// its comments as `now`, the block as it is, holds it, where it can be
-/// read as that comment, under its `; comment:` line and saying something;
-/// else as `then` holds it (§8, P3).
-fn commented(then: &str, now: &str) -> String {
+/// its comments as `now`, the block as it is, holds it, where a line of it
+/// under its tag says something; else as `before` gives it, the text the
+/// latest commit in HEAD's history where one did holds, if any; else as
+/// `then` holds it (§8, P3).
+fn commented(then: &str, now: &str, before: impl Fn(&str) -> Option<Vec<String>>) -> String {
     let text = comments(now);
-    let says = |lines: &&Vec<&str>| lines.iter().any(|l| model::comment_text(l).is_some_and(|t| !t.trim().is_empty()));
-    let mut out: Vec<&str> = vec![];
-    let mut at: Option<&Vec<&str>> = None;
-    for l in then.lines() {
-        if let Some(c) = l.strip_prefix("    ; comment: ") {
-            out.push(l);
-            at = text.get(c.trim()).filter(says);
-            out.extend(at.into_iter().flatten());
-            continue;
-        }
-        let body = model::comment_text(l).is_some();
-        match (at, body) {
-            (Some(_), true) => {}
-            _ => {
-                if !body {
-                    at = None;
+    let mut out: Vec<String> = vec![];
+    let lines: Vec<&str> = then.lines().collect();
+    for (l, role) in lines.iter().zip(model::roles(&lines)) {
+        match role {
+            model::Role::Comment => {
+                out.push(l.to_string());
+                let c = l.strip_prefix("    ; comment: ").unwrap_or_default().trim();
+                match text.get(c).filter(|t| says(t)) {
+                    Some(t) => out.extend(t.iter().map(|l| l.to_string())),
+                    None => match before(c) {
+                        Some(t) => out.extend(t),
+                        None => out.extend(comments(then).get(c).into_iter().flatten().map(|l| l.to_string())),
+                    },
                 }
-                out.push(l);
             }
+            model::Role::Text => {}
+            _ => out.push(l.to_string()),
         }
     }
     out.join("\n")
+}
+
+/// The text of comment `cid` on entry `id`, in the year's journal `file`,
+/// as the latest commit in HEAD's history where a line of it says
+/// something holds it (§8): its lines, if one does.
+fn said_before(root: &Path, file: &str, id: model::EntryId, cid: &str) -> Option<Vec<String>> {
+    let log = repo::git_in(root, &["log", "--format=%H", "HEAD", "--", file]).ok()?;
+    for c in log.lines() {
+        let Ok(text) = repo::git_in(root, &["show", &format!("{c}:{file}")]) else { continue };
+        let text = model::formed(&text);
+        let lines: Vec<&str> = text.lines().collect();
+        for s in spans(&lines).into_iter().filter(|s| ids(&lines[s.clone()]).contains(&id)) {
+            let block = lines[s].join("\n");
+            if let Some(t) = comments(&block).get(cid).filter(|t| says(t)) {
+                return Some(t.iter().map(|l| l.to_string()).collect());
+            }
+        }
+    }
+    None
 }
 
 /// A block's notes, by their places (§2.11): its lines of their own above
@@ -811,10 +860,11 @@ struct Noted {
 
 /// A block of an entry split into its notes and what is abo's of it: its
 /// date line, its tags and comments, and its postings, each with no note.
+/// Its tags and comments are as `model::roles` reads them; its id line
+/// garbled, where it has no `; id:` line, is abo's, and no note (§8).
 fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
     let mut n = Noted::default();
     let (mut head, mut tags, mut postings) = (String::new(), vec![], vec![]);
-    let (mut ours, mut said) = (false, false);
     let lines: Vec<&str> = block.lines().collect();
     let idd = tagged(&lines).any(|l| l.starts_with("    ; id: "));
     let date = lines.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(lines.len());
@@ -824,35 +874,32 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
         head = h.trim_end().to_string();
         n.inline = c.map(|c| c.trim_end().to_string());
     }
-    for l in lines.iter().skip(date + 1) {
-        // The id line garbled into a posting, ` 7  ; id: 3`, is no posting:
-        // abo's, and dropped (§8).
-        if postings.is_empty() && !idd && !ours && model::posted(l) && id_line(l) {
-            ours = true;
+    // The id line garbled, as `; id 2`, or with a posting typed before its
+    // `;`, ` 7  ; id: 3`: read as the id line it was.
+    let garbled = match idd {
+        true => None,
+        false => (date + 1..lines.len()).take_while(|&i| !model::posted(lines[i]) || id_line(lines[i])).find(|&i| id_line(lines[i])),
+    };
+    let shown: Vec<&str> = lines.iter().enumerate().map(|(i, l)| if Some(i) == garbled { "    ; id: 0" } else { *l }).collect();
+    let roles = model::roles(&shown);
+    for (i, l) in lines.iter().enumerate().skip(date + 1) {
+        if Some(i) == garbled {
             continue;
         }
-        if let Some(t) = l.trim_start().strip_prefix(';') {
-            // The id line garbled, where the block has none, is abo's, not
-            // a note.
-            if postings.is_empty() && !idd && id_line(l) {
-                ours = true;
+        match roles[i] {
+            model::Role::Tag | model::Role::Comment | model::Role::Text => {
                 tags.push(l.to_string());
                 continue;
             }
-            ours |= l.starts_with("    ; id: ") || l.starts_with("    ; statement: ");
-            said |= ours && postings.is_empty() && l.starts_with("    ; comment: ");
-            let tag = l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| model::TAGS.contains(&k));
-            let text = said && model::comment_text(l).is_some();
-            if ours && postings.is_empty() && (tag || text) {
-                tags.push(l.to_string());
+            model::Role::Note | model::Role::Head => {
+                let t = l.trim_start().strip_prefix(';').unwrap_or_default().trim_end().to_string();
+                match n.postings.last_mut() {
+                    Some((_, under)) => under.push(t),
+                    None => n.lines.push(t),
+                }
                 continue;
             }
-            let t = t.trim_end().to_string();
-            match n.postings.last_mut() {
-                Some((_, under)) => under.push(t),
-                None => n.lines.push(t),
-            }
-            continue;
+            model::Role::Posting => {}
         }
         // A line no posting, garbled, as `7` typed at the start of a line
         // of a comment's text: no account and amount before its `;`. What
@@ -883,10 +930,32 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
 /// `then`, an entry's block as abo's last commit holds it, with the notes
 /// of `now`, the block as it is, in their places, as `render` writes them
 /// (§2.11): a person's, kept where they are; a note of a posting `then`
-/// does not hold, under its last.
+/// does not hold, under its last. A line of `now` that says one of the
+/// entry's own tags or lines of its comments' text, which `now` does not
+/// hold as such, moved or with its id line garbled, is the entry's, and no
+/// note beside it (§8).
 fn noted(then: &str, now: &str) -> String {
-    let (n, _, _, _) = split(now);
+    let (mut n, _, held, _) = split(now);
     let (_, head, tags, postings) = split(then);
+    // The entry's own lines `now` holds as no tag or text.
+    let mut missing: Vec<&String> = tags.iter().collect();
+    for l in &held {
+        if let Some(i) = missing.iter().position(|m| *m == l) {
+            missing.remove(i);
+        }
+    }
+    let mut own = |t: &String| match missing.iter().position(|m| **m == format!("    ;{t}")) {
+        Some(i) => {
+            missing.remove(i);
+            true
+        }
+        None => false,
+    };
+    n.inline = n.inline.filter(|t| !own(t));
+    n.lines.retain(|t| !own(t));
+    for (_, under) in n.postings.iter_mut() {
+        under.retain(|t| !own(t));
+    }
     let mut out: Vec<String> = n.before.clone();
     out.push(head + &n.inline.map_or(String::new(), |t| format!("  ;{t}")));
     out.extend(n.lines.iter().map(|t| format!("    ;{t}")));
@@ -1020,7 +1089,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                 of_copy = taken.iter().find(|b| copy(&b.lines().collect::<Vec<_>>())).cloned();
             }
             let block = match (key, of_copy.as_deref().or(kept(block, now.get(key)))) {
-                (Key::Id(_), Some(n)) => noted(&commented(block, n), n),
+                (Key::Id(id), Some(n)) => noted(&commented(block, n, |c| said_before(root, file, *id, c)), n),
                 _ => block.clone(),
             };
             let text = years.entry(file.clone()).or_default();

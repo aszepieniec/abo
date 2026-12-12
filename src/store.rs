@@ -332,7 +332,11 @@ impl Store {
         for f in kept.split('\0').filter(|f| !f.is_empty() && !filed.contains(f) && !(f.starts_with("invoices/") && issued(f))) {
             let index = if f.starts_with("bills/") { "bills/index" } else if f.starts_with("invoices/") { "invoices/index" } else { "contracts/index" };
             let own = f == index || f.strip_prefix("contracts/").is_some_and(|r| !r.contains('/'));
-            if !own && !f.ends_with("/.keep") {
+            // Under bills/ or contracts/, one abo's last commit's index
+            // does not name is a difference, which `abo restore` takes out;
+            // one whose line was taken out, the index's.
+            let restored = differences.iter().any(|d| matches!(&d.part, last::Part::File(p) | last::Part::Document(p) if p == f || p == index));
+            if !own && !f.ends_with("/.keep") && !restored {
                 problems.push(format!("{f}: a document committed that no line of {index} names, its line taken out by hand: put the line back (git log -p -- {index} shows it), or take the file out with git rm"));
             }
         }
@@ -1157,7 +1161,9 @@ impl Store {
                 body.lines().any(|l| l == cmd).then(|| h.to_string())
             }).collect())
         };
-        let (undos, tidies) = (ours("abo undo")?, ours("abo tidy")?); // not said
+        // abo's rewrites, passed over: tidy's, and restore's (§2.10).
+        let (undos, mut tidies, restores) = (ours("abo undo")?, ours("abo tidy")?, ours("abo restore")?); // not said
+        tidies.extend(restores.iter().cloned());
         let mut blame = vec!["blame", "--porcelain"];
         for t in &tidies {
             blame.extend(["--ignore-rev", t.as_str()]);
@@ -1174,18 +1180,28 @@ impl Store {
             let path = format!("journal/{name}");
             let mut args = blame.clone();
             args.extend(["--", path.as_str()]);
-            let lines = blamed(&repo::git_env(&self.root, &args, &bare())?);
-            // A comment's lines: its tag, then each `    ;` line under it.
-            let mut current: Option<usize> = None;
-            for (i, line) in text.lines().enumerate() {
-                if let Some(id) = line.strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()) {
-                    current = Some(id);
-                } else if model::comment_text(line).is_none() {
-                    current = None;
+            let lines_blamed = blamed(&repo::git_env(&self.root, &args, &bare())?);
+            // A comment's lines: its tag, then those of its text, as abo
+            // reads them (`model::roles`).
+            let formed = model::formed(&text);
+            let lines: Vec<&str> = formed.lines().collect();
+            let mut of: Vec<Option<usize>> = vec![None; lines.len()];
+            for span in last::spans(&lines) {
+                let mut current: Option<usize> = None;
+                for (i, role) in span.clone().zip(model::roles(&lines[span])) {
+                    match role {
+                        model::Role::Comment => current = lines[i].strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()),
+                        model::Role::Text => {}
+                        model::Role::Tag => continue,
+                        _ => current = None,
+                    }
+                    of[i] = current;
                 }
-                let Some(id) = current else { continue };
-                let commit = match lines.get(i).cloned().flatten() {
-                    Some((c, at)) => self.before_undo(&blame, &path, c, at, &undos)?,
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let Some(id) = of[i] else { continue };
+                let commit = match lines_blamed.get(i).cloned().flatten() {
+                    Some((c, at)) => self.origin(&blame, &path, c, at, &undos, &restores, id, line)?,
                     None => None,
                 };
                 let commits = by.entry(id).or_insert(Some(vec![]));
@@ -1221,26 +1237,60 @@ impl Store {
     }
 
     /// The commit that wrote line `at` of `path` as commit `c` has it, past
-    /// abo's undos: an undo makes the files what they were before the
-    /// change it takes back, its parent, so the line is as it was in that
-    /// change's parent, at the same place. None where that is not committed.
-    fn before_undo(&self, blame: &[&str], path: &str, mut c: String, mut at: usize, undos: &std::collections::BTreeSet<String>) -> Result<Option<String>> {
-        while undos.contains(&c) {
-            let before = format!("{c}~2");
-            let range = format!("{at},{at}");
+    /// abo's undos and restores: an undo makes the files what they were
+    /// before the change it takes back, its parent, so the line is as it was
+    /// in that change's parent, at the same place; a restore writes a line
+    /// of comment `cid`, `text`, as the latest commit before it that holds
+    /// that line of that comment has it (§2.10, §8). None where that is not
+    /// committed.
+    #[allow(clippy::too_many_arguments)]
+    fn origin(&self, blame: &[&str], path: &str, mut c: String, mut at: usize, undos: &std::collections::BTreeSet<String>, restores: &std::collections::BTreeSet<String>, cid: usize, text: &str) -> Result<Option<String>> {
+        // Each step goes to an older commit of abo's: as many as there are.
+        for _ in 0..=undos.len() + restores.len() {
+            let from = match (undos.contains(&c), restores.contains(&c)) {
+                (true, _) => Some((format!("{c}~2"), at)),
+                (_, true) => self.restored_from(&c, path, cid, text),
+                _ => return Ok(Some(c)),
+            };
+            let Some((before, line)) = from else { return Ok(Some(c)) };
+            let range = format!("{line},{line}");
             let mut args = blame.to_vec();
             args.extend(["-L", range.as_str(), before.as_str(), "--", path]);
             let Ok(out) = repo::git_env(&self.root, &args, &bare()) else { return Ok(Some(c)) };
             match blamed(&out).into_iter().next().flatten() {
-                Some((d, line)) => (c, at) = (d, line),
+                Some((d, l)) => (c, at) = (d, l),
                 None => return Ok(Some(c)),
             }
         }
         Ok(Some(c))
     }
 
-    /// What a commit did: its subject, the files it changed, and how each
-    /// text changed; a document and a PDF named, their bytes not shown.
+    /// Where restore's commit `c` took line `text` of comment `cid` in
+    /// `path` from: the latest commit before it that holds that line of
+    /// that comment, and the line's number there.
+    fn restored_from(&self, c: &str, path: &str, cid: usize, text: &str) -> Option<(String, usize)> {
+        let log = repo::git_in(&self.root, &["log", "--format=%H", &format!("{c}^@"), "--", path]).ok()?;
+        for x in log.lines() {
+            let Ok(t) = repo::git_in(&self.root, &["show", &format!("{x}:{path}")]) else { continue };
+            let t = model::formed(&t);
+            let lines: Vec<&str> = t.lines().collect();
+            for span in last::spans(&lines) {
+                let mut current: Option<usize> = None;
+                for (i, role) in span.clone().zip(model::roles(&lines[span])) {
+                    match role {
+                        model::Role::Comment => current = lines[i].strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()),
+                        model::Role::Text | model::Role::Tag => {}
+                        _ => current = None,
+                    }
+                    if current == Some(cid) && role != model::Role::Tag && lines[i] == text {
+                        return Some((x.to_string(), i + 1));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn diff(&self, commit: &str) -> Result<String> {
         let stat = repo::git_in(&self.root, &["show", "--format=%s%n", "--stat", commit, "--"])?;
         let patch = repo::git_in(&self.root, &["show", "--format=", "--patch", commit, "--", ".", ":(exclude)bills/*/*", ":(exclude)contracts/*/*", ":(exclude)invoices/*/*.pdf"])?;

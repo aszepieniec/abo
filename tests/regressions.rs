@@ -3437,7 +3437,8 @@ fn books_without_their_own_git_are_refused() {
 }
 
 /// A signed copy whose line was taken out of contracts/index: forgotten,
-/// with check saying no problems.
+/// with check saying no problems. Since round 10, the index's line taken
+/// out is a protected difference, which `abo restore` puts back (MODEL §8).
 #[test]
 fn a_document_no_index_line_names_is_a_problem() {
     let dir = books("orphan-doc", &[]);
@@ -3446,8 +3447,10 @@ fn a_document_no_index_line_names_is_a_problem() {
     ok(&dir, &["agreement", "add", "s1", "--partner", "acme", "--from", "2027-01-01", "--scan", dir.join("../s.pdf").to_str().unwrap()]);
     std::fs::write(dir.join("contracts/index"), "").unwrap();
     git(&dir, &["commit", "-qam", "idx"]);
-    let o = abo(&dir, &["check"]);
-    assert!(String::from_utf8_lossy(&o.stdout).contains("no line of contracts/index names"), "{}", String::from_utf8_lossy(&o.stdout));
+    let said = checked(&dir);
+    assert!(said.contains("contracts/index: the line of contracts/") && said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
 /// A preview to `p.png` was a PNG, abo saying it wrote a PDF.
@@ -6353,8 +6356,8 @@ fn restore_keeps_the_notes_on_a_block_whose_id_line_was_garbled() {
 /// A bill's `; bill:` line moved above its `; id:` line: check, restore
 /// and tidy refused, the tags naming no kind, with no mend. The block is
 /// abo's by its id, and its tags are its lines from `; id:` on: restore
-/// puts the block back; the line above, a note holding a tag of abo's
-/// own, is kept and said at its line (MODEL §8, §2.11).
+/// puts the block back. Since round 10 the line above, the entry's own tag
+/// moved, is written in its place, and kept as no note (MODEL §8, §2.11).
 #[test]
 fn restore_puts_back_a_block_whose_tag_line_was_moved_above_its_id() {
     let dir = books("r7-tag-above", &["--vat", "none"]);
@@ -6366,9 +6369,8 @@ fn restore_puts_back_a_block_whose_tag_line_was_moved_above_its_id() {
     by_hand(&dir, "two tag lines swapped");
     refused(&dir, &["check"], "`abo restore`");
     ok(&dir, &["restore"]);
-    assert_eq!(read(&dir, "journal/2027.journal"), j.replace(&swap, &format!("    ; bill:\n{swap}")));
-    let said = checked(&dir);
-    assert!(said.contains("journal/2027.journal:2: a note holds `bill:`") && !said.contains("`abo restore`"), "{said}");
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
 /// The journal's text, its runs of spaces one: what a posting reads.
@@ -6804,23 +6806,23 @@ fn commented_bill(name: &str) -> (PathBuf, String) {
 
 /// A tag line moved by hand between `; comment: 1` and its text: restore
 /// wrote the comment with no text, its text lost from HEAD, and tidy then
-/// refused (I-N1). The text under `; comment: N` cannot be read as that
-/// comment: it is taken from abo's last commit (MODEL §8, P3).
+/// refused (I-N1). Since round 10 the tag is the entry's there, and the
+/// comment's text passes over it (MODEL §2.11): tidy writes it back.
 #[test]
 fn restore_keeps_a_comments_text_where_a_tag_line_was_moved_into_it() {
     let (dir, j) = commented_bill("r9-comment-moved");
     std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; partner: sup\n    ; comment: 1\n", "    ; comment: 1\n    ; partner: sup\n", 1)).unwrap();
     by_hand(&dir, "two lines swapped");
-    ok(&dir, &["restore"]);
+    ok(&dir, &["tidy"]);
     assert_eq!(read(&dir, "journal/2027.journal"), j);
     assert!(ok(&dir, &["check"]).contains("No problems"));
     assert!(ok(&dir, &["comments"]).contains("Checked by T"));
 }
 
 /// A character typed at the start of a comment's text line, indented or
-/// at the line's start: the same. The comment's text is abo's last
-/// commit's; the line garbled, of the block, is a person's note, kept
-/// under the date line (MODEL §8, §2.11).
+/// at the line's start: the same. The comment's text is the latest
+/// committed; what follows the garbled line's `;` is that text's line,
+/// written in its place and kept as no note beside it (MODEL §8, round 10).
 #[test]
 fn restore_keeps_a_comments_text_where_its_line_was_garbled() {
     for (name, typed) in [("r9-comment-garbled", "  7 ;   Checked by T"), ("r9-comment-garbled-col0", "7   ;   Checked by T")] {
@@ -6828,7 +6830,7 @@ fn restore_keeps_a_comments_text_where_its_line_was_garbled() {
         std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ;   Checked by T", typed, 1)).unwrap();
         by_hand(&dir, "a typo");
         ok(&dir, &["restore"]);
-        assert_eq!(read(&dir, "journal/2027.journal"), j.replacen("2027-02-05 Tool\n", "2027-02-05 Tool\n    ;   Checked by T\n", 1), "{name}");
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{name}");
         assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
         assert!(ok(&dir, &["comments"]).contains("Checked by T"), "{name}");
     }
@@ -6973,5 +6975,193 @@ fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
         } else {
             assert!(!o.status.success() && said.contains("2027-04-30 Assets:Receivables:Globex (partner globex) EUR debited in the month: OLD 120.00, NEW 0, difference -120.00"), "{said}{}", err(&o));
         }
+    }
+}
+
+// ---- found by the careless-user swarm on c6b4cc0 (round 10), policy ----
+
+/// A document under bills/ that no line of its index names, committed by
+/// hand: abo's next commit took it in, and the `git rm` advised then was a
+/// document of abo's taken out, which restore put back, without end. abo
+/// commits only documents an index line names: one none names is a
+/// protected difference, which `abo restore` takes out, on books read or
+/// not (MODEL §8, P2, P3).
+#[test]
+fn a_document_no_index_line_names_is_taken_out_by_restore() {
+    for unreadable in [false, true] {
+        let dir = books(&format!("r10-stray-document-{unreadable}"), &["--vat", "none"]);
+        let doc = bill(&dir, "Acme", "2027-02-02", "50");
+        let stray = doc.replace("acme", "stray");
+        assert_ne!(stray, doc);
+        std::fs::copy(dir.join(&doc), dir.join(&stray)).unwrap();
+        if unreadable {
+            let index = read(&dir, "bills/index");
+            std::fs::write(dir.join("bills/index"), format!("{index}garbage line\n")).unwrap();
+        }
+        git(&dir, &["add", "-A"]);
+        by_hand(&dir, "a stray document");
+        if !unreadable {
+            assert!(checked(&dir).contains(&format!("{stray}: a document committed that no line of bills/index names")), "{}", checked(&dir));
+            refused(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 3", "Assets:Bank"], "abo restore");
+        }
+        let said = ok(&dir, &["restore"]);
+        assert!(said.contains(&stray), "{said}");
+        assert!(!dir.join(&stray).exists() && dir.join(&doc).exists());
+        assert!(!git_out(&dir, &["ls-tree", "-r", "--name-only", "refs/abo/last"]).contains(&stray));
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        clean(&dir);
+    }
+}
+
+/// A tag line moved under `; comment: N`, past its text or between: tidy
+/// wrote the tag twice, once as a note holding a tag of abo's own, and
+/// refused its own books. Under `; id:` and above the postings, a tag of
+/// abo's own is the entry's wherever it stands among the comments, and a
+/// comment's text passes over it (MODEL §2.11): tidy writes the block
+/// back as abo wrote it, and nothing is restored.
+#[test]
+fn a_tag_line_among_a_comments_lines_is_the_entrys_tag() {
+    for (name, from, to) in [
+        ("r10-tag-under-comment", "    ; partner: sup\n    ; comment: 1\n    ;   Checked by T\n", "    ; comment: 1\n    ;   Checked by T\n    ; partner: sup\n"),
+        ("r10-tag-in-comment", "    ; partner: sup\n    ; comment: 1\n", "    ; comment: 1\n    ; partner: sup\n"),
+    ] {
+        let (dir, j) = commented_bill(name);
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        by_hand(&dir, "a line moved");
+        let said = checked(&dir);
+        assert!(said.contains("not as abo writes it") && !said.contains("abo restore") && !said.contains("a note holds"), "{name}: {said}");
+        ok(&dir, &["tidy"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{name}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
+    }
+}
+
+/// A comment's text corrected by hand and committed, then its line taken
+/// out: restore wrote the text of abo's last commit, the correction gone
+/// from HEAD unsaid. Where no line under a comment's tag says something,
+/// its text is the latest committed in HEAD's history (MODEL §8).
+#[test]
+fn restore_writes_a_comments_latest_committed_text() {
+    let (dir, j) = commented_bill("r10-comment-corrected");
+    let corrected = j.replacen(";   Checked by T", ";   Checked by T, twice", 1);
+    std::fs::write(dir.join("journal/2027.journal"), &corrected).unwrap();
+    by_hand(&dir, "my comment corrected");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    std::fs::write(dir.join("journal/2027.journal"), corrected.replacen("    ;   Checked by T, twice\n", "", 1)).unwrap();
+    by_hand(&dir, "a line taken out");
+    assert!(checked(&dir).contains("comment 1 on entry 1, which abo's last commit holds, has no line of its text under its tag that says something"));
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), corrected);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A comment taken out by hand and put back by `abo restore`: said as
+/// written by who ran restore. Restore's commits are passed over as
+/// tidy's: a line it wrote is as the latest commit before it that holds
+/// that line of that comment has it (MODEL §2.10).
+#[test]
+fn a_comment_restored_is_its_writers() {
+    let dir = books("r10-restore-author", &["--vat", "none"]);
+    let who = |name: &str, date: &str, args: &[&str]| {
+        git(&dir, &["config", "user.name", name]);
+        git(&dir, &["config", "user.email", &format!("{name}@example.invalid")]);
+        let o = Command::new(args[0]).args(&args[1..]).current_dir(&dir).env("ABO_TODAY", TODAY).stdin(Stdio::null())
+            .env("GIT_AUTHOR_NAME", name).env("GIT_AUTHOR_EMAIL", format!("{name}@example.invalid")).env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_NAME", name).env("GIT_COMMITTER_EMAIL", format!("{name}@example.invalid")).env("GIT_COMMITTER_DATE", date)
+            .output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", err(&o));
+    };
+    let abo = env!("CARGO_BIN_EXE_abo");
+    who("alice", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12", "Liabilities:Payable"]);
+    who("alice", "2027-03-01T10:00:00", &[abo, "comment", "1", "Checked by alice"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; comment: 1\n    ;   Checked by alice\n", "", 1)).unwrap();
+    who("bob", "2027-03-05T10:00:00", &["git", "commit", "-qam", "oops"]);
+    who("carol", "2027-03-09T10:00:00", &[abo, "restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    let said = ok(&dir, &["comments"]);
+    assert!(said.contains("alice") && !said.contains("carol"), "{said}");
+}
+
+/// A comment's one text line taken out, swapped with its tag, or given
+/// one space after `;`: check and tidy read the comment empty (I-N1), and
+/// restore found nothing to put back. A comment no line of whose text says
+/// something is a protected difference; restore writes its latest text,
+/// and a line that cannot be read as its text, the one space, is a note,
+/// kept (MODEL §2.11, §8).
+#[test]
+fn a_comment_whose_text_says_nothing_is_restored() {
+    for (name, from, to, note) in [
+        ("r10-comment-text-gone", "    ;   Checked by T\n", "", false),
+        ("r10-comment-text-swapped", "    ; comment: 1\n    ;   Checked by T\n", "    ;   Checked by T\n    ; comment: 1\n", false),
+        ("r10-comment-text-one-space", "    ;   Checked by T\n", "    ; Checked by T\n", true),
+    ] {
+        let (dir, j) = commented_bill(name);
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        by_hand(&dir, "a comment's line");
+        let said = checked(&dir);
+        assert!(said.contains("has no line of its text under its tag that says something") && said.contains("`abo restore`"), "{name}: {said}");
+        ok(&dir, &["restore"]);
+        let want = if note { j.replacen("2027-02-05 Tool\n", "2027-02-05 Tool\n    ; Checked by T\n", 1) } else { j.clone() };
+        assert_eq!(read(&dir, "journal/2027.journal"), want, "{name}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
+    }
+}
+
+/// A comment's blank middle line garbled, `    #` or `    x`: restore
+/// wrote its first line alone, the lines after the garbled one written
+/// nowhere. A line of a comment's text that cannot be read as its text is
+/// a note, kept (MODEL §2.11, §8).
+#[test]
+fn a_comments_line_after_a_garbled_one_is_kept() {
+    for typed in ["    #", "    x"] {
+        let dir = books(&format!("r10-comment-garbled-{}", typed.trim()), &["--vat", "none"]);
+        ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12", "Liabilities:Payable"]);
+        ok(&dir, &["comment", "1", "Customer asked: split it?\n\nyes, later"]);
+        let j = read(&dir, "journal/2027.journal");
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("split it?\n    ;\n", &format!("split it?\n{typed}\n"), 1)).unwrap();
+        by_hand(&dir, "a garbled line");
+        ok(&dir, &["restore"]);
+        let now = read(&dir, "journal/2027.journal");
+        assert!(now.contains("2027-02-05 Tool\n    ;   yes, later\n    ; id: 1\n") && now.contains("    ; comment: 1\n    ;   Customer asked꞉ split it?\n    Expenses"), "{typed}: {now}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{typed}");
+    }
+}
+
+/// An id line given other indentation, three spaces or a tab: the entry
+/// was read as one typed by hand, and restore was "a bug in abo". The id
+/// line is read in its form as every line is (MODEL §7.2, §8): form, said
+/// at its line, which tidy writes as abo does.
+#[test]
+fn an_id_lines_indentation_is_form() {
+    let (dir, j) = commented_bill("r10-id-indented");
+    for typed in ["   ; id: 1", "\t; id: 1", "      ; id: 1"] {
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; id: 1\n", &format!("{typed}\n"), 1)).unwrap();
+        by_hand(&dir, "indented");
+        let said = checked(&dir);
+        assert!(said.contains("journal/2027.journal:2: not as abo writes it") && said.contains("is form") && !said.contains("abo restore") && !said.contains("abo did not write"), "{typed:?}: {said}");
+        ok(&dir, &["tidy"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{typed:?}");
+    }
+}
+
+/// An entry's id line taken out, or joined to its date line: restore wrote
+/// the entry back and kept its own tag lines beside it as notes, books abo
+/// then refused. A note that says one of the entry's own tags or lines of
+/// its comments' text, which the block holds nowhere else, is that line,
+/// written in its place (MODEL §8).
+#[test]
+fn restore_takes_an_entrys_own_lines_as_its_own() {
+    for (name, from, to) in [("r10-id-taken-out", "    ; id: 1\n", ""), ("r10-id-joined", "2027-02-05 Tool\n    ; id: 1\n", "2027-02-05 Tool    ; id: 1\n")] {
+        let (dir, j) = commented_bill(name);
+        let j = j.replacen("    Liabilities:Payable", "    ; a note\n    Liabilities:Payable", 1);
+        std::fs::write(dir.join("journal/2027.journal"), &j).unwrap();
+        by_hand(&dir, "a note");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        by_hand(&dir, "the id line");
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{name}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
     }
 }
