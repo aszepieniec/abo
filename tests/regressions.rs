@@ -5085,14 +5085,18 @@ fn a_currency_written_with_a_space_is_offered_set_as_its_code() {
 /// places than EUR's: refused by I-K1, where hledger reads it exactly. It
 /// is taken now, as hledger reads it; written against whole cents, the
 /// fraction of a cent left over is refused by I-E1 with the posting that
-/// balances it offered, which books.
+/// balances it offered, which books. A posting left out beside it is
+/// worked out to EUR's places, and refused alike (round 7).
 #[test]
 fn a_unit_cost_is_multiplied_out_exactly() {
     let dir = books("unit-cost-exact", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
-    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy USD", "Assets:Bank 1234.57 USD @ 0.9213 EUR", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy USD", "Assets:Bank 1234.57 USD @ 0.9213 EUR", "Equity:Opening -1137.409341"]);
     let j = read(&dir, "journal/2026.journal");
     assert!(j.contains("1234.57 USD @@ 1137.409341 EUR") && j.contains("-1137.409341 EUR"), "{j}");
+    // Left out, what balances it is worked out to EUR's places (I-K1), and
+    // refused as typed so.
+    refused(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy USD", "Assets:Bank 1234.57 USD @ 0.9213 EUR", "Equity:Opening"], "the postings come to -0.000659 EUR");
     ok(&dir, &["account", "add", "Assets:Wise"]);
     let typed = ["post", "--date", "2026-03-02", "--desc", "Buy USD", "Assets:Wise 1234.57 USD @ 0.9213 EUR", "Assets:Bank -1137.41"];
     let said = refused(&dir, &typed, "I-E1");
@@ -6297,4 +6301,24 @@ fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
     ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "1.0588 EUR", "--date", "2027-02-07"]);
     assert!(flat(&dir).contains("Liabilities:Payable:CHF 1.00 CHF @@ 1.0588 EUR Assets:Bank -1.0588 EUR"), "{}", flat(&dir));
     assert!(!ok(&dir, &["pl"]).contains("realised"));
+}
+
+/// A bill at a unit cost with its payable left out: abo worked the payable
+/// out to six places, owed 246.406381 EUR, and `abo pay` moved that from
+/// the bank while saying 246.41. Worked out to the commodity's places, it
+/// is refused as the payable typed is, its `@@` total offered (I-K1).
+#[test]
+fn a_posting_left_out_is_worked_out_to_its_commoditys_places() {
+    let dir = books("r7-elided", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "GBP", "2"]);
+    let typed = refused(&dir, &["bill", "--date", "2027-02-15", "--desc", "Hotel", "Expenses:General 210.37 GBP @ 1.1713 EUR", "Liabilities:Payable -246.41"], "I-E1");
+    let left = refused(&dir, &["bill", "--date", "2027-02-15", "--desc", "Hotel", "Expenses:General 210.37 GBP @ 1.1713 EUR", "Liabilities:Payable"], "I-E1");
+    for said in [&typed, &left] {
+        assert!(said.contains("'Expenses:General 210.37 GBP @@ 246.41 EUR'"), "{said}");
+    }
+    ok(&dir, &["bill", "--date", "2027-02-15", "--desc", "Hotel", "Expenses:General 210.37 GBP @@ 246.41 EUR", "Liabilities:Payable"]);
+    assert!(flat(&dir).contains("Liabilities:Payable:EUR -246.41 EUR"), "{}", flat(&dir));
+    // Typed to more places than the commodity's, they are kept.
+    ok(&dir, &["post", "--date", "2027-02-16", "--desc", "Fee", "Expenses:General 0.125", "Assets:Bank"]);
+    assert!(flat(&dir).contains("Assets:Bank -0.125 EUR"), "{}", flat(&dir));
 }

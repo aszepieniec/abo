@@ -264,7 +264,10 @@ states, `1234.57 USD @@ 1137.41 EUR`; where its other side is not at a
 cost and several postings are, their costs sum to that total, each
 worked out to its commodity's places and the last written taking the
 rest. An exchange difference arises when it is paid, and its payment
-books it. A cost has its
+books it. A posting typed without an amount takes what balances the others,
+worked out to its commodity's places (I-K1): beside `210.37 GBP @ 1.1713
+EUR` it is −246.41 EUR, and the entry is refused, and offered, as it is
+with −246.41 EUR typed. A cost has its
 amount's sign (I-E2); hledger takes it from the amount, so it is written
 without one.
 
@@ -1117,9 +1120,11 @@ not reused: those missing below were rules about a value now derived.
   as it was given and rounds none; a commodity's places say only how its
   amounts are shown (§7.4). What abo works out itself, rather than is
   given, is worked out to the commodity's places: an invoice's lines and
-  VAT, as printed (G-I1); and a payment's or write-off's share of a debt's
+  VAT, as printed (G-I1); a payment's or write-off's share of a debt's
   cost, the last part taking what is left, so that the parts sum to the
-  cost exactly.
+  cost exactly; a credit's share of the debt's VAT; and the amount of a
+  posting typed without one, to the places of the amounts typed in its
+  commodity where those are more (§2.3).
 - **I-K2** A price is above nought, and in another commodity than its own.
 - **I-K3** Every number the state holds — an amount, a cost, a price, a
   statement's balance, an invoice line's quantity and unit price — is below
