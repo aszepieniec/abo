@@ -957,6 +957,17 @@ about 2100 hand edits in 993 cases.
   reads an entry otherwise, a report takes hledger's figures throughout,
   the debt's cost included (9).
 
+**Mended** so: abo hashes the bytes on disk against HEAD's and abo's last
+commit's itself, a copy whose git converts line endings said so with the
+setting and the checkout that mend it, tidy and restore refusing there; a
+tag's value ends at its first comma on every tag, what follows a note kept;
+a value on `bill:` a protected difference; a commit of abo's that took a
+comment out ends the author walk (0c46078); an asset or liability's cost
+compared with hledger's, the debt at hledger's where they differ (7549c87).
+Rough, left: a clean copy with `autocrlf` set fails check on that setting
+alone; the advice for a committed edit to a derived posting still names
+`git restore`; the P&L's realised differences take abo's share of the cost.
+
 ## Swarm round 13, on c5960f5: found 2026-12-12
 
 Eight findings, six wrong and two stuck, each reproduced twice; six
