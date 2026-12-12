@@ -1891,6 +1891,13 @@ operation that writes it: an agreement's `.toml` and its documents under
 - One blank line after each entry. hledger begins an entry at its date
   line, not at a blank line, and abo reads a year's journal so (§8): a
   blank line missing, or one too many, is a matter of form.
+- No line ends in a space or a tab. A line of a year's journal is read
+  as hledger reads it: a line under a date line is indented by any spaces
+  and tabs, one at least, and the whitespace at a line's end is none, as
+  a comment's text ends in none (§5). Four spaces are the canonical
+  indentation; other indentation, and whitespace at a line's end, are a
+  matter of form, said at their line, which tidying writes as abo writes
+  it.
 
 The kind is written as tags, and read back from them:
 
@@ -1918,10 +1925,9 @@ or `    ;` for a blank one:
     ...
 ```
 
-A comment's line is read as hledger reads it: the whitespace before its
-`;`, which hledger passes over, is any, and four spaces are canonical.
-Other whitespace there is a matter of form, which tidying writes as abo
-writes it.
+A comment's line is read as every line under a date line is: the
+whitespace before its `;` is any, four spaces canonical, and the
+whitespace at its end none.
 
 hledger reads a tag wherever a word is followed by a colon in a comment, and
 so would read `Note: id: 7` in a comment's text as two tags of the entry,
@@ -2241,7 +2247,15 @@ posting's account, is a line of that block, garbled: the entry differs,
 and `abo restore` puts it back. One that stands alone, as `:` typed on
 the blank line between two entries, is a block of no entry: hledger
 cannot read it, and it is said at its line; `abo restore` writes nothing
-in its place.
+in its place. abo reads a line of a block as hledger does (§7.2): its
+indentation, any spaces and tabs, and the whitespace at its end are form.
+A line of a block that abo cannot read is said at that line; what the
+entry as a whole breaks, at its date line. A line under the date line
+that is no tag, no line of a comment's text and no posting — no account
+and amount before its `;`, as `7` typed before a comment's text — is
+garbled: `abo restore` writes what follows its `;` as a note (§2.11),
+under the posting above it, or, where none is above it, under the date
+line; the rest of the line it writes nowhere.
 
 An entry is compared as read: its date,
 description, postings and tags, its comments apart; an invoice's or credit
@@ -2252,7 +2266,11 @@ committed. `abo restore` waits, as every command does, on a change not
 committed, which its commit would take in. It writes what is
 abo's of an entry's block as `refs/abo/last` holds it — its date,
 description, postings, tags and comments (§2.10) — where its date and id
-place it among the others; the notes on it (§2.11) stay as the files hold
+place it among the others. A comment's text is a person's (P2): it is
+the block's lines of a comment's text directly under the comment's tag,
+where one of them says something; where none does, as where a tag line
+was moved between, or the line garbled, it is the text `refs/abo/last`
+holds. The notes on the entry (§2.11) stay as the files hold
 them, above it, on its date line, under it and on each posting by its
 place, one on a posting it does not hold under its last. An entry taken
 out whose date, description and postings a block still says, under an id
@@ -2295,9 +2313,14 @@ another copy's line or a merge of it leaves; or a merge joins two lines
 that each hold commits of abo's since their common one. A line of commits
 by hand alone beside abo's last commit, as an amend or a squash of abo's
 commit leaves, is compared by P3, as P1 says. Where the books cannot be
-read, `abo restore` puts back each file abo alone writes, and each block
-of abo's whose date, description, postings or tags differ from abo's
-last commit's, or whose id another block has too, without the books read.
+read, `abo restore` puts back each file abo alone writes and each
+document, an invoice's file abo's last commit does not hold taken out,
+and each block of abo's whose date, description, postings or tags differ
+from abo's last commit's, or whose id another block has too, without the
+books read; the books so put back read, it puts back in the same commit
+every other part that differs from abo's last commit, as on books read.
+One commit: a second would make abo's last commit one that holds what the
+first left.
 Read or not, if the books, so put back, cannot be read, what cannot be read
 is a person's: `abo restore` writes nothing, and says what cannot be read,
 at its line.

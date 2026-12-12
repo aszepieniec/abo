@@ -547,7 +547,7 @@ impl Store {
             last::Line::Behind(said) => return forward(&root, &rev, &said),
             last::Line::One => last::held(&root, &rev).context("abo's last commit cannot be read")?,
         };
-        let ((puts, gone), mut said, files) = last::rescued(&root, &held)?;
+        let ((mut puts, mut gone), mut said, files, mut parts) = last::rescued(&root, &held)?;
         if puts.is_empty() && gone.is_empty() {
             return Err(e);
         }
@@ -555,6 +555,25 @@ impl Store {
         let Some(books) = books else {
             bail!("{e}\nWhat abo alone writes put back as abo's last commit holds it, the books still cannot be read:\n  {}\nWhat cannot be read is not abo's alone: mend it by hand at the line named, and commit that; `abo restore` then puts back the rest", problems.join("\n  "));
         };
+        // The books so read, every other part that differs from abo's last
+        // commit put back in the same commit, as on books read: committed
+        // apart, abo's commit would hold the rest as its own (P3).
+        let written = books.entries.len().saturating_sub(problems.iter().filter(|p| p.contains("is an entry abo did not write")).count());
+        let more: Vec<last::Difference> = last::differences(&root, &rev, &files, &books, written, false).into_iter().filter(|d| !parts.contains(&d.part)).collect();
+        if !more.is_empty() {
+            for d in more {
+                said.push(d.said.split(&format!("; {}", last::RESTORE)).next().unwrap_or_default().to_string());
+                if !parts.contains(&d.part) {
+                    parts.push(d.part);
+                }
+            }
+            parts.sort();
+            (puts, gone) = last::restored(&root, &held, Some(&books), &parts)?;
+            let after = last::applied(text_files(&root)?, &(puts.clone(), gone.clone()));
+            if let (None, problems) = read_files(&root, &after, None) {
+                bail!("{e}\nWhat abo's last commit holds put back, the books still cannot be read:\n  {}\nWhat cannot be read is not abo's alone: mend it by hand at the line named, and commit that; `abo restore` then puts back the rest", problems.join("\n  "));
+            }
+        }
         let tracked = repo::git_in(&root, &["ls-files", "-z"])?;
         let gone: Vec<String> = gone.into_iter().filter(|f| root.join(f).exists() || tracked.split('\0').any(|t| t == f)).collect();
         let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
@@ -1793,7 +1812,7 @@ fn rescues(root: &Path, last: Option<&str>) -> bool {
         return false;
     }
     let Some(h) = last.and_then(|l| last::held(root, l)) else { return false };
-    last::rescued(root, &h).is_ok_and(|((puts, gone), _, files)| !(puts.is_empty() && gone.is_empty()) && read_files(root, &files, None).0.is_some())
+    last::rescued(root, &h).is_ok_and(|((puts, gone), _, files, _)| !(puts.is_empty() && gone.is_empty()) && read_files(root, &files, None).0.is_some())
 }
 
 /// `msg`, with `tree` and `parent`, the tree and the parent of the commit

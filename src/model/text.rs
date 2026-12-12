@@ -404,7 +404,15 @@ fn comments_above(text: &str) -> (BTreeMap<usize, Vec<String>>, Vec<String>) {
 fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<String>> {
     // A byte-order mark an editor put first is no part of the text: read
     // past, and not as abo writes it.
-    let f = &f.iter().map(|(k, v)| (k.clone(), v.strip_prefix('\u{feff}').unwrap_or(v).to_string())).collect::<Files>();
+    // A year's journal is read in its form as hledger reads it: its
+    // indentation and its whitespace at a line's end are form (MODEL §8).
+    let f = &f
+        .iter()
+        .map(|(k, v)| {
+            let v = v.strip_prefix('\u{feff}').unwrap_or(v);
+            (k.clone(), if is_year(k) { formed(v) } else { v.to_string() })
+        })
+        .collect::<Files>();
     let mut errs = vec![];
     let mut notes: Vec<Note> = vec![];
     let config = match f.get("abo.toml").map(|t| toml::from_str::<Config>(t)) {
@@ -549,8 +557,10 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
             }
             let mut skipped = vec![];
             let before = over.remove(&block[0].0).unwrap_or_default();
-            if let Err(e) = parse_block(f, &block, &mut m, &mut entries, &amt, &date, before, &mut skipped) {
-                errs.push(format!("{name}:{}: {e}", block[0].0));
+            // Said at the line that cannot be read, else at the date line.
+            let mut here = block[0].0;
+            if let Err(e) = parse_block(f, &block, &mut m, &mut entries, &amt, &date, before, &mut skipped, &mut here) {
+                errs.push(format!("{name}:{here}: {e}"));
             }
             notes.extend(skipped.into_iter().map(|(at, l)| (name.clone(), at, l.to_string())));
         }
@@ -746,6 +756,29 @@ fn by_hand(block: &[(usize, &str)]) -> bool {
 pub fn comment_text(l: &str) -> Option<&str> {
     let c = l.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']).strip_prefix(';')?;
     if c.is_empty() { Some("") } else { c.strip_prefix("   ") }
+}
+
+/// A year's journal `text` as hledger reads its form (MODEL.md §8): each
+/// line of a block indented by any spaces and tabs, indented by four
+/// spaces, as abo writes it; and each line's whitespace at its end taken
+/// off, as a comment's text has none (§5). A line of a comment, or blank,
+/// is as it is. The lines keep their numbers.
+pub fn formed(text: &str) -> String {
+    let c = commented(text);
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(i, l)| {
+            let (body, end) = l.strip_suffix('\n').map_or((l, ""), |b| (b, "\n"));
+            if c.get(i).copied().unwrap_or(false) || body.trim().is_empty() {
+                return l.to_string();
+            }
+            let body = body.trim_end_matches([' ', '\t']);
+            match body.starts_with([' ', '\t']) {
+                true => format!("    {}{end}", body.trim_start_matches([' ', '\t'])),
+                false => format!("{body}{end}"),
+            }
+        })
+        .collect()
 }
 
 /// Whether `l`, a line of a block, is a posting's: indented, and no
@@ -948,6 +981,7 @@ fn parse_block<'a>(
     date: &dyn Fn(&str) -> Result<Date, String>,
     before: Vec<String>,
     notes: &mut Vec<(usize, &'a str)>,
+    here: &mut usize,
 ) -> Result<(), String> {
     // Its own comment, on its date line and the lines under it before its
     // id; a posting's, after its amount and under it (MODEL.md §2.11).
@@ -969,6 +1003,7 @@ fn parse_block<'a>(
     // comments abo keeps. Any other line hledger reads as a comment is one
     // abo keeps none of, read past.
     for (at, line) in &block[1..] {
+        *here = *at;
         // An id is a number: one that is none is said as such, before
         // anything after it.
         if let Some(v) = line.strip_prefix("    ; id: ").map(str::trim).filter(|v| v.parse::<EntryId>().is_err() && postings.is_empty()) {
@@ -1040,6 +1075,8 @@ fn parse_block<'a>(
             return Err(format!("{line:?} is neither a tag nor a posting"));
         }
     }
+    // What follows is the entry's, said at its date line.
+    *here = block[0].0;
     let tag = |k: &str| tags.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     let id = |v: &str| v.parse::<EntryId>().map_err(|_| format!("{v:?} is not an entry"));
     if let Some(balance) = tag("statement") {
@@ -1212,7 +1249,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
                 let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).or_else(|| a.split('\n').position(|l| l.ends_with('\r'))).unwrap_or(a.lines().count().min(b.lines().count()));
                 let line = (at + 1).min(a.lines().count().max(1));
                 let how = differs(a, b, at);
-                let derived = if how.starts_with(": abo writes a blank line") { "" } else { derived(a, line - 1) };
+                let derived = if how.starts_with(": abo writes a blank line") || how.ends_with("is form") { "" } else { derived(a, line - 1) };
                 problems.push(format!("{name}:{line}: not as abo writes it{how}{derived}"));
             }
             (None, _) => problems.push(format!("{name}: missing")),
@@ -1239,6 +1276,8 @@ fn differs(a: &str, b: &str, at: usize) -> String {
         // Entries begin at their date lines; the blank line between them
         // is form alone (MODEL.md §7.2).
         (Some(x), Some("")) if !x.trim().is_empty() => format!(": abo writes a blank line above {}", q(x)),
+        // Whitespace hledger reads as form (§8): said as such.
+        (Some(x), Some(y)) if formed(x).trim_end() == y => format!(": it says {}, where abo writes {}, which hledger reads alike: its indentation, or space at its end, is form", q(x), q(y)),
         (Some(x), Some(y)) => format!(": it says {}, where abo writes {}", q(x), q(y)),
         (Some(x), None) => format!(": {} and what follows it abo does not write", q(x)),
         (None, Some(y)) => format!(": abo writes {} after it", q(y)),

@@ -204,6 +204,15 @@ pub(super) fn given(f: &Files) -> usize {
         .unwrap_or(0)
 }
 
+/// `f` with each year's journal in its form as hledger reads it, as abo
+/// writes it: its indentation and space at a line's end are form (§8).
+pub(super) fn formed(mut f: Files) -> Files {
+    for (_, t) in f.iter_mut().filter(|(k, _)| year(k)) {
+        *t = model::formed(t);
+    }
+    f
+}
+
 /// A year's journal of `f`, by its name.
 fn year(k: &str) -> bool {
     k.strip_prefix("journal/").and_then(|n| n.strip_suffix(".journal")).is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
@@ -364,7 +373,7 @@ pub(super) struct Held {
 }
 
 pub(super) fn held(root: &Path, rev: &str) -> Option<Held> {
-    let files = files_at(root, rev).ok()?;
+    let files = formed(files_at(root, rev).ok()?);
     let (books, problems) = read_files(root, &files, None);
     let typed = problems.iter().filter(|p| p.contains("is an entry abo did not write")).count();
     let books = books?;
@@ -401,6 +410,7 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
         return out;
     }
     let Some(h) = held(root, last) else { return out };
+    let files = &formed(files.clone());
     let mut add = |said: String, part: Part| out.push(Difference { said, part });
     let (then, now) = (blocks(&h.files), blocks(files));
     let closed = h.books.config.company.closed_through;
@@ -595,8 +605,16 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     for d in decls {
         add(format!("journal/accounts.journal: {d} by hand; {RESTORE}"), Part::Declarations);
     }
-    // A document, as git holds it: HEAD's against the last commit's. One
-    // only on disk otherwise is a change not committed (§8).
+    out.extend(documents(root, last));
+    out
+}
+
+/// Each document that differs from abo's last commit, `last`, as git
+/// holds it: HEAD's against the last commit's. One only on disk otherwise
+/// is a change not committed (§8). Read from no books.
+fn documents(root: &Path, last: &str) -> Vec<Difference> {
+    let mut out = vec![];
+    let mut add = |said: String, part: Part| out.push(Difference { said, part });
     let head = documents_at(root, "HEAD");
     let held = documents_at(root, last);
     // An invoice's PDF abo's last commit does not hold: taken out.
@@ -751,15 +769,18 @@ fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
 }
 
 /// `then`, a block as abo's last commit holds it, with the text of each of
-/// its comments as `now`, the block as it is, holds it.
+/// its comments as `now`, the block as it is, holds it, where it can be
+/// read as that comment, under its `; comment:` line and saying something;
+/// else as `then` holds it (§8, P3).
 fn commented(then: &str, now: &str) -> String {
     let text = comments(now);
+    let says = |lines: &&Vec<&str>| lines.iter().any(|l| model::comment_text(l).is_some_and(|t| !t.trim().is_empty()));
     let mut out: Vec<&str> = vec![];
     let mut at: Option<&Vec<&str>> = None;
     for l in then.lines() {
         if let Some(c) = l.strip_prefix("    ; comment: ") {
             out.push(l);
-            at = text.get(c.trim());
+            at = text.get(c.trim()).filter(says);
             out.extend(at.into_iter().flatten());
             continue;
         }
@@ -830,6 +851,21 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
             match n.postings.last_mut() {
                 Some((_, under)) => under.push(t),
                 None => n.lines.push(t),
+            }
+            continue;
+        }
+        // A line no posting, garbled, as `7` typed at the start of a line
+        // of a comment's text: no account and amount before its `;`. What
+        // follows its `;` is a person's note, kept in its place; the
+        // postings keep theirs (§8).
+        let account = l.trim_start().split_once("  ").filter(|(a, r)| !a.contains(" ;") && !r.split(';').next().unwrap_or_default().trim().is_empty());
+        if account.is_none() {
+            if let Some((_, t)) = l.split_once(';') {
+                let t = t.trim_end().to_string();
+                match n.postings.last_mut() {
+                    Some((_, under)) => under.push(t),
+                    None => n.lines.push(t),
+                }
             }
             continue;
         }
@@ -907,7 +943,7 @@ pub(super) type Restored = (Vec<(String, Vec<u8>)>, Vec<String>);
 /// `h`, holds it, into the books at `root` read as `books`. Each path
 /// written, with its bytes, and each taken out.
 pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Part]) -> anyhow::Result<Restored> {
-    let disk = text_files(root)?;
+    let disk = formed(text_files(root)?);
     let mut puts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut gone: Vec<String> = vec![];
     // The years' journals: each block taken out where it is, and put where
@@ -1050,8 +1086,8 @@ fn whole(k: &str) -> bool {
 /// books but abo's last commit, `h`: each file abo alone writes whole, and
 /// each block of abo's, whose text differs from what it holds, put back as
 /// it holds them. What it writes, what it says of each, and the files then.
-pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<String>, Files)> {
-    let disk = text_files(root)?;
+pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<String>, Files, Vec<Part>)> {
+    let disk = formed(text_files(root)?);
     let mut parts = vec![];
     let mut said = vec![];
     for (k, t) in h.files.iter().filter(|(k, _)| whole(k)) {
@@ -1059,6 +1095,17 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
             parts.push(Part::File(k.clone()));
             said.push(format!("{k}, which abo alone writes, put back whole"));
         }
+    }
+    // One abo's last commit does not hold, as a commit of another copy's
+    // brings: taken out, as on books read.
+    for k in disk.keys().filter(|k| whole(k) && !h.files.contains_key(*k)) {
+        parts.push(Part::File(k.clone()));
+        said.push(format!("{k}, which abo alone writes and abo's last commit does not hold, taken out"));
+    }
+    // Each document, as git holds it: put back, or taken out.
+    for d in documents(root, &h.rev) {
+        said.push(d.said.split(&format!("; {RESTORE}")).next().unwrap_or_default().to_string());
+        parts.push(d.part);
     }
     // A block of abo's by its key, whatever its tags say: its date,
     // description, postings and tags compared.
@@ -1104,7 +1151,7 @@ pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<St
     }
     let (puts, gone) = restored(root, h, None, &parts)?;
     let files = applied(disk, &(puts.clone(), gone.clone()));
-    Ok(((puts, gone), said, files))
+    Ok(((puts, gone), said, files, parts))
 }
 
 /// The text files `disk` with what `abo restore` writes, `r`, written:

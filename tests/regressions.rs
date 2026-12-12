@@ -6738,3 +6738,132 @@ fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
     ok(&dir, &["check"]);
     assert!(!ok(&dir, &["pl"]).contains("realised"));
 }
+
+// ---- found by the careless-user swarm on 8d75f2d (round 9), policy ----
+
+/// Books abo cannot read, two blocks of one id, committed with an
+/// invoice's PDF and a bill's document changed: `abo restore` put back the
+/// journal and not the documents, and committed them as abo's, so that
+/// abo's last commit held them and nothing put them back. Restore puts
+/// back every file abo's last commit holds, read or not (MODEL §8, P3).
+#[test]
+fn restore_on_books_abo_cannot_read_puts_back_their_documents() {
+    let dir = books("r9-unread-documents", &["--vat", "none"]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    let doc = bill(&dir, "Acme", "2027-02-02", "50");
+    let (pdf, scan) = (std::fs::read(dir.join("invoices/2027/2027-0001.pdf")).unwrap(), std::fs::read(dir.join(&doc)).unwrap());
+    let j = read(&dir, "journal/2027.journal");
+    let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("invoices/2027/2027-0001.pdf")).unwrap();
+    f.write_all(b"junk\n").unwrap();
+    std::fs::write(dir.join(&doc), b"%PDF-1.4\n% another\n%%EOF\n").unwrap();
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-02-03 Copy\n    ; id: 1\n    Expenses:General  1 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "careless");
+    assert!(checked(&dir).contains("cannot be read"));
+    let said = ok(&dir, &["restore"]);
+    assert!(said.contains("invoices/2027/2027-0001.pdf") && said.contains(&doc), "{said}");
+    assert_eq!(std::fs::read(dir.join("invoices/2027/2027-0001.pdf")).unwrap(), pdf);
+    assert_eq!(std::fs::read(dir.join(&doc)).unwrap(), scan);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    clean(&dir);
+}
+
+/// The same, with an invoice's `.json` and PDF abo's last commit does not
+/// hold, as a rebase onto another copy's line brings: restore committed
+/// them as abo's, and the next invoice was refused. They are taken out,
+/// as on books read (MODEL §8, P3).
+#[test]
+fn restore_on_books_abo_cannot_read_takes_out_an_invoice_its_last_commit_lacks() {
+    let dir = books("r9-unread-stray", &["--vat", "none"]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    let j = read(&dir, "journal/2027.journal");
+    for ext in ["json", "pdf"] {
+        std::fs::copy(dir.join(format!("invoices/2027/2027-0001.{ext}")), dir.join(format!("invoices/2027/2027-0002.{ext}"))).unwrap();
+    }
+    std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-02-03 Copy\n    ; id: 1\n    Expenses:General  1 EUR\n    Assets:Bank\n")).unwrap();
+    git(&dir, &["add", "-A"]);
+    by_hand(&dir, "from another copy");
+    let said = ok(&dir, &["restore"]);
+    assert!(said.contains("invoices/2027/2027-0002.json") && said.contains("invoices/2027/2027-0002.pdf"), "{said}");
+    assert!(!dir.join("invoices/2027/2027-0002.json").exists() && !dir.join("invoices/2027/2027-0002.pdf").exists());
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    invoice(&dir, "2027-0002", "2027-02-05", "10");
+}
+
+/// A bill with a comment, `Checked by T`, and its block as abo wrote it.
+fn commented_bill(name: &str) -> (PathBuf, String) {
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "sup", "--name", "Supplier", "--ni"]);
+    ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "--partner", "sup", "Expenses:General 12", "Liabilities:Payable"]);
+    ok(&dir, &["comment", "1", "Checked by T"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert!(j.contains("    ; partner: sup\n    ; comment: 1\n    ;   Checked by T\n"), "{j}");
+    (dir, j)
+}
+
+/// A tag line moved by hand between `; comment: 1` and its text: restore
+/// wrote the comment with no text, its text lost from HEAD, and tidy then
+/// refused (I-N1). The text under `; comment: N` cannot be read as that
+/// comment: it is taken from abo's last commit (MODEL §8, P3).
+#[test]
+fn restore_keeps_a_comments_text_where_a_tag_line_was_moved_into_it() {
+    let (dir, j) = commented_bill("r9-comment-moved");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; partner: sup\n    ; comment: 1\n", "    ; comment: 1\n    ; partner: sup\n", 1)).unwrap();
+    by_hand(&dir, "two lines swapped");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert!(ok(&dir, &["comments"]).contains("Checked by T"));
+}
+
+/// A character typed at the start of a comment's text line, indented or
+/// at the line's start: the same. The comment's text is abo's last
+/// commit's; the line garbled, of the block, is a person's note, kept
+/// under the date line (MODEL §8, §2.11).
+#[test]
+fn restore_keeps_a_comments_text_where_its_line_was_garbled() {
+    for (name, typed) in [("r9-comment-garbled", "  7 ;   Checked by T"), ("r9-comment-garbled-col0", "7   ;   Checked by T")] {
+        let (dir, j) = commented_bill(name);
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ;   Checked by T", typed, 1)).unwrap();
+        by_hand(&dir, "a typo");
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j.replacen("2027-02-05 Tool\n", "2027-02-05 Tool\n    ;   Checked by T\n", 1), "{name}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{name}");
+        assert!(ok(&dir, &["comments"]).contains("Checked by T"), "{name}");
+    }
+}
+
+/// Whitespace hledger reads as form on a line of abo's — a posting
+/// indented three spaces, six, or by a tab before them; a space after a
+/// tag's value — made the books unreadable, said at the date line, and
+/// no command mended it. abo reads a year's journal as hledger does:
+/// indentation and space at a line's end are form, said at their line,
+/// which tidy writes as abo does (MODEL §8).
+#[test]
+fn whitespace_hledger_reads_as_form_is_form() {
+    let dir = books("r9-whitespace", &["--vat", "none"]);
+    invoice(&dir, "2027-0001", "2027-02-01", "100");
+    ok(&dir, &["post", "--date", "2027-02-04", "--desc", "Ink", "Expenses:General 3", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    let lines: Vec<&str> = j.lines().collect();
+    let posting = lines.iter().position(|l| l.starts_with("    Expenses:General")).unwrap();
+    let id = lines.iter().position(|l| *l == "    ; id: 2").unwrap();
+    let inv = lines.iter().position(|l| *l == "    ; invoice: 2027-0001").unwrap();
+    let typed = |at: usize, line: String| lines.iter().enumerate().map(|(i, l)| if i == at { format!("{line}\n") } else { format!("{l}\n") }).collect::<String>();
+    let p = lines[posting].trim_start();
+    for (at, line) in [(posting, format!("   {p}")), (posting, format!("      {p}")), (posting, format!("\t    {p}")), (id, "    ; id: 2 ".to_string()), (inv, "    ; invoice: 2027-0001 ".to_string())] {
+        std::fs::write(dir.join("journal/2027.journal"), typed(at, line.clone())).unwrap();
+        by_hand(&dir, "whitespace");
+        let said = checked(&dir);
+        assert!(said.contains(&format!("journal/2027.journal:{}: not as abo writes it", at + 1)) && said.contains("is form") && !said.contains("cannot be read") && !said.contains("abo restore"), "{line:?}: {said}");
+        ok(&dir, &["tidy"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j, "{line:?}");
+    }
+    // A line that cannot be read is said at its line, not the date line.
+    let bad = lines.iter().position(|l| l.starts_with("    Assets:Bank")).unwrap();
+    std::fs::write(dir.join("journal/2027.journal"), typed(bad, "    Assets:Bank  three EUR".to_string())).unwrap();
+    by_hand(&dir, "a word");
+    let said = checked(&dir);
+    assert!(said.contains(&format!("journal/2027.journal:{}: ", bad + 1)) && said.contains("cannot be read"), "{said}");
+}
