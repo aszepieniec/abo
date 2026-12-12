@@ -718,7 +718,7 @@ fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
         if let Some(c) = l.strip_prefix("    ; comment: ") {
             at = Some(c.trim().to_string());
             out.entry(c.trim().to_string()).or_default();
-        } else if let (Some(c), true) = (&at, l == "    ;" || l.starts_with("    ;   ")) {
+        } else if let (Some(c), true) = (&at, model::comment_text(l).is_some()) {
             out.entry(c.clone()).or_default().push(l);
         } else {
             at = None;
@@ -740,7 +740,7 @@ fn commented(then: &str, now: &str) -> String {
             out.extend(at.into_iter().flatten());
             continue;
         }
-        let body = l == "    ;" || l.starts_with("    ;   ");
+        let body = model::comment_text(l).is_some();
         match (at, body) {
             (Some(_), true) => {}
             _ => {
@@ -798,7 +798,7 @@ fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
             ours |= l.starts_with("    ; id: ") || l.starts_with("    ; statement: ");
             said |= ours && postings.is_empty() && l.starts_with("    ; comment: ");
             let tag = l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| model::TAGS.contains(&k));
-            let text = said && (*l == "    ;" || l.starts_with("    ;   "));
+            let text = said && model::comment_text(l).is_some();
             if ours && postings.is_empty() && (tag || text) {
                 tags.push(l.to_string());
                 continue;

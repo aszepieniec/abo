@@ -685,7 +685,7 @@ fn own_tags(f: &Files) -> Vec<String> {
                     ours |= line.starts_with("    ; id: ") || line.starts_with("    ; statement: ");
                     said |= ours && line.starts_with("    ; comment: ");
                     let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k));
-                    let text = said && (*line == "    ;" || line.starts_with("    ;   "));
+                    let text = said && comment_text(line).is_some();
                     if ours && !posted && (tag || text) {
                         continue;
                     }
@@ -737,6 +737,15 @@ pub const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", 
 
 fn by_hand(block: &[(usize, &str)]) -> bool {
     !block.iter().take_while(|(_, l)| !posted(l)).any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
+}
+
+/// Of `l`, a line under a comment's tag, the line of its text it holds, if
+/// it is one: `    ;   <line>`, or `    ;` for a blank one (MODEL.md §7.2).
+/// The whitespace before its `;` hledger passes over, and so does abo:
+/// four spaces are canonical, other is form.
+pub fn comment_text(l: &str) -> Option<&str> {
+    let c = l.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']).strip_prefix(';')?;
+    if c.is_empty() { Some("") } else { c.strip_prefix("   ") }
 }
 
 /// Whether `l`, a line of a block, is a posting's: indented, and no
@@ -972,7 +981,7 @@ fn parse_block<'a>(
             seen.push((*at, line));
             continue;
         }
-        let text = if *line == "    ;" { Some("") } else { line.strip_prefix("    ;   ") };
+        let text = comment_text(line);
         let tag = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')).filter(|(k, _)| TAGS.contains(k) && postings.is_empty());
         if let (Some(t), Some((_, lines)), true) = (text, comments.last_mut(), postings.is_empty()) {
             lines.push(t.replace(COLON, ":"));

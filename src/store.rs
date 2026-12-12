@@ -1159,7 +1159,7 @@ impl Store {
             for (i, line) in text.lines().enumerate() {
                 if let Some(id) = line.strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()) {
                     current = Some(id);
-                } else if !(line == "    ;" || line.starts_with("    ;   ")) {
+                } else if model::comment_text(line).is_none() {
                     current = None;
                 }
                 let Some(id) = current else { continue };

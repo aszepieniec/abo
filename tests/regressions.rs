@@ -6605,3 +6605,24 @@ fn restore_keeps_the_notes_on_an_entry_given_another_entrys_id() {
     ok(&dir, &["restore"]);
     assert_eq!(read(&dir, "journal/2027.journal"), noted);
 }
+
+/// A space more, or a tab, before a comment's text line: the comment read
+/// as saying nothing, said at the entry's date line, and tidy refused.
+/// hledger passes that whitespace over, and so does abo: form, said at
+/// its line, which tidy writes as abo writes it (MODEL §7.2).
+#[test]
+fn whitespace_before_a_comments_line_is_form() {
+    for (name, typed) in [("r8-comment-space", "     ;   Checked by T"), ("r8-comment-tab", "\t;   Checked by T")] {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12", "Liabilities:Payable"]);
+        ok(&dir, &["comment", "1", "Checked by T"]);
+        let j = read(&dir, "journal/2027.journal");
+        let at = j.lines().position(|l| l == "    ;   Checked by T").unwrap() + 1;
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ;   Checked by T", typed, 1)).unwrap();
+        by_hand(&dir, "whitespace");
+        let said = checked(&dir);
+        assert!(said.contains(&format!("journal/2027.journal:{at}: not as abo writes it")) && !said.contains("I-N1"), "{said}");
+        ok(&dir, &["tidy"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), j);
+    }
+}
