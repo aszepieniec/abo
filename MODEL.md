@@ -1691,7 +1691,9 @@ tree alone, as abo's did before they named parents, where it names its own
 tree. A commit with abo's message and another tree or another parent,
 amended by hand, made again with its message, or rebased onto another
 commit, is not abo's, and undo does not take it back; one reworded keeps
-both, and is abo's (P1). An entry with an id abo's last
+both, and is abo's (P1). abo's last commit reworded, a commit of abo's
+with its tree and its parent, is abo's last commit from then on:
+`refs/abo/last` moves to it, and undo takes it back. An entry with an id abo's last
 commit does not hold, written by such a commit or any commit by hand, is
 none of abo's, whatever its tags: a protected difference, which `abo
 restore` takes out (§8, P3). abo records its last commit as
@@ -1876,7 +1878,9 @@ operation that writes it: an agreement's `.toml` and its documents under
   every digit it has (I-K1), the commodity after it.
 - A posting with a cost has it after the amount, unsigned: `-250.00 USD @@
   230.00 EUR`.
-- One blank line after each entry.
+- One blank line after each entry. hledger begins an entry at its date
+  line, not at a blank line, and abo reads a year's journal so (§8): a
+  blank line missing, or one too many, is a matter of form.
 
 The kind is written as tags, and read back from them:
 
@@ -1903,6 +1907,11 @@ or `    ;` for a blank one:
     Expenses:General                              897.80 EUR
     ...
 ```
+
+A comment's line is read as hledger reads it: the whitespace before its
+`;`, which hledger passes over, is any, and four spaces are canonical.
+Other whitespace there is a matter of form, which tidying writes as abo
+writes it.
 
 hledger reads a tag wherever a word is followed by a colon in a comment, and
 so would read `Note: id: 7` in a comment's text as two tags of the entry,
@@ -2183,7 +2192,8 @@ or not, and what abo does with what they change otherwise:
   `refs/abo/last` are:
   1. `refs/abo/last` is HEAD, or an ancestor of it: commits by hand on top
      of abo's last, compared by P3; a later commit of abo's on that line,
-     taken in as a pull does, is abo's last commit from then on.
+     taken in as a pull does, or abo's last commit reworded (§5.4), is
+     abo's last commit from then on.
   2. HEAD is an ancestor of `refs/abo/last`: HEAD moved back, by a reset or
      a branch checked out. `abo restore` moves it forward to abo's last
      commit, as `git merge --ff-only` does, and loses nothing.
@@ -2206,8 +2216,20 @@ whose message names its own tree and parent (§5.4): one made again on
 another parent, as a rebase onto another copy's line makes one, with its
 own side kept where the two conflict, is a commit by hand, and what it
 changes of abo's is a protected difference (P3); `refs/abo/last` moves to the
-latest such commit HEAD's history holds above it, and commits by hand
-between are compared as HEAD is. An entry is compared as read: its date,
+latest such commit HEAD's history holds above it, or to abo's last commit
+reworded, and commits by hand between are compared as HEAD is.
+
+A *block* of a year's journal is a date line, with the indented lines
+under it and the lines of their own begun by `;`, `#` or `*` directly above
+it; a date line is any line at the line's start that is no comment, as
+hledger begins an entry at each. A blank line, or one of spaces alone, ends a block
+and begins none. One missing between two entries, or one too many, is a
+matter of form, which tidying writes as abo writes it, and changes nothing
+compared. A date line that is no date, as `:` typed on the blank line
+between two entries, is a block of no entry: hledger cannot read it, and
+it is said at its line; `abo restore` writes nothing in its place.
+
+An entry is compared as read: its date,
 description, postings and tags, its comments apart; an invoice's or credit
 note's postings, which follow from what it says, as written. An invoice's
 `.json` is compared as what it says, not how it is laid out. A document is
@@ -2218,11 +2240,17 @@ abo's of an entry's block as `refs/abo/last` holds it — its date,
 description, postings, tags and comments (§2.10) — where its date and id
 place it among the others; the notes on it (§2.11) stay as the files hold
 them, above it, on its date line, under it and on each posting by its
-place, one on a posting it does not hold under its last. One taken out, and there under an id
+place, one on a posting it does not hold under its last. An entry taken
+out whose date, description and postings a block still says, under an id
 abo's last commit does not hold, or none, or a `; id:` line that gives no
-id, is that block written back, the notes on it kept as on a block of its
-id; in a block with no `; id:` line, a line `; id` under the date line with
-one word at most after it, as `; id 2`, is its id line garbled, not a note.
+id, or the id of another entry whose block says otherwise, is that block,
+written back, the notes on it kept as on a block of its id. In a block with
+no `; id:` line, a line under the date line whose comment is `id` with one
+word at most after it, as `; id 2`, is its id line garbled, not a note;
+so is one with a posting typed before its `;`, as ` 7  ; id: 3`, which is
+no posting either. A block so garbled is of the id its line gives, where
+abo's last commit holds that entry and no other block is of it: `abo
+restore` writes the entry in its place, never beside it.
 A year's journal it writes is included in `main.journal`. A block is of
 each id its `; id:` lines between its date line and its first posting
 give. A block of an id abo's last commit holds
@@ -2246,15 +2274,18 @@ that holds it, pulled or checked out later, is not a second line. A merge of two
 the copy that made it, HEAD back to its own line, as P4 says.
 `abo restore` is undone by nothing (§5.3).
 Two lines (P4, 3) are two that each hold commits of abo's: HEAD's history
-holds one that is not abo's last commit nor one after it, as a reset onto
+holds one that is not abo's last commit, nor one after it, nor abo's last
+commit reworded (§5.4), as a reset onto
 another copy's line or a merge of it leaves; or a merge joins two lines
 that each hold commits of abo's since their common one. A line of commits
 by hand alone beside abo's last commit, as an amend or a squash of abo's
 commit leaves, is compared by P3, as P1 says. Where the books cannot be
 read, `abo restore` puts back each file abo alone writes, and each block
 of abo's whose date, description, postings or tags differ from abo's
-last commit's, or whose id another block has too, without the books read; if the books, so put back, still
-cannot be read, what cannot be read is a person's, and it writes nothing, but says so.
+last commit's, or whose id another block has too, without the books read.
+Read or not, if the books, so put back, cannot be read, what cannot be read
+is a person's: `abo restore` writes nothing, and says what cannot be read,
+at its line.
 
 What follows are cases of these.
 
