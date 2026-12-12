@@ -2200,8 +2200,11 @@ description, postings, tags and comments (§2.10) — where its date and id
 place it among the others; the notes on it (§2.11) stay as the files hold
 them, above it, on its date line, under it and on each posting by its
 place, one on a posting it does not hold under its last. One taken out, and there under an id
-abo's last commit does not hold or none, is that block written back; a
-year's journal it writes is included in `main.journal`. A block is of
+abo's last commit does not hold, or none, or a `; id:` line that gives no
+id, is that block written back, the notes on it kept as on a block of its
+id; in a block with no `; id:` line, a line `; id` under the date line with
+one word at most after it, as `; id 2`, is its id line garbled, not a note.
+A year's journal it writes is included in `main.journal`. A block is of
 each id its `; id:` lines between its date line and its first posting
 give. A block of an id abo's last commit holds
 is abo's, whatever its tags say: one whose tags were changed to name no

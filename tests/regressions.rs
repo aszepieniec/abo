@@ -6315,3 +6315,31 @@ fn a_note_id_under_a_posting_is_no_id() {
     }
     assert_eq!(entry(&dir, &["post", "--date", "2027-03-01", "--desc", "Tea", "Expenses:General 1", "Assets:Bank"]), "3");
 }
+
+/// A block of abo's whose `; id:` line was garbled, `; id 2`, `; id: two`
+/// or `; id: 99`, with a person's notes on it: `abo restore` put the entry
+/// back and dropped every note. The block is that entry's, written back,
+/// and its notes are kept in their places (MODEL §8, §2.11).
+#[test]
+fn restore_keeps_the_notes_on_a_block_whose_id_line_was_garbled() {
+    let dir = books("r7-garbled-id", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Opening", "Assets:Bank 100", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    let noted: String = j
+        .replace("2027-02-03 Pens\n", "; above\n2027-02-03 Pens  ; on the date line\n    ; under the date line\n")
+        .lines()
+        .map(|l| match l {
+            _ if l.ends_with(" 12.50 EUR") => format!("{l}  ; on a posting\n"),
+            _ if l.ends_with("-12.50 EUR") => format!("{l}\n    ; under a posting\n"),
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    for garbled in ["; id 2", "; id: two", "; id: 99"] {
+        std::fs::write(dir.join("journal/2027.journal"), noted.replace("; id: 2", garbled)).unwrap();
+        by_hand(&dir, "the id line garbled");
+        ok(&dir, &["restore"]);
+        assert_eq!(read(&dir, "journal/2027.journal"), noted, "{garbled}");
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+    }
+}
