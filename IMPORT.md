@@ -217,8 +217,11 @@ this file proposes first.
   or an invoice down, but is no payment of it: a supplier's credit for a
   fault, say. It is written off on the credit's date, `abo write-off ID
   --amount A --credit --to ACCOUNT`: for a bill, against the expense it was
-  booked to, or to income; for an invoice, to an expense. `--credit` takes
-  back the VAT the debt booked, in proportion. The debt keeps its
+  booked to, or to income; for an invoice, to the income it was booked
+  to, which it takes down: a customer's credit note on an invoice written
+  elsewhere is `abo write-off --number N --credit --to <income account>`.
+  `--credit` takes back the VAT the debt booked, in proportion. The debt
+  keeps its
   date, due date, number and document, and a payment before or after the
   credit stands. The credit's own document, its credit note, if any, is
   filed first, `abo file`, and taken by the write-off, `--document`; or
@@ -252,13 +255,15 @@ this file proposes first.
    one `--alias` for each account renamed, the longer of two that overlap
    first, and one `--partner` for each account in OLD that is one
    customer's or one supplier's, ID their partner id in NEW (an account no
-   posting of OLD is in, or an ID no partner of NEW has, is an error at
-   once), prints for each month end each account and commodity whose
+   posting of OLD is in and no declaration hledger reads in OLD names, or
+   an ID no partner of NEW has, is an error at once), prints for each month end each account and commodity whose
    balance differs, and each partner whose account in OLD holds other than
    the postings of their entries to the account it is renamed to in NEW, as
    `OLD (partner ID)`; for each month, each partner whose debits in the
-   month, or credits, differ between the two, so that an invoice booked to
-   another partner and paid within its month is found too; then each value
+   month, or credits, differ between the two, each day's postings to the
+   partner netted first, so that an invoice booked to another partner and
+   paid within its month is found too, and a bill paid when it came, which
+   NEW books through the payable on its day, is not; then each value
    in the company's currency that differs, then the accounts whose value it
    cannot know: those a posting in another commodity without a cost
    reaches, a debt paid in its own commodity say. Their value is `abo bs`

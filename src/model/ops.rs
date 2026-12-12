@@ -277,7 +277,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // Owed in another commodity on a receivable of its own (N12).
             let receivable = owed_on(m, &c.invoice.receivable, &commodity);
             n.accounts.insert(receivable.clone());
-            let accounts = InvoiceAccounts { receivable, income: more.income.clone().unwrap_or_else(|| c.invoice.income.clone()), output };
+            // Income and VAT, in the company's currency (I-E4), where any
+            // posting to them in it goes (G-O15, N12): to the account's
+            // account in it while the account holds another, declared with it.
+            let currency = &c.company.currency;
+            let mut to = |given: &str| {
+                let a = suffixed_on(m, given, currency, Some(date));
+                if a != given {
+                    n.accounts.insert(a.clone());
+                }
+                a
+            };
+            let income = to(more.income.as_deref().unwrap_or(&c.invoice.income));
+            let output = output.map(|o| to(&o));
+            let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
             let content = Content { to: more.to, agreement: more.agreement, period: more.period, customer, customer_tax_id: more.customer_tax_id, commodity, home, lines, vat, due, pay_to, reference, note, accounts };
             n.entries.push(entry(date, String::new(), Kind::Invoice { content: Box::new(content), pdf }));
@@ -290,6 +303,13 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let of = about(invoice)?;
             n.entries.push(entry(date, String::new(), Kind::CreditNote { of: invoice, note, pdf }));
             n.entries[next - 1].description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
+            // Each posting where the credit note books it (§2.4): an
+            // account's account in a commodity, declared with it.
+            for p in n.postings(next) {
+                if !n.accounts.contains(&p.account) && m.accounts.contains(p.account.rsplit_once(':').map_or("", |(x, _)| x)) {
+                    n.accounts.insert(p.account);
+                }
+            }
         }
         Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?),
         Op::External { date, description, mut postings, mut more, document } => {
@@ -301,7 +321,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // a bill's (N12); the rest where any entry's goes.
             let mut owed = BTreeSet::new();
             for p in postings.iter_mut() {
-                p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) {
+                p.account = if p.amount.quantity > Decimal::ZERO && m.accounts.contains(m.base_of(&p.account)) && !exchange(m, &p.account) {
                     let a = owed_on(m, &p.account, &p.amount.commodity);
                     n.accounts.insert(a.clone());
                     owed.insert(p.amount.commodity.clone());
@@ -881,11 +901,13 @@ pub fn routed(m: &Books, postings: Vec<Posting>, date: Date) -> Vec<Posting> {
 /// A debt in another commodity than the company's, given no cost, at its
 /// day's price as its cost (§5): each posting of the entry in a commodity
 /// `owed` is in, at no cost, at that price, so that the entry balances as
-/// before. Where there is no price, or a cost would take more than 8
-/// digits after the point (I-K1), as given.
+/// before. Where there is no price, a cost would take more than 8 digits
+/// after the point (I-K1), or another posting is at a cost in that
+/// commodity, which then balances only as given, as given.
 fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, date: Date) {
     let home = &m.config.company.currency;
-    for c in owed.iter().filter(|c| *c != home) {
+    let costed: BTreeSet<Commodity> = postings.iter().filter_map(|p| p.cost.as_ref().map(|k| k.commodity.clone())).collect();
+    for c in owed.iter().filter(|c| *c != home && !costed.contains(*c)) {
         let Some(rate) = m.rate(c, date) else { continue };
         let at = |p: &Posting| (p.amount.commodity == *c && p.cost.is_none()).then(|| p.amount.quantity.checked_mul(rate)).flatten();
         if postings.iter().filter(|p| p.amount.commodity == *c && p.cost.is_none()).any(|p| at(p).is_none_or(|k| round(k, 8) != k)) {
@@ -903,6 +925,12 @@ fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, dat
 /// less, than it was booked at.
 pub const EXCHANGE_LOSSES: &str = "Expenses:ExchangeLosses";
 pub const EXCHANGE_GAINS: &str = "Income:ExchangeGains";
+
+/// Whether `a` is where abo books exchange differences: one of the two, or
+/// its account in a commodity.
+pub fn exchange(m: &Books, a: &str) -> bool {
+    [EXCHANGE_GAINS, EXCHANGE_LOSSES].contains(&m.base_of(a))
+}
 
 /// What `amount` of debt `debt` was booked at, in the company's currency,
 /// if it was booked at a cost: its share of the cost, and all that is left
@@ -1306,10 +1334,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         }
     }
     // A write-off moves no money: it is an expense, or income.
-    if let Op::WriteOff { debt, to, .. } = op {
-        if let Some(want) = m.written_off_to(*debt).filter(|w| !w.contains(&class(to))) {
+    if let Op::WriteOff { debt, to, credit, .. } = op {
+        let invoice = m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Invoice { .. } | Kind::External(..)));
+        if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !w.contains(&class(to))) {
             match want {
+                ["Expenses"] if class(to) == "Income" => no!("N4", "{to} is income; what a customer never pays is written off to an expense, and a price reduced, a credit, is written off with --credit, to income"),
                 ["Expenses"] => no!("N4", "{to} is not an expense account; what a customer never pays is written off to an expense"),
+                _ if invoice => no!("N4", "{to} is not an income or an expense account; a credit on an invoice takes income down, or is written off to an expense"),
                 _ => no!("N4", "{to} is not an income or an expense account; what a supplier forgives is written off to income, or against the expense it was booked to"),
             }
         }
@@ -1317,6 +1348,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Bill(..)) && class(to) == "Expenses") && !m.postings(*debt).iter().any(|p| p.account == *to || m.base_of(&p.account) == to.as_str()) {
             let booked: Vec<String> = m.postings(*debt).into_iter().map(|p| p.account).filter(|a| class(a) == "Expenses").collect();
             no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
+        }
+    }
+    // A debt moves no money when booked, and takes no exchange gain or
+    // loss: one arises when it is paid, and its payment books it (N16).
+    if let (Op::Bill { .. } | Op::Invoice { .. } | Op::External { .. }, Some(_)) = (op, added) {
+        for p in n.postings(m.entries.len() + 1).into_iter().filter(|p| exchange(m, &p.account)) {
+            no!("N16", "{} is where exchange gains and losses are booked, and a debt moves no money when it is booked: it takes none; an exchange difference arises when it is paid, and its payment books it", p.account);
         }
     }
     if let Some(c) = closed_through {

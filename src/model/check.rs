@@ -108,6 +108,7 @@ pub fn rule(code: &str) -> &'static str {
         "N13" => "a new account's name is written one way",
         "N14" => "income, expenses and equity in another commodity have a price by their day",
         "N15" => "nothing new is booked to an account moved",
+        "N16" => "a debt takes no exchange gain or loss",
         _ => "a rule of the books",
     }
 }

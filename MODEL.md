@@ -259,7 +259,7 @@ is in whole cents and the cost is not, the difference is a posting of its
 own, an exchange loss or gain (`Expenses:ExchangeLosses 0.000659 EUR`),
 which a refusal of the entry offers. A debt — a bill, an invoice, an
 external invoice — moves no money when it is booked, so it takes no such
-posting: its refusal offers instead the cost as the total its other side
+posting (N16): its refusal offers instead the cost as the total its other side
 states, `1234.57 USD @@ 1137.41 EUR`; where its other side is not at a
 cost and several postings are, their costs sum to that total, each
 worked out to its commodity's places and the last written taking the
@@ -333,9 +333,11 @@ number abo counted, are what abo needs to make the PDF and to guarantee its
 arithmetic (G-I1); of an external invoice, abo guarantees what it guarantees
 of a bill: that it balances, that what it owes is what is open, and that its
 document is the one filed. It is cancelled by a `Reversal`, as a bill is: the
-credit note that corrects it is written where it was, and booked here as its
-reversal, whole, with that note's printed number and its PDF, if given. A
-part credited is a reversal, and the invoice booked again for what stands.
+credit note that cancels it whole is written where it was, and booked here as its
+reversal, with that note's printed number and its PDF, if given. A credit
+note for a part is a credit, `write_off` with `credit`, to the income the
+invoice was booked to (N4), its PDF filed with it; the invoice stands, and
+what is open on it is what stands.
 
 `postings(e)` is the entry's own postings for `Plain`, `Bill`, `Payment` and
 `External`.
@@ -344,8 +346,15 @@ For the others it is defined:
 - **An invoice's**: the receivable debited with the total; then income
   credited with the net and output VAT with the VAT, or, where the invoice
   books no output VAT (`accounts.output` is none), income credited with the
-  total.
-- **A reversal's, and a credit note's**: those of the entry it names, negated.
+  total. Its accounts are those its content names, which `invoice` sets
+  where a posting to them in the company's currency goes on its day (N12):
+  `Liabilities:VAT:Output:EUR` while `Liabilities:VAT:Output` holds USD.
+- **A reversal's**: those of the entry it names, negated.
+- **A credit note's**: those of the invoice it names, negated; each to its
+  account's account in its commodity, `Liabilities:VAT:Output:EUR`, where
+  the account holds another commodity on the credit note's day or a later
+  one, by the entries before it. It reads the entries before it alone, and
+  no declaration, so what it books does not change after.
 
 The amounts are those of §2.5. An entry so defined balances by construction,
 and cannot disagree with what the invoice says or with what it reverses.
@@ -921,6 +930,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | G-D1 | For every debt, what it owes, what is paid and what is open are defined; what is open is between nought and what it owes, and nought once it is cancelled | I-B2, I-P1, I-P2, I-R1, I-R3, I-E3 | `open_lies_between_nought_and_owed`, `standing_and_paid_by_their_definitions` |
 | G-D2 | On every account a debt is on, the balance is what the debts there have open | I-P3 | `open_debts_are_the_balances` |
 | G-D3 | A debt is settled by payments and write-offs, through money accounts, and cancelled by its reversal or credit note, in no other way; what pays it is reverted before it is cancelled | I-P1, I-P2, I-R1, I-R3, N4 | `paying_what_is_open_settles`, `paying_in_parts_settles`, `writing_off_settles`, `crediting_cancels`, `payments_are_reverted_first`, `reverting_twice_restores`, `payments_move_through_money_accounts` |
+| G-D4 | A debt books no exchange gain or loss: a bill, an invoice or an external invoice posting to the accounts exchange differences are booked to is refused, its costs offered as totals; a bill paid when it came books its exchange difference with its payment | N16, I-E1 | `a_debt_takes_no_exchange_posting` |
 
 ### An invoice, and its customer
 
@@ -1274,6 +1284,9 @@ neither for an entry made long ago.
   receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
   expense account the bill posts to, taking back the cost it was booked to.
+  A credit, `write_off` with `credit`, on an invoice or an external invoice
+  may also go to an income account: a price reduced takes income down. A
+  debt never paid, written off without `credit`, goes to an expense.
 - **N5** is now I-P3.
 - **N6** `closed_through` only moves forward: a period closed stays closed.
 - **N7** No entry is added with a posting to an account, in a commodity,
@@ -1353,6 +1366,18 @@ neither for an entry made long ago.
   settings name one: they follow a move, and are not set back. So the old
   name, kept where entries name it, takes no new figure by mistake: a
   template, a habit, a script naming it.
+
+- **N16** A debt — a bill, an invoice, an external invoice — posts
+  nothing to an account abo books exchange differences to,
+  `Income:ExchangeGains` or `Expenses:ExchangeLosses`, nor to their
+  accounts in a commodity: it moves no money when it is booked, and an
+  exchange difference arises when it is paid, which its payment books. The
+  refusal offers the costs as totals instead (§2.3). A bill paid when it
+  came moves money, and may take one: typed with its money account in the
+  company's currency, the rest in one other commodity at costs in the
+  company's currency, it is booked as a bill owing that commodity at what
+  the rest cost, and a payment of it at what was paid, which books the
+  difference as any payment does (G-O13).
 
 The conditions hold of every operation but `undo`, which takes back the last
 one and makes no change of its own: a period closed by mistake is reopened by
@@ -1449,7 +1474,11 @@ A debt in another commodity than the company's — a bill, an invoice, an
 external invoice — given no cost, is booked at its day's price as its cost,
 `@@`, as N14 requires a price of it by its day: what it is worth is then
 written in it, and a price added later changes neither it nor what its
-payment or write-off realises (G-H6).
+payment or write-off realises (G-H6). Where another of its postings is at
+a cost in the debt's commodity, the entry balances in that commodity only
+as given, and is booked so, the debt at no cost: `Liabilities:Payable
+-10.14 CHF` beside `Expenses:General 10.01 USD @@ 8.52 CHF`. Its payment
+and write-off value it at its day's price all the same.
 
 No operation changes an entry once added, nor an agreement's version. Every
 one adds something; removes a document that names no bill, an account's
@@ -1921,7 +1950,10 @@ it is added, but for the comments under it (§2.10).
 - An amount is shown — in reports, pages and lists, and their JSON — rounded
   half away from nought to its commodity's places; a refusal says it with
   every digit it has, and the journal writes it padded to them, never rounded
-  (I-K1).
+  (I-K1). A total, a profit or a difference is the sum of the amounts not
+  rounded, rounded once where it is shown: the lines above it, each
+  rounded, may come to a unit more or less. A line summing them rounded
+  would show a profit of 1.01 EUR where it is 1.002.
 - Years are written with four digits.
 - Every posting's amount is written. Today one may be left off and hledger
   infers it; then abo's reading of an amount and hledger's could differ.

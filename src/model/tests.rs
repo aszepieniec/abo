@@ -2817,6 +2817,29 @@ fn a_bill_paid_when_it_came() {
     assert!(v.iter().any(|v| v.code == "I-B2" && v.what.contains("Assets:Bank and Assets:Cash")), "{v:?}");
 }
 
+/// A debt takes no exchange posting (N16): a bill posting to an exchange
+/// gain or loss account is refused. A bill paid when it came takes one: it
+/// owes the foreign commodity at what its postings cost, and its payment
+/// books the difference.
+#[test]
+fn a_debt_takes_no_exchange_posting() {
+    let mut m = fresh();
+    m.accounts.insert(super::EXCHANGE_LOSSES.into());
+    let (date, today) = (day("2026-01-05"), day("2026-02-01"));
+    let usd = |q: i64, cost: i64| Posting { account: "Expenses:Hosting".into(), amount: Amount { quantity: Decimal::new(q, 2), commodity: "USD".into() }, cost: Some(eur(Decimal::new(cost, 6))) };
+    let p = |a: &str, q: i64, places: u32| Posting { account: a.into(), amount: eur(Decimal::new(q, places)), cost: None };
+    let typed = vec![usd(123457, 1137409341), p(PAYABLE, -113741, 2), p(super::EXCHANGE_LOSSES, 659, 6)];
+    let bill = |postings: Vec<Posting>| Op::Bill { date, description: "Hosting".into(), postings, document: None, again: false, more: BillMore::default() };
+    let v = apply(&m, &bill(typed), today).unwrap_err();
+    assert!(v.iter().any(|v| v.code == "N16" && v.what.contains("@@ 1137.41 EUR")), "{v:?}");
+    let r = m.paid_at_once(&[usd(123457, 1137409341), p(BANK, -113741, 2), p(super::EXCHANGE_LOSSES, 659, 6)]).unwrap().unwrap();
+    let n = apply(&m, &bill(r.postings.clone()), today).unwrap();
+    let id = n.entries.len();
+    let n = apply(&n, &Op::Pay { debt: id, date, amount: r.amount, from: r.from, cost: r.cost }, today).unwrap();
+    assert!(n.postings(id + 1).iter().any(|q| q.account == super::EXCHANGE_LOSSES && q.amount == eur(Decimal::new(659, 6))), "{:?}", n.postings(id + 1));
+    assert!(n.open(id, &n.standing()).is_zero());
+}
+
 /// An account not declared is said with the one likely meant; one with
 /// accounts under it, as such, and nothing to declare.
 #[test]

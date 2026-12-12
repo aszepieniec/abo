@@ -209,7 +209,10 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             "N14" => has("I-E4"),
             "I-I2" => has("N2") || has("I-E3"),
             "I-P2" => matches!(op, Op::Invoice { .. }) && has("I-I1"),
-            "I-P3" => has("N4") || has("I-B2") || has("I-A1"),
+            "I-P3" => has("N4") || has("I-B2") || has("I-A1") || has("N16"),
+            // An exchange loss on an external invoice is a second debit:
+            // N16 says what is amiss.
+            "I-I5" if has("N16") => true,
             // A posting misnamed, or a sign or cost missing: once put right,
             // the bill may well credit what it should (a bill paid when it
             // came, say), so that is said first, and alone.
@@ -548,6 +551,24 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             Op::Post { description, .. } | Op::Bill { description, .. } | Op::External { description, .. } => vec![description_problem(description)],
             _ => vec![],
         },
+        // The exchange posting left out: what I-E1 would offer for the
+        // rest, the costs as totals, or else to leave it out.
+        "N16" => {
+            let Some(ps) = given_postings(op) else { return vec![] };
+            let named: Vec<String> = ps.iter().filter(|p| super::ops::exchange(m, &p.account)).map(|p| p.account.clone()).collect();
+            let rest: Vec<Posting> = ps.iter().filter(|p| !super::ops::exchange(m, &p.account)).cloned().collect();
+            let without = match op.clone() {
+                Op::Bill { date, description, document, again, more, .. } => Op::Bill { date, description, postings: rest, document, again, more },
+                Op::External { date, description, more, document, .. } => Op::External { date, description, postings: rest, more, document },
+                _ => return vec![],
+            };
+            let what = if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" };
+            let offer = say(m, n, &without, "I-E1", &[]).into_iter().find_map(|s| s.split_once("takes no exchange gain or loss; ").map(|(_, t)| t.to_string()));
+            vec![match offer {
+                Some(t) => format!("{what} moves no money when it is booked, and takes no exchange gain or loss, which {} books; {t}", and(&named)),
+                None => format!("{what} moves no money when it is booked, and takes no exchange gain or loss, which {} books: leave it out; an exchange difference arises when it is paid, and its payment books it", and(&named)),
+            }]
+        }
         "I-E1" => match given_postings(op) {
             Some(ps) if ps.len() < 2 => vec!["an entry needs two postings or more".into()],
             Some(ps) => {
@@ -558,6 +579,11 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     *s = s.checked_add(a.quantity).unwrap_or(*s);
                 }
                 let off: Vec<String> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| amount(m, *s, c)).collect();
+                // What was given balances: what abo made of it does not,
+                // which `check` says of the entry.
+                if off.is_empty() {
+                    return vec![];
+                }
                 // Less than a commodity's smallest unit: what an exchange
                 // left over, a posting of its own (§2.3).
                 let unit = |c: &str| Decimal::new(1, m.places(c));
