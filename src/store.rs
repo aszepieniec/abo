@@ -1054,7 +1054,8 @@ impl Store {
         let last = lines(&self.root).last().and_then(|l| l["commit"].as_str().map(String::from));
         // abo dates its commit once, as made: one amended, or made again
         // with its message (`git commit -C`), has a later commit date, and
-        // is a commit by hand with abo's words.
+        // is a commit by hand with abo's words. One that names its tree and
+        // parent, and holds them, is abo's, reworded or not (§5.4).
         let dates = repo::git_in(&self.root, &["log", "-1", "--format=%aI %cI"])?;
         // Or its tree or parent is not the one abo's message names: changed
         // or rebased by hand.
@@ -1070,7 +1071,8 @@ impl Store {
         // go by the log.
         let full = repo::git_in(&self.root, &["rev-parse", "HEAD"])?;
         let passed = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).is_ok_and(|m| m.trim() != full.trim());
-        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) || retreed(&body, tree.trim(), parents.split_whitespace().next()) || empty || unmarked || passed;
+        let redated = named(&body).is_none() && dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]);
+        let remade = redated || retreed(&body, tree.trim(), parents.split_whitespace().next()) || empty || unmarked || passed;
         if last.as_deref() != Some(head.as_str()) || remade {
             // While the books hold a problem, revert waits on it too.
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };

@@ -105,6 +105,17 @@ pub(super) fn abo_last(root: &Path) -> Option<(String, Line)> {
             l
         }
     };
+    // abo's last commit reworded, its tree and parents kept, is abo's last
+    // commit from then on (§5.4).
+    let kept = |c: &str| repo::git_in(root, &["log", "-1", "--format=%T %P", c, "--"]).ok();
+    let was = kept(&last);
+    let last = match abo_commits(root, &format!("{last}..{head}")).into_iter().find(|c| was.is_some() && kept(c) == was) {
+        Some(c) => {
+            let _ = repo::git_in(root, &["update-ref", LAST, &c]);
+            c
+        }
+        None => last,
+    };
     if last == head {
         return Some((last, Line::One));
     }

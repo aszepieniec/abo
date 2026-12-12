@@ -6626,3 +6626,18 @@ fn whitespace_before_a_comments_line_is_form() {
         assert_eq!(read(&dir, "journal/2027.journal"), j);
     }
 }
+
+/// abo's last commit reworded, `git commit --amend -m`, its tree, parent
+/// and `: abo-tree` line kept: said as two lines of history. It is abo's
+/// (§5.4): abo's last commit from then on, and undo takes it back.
+#[test]
+fn a_reworded_commit_of_abos_is_abos_last_commit() {
+    let (dir, j) = two_entries("r8-reworded", |d| drop(ok(d, &["post", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"])));
+    let body = String::from_utf8_lossy(&Command::new("git").args(["log", "-1", "--format=%B"]).current_dir(&dir).output().unwrap().stdout).into_owned();
+    let (_, rest) = body.split_once('\n').unwrap();
+    git(&dir, &["commit", "-q", "--amend", "-m", &format!("Ink, reworded\n{rest}")]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    ok(&dir, &["undo"]);
+    assert!(!read(&dir, "journal/2027.journal").contains("Ink") && j.contains("Ink"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
