@@ -959,7 +959,7 @@ impl Store {
             if repo::git_in(&self.root, &staged).is_ok() {
                 return Ok(String::new());
             }
-            let msg = treed(msg, &paths_tree(&self.root, paths)?);
+            let msg = treed(msg, &paths_tree(&self.root, paths)?, Some(&head));
             let mut commit = vec!["--literal-pathspecs", "commit", "-q", "-m", &msg, "--"];
             commit.extend(paths.iter().map(String::as_str));
             repo::git_env(&self.root, &commit, &stamp.env())?;
@@ -1053,8 +1053,10 @@ impl Store {
         // with its message (`git commit -C`), has a later commit date, and
         // is a commit by hand with abo's words.
         let dates = repo::git_in(&self.root, &["log", "-1", "--format=%aI %cI"])?;
-        // Or its tree is not the one abo's message names: changed by hand.
+        // Or its tree or parent is not the one abo's message names: changed
+        // or rebased by hand.
         let (tree, body) = (repo::git_in(&self.root, &["log", "-1", "--format=%T"])?, repo::git_in(&self.root, &["log", "-1", "--format=%B"])?);
+        let parents = repo::git_in(&self.root, &["log", "-1", "--format=%P"])?;
         // Or it changes nothing: abo makes no empty commit.
         let empty = repo::git_in(&self.root, &["rev-parse", "HEAD~1^{tree}"]).is_ok_and(|t| t.trim() == tree.trim());
         // Or it names no tree where an earlier commit of abo's did: its line
@@ -1065,7 +1067,7 @@ impl Store {
         // go by the log.
         let full = repo::git_in(&self.root, &["rev-parse", "HEAD"])?;
         let passed = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).is_ok_and(|m| m.trim() != full.trim());
-        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) || retreed(&body, tree.trim()) || empty || unmarked || passed;
+        let remade = dates.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) || retreed(&body, tree.trim(), parents.split_whitespace().next()) || empty || unmarked || passed;
         if last.as_deref() != Some(head.as_str()) || remade {
             // While the books hold a problem, revert waits on it too.
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };
@@ -1269,7 +1271,8 @@ impl Store {
             if repo::git_in(&self.root, &["diff", "--cached", "--quiet", "HEAD"]).is_ok() {
                 bail!("the last change, {head}, wrote only what stays, the next id, as an id given is not given again (G-O12): there is nothing to take back");
             }
-            repo::git_env(&self.root, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(&self.root, &["write-tree"])?)], &stamp.env())?;
+            let parent = repo::git_in(&self.root, &["rev-parse", "HEAD"])?;
+            repo::git_env(&self.root, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(&self.root, &["write-tree"])?, Some(&parent))], &stamp.env())?;
             mark(&self.root)?;
             Ok(())
         })();
@@ -1784,13 +1787,17 @@ fn rescues(root: &Path, last: Option<&str>) -> bool {
     last::rescued(root, &h).is_ok_and(|((puts, gone), _, files)| !(puts.is_empty() && gone.is_empty()) && read_files(root, &files, None).0.is_some())
 }
 
-/// `msg`, with `tree`, the tree of the commit it is the message of, on a
-/// line after its commands that the shell running them does nothing with,
-/// `:`, and that git keeps where it strips its comments: a commit made by
-/// hand with abo's message, amended or made again, has another tree, and is
-/// not abo's.
-fn treed(msg: &str, tree: &str) -> String {
-    let line = format!(": abo-tree {}\n", tree.trim());
+/// `msg`, with `tree` and `parent`, the tree and the parent of the commit
+/// it is the message of, none for a root commit, on a line after its
+/// commands that the shell running them does nothing with, `:`, and that
+/// git keeps where it strips its comments: a commit made by hand with abo's
+/// message, amended, made again or rebased, has another tree or another
+/// parent, and is not abo's (MODEL.md §5.4).
+fn treed(msg: &str, tree: &str, parent: Option<&str>) -> String {
+    let line = match parent {
+        Some(p) => format!(": abo-tree {} {}\n", tree.trim(), p.trim()),
+        None => format!(": abo-tree {}\n", tree.trim()),
+    };
     // Before the gateway's trailer, which ends the message.
     match msg.find("\nGateway-User: ") {
         Some(at) => format!("{}{line}{}", &msg[..at], &msg[at..]),
@@ -1814,10 +1821,26 @@ fn paths_tree(root: &Path, paths: &[String]) -> Result<String> {
     Ok(r?.trim().to_string())
 }
 
-/// Whether a commit with `body` and tree `tree` names another tree: one
-/// made by hand with abo's message.
-fn retreed(body: &str, tree: &str) -> bool {
-    body.lines().filter_map(|l| l.strip_prefix(": abo-tree ")).next_back().is_some_and(|t| t.trim() != tree)
+/// The tree, and the parent, if any, that the message `body` names on its
+/// last `: abo-tree` line (§5.4).
+fn named(body: &str) -> Option<(&str, Option<&str>)> {
+    let mut w = body.lines().filter_map(|l| l.strip_prefix(": abo-tree ")).next_back()?.split_whitespace();
+    Some((w.next()?, w.next()))
+}
+
+/// Whether a commit whose message is `body`, whose tree is `tree` and whose
+/// first parent is `parent` is abo's: its message names that tree and that
+/// parent; or, written before abo's messages named parents, that tree
+/// alone (§5.4).
+pub(crate) fn abos(body: &str, tree: &str, parent: Option<&str>) -> bool {
+    named(body).is_some_and(|(t, p)| t == tree.trim() && p.is_none_or(|p| Some(p) == parent.map(str::trim)))
+}
+
+/// Whether a commit with `body`, tree `tree` and first parent `parent`
+/// names another tree or another parent: one made by hand with abo's
+/// message.
+fn retreed(body: &str, tree: &str, parent: Option<&str>) -> bool {
+    named(body).is_some() && !abos(body, tree, parent)
 }
 
 /// The log's lines, oldest first: who, when, the command, what it did, its
@@ -1843,10 +1866,11 @@ pub fn lines_at(root: &Path, rev: &str) -> Vec<serde_json::Value> {
     // ponytail: books from before commits carried their lines kept them in
     // .abo/log.jsonl; read first, as every one is older than any commit's.
     let mut all: Vec<serde_json::Value> = std::fs::read_to_string(root.join(".abo/log.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%T%x1f%B%x1e", rev, "--"]).unwrap_or_default();
+    let out = repo::git_in(root, &["log", "--reverse", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%T%x1f%P%x1f%B%x1e", rev, "--"]).unwrap_or_default();
     let mut before: Option<(String, String)> = None;
     for c in out.split('\x1e') {
-        let [commit, who, email, at, committed, tree, body] = c.trim_start().splitn(7, '\x1f').collect::<Vec<_>>()[..] else { continue };
+        let [commit, who, email, at, committed, tree, parents, body] = c.trim_start().splitn(8, '\x1f').collect::<Vec<_>>()[..] else { continue };
+        let parent = parents.split_whitespace().next();
         // A commit made again by hand with the one before's message and
         // date, `git commit -C HEAD`: no change of abo's, and none twice.
         // Or with its commands, made again by hand, `-c`, `-C` or
@@ -1855,7 +1879,7 @@ pub fn lines_at(root: &Path, rev: &str) -> Vec<serde_json::Value> {
         let commands = |b: &str| b.lines().filter(|l| !l.starts_with(": abo-tree ")).collect::<Vec<_>>().join("\n");
         // And one that changes nothing, which abo makes none of, wherever
         // it stands: no change was made.
-        let copy = before.as_ref().is_some_and(|(b, t)| t == tree || (commands(b) == commands(body) && (at != committed || retreed(body, tree))));
+        let copy = before.as_ref().is_some_and(|(b, t)| t == tree || (commands(b) == commands(body) && (at != committed || retreed(body, tree, parent))));
         before = Some((body.to_string(), tree.to_string()));
         if copy {
             continue;
@@ -1878,7 +1902,7 @@ pub fn lines_at(root: &Path, rev: &str) -> Vec<serde_json::Value> {
                 let what = said.take().unwrap_or_else(|| subject.to_string());
                 // Its commit holds another tree than abo made: amended by
                 // hand, or rebased; what the command made, and more.
-                all.push(serde_json::json!({ "at": at, "who": who, "email": email, "argv": argv, "what": what, "commit": commit, "changed_by_hand": retreed(body, tree) }));
+                all.push(serde_json::json!({ "at": at, "who": who, "email": email, "argv": argv, "what": what, "commit": commit, "changed_by_hand": retreed(body, tree, parent) }));
             } else if l.starts_with("abo ") {
                 open = Some(l);
             }
@@ -1923,7 +1947,7 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         let stamp = Stamp::now(dir).map_err(|_| NoIdentity)?;
         repo::git_in(dir, &["add", "-A"])?;
         let what = format!("Open the books for {}", b.config.company.name);
-        repo::git_env(dir, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(dir, &["write-tree"])?)], &stamp.env())?;
+        repo::git_env(dir, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(dir, &["write-tree"])?, None)], &stamp.env())?;
         mark(dir)?;
         Ok(repo::git_in(dir, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
     })();

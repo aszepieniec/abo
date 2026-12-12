@@ -77,19 +77,13 @@ fn short(root: &Path, rev: &str) -> String {
     repo::git_in(root, &["rev-parse", "--short", rev]).map_or_else(|_| rev.to_string(), |s| s.trim().to_string())
 }
 
-/// Whether a commit whose message is `body` and whose tree is `tree` is
-/// abo's: its message names that tree (§5.4).
-fn abos(body: &str, tree: &str) -> bool {
-    body.lines().filter_map(|l| l.strip_prefix(": abo-tree ")).next_back().is_some_and(|t| t.trim() == tree.trim())
-}
-
 /// The commits of abo's in `range`, newest first, as git lists them.
 fn abo_commits(root: &Path, range: &str) -> Vec<String> {
-    let out = repo::git_in(root, &["log", "--topo-order", "--format=%H%x1f%T%x1f%B%x1e", range, "--"]).unwrap_or_default();
+    let out = repo::git_in(root, &["log", "--topo-order", "--format=%H%x1f%T%x1f%P%x1f%B%x1e", range, "--"]).unwrap_or_default();
     out.split('\x1e')
         .filter_map(|c| {
-            let [h, t, b] = c.trim_start().splitn(3, '\x1f').collect::<Vec<_>>()[..] else { return None };
-            abos(b, t).then(|| h.to_string())
+            let [h, t, p, b] = c.trim_start().splitn(4, '\x1f').collect::<Vec<_>>()[..] else { return None };
+            super::abos(b, t, p.split_whitespace().next()).then(|| h.to_string())
         })
         .collect()
 }
@@ -522,6 +516,12 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
         let n = k.rsplit('/').next().and_then(|n| n.strip_suffix(".json")).unwrap_or(k);
         add(format!("{k}: what invoice {n} says, which abo's last commit holds, was {how} by hand; {RESTORE}"), Part::File(k.clone()));
     }
+    // One abo's last commit does not hold, as a commit of another copy's
+    // brings: taken out.
+    for k in files.keys().filter(|k| k.starts_with("invoices/") && k.ends_with(".json") && !h.files.contains_key(*k)) {
+        let n = k.rsplit('/').next().and_then(|n| n.strip_suffix(".json")).unwrap_or(k);
+        add(format!("{k}: what invoice {n} says, which abo's last commit does not hold, was added by hand; {RESTORE}"), Part::File(k.clone()));
+    }
     // Each declaration the last commit holds, as it is written: a
     // commodity's, as hledger reads its places and marks from it.
     let decl = |f: &Files, c: &str| {
@@ -555,7 +555,12 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
     // A document, as git holds it: HEAD's against the last commit's. One
     // only on disk otherwise is a change not committed (§8).
     let head = documents_at(root, "HEAD");
-    for (p, blob) in documents_at(root, last) {
+    let held = documents_at(root, last);
+    // An invoice's PDF abo's last commit does not hold: taken out.
+    for p in head.keys().filter(|p| p.starts_with("invoices/") && !held.contains_key(*p)) {
+        add(format!("{p}: an invoice's PDF abo's last commit does not hold, added by hand; {RESTORE}"), Part::Document(p.clone()));
+    }
+    for (p, blob) in held {
         let how = match head.get(&p) {
             Some(b) if *b == blob => continue,
             Some(_) => "a document abo's last commit holds, changed by hand",
@@ -872,7 +877,10 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                 Some(t) => drop(puts.insert(f.clone(), t.clone().into_bytes())),
                 None => gone.push(f.clone()),
             },
-            Part::Document(f) => drop(puts.insert(f.clone(), repo::git_bytes(root, &format!("{}:{f}", h.rev))?)),
+            Part::Document(f) => match repo::git_bytes(root, &format!("{}:{f}", h.rev)) {
+                Ok(b) => drop(puts.insert(f.clone(), b)),
+                Err(_) => gone.push(f.clone()),
+            },
             Part::Declarations => {
                 let mut n = books.context("the books cannot be read: their declarations are not put back")?.clone();
                 let was = &h.books;

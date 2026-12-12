@@ -1662,10 +1662,15 @@ command as it would be typed, and the stamp as the commit's author and date.
 A document is named where it is filed, so the bytes the command reads are in
 the commit beside it. The log is a record of what was done, not a source of
 the state: the state is read from the files alone. After its commands,
-the message names the commit's tree, `: abo-tree <id>`, a line the shell
-that runs them does nothing with and git keeps: a commit with abo's message
-and another tree, amended by hand or made again with its message, is not
-abo's, and undo does not take it back. An entry with an id abo's last
+the message names the commit's tree and its parent, `: abo-tree <tree>
+<parent>`, the parent left out where the commit has none, a line the shell
+that runs them does nothing with and git keeps. A commit is abo's where its
+message names its own tree and its own first parent; a message that names a
+tree alone, as abo's did before they named parents, where it names its own
+tree. A commit with abo's message and another tree or another parent,
+amended by hand, made again with its message, or rebased onto another
+commit, is not abo's, and undo does not take it back; one reworded keeps
+both, and is abo's (P1). An entry with an id abo's last
 commit does not hold, written by such a commit or any commit by hand, is
 none of abo's, whatever its tags: a protected difference, which `abo
 restore` takes out (§8, P3). abo records its last commit as
@@ -2138,12 +2143,14 @@ or not, and what abo does with what they change otherwise:
   *protected difference* is one between the files and `refs/abo/last`'s in
   what P2 names abo's: an entry changed or taken out, an entry with an id
   `refs/abo/last` does not hold added, a document or a `.json` changed or
-  not committed, a setting or a declaration changed.
+  not committed, an invoice's `.json` or PDF it does not hold added, a
+  setting or a declaration changed.
   While one stands, abo makes no change but `abo restore`, tidying
   included; reading goes on. `abo restore` puts back each part that
   differs as `refs/abo/last` holds it — an entry as an entry, among the
-  others of its file, an entry with an id it does not hold taken out, and
-  a file abo's alone whole — and commits that as a
+  others of its file, an entry with an id it does not hold taken out, an
+  invoice's file it does not hold taken out, and a file abo's alone
+  whole — and commits that as a
   change of abo's. As no other change is made, `refs/abo/last` does not move
   while one stands, and a hand change is never taken in by abo's next
   commit. Every protected difference is said with the one mend, `abo
@@ -2174,7 +2181,10 @@ or not, and what abo does with what they change otherwise:
   P3; where that history holds none, HEAD.
 
 How these are read, where they leave a choice. A commit of abo's is one
-whose message names its own tree (§5.4); `refs/abo/last` moves to the
+whose message names its own tree and parent (§5.4): one made again on
+another parent, as a rebase onto another copy's line makes one, with its
+own side kept where the two conflict, is a commit by hand, and what it
+changes of abo's is a protected difference (P3); `refs/abo/last` moves to the
 latest such commit HEAD's history holds above it, and commits by hand
 between are compared as HEAD is. An entry is compared as read: its date,
 description, postings and tags, its comments apart; an invoice's or credit

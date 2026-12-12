@@ -6211,3 +6211,76 @@ fn compare_books_takes_a_bill_paid_when_it_came_and_an_included_declaration() {
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains("The books agree at every month end."), "{said}{}", err(&o));
 }
+
+// ---- found by the careless-user swarm on 063cd24 (round 7) ----
+
+/// Books whose copy writes, `w`, and a mirror cloned from it: `before` made
+/// in both, `mirror` made in the mirror alone, `writer` in `w` and pushed;
+/// the mirror's commit then rebased onto the writer's, its own side of
+/// `theirs` kept where the two conflict, pushed, and pulled into `w` by
+/// fast-forward. The writer's books, and its year's journal before the pull.
+fn rebased_onto_the_writer(name: &str, writer: impl Fn(&Path), mirror: impl Fn(&Path), theirs: &[&str]) -> (PathBuf, String) {
+    let dir = books(name, &["--vat", "none"]);
+    let base = dir.parent().unwrap().to_path_buf();
+    let origin = base.join("origin.git");
+    git(&dir, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+    git(&dir, &["remote", "add", "origin", &origin.to_string_lossy()]);
+    invoice(&dir, "2027-0001", "2027-01-10", "100");
+    git(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    git(&base, &["clone", "-q", &origin.to_string_lossy(), "mirror"]);
+    let m = base.join("mirror");
+    git(&m, &["config", "user.name", "m"]);
+    git(&m, &["config", "user.email", "m@example.invalid"]);
+    writer(&dir);
+    git(&dir, &["push", "-q"]);
+    let j = read(&dir, "journal/2027.journal");
+    mirror(&m);
+    let _ = Command::new("git").args(["pull", "-q", "--rebase"]).current_dir(&m).output().unwrap();
+    git(&m, &[&["checkout", "-q", "--theirs", "--"][..], theirs].concat());
+    git(&m, &["add", "-A"]);
+    assert!(Command::new("git").args(["rebase", "--continue"]).env("GIT_EDITOR", "true").current_dir(&m).output().unwrap().status.success());
+    git(&m, &["push", "-q"]);
+    git(&dir, &["pull", "-q", "--ff-only"]);
+    (dir, j)
+}
+
+/// A mirror's invoice, its commit of abo's rebased onto the writing copy's
+/// with its own side kept, taken in by `git pull --ff-only`: it still named
+/// its tree, was taken as abo's, and the writer's invoice of that number
+/// was replaced, unsaid. A commit is abo's where its message names its
+/// tree and its parent: this one is a commit by hand, compared by P3, and
+/// `abo restore` puts the writer's invoice back (MODEL §5.4, §8).
+#[test]
+fn a_commit_of_abos_rebased_onto_another_parent_is_a_commit_by_hand() {
+    let (dir, j) = rebased_onto_the_writer(
+        "r7-rebased-invoice",
+        |w| drop(invoice(w, "2027-0002", "2027-02-02", "300")),
+        |m| drop(invoice(m, "2027-0002", "2027-02-01", "50")),
+        &["journal", "invoices"],
+    );
+    let said = checked(&dir);
+    assert!(said.contains("invoice 2027-0002 on 2027-02-02, which abo's last commit holds, was changed by hand") && said.contains("`abo restore`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(read(&dir, "invoices/2027/2027-0002.json").contains("300"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// The same with an entry: the mirror's invoice took the id of the
+/// writer's entry, which was lost unsaid. Said, and put back; the mirror's
+/// invoice files, which abo's last commit does not hold, taken out.
+#[test]
+fn an_entry_replaced_by_a_rebased_commit_of_another_copy_is_put_back() {
+    let (dir, j) = rebased_onto_the_writer(
+        "r7-rebased-entry",
+        |w| drop(ok(w, &["post", "--date", "2027-02-02", "--desc", "Paper", "Expenses:General 5", "Assets:Bank"])),
+        |m| drop(invoice(m, "2027-0002", "2027-02-01", "50")),
+        &["journal/2027.journal"],
+    );
+    let said = checked(&dir);
+    assert!(said.contains("\"Paper\" on 2027-02-02, which abo's last commit holds, was changed by hand"), "{said}");
+    ok(&dir, &["restore"]);
+    assert_eq!(read(&dir, "journal/2027.journal"), j);
+    assert!(!dir.join("invoices/2027/2027-0002.json").exists() && !dir.join("invoices/2027/2027-0002.pdf").exists());
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
