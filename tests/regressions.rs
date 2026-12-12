@@ -6516,3 +6516,33 @@ fn restore_writes_again_an_include_line_typed_with_a_space() {
     assert_eq!(read(&dir, "journal/main.journal"), main);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+// ---- found by the careless-user swarm on d1162e8 (round 8) ----
+
+/// A credit of 50 GLD on a bill of 100 GLD and 8 GLD input VAT, booked at
+/// 10 EUR each: the VAT's share, 4 GLD, was taken back at 37.04 EUR, its
+/// cost's share of the credit, and realised 2.96 EUR. It goes at that share
+/// of the VAT's cost, 40.00 EUR; and, out of a cost not in whole cents, the
+/// VAT's lot gives it back at that, so that a credit realises nothing (N3).
+#[test]
+fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
+    let dir = books("r8-vat-credit", &[]);
+    ok(&dir, &["commodity", "add", "GLD", "0"]);
+    ok(&dir, &["price", "add", "2027-01-01", "GLD", "10", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-01", "--desc", "Gold", "Expenses:General 100 GLD", "Assets:VAT:Input 8 GLD", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", "1", "--credit", "--amount", "50", "--to", "Expenses:General", "--date", "2027-04-05"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input -4 GLD @@ 40.00 EUR"), "{}", flat(&dir));
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+    // 8.10 USD of VAT booked at 6.59097 EUR: half of 50 at 3.05 EUR.
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-01", "--desc", "Cloud", "Expenses:General 100.00 USD", "Assets:VAT:Input 8.10 USD", "Liabilities:Payable"]);
+    ok(&dir, &["write-off", "3", "--credit", "--amount", "50", "--to", "Expenses:General", "--date", "2027-04-05"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -3.75 USD @@ 3.05 EUR"), "{}", flat(&dir));
+    let pl = ok(&dir, &["pl"]);
+    assert!(!pl.contains("realised"), "{pl}");
+    ok(&dir, &["write-off", "3", "--credit", "--to", "Expenses:General", "--date", "2027-04-06"]);
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -4.35 USD @@ 3.54097 EUR"), "{}", flat(&dir));
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+}

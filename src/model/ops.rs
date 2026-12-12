@@ -758,7 +758,12 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, e: &mut Entry) -> Result<
         let earlier: Vec<Posting> = before.iter().flat_map(|&i| m.postings(i)).filter(|q| m.base_of(&q.account) == vat && q.amount.commodity == c).collect();
         let already: Decimal = earlier.iter().map(|q| q.amount.quantity).sum();
         let share = -round(booked * credited / total, m.places(&c)) - already;
-        let cost = cost.map(|k| -round(k * credited / total, m.places(&x)) - earlier.iter().filter_map(|q| q.cost.as_ref()).map(|k| k.quantity).sum::<Decimal>());
+        // At the share's part of the posting's cost, so that what it gives
+        // back realises nothing (N3); all of what is left with the last.
+        let cost = cost.map(|k| match -(already + share) == booked {
+            true => -k - earlier.iter().filter_map(|q| q.cost.as_ref()).map(|k| k.quantity).sum::<Decimal>(),
+            false => round(share * k / booked, m.places(&x)),
+        });
         if share.is_zero() && cost.is_none_or(|k| k.is_zero()) {
             continue;
         }

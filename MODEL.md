@@ -1124,7 +1124,8 @@ not reused: those missing below were rules about a value now derived.
   given, is worked out to the commodity's places: an invoice's lines and
   VAT, as printed (G-I1); a payment's or write-off's share of a debt's
   cost, the last part taking what is left, so that the parts sum to the
-  cost exactly; a credit's share of the debt's VAT; and the amount of a
+  cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
+  and the amount of a
   posting typed without one, to the places of the amounts typed in its
   commodity where those are more (§2.3).
 - **I-K2** A price is above nought, and in another commodity than its own.
@@ -1287,9 +1288,10 @@ neither for an entry made long ago.
   amount times what the credits of the debt credit, this one with those
   before it, over the debt's total, worked out to its commodity's places
   (I-K1), less what those before took back; at its own cost where it has
-  one, the cost's share worked out alike; and, in the debt's commodity at
-  no cost on a debt written off at a cost, at its share of the debt's
-  cost. What the credit writes off to `to` is the write-off's share of the
+  one, at that share times the posting's cost over its amount, worked out
+  to the places of the cost's commodity, the last at what is left; and, in
+  the debt's commodity at no cost on a debt written off at a cost, at its
+  share of the debt's cost alike. What the credit writes off to `to` is the write-off's share of the
   debt's cost less the VAT's: the entry balances in the commodity the debt
   was booked at, and realises nothing. So a credit on a debt owed in
   another commodity takes turnover and VAT down as the debt booked them.
@@ -1628,7 +1630,10 @@ of a debt, paid or written off, is given back to it at its share of what
 the debt was booked at, the part times the debt's cost over its amount,
 worked out to the places of the cost's commodity, and the last part at
 what is left (I-K1): so a debt settled in parts realises nothing on its
-own side, and what is still owed holds the rest of its cost. `vat.input`,
+own side, and what is still owed holds the rest of its cost. What a credit
+takes back of the debt's VAT at a cost is given out at that cost, its
+share of what the VAT was booked at (N3), and realises nothing either.
+`vat.input`,
 `invoice.terms_days` and the like set what they name; each payment option is
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
 `abo.toml`'s schema, and its value is read as that shape and nothing else: a
