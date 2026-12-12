@@ -764,6 +764,7 @@ wrong and stuck findings, each verified before it is counted):
 | 6, b0a72d5 | 9 | 5 (56%) | 0 | 9 |
 | 7, 063cd24 | 8 | 3 (38%) | 1 | 7 |
 | 8, d1162e8 | 10 | 5 (50%) | 1 | 9 |
+| 9, 8d75f2d | 8 | 5 (62%) | 1 | 7 |
 
 **Families**, as of 2026-12-07:
 
@@ -905,6 +906,38 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 9, on 8d75f2d: found 2026-12-12
+
+Eight findings wrong or stuck, each reproduced twice; five brought by
+round 8's changes. One tester again ran hand edits by script: 7540, each
+committed, abo's advice followed after each, on all eight files abo writes.
+
+**Findings.**
+1. compare-books said as a partner difference a day on which the old
+   books settle two debts with one payment, or one debt with two.
+2. Restore, on books abo cannot read, put back the journal and the
+   invoice's .json but not its PDF, and committed as abo's an invoice
+   file abo's last commit does not hold.
+3. The same for a bill's document.
+4. A credit's VAT at its cost given back to the first lot of any asset
+   account, not the debt's own: 31.58 realised where 30.00 is.
+5. A bill whose VAT in its commodity has a cost of its own valued at the
+   expense's rate; a credit on it realised 0.20.
+6. A part of a debt at a cost share of nought could not be reverted
+   (I-E2 on the reversal): stuck.
+7. A line under `; comment: N` moved or garbled by hand: restore wrote the
+   comment empty, its text lost from HEAD, and tidy refused (I-N1).
+8. Whitespace hledger reads as form (a posting indented 3 or 6 spaces or
+   by a tab, a space after a tag's value): the books said unreadable at the
+   date line, nothing named the space, no command helped. Stuck; round 8's
+   finding 6 again, mended there for the space before `;` only.
+
+**To mend as MODEL says**, 8 by its mechanism: abo reads a line of its
+own as hledger does, indentation and trailing whitespace a matter of form.
+1 by a rule that counts, not pairs: per partner and day, the new books
+agree where their postings, gross, equal the old books' as they stand or
+with some of abo's bill-paid-on-arrival pairs taken out.
 
 ## Swarm round 8, on d1162e8: found 2026-12-12
 
