@@ -763,6 +763,7 @@ wrong and stuck findings, each verified before it is counted):
 | 5, 789148e | 10 | 8 (80%) | 1 | 9 |
 | 6, b0a72d5 | 9 | 5 (56%) | 0 | 9 |
 | 7, 063cd24 | 8 | 3 (38%) | 1 | 7 |
+| 8, d1162e8 | 10 | 5 (50%) | 1 | 9 |
 
 **Families**, as of 2026-12-07:
 
@@ -904,6 +905,40 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 8, on d1162e8: found 2026-12-12
+
+Ten findings wrong or stuck, each reproduced twice; five brought by round
+7's changes. One tester ran 4923 single-character hand edits by script,
+each committed, and followed abo's advice after each: five of the ten are
+its, all in the year journals. The budget so differs from the rounds
+before; the count is not compared with theirs.
+
+**Findings.**
+1. A blank line between two entries of abo's taken out: the second said as
+   changed by hand, and the advised restore booked it twice, committing
+   books abo could not read.
+2. The same after an invoice: restore dropped the bill after it, its tags
+   left as notes, and a payment named a debt no longer there.
+3. A `; id:` line garbled into a posting (` 7  ; id: 3`): restore wrote the
+   entry again beside the garbled block, the invoice counted twice.
+4. A character typed on the blank line between entries: restore wrote a
+   line `; id: N` of the next entry under the one above.
+5. An entry given another entry's id, with notes on it: restore dropped
+   every note on it, those committed before too.
+6. One space more before a comment's text: said at the date line,
+   garbled; tidy and restore refused, nothing named the space.
+7. A reworded commit of abo's, tree and parent kept, said as two lines.
+8. compare-books said a bill paid when it came, on a day the old books post
+   to that partner too, as a partner difference.
+9. A credit on a bill in another commodity, its VAT in that commodity:
+   an exchange difference realised.
+10. A foreign debt paid in parts left a rest at a cost of 0.00: every
+    payment and write-off of it refused (I-E2).
+
+**Mended as MODEL says**, the family of 1 to 4 by its mechanism: a year's
+journal is read in entries as hledger reads it, each beginning at a date
+line, blank lines a matter of form.
 
 ## Swarm round 7, on 063cd24: found 2026-12-12
 
