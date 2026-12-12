@@ -6546,3 +6546,36 @@ fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
     assert!(flat(&dir).contains("Assets:VAT:Input:USD -4.35 USD @@ 3.54097 EUR"), "{}", flat(&dir));
     assert!(!ok(&dir, &["pl"]).contains("realised"));
 }
+
+/// A bill of 100.00 USD booked at 81.37 EUR, paid 0.02 USD at its share
+/// 0.02 EUR and then 99.97 USD at its share 81.35 EUR: 0.01 USD was left
+/// at a cost of 0.00 EUR, and every payment and write-off of it refused
+/// (I-E2). The rest is taken at a cost of nought; and a part never takes
+/// more than is left of the cost, so that none is left below nought (I-K1).
+#[test]
+fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
+    let dir = books("r8-rest-nought", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
+    ok(&dir, &["account", "add", "Income:Forgiven"]);
+    for (bill, desc) in [("1", "Cloud"), ("4", "Hosting")] {
+        let date = "2027-04-01";
+        ok(&dir, &["bill", "--date", date, "--desc", desc, "--again", "Expenses:General 100.00 USD", "Liabilities:Payable"]);
+        ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--amount", "0.02", "--cost", "0.02 EUR", "--date", date]);
+        ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--amount", "99.97", "--cost", "81.35 EUR", "--date", date]);
+    }
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "0.01 EUR", "--date", "2027-04-03"]);
+    ok(&dir, &["write-off", "4", "--to", "Income:Forgiven", "--date", "2027-04-03"]);
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 2, "{}", flat(&dir));
+    // 0.04 USD booked at 0.02 EUR, written off a cent at a time: each at
+    // 0.01 EUR, until none is left; the last two at nought.
+    ok(&dir, &["price", "add", "2027-04-04", "USD", "0.5", "EUR"]);
+    ok(&dir, &["bill", "--date", "2027-04-04", "--desc", "Tool", "Expenses:General 0.04 USD", "Liabilities:Payable"]);
+    for _ in 0..4 {
+        ok(&dir, &["write-off", "9", "--to", "Income:Forgiven", "--amount", "0.01", "--date", "2027-04-05"]);
+    }
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 4, "{}", flat(&dir));
+    ok(&dir, &["check"]);
+    assert!(!ok(&dir, &["pl"]).contains("realised"));
+}

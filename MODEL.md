@@ -1123,8 +1123,8 @@ not reused: those missing below were rules about a value now derived.
   amounts are shown (§7.4). What abo works out itself, rather than is
   given, is worked out to the commodity's places: an invoice's lines and
   VAT, as printed (G-I1); a payment's or write-off's share of a debt's
-  cost, the last part taking what is left, so that the parts sum to the
-  cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
+  cost, no more than is left of it, the last part taking what is left, so
+  that the parts sum to the cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
   and the amount of a
   posting typed without one, to the places of the amounts typed in its
   commodity where those are more (§2.3).
@@ -1149,7 +1149,9 @@ not reused: those missing below were rules about a value now derived.
   with one sum to nought, exactly. hledger checks it to the places shown; a
   difference below them is a posting of its own (§2.3).
 - **I-E2** A posting's cost is in another commodity than its amount, and both
-  are above nought or both below.
+  are above nought or both below; or, a payment's or write-off's posting
+  on its debt's account, at a cost of nought: its share of the debt's
+  cost, where the parts before took all of it (§5.2).
 - **I-E3** An entry that names another names one with a smaller id, and is
   dated on or after it.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
@@ -1628,9 +1630,12 @@ payment realises nothing there: its difference is booked by the payment
 itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. A part
 of a debt, paid or written off, is given back to it at its share of what
 the debt was booked at, the part times the debt's cost over its amount,
-worked out to the places of the cost's commodity, and the last part at
-what is left (I-K1): so a debt settled in parts realises nothing on its
-own side, and what is still owed holds the rest of its cost. What a credit
+worked out to the places of the cost's commodity and no more than is left
+of the cost, and the last part at what is left (I-K1): so a debt settled
+in parts realises nothing on its own side, and what is still owed holds
+the rest of its cost. Parts that took all of it leave the rest at a cost
+of nought, which I-E2 allows: it is paid or written off as any part is,
+and what its payment cost is an exchange loss. What a credit
 takes back of the debt's VAT at a cost is given out at that cost, its
 share of what the VAT was booked at (N3), and realises nothing either.
 `vat.input`,

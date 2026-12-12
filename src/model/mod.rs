@@ -1376,7 +1376,10 @@ impl Books {
                 };
                 // As much of the lot as this gives back, against what it was given for.
                 let whole = q.abs() >= lot.0.abs();
-                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (part(share, -q).unwrap_or(lot.1 * (-q / lot.0)), k) };
+                // A part no more than the lot's cost left: nought, once
+                // the parts before took it all, as the payment took it.
+                let some = |x: Decimal| if x.abs() > lot.1.abs() { lot.1 } else { x };
+                let (lot_k, k_here) = if whole { (lot.1, k * (-lot.0 / q)) } else { (part(share, -q).map(some).unwrap_or(lot.1 * (-q / lot.0)), k) };
                 gain -= lot_k + k_here;
                 let back = if whole { -lot.0 } else { q };
                 *lot = (lot.0 + back, lot.1 - lot_k);
@@ -1393,7 +1396,7 @@ impl Books {
             let lot = held.front().filter(|l| l.0.is_sign_positive() != q.is_sign_positive())?;
             if q.abs() < lot.0.abs() {
                 if let Some(k) = part(share, q) {
-                    return Some(k);
+                    return Some(if k.abs() > lot.1.abs() { -lot.1 } else { k });
                 }
             }
             let mut rest = q;
