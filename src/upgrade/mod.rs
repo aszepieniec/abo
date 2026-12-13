@@ -18,8 +18,24 @@ use std::path::Path;
 /// files from the log, in one commit. The commit, and what it says to do.
 pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let root = repo::books_root(dir)?.with_context(|| format!("there are no books here: no abo.toml in {} or any directory above it", dir.display()))?;
-    if root.join(crate::log::PATH).exists() || repo::git_bytes(&root, &format!("HEAD:{}", crate::log::PATH)).is_ok() {
-        bail!("these books have a log, abo.log, already: `abo upgrade` gives a log to books kept before it, once");
+    // A log anywhere: books upgraded once, then reverted or reset by hand,
+    // are the replay of that log, and a second would give its numbers again.
+    let log = crate::log::PATH;
+    let at = |rev: &str| repo::git_in(&root, &["cat-file", "-e", &format!("{rev}:{log}")]).is_ok();
+    let since = repo::git_in(&root, &["log", "-1", "--format=%h", "--", log]).unwrap_or_default().trim().to_string();
+    let found = match () {
+        _ if root.join(log).exists() => Some("on disk".to_string()),
+        _ if at("HEAD") => Some("in HEAD".to_string()),
+        _ if at(LAST) => Some(format!("in abo's last commit, {LAST}")),
+        _ if !since.is_empty() => Some(format!("in the history of HEAD, changed by commit {since}")),
+        _ => None,
+    };
+    if let Some(at) = found {
+        bail!("these books have a log, abo.log, already, {at}: `abo upgrade` gives a log once, to books kept before it; `abo restore` writes the books from their log");
+    }
+    // A shallow clone holds too little history to sign comments by (§9, 3).
+    if repo::git_in(&root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+        bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with `git fetch --unshallow`, then upgrade");
     }
     // A change not committed: mended first, with the abo that made the books.
     let status = repo::git_in(&root, &["status", "--porcelain", "--untracked-files=no", "--", "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"])?;
@@ -54,7 +70,8 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     // write back, said by its file and line.
     let kept = text::render(&text::Noted { books: books.clone(), notes: old.books.notes.clone() });
     let mut stray: Vec<(String, usize, Vec<String>)> = vec![];
-    for (name, body) in disk.iter().filter(|(k, _)| (k.starts_with("journal/") && k.ends_with(".journal")) || matches!(k.as_str(), "abo.toml" | "partners.toml")) {
+    let noted = |k: &str| (k.starts_with("journal/") && k.ends_with(".journal")) || k.ends_with(".toml");
+    for (name, body) in disk.iter().filter(|(k, _)| noted(k)) {
         let toml = name.ends_with(".toml");
         let mut ours: std::collections::HashMap<&str, usize> = Default::default();
         for l in kept.get(name).into_iter().flat_map(|t| t.lines()) {
@@ -115,14 +132,14 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     };
     let notes_of = &old.books.notes;
     for (id, n) in notes_of.entries.iter().filter(|(id, _)| **id < first) {
-        let mut ls: Vec<&str> = n.before.iter().map(String::as_str).collect();
-        ls.extend(n.on.inline.iter().map(String::as_str));
+        said(&mut inbox, format!("above entry {id}"), n.before.iter().map(String::as_str).collect());
+        let mut ls: Vec<&str> = n.on.inline.iter().map(String::as_str).collect();
         ls.extend(n.on.lines.iter().map(String::as_str));
         for s in n.postings.values() {
             ls.extend(s.inline.iter().map(String::as_str));
             ls.extend(s.lines.iter().map(String::as_str));
         }
-        said(&mut inbox, format!("above entry {id}"), ls);
+        said(&mut inbox, format!("in entry {id}"), ls);
     }
     for (year, ls) in &notes_of.ends {
         said(&mut inbox, format!("at the end of journal/{year:04}.journal"), ls.iter().map(String::as_str).collect());
@@ -151,47 +168,67 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let state = model::parse(&opening).map_err(|e| anyhow::anyhow!("the opening does not read back: {}; this is a bug in abo", e.join("; ")))?;
     let stamp = repo::Stamp::now(&root)?;
     let argv = vec!["init".to_string(), format!("--from={OPENING}")];
-    let log = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), Some(&crate::store::sha256(json.as_bytes())), &argv).map_err(anyhow::Error::msg)?;
+    let log_text = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), Some(&crate::store::sha256(json.as_bytes())), &argv).map_err(anyhow::Error::msg)?;
     if !inbox.is_empty() && root.join(HAND).exists() {
         bail!("{HAND} is there already; move it out of the books first");
     }
+    if root.join(OPENING).exists() {
+        bail!("{OPENING} is there already; move it out of the books first");
+    }
     let what = "Give the books a log";
     let msg = crate::store::message(what, &[(&argv, what)]);
-    // Written, then committed; failed, put back as it was.
-    let written = (|| -> Result<()> {
-        // abo's files from the log: written whole; those it writes no more taken out.
-        let new = model::render(&state);
-        for k in crate::store::text_files(&root)?.keys().filter(|k| !new.contains_key(*k)) {
-            std::fs::remove_file(root.join(k))?;
+    // The commit made in git's store alone, the hand journal in it, then
+    // HEAD and abo's last commit moved to it at once: stopped before, the
+    // books are as they were; after, the commit holds the whole upgrade.
+    // The files on disk are written from it last.
+    let mut files: Vec<(&str, &[u8])> = vec![];
+    let new = model::render(&state);
+    files.extend(new.iter().map(|(k, v)| (k.as_str(), v.as_bytes())));
+    files.push((OPENING, json.as_bytes()));
+    files.push((log, log_text.as_bytes()));
+    if !inbox.is_empty() {
+        files.push((HAND, inbox.as_bytes()));
+    }
+    let gone: Vec<String> = crate::store::text_files(&root)?.into_keys().filter(|k| !new.contains_key(k)).collect();
+    let old_head = repo::git_in(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let index = repo::git_in(&root, &["rev-parse", "--path-format=absolute", "--git-path", "abo-upgrade-index"])?.trim().to_string();
+    let _ = std::fs::remove_file(&index);
+    let made = (|| -> Result<String> {
+        let env = [("GIT_INDEX_FILE", index.clone())];
+        repo::git_env(&root, &["read-tree", "HEAD"], &env)?;
+        let mut info = String::new();
+        for k in &gone {
+            info += &format!("0 {}\t{k}\n", "0".repeat(40));
         }
-        for (k, v) in &new {
-            write(&root, k, v.as_bytes())?;
+        for (k, bytes) in &files {
+            let blob = git_input(&root, &["hash-object", "-w", "--no-filters", "--stdin"], &[], bytes)?;
+            info += &format!("100644 {}\t{k}\n", blob.trim());
         }
-        write(&root, OPENING, json.as_bytes())?;
-        write(&root, crate::log::PATH, log.as_bytes())?;
-        let mut add = vec!["add", "-A", "--force", "--"];
-        add.extend(["abo.log", OPENING, "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"].into_iter().filter(|p| root.join(p).exists()));
-        repo::git_in(&root, &add)?;
-        repo::git_env(&root, &["commit", "-q", "-m", &msg], &stamp.env())?;
-        repo::git_in(&root, &["update-ref", LAST, "HEAD"])?;
-        Ok(())
+        git_input(&root, &["update-index", "--index-info"], &env, info.as_bytes())?;
+        let tree = repo::git_env(&root, &["write-tree"], &env)?;
+        let commit = repo::git_env(&root, &["commit-tree", tree.trim(), "-p", &old_head, "-m", &msg], &stamp.env())?.trim().to_string();
+        // What writing the files out would meet, before anything moves.
+        repo::git_in(&root, &["read-tree", "-n", "-m", "-u", &old_head, &commit])?;
+        Ok(commit)
     })();
-    if let Err(e) = written {
-        let _ = repo::git_in(&root, &["reset", "-q", "--hard", "HEAD"]);
-        let _ = std::fs::remove_file(root.join(OPENING));
-        let _ = std::fs::remove_file(root.join(crate::log::PATH));
-        return Err(e);
+    let _ = std::fs::remove_file(&index);
+    let new_head = made?;
+    {
+        let _held = Unstopped::new();
+        let refs = format!("start\nupdate HEAD {new_head} {old_head}\nupdate {LAST} {new_head}\nprepare\ncommit\n");
+        git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes())?;
+        repo::git_in(&root, &["read-tree", "-m", "-u", &old_head, &new_head])
+            .with_context(|| format!("the books' commit {new_head} holds the upgrade, but its files were not written: `git read-tree -m -u {old_head} HEAD` writes them"))?;
     }
     let mut said = vec![];
     if !inbox.is_empty() {
-        write(&root, HAND, inbox.as_bytes())?;
         let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
         let what = [count(hand.len(), "entry typed by hand", "entries typed by hand"), count(notes, "note", "notes")].into_iter().flatten().collect::<Vec<_>>().join(" and ");
         let then = match hand.is_empty() {
             true => "kept there for you, read by no one",
             false => "`abo check` says the command that books each entry",
         };
-        said.push(format!("{HAND}: {what}, written there; {then}; abo commits the file never"));
+        said.push(format!("{HAND}: {what}, written there; {then}; committed with the upgrade, and by abo never again"));
     }
     let commit = repo::git_in(&root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
     Ok((commit, said))
@@ -234,10 +271,44 @@ fn comment_of(line: &str, toml: bool) -> &str {
     at.map_or(line, |(i, _)| &line[i..])
 }
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
-    let at = root.join(rel);
-    if let Some(d) = at.parent() {
-        std::fs::create_dir_all(d)?;
+/// git run in `root` with `input` on its standard input.
+fn git_input(root: &Path, args: &[&str], env: &[(&str, String)], input: &[u8]) -> Result<String> {
+    use std::io::Write as _;
+    let mut child = repo::git()
+        .current_dir(root)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("running git")?;
+    child.stdin.take().context("running git")?.write_all(input)?;
+    let out = child.wait_with_output()?;
+    let doing = args.first().copied().unwrap_or_default();
+    anyhow::ensure!(out.status.success(), "git {doing}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// While held, Ctrl-C and the signals a terminal or a shutdown sends are
+/// ignored, by abo and by the git it runs: what moves HEAD and writes the
+/// files out is not stopped half way but by SIGKILL.
+struct Unstopped(Vec<(nix::sys::signal::Signal, nix::sys::signal::SigHandler)>);
+
+impl Unstopped {
+    fn new() -> Unstopped {
+        use nix::sys::signal::{signal, SigHandler, Signal};
+        let held = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT];
+        // SAFETY: SIG_IGN, no handler run.
+        Unstopped(held.into_iter().filter_map(|s| unsafe { signal(s, SigHandler::SigIgn) }.ok().map(|h| (s, h))).collect())
     }
-    std::fs::write(&at, bytes).with_context(|| rel.to_string())
+}
+
+impl Drop for Unstopped {
+    fn drop(&mut self) {
+        for (s, h) in &self.0 {
+            // SAFETY: the handler that was there put back.
+            let _ = unsafe { nix::sys::signal::signal(*s, *h) };
+        }
+    }
 }

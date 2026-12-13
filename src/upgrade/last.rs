@@ -25,9 +25,15 @@ pub(super) const BEHIND: &str = "is behind abo's last commit";
 pub(crate) enum Part {
     /// An entry or a statement, by its key: its block, or none.
     Block(Key),
-    /// An entry typed by hand into the closed period: its file and block,
-    /// taken out.
+    /// An entry typed by hand with an `id:` tag: its file and block, taken
+    /// out.
     Typed(String, String),
+    /// An entry typed by hand into the closed period, by its file: carried
+    /// to the hand journal by the upgrade (MODEL.md §9).
+    Closed(String),
+    /// An entry of abo's whose notes alone differ, by its id: carried to
+    /// the hand journal by the upgrade (MODEL.md §9).
+    Notes(model::EntryId),
     /// A file abo alone writes, whole, or none.
     File(String),
     /// A document's bytes.
@@ -435,10 +441,16 @@ fn found(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, dis
                     format!(": it is described {:?}, where it held {:?}", i.description, w.description)
                 } else if w != i || derived(w) && text(&then) != text(&now) {
                     ": its postings or tags".to_string()
+                } else if inner(&h.books).0 == inner(books).0 {
+                    ": its notes".to_string()
                 } else {
                     ": its comments or notes".to_string()
                 };
-                add(format!("{}: {}, which abo's last commit holds, was changed by hand{how}; {RESTORE}", file(&now), name(&h.books, id, w)), Part::Block(key));
+                let part = match how.as_str() {
+                    ": its notes" => Part::Notes(id),
+                    _ => Part::Block(key.clone()),
+                };
+                add(format!("{}: {}, which abo's last commit holds, was changed by hand{how}; {RESTORE}", file(&now), name(&h.books, id, w)), part);
             }
             (Some(w), None) => add(format!("{}: {}, which abo's last commit holds, was taken out by hand; {RESTORE}", file(&then), name(&h.books, id, w)), Part::Block(key)),
             (None, Some(i)) if id <= given => add(format!("{}: {}, an id abo gave and took back, which abo's last commit holds no entry of; {RESTORE}", file(&now), name(books, id, i)), Part::Block(key)),
@@ -482,7 +494,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, dis
                     continue;
                 }
                 let at = s.start + block.iter().position(|l| *l == head).unwrap_or(0) + 1;
-                add(format!("{k}:{at}: {:?}, an entry typed by hand in the period abo's last commit holds closed through {c}; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Typed(k.clone(), block.join("\n")));
+                add(format!("{k}:{at}: {:?}, an entry typed by hand in the period abo's last commit holds closed through {c}; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Closed(k.clone()));
             }
         }
     }

@@ -109,7 +109,9 @@ impl Old {
             books.entries.resize_with(given, || model::Entry::gone().into());
         }
         // What differs from abo's last commit in what abo alone writes.
-        problems.extend(differences.iter().map(|d| d.said.clone()));
+        // But notes inside abo's entries and entries typed by hand into the
+        // closed period, which the upgrade carries to the hand journal.
+        problems.extend(differences.iter().filter(|d| !matches!(d.part, last::Part::Notes(_) | last::Part::Closed(_))).map(|d| d.said.clone()));
         // What hledger reads, where the text is not as abo writes it: as abo
         // reads it, or said, and mended by hand (MODEL.md §8).
         // hledger reads the files on disk: a block set aside, said as a
