@@ -274,7 +274,10 @@ fn postings_with<S: AsRef<str>>(default: Option<&str>, places: impl Fn(&str) -> 
     let mut sums = std::collections::BTreeMap::<String, Decimal>::new();
     for (_, a, c) in &read {
         if let Some(w) = c.as_ref().or(a.as_ref()) {
-            *sums.entry(w.commodity.clone()).or_default() += w.quantity;
+            let sum = sums.entry(w.commodity.clone()).or_default();
+            // ponytail: a sum past what a Decimal holds is left short; only
+            // amounts far past I-K3's bound reach it, and I-K3 refuses them.
+            *sum = sum.checked_add(w.quantity).unwrap_or(*sum);
         }
     }
     // To the places of the commodity, or of the amounts typed in it.

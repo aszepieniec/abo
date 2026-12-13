@@ -8860,3 +8860,15 @@ fn check_says_what_holds_undo_up_once() {
     let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
     assert_eq!(said.matches("`abo undo` takes nothing back").count(), 1, "{said}");
 }
+
+// ---- found by abo-web's property test: amounts summed past what a Decimal holds ----
+
+#[test]
+fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
+    let dir = books("ovf-sum", &["--vat", "none"]);
+    let big = "Expenses:General=74725333819939308057232671146";
+    let out = run(&dir, &["bill", "--ni", "--date", "2026-01-05", "--desc", "X", big, big, "Liabilities:Payable"]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("I-K3") && !said.contains("overflow"), "{said}");
+}
