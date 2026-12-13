@@ -798,37 +798,27 @@ then.
 
 ### 2.11 The hand journal
 
-**The hand journal** is the file `journal/hand.journal`, the person's own.
-abo never writes it, commits it or takes it out, and the state holds nothing
-of it. It holds entries and comments, as hledger reads them, and no
-directive (`account`, `commodity`, `P`, `include`, `alias` and the rest),
-since a directive there would change how hledger reads abo's journals.
+**The hand journal** is the file `journal/hand.journal`, the person's own:
+entries they have typed and abo has not yet booked. abo never writes it,
+commits it or takes it out, and the state holds nothing of it. No journal
+includes it and no report reads it: its entries count in nothing until abo
+books them.
 
-hledger reads it after abo's journals: every report abo makes, `abo
-balance` and `abo register` among them, gives hledger `journal/main.journal`
-and then the hand journal, where it is there. So its entries count in every
-report, as hledger reads them, and in nothing else: not on the Bills or
-Invoices pages, not in what a debt has open, and in no rule of §4.
+abo reads it alone, as hledger reads a journal (`hledger print -O json -f
+journal/hand.journal`), and says, for each entry, the command that books it:
+`abo bill …` where its postings read as a bill's, or a bill paid when it
+came (G-O13); else `abo post …`; written out whole, as the log writes a
+command (§5.4). The person runs the command, and takes the entry out of the
+file. An entry whose date, accounts and amounts an entry of abo's has is
+said to be booked already, to take out of the file. Text hledger cannot
+read is said at its line. `abo check` and the pages say it all, but it is
+no problem of the books (§8): it holds nothing up, and `abo check` does not
+fail for it.
 
-abo reads it only through hledger (`hledger print -O json`). Each entry in
-it is checked as `abo post` would book it on the books as they stand, today,
-one after another in the file's order; one that `post` would refuse is a
-problem at its line, naming the rules it breaks (§8). So is a directive, and
-an entry whose date, description and postings are those of an entry of
-abo's, as it is then booked twice. Such a problem holds no change of abo's
-up: it is mended in the hand journal, by whoever keeps it.
-
-An entry of the hand journal becomes one of abo's by `abo post
---from=<line>`, which books the entry at that line as `abo post` would, and
-logs it with every part written out (§5.4), so that the log never reads the
-hand journal. The person then takes it out of their file, which abo does
-not do: until then the entry is booked twice, and said to be.
-
-A **note**, a person's remark on an entry, an account or a period, is a
-comment in the hand journal. abo reads none: no rule names one, no
-operation is taken or refused for one, and no page shows one. A note
-written into one of abo's files is a change abo did not make, and goes when
-abo writes that file again (§8).
+A **note**, a person's remark on an entry, an account or a period, may be
+kept in the hand journal as a comment. abo reads none, and no one else
+does. A note written into one of abo's files is a change abo did not make,
+and goes when abo writes that file again (§8).
 
 ---
 
@@ -883,7 +873,7 @@ not in the books.
 | G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there; its entries count in reports as hledger reads them, and one `post` would refuse, a directive, or an entry booked twice is a problem at its line, which holds no change of abo's up | §2.11 | `the_hand_journal_is_the_persons` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
@@ -987,7 +977,7 @@ does, and that the books do not depend on the tree.
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
 | G-O6 | Changes sent at once are each made, one after another | §5 | `changes_at_once_are_each_made` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
-| G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written out whole, a document named where it is filed, so that the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `abo-web::the_web_is_the_model` |
+| G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that replaying the log gives the state the live run gave, and the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
 | G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
@@ -1719,9 +1709,12 @@ changed or taken out after. A line is seven fields, separated by tabs:
 | file | the SHA-256 of the one file the line writes beside the state — a document filed, an invoice's or a credit note's PDF, the opening (§9) — else empty |
 | command | the command, as `command::shell` writes it, a newline in a word written `\n` |
 
-The command is the one that makes the change on any later day: every
-default it used written out, a document named by the path it is filed at,
-an invoice to a partner with the customer and tax number it copied. A name,
+**The command is written resolved**: every value the operation took that
+the CLI or a form read from the books or the day — a date, a default, a
+template's field, a partner's address, a price, an answer to a question —
+is written out in it, a document named by the path it is filed at. So the
+command makes the same change on any later day, on the same state, and
+replaying the log gives the state the live run gave. A name,
 email or user that holds a tab or a newline is refused, as no line could
 hold it. A document is known to the state by its hash, which the file field
 gives; its bytes are not needed to replay the log, only to write the file
@@ -1861,9 +1854,10 @@ Seven workflows change shape under the model:
   editing `abo.toml`; a period closed is not reopened (N6).
 - **Undo** (F2). Only the last change, while nothing has happened since.
   Anything older is reverted.
-- **Writing in the journal** (F8). An entry or a note of one's own goes in
-  the hand journal (§2.11). abo's files are abo's alone: a change typed
-  into one changes nothing, and goes when abo writes the file again (§8).
+- **Writing in the journal** (F8). An entry typed by hand goes in the hand
+  journal, where abo says the command that books it (§2.11). abo's files
+  are abo's alone: a change typed into one changes nothing, and goes when
+  abo writes the file again (§8).
 - **Correcting an invoice that has been paid** (F5). Its payments are reverted
   first; then it is credited (I-R3). Today a credit note is taken with
   payments standing, and leaves the receivable below nought.
@@ -1885,7 +1879,7 @@ abo.toml                     # the configuration, written by render
 journal/main.journal         # includes accounts.journal, then each year, in order; then, when the last id given is a gap, `; next id: N`
 journal/accounts.journal     # declarations, written by render
 journal/2026.journal         # the year's entries and statements
-journal/hand.journal         # the person's own, which abo never writes (§2.11)
+journal/hand.journal         # the person's own entries, not yet booked; abo never writes it, no report reads it (§2.11)
 invoices/2026/2026-0017.json # invoice 2026-0017's content and its PDF's hash, written by render
 invoices/2026/2026-0017.pdf  # made at issue, kept as made
 bills/2026/…                 # bills' and plain entries' documents, kept as they came; known by their hash
@@ -2158,7 +2152,7 @@ bill says, and a plain entry's what its link says (§2.4).
 A **problem** is a place — a file, and a line where there is one — and what
 is wrong there. `abo check` lists them, each with its mend, and fails exactly
 while one is there; every page says the books hold problems, with a link to
-the list; pages and reports still read the books. There are five kinds, each
+the list; pages and reports still read the books. There are four kinds, each
 with one mend.
 
 1. **A file of abo's differs from what abo writes**: a file `render` writes
@@ -2193,11 +2187,7 @@ with one mend.
    books from before do not declare goes ahead; an entry booked on top of
    one that does not balance does not. While one is I-K3's or I-D1's, no
    change is made.
-5. **The hand journal holds a problem** (§2.11): an entry `post` would
-   refuse, a directive, an entry booked twice, or text hledger cannot read.
-   It is mended there, by whoever keeps it, and holds no change of abo's up.
-   Where hledger cannot read it, no report is made until it is mended; the
-   other pages show the books.
+What abo says of the hand journal (§2.11) is no problem of the books.
 
 `abo restore` changes no state and appends no line: it writes abo's files
 from the log, and commits them with `abo restore` as their command. It
@@ -2243,7 +2233,7 @@ refuses them, naming it. `abo upgrade` gives them a log, in one commit:
    history, a rule broken, a change not committed. Those are mended first,
    with that abo.
 2. It writes the hand journal, new: each entry typed by hand, its lines as
-   typed, then each note, as an hledger comment that says where it stood
+   typed, for the person to book (§2.11), then each note, as an hledger comment that says where it stood
    (`; above entry 412:`, `; on account Assets:Bank:`).
 3. It signs a comment an abo before 2026-12-13 wrote without its writer
    from abo's history, as that abo's `abo tidy` did; one that history cannot

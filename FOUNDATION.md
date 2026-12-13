@@ -15,16 +15,16 @@ Decided by the user on 2026-12-13, then settled here; each the simplest choice t
 3. **`abo.log` is the state**: `replay(log)`, the journals rendered from it — replay is guaranteed already (G-O8), so it needs no second format.
 4. **Line**: seven tab-separated fields, date, name, email, gateway user, `before`, file, command — the command is the commit message's text, one string for G-O8 and replay.
 5. **Append-only, hash-chained**: `before` is 16 hex digits of the SHA-256 of the line above — catches lines merged, moved, changed or taken out without reading git's history.
-6. **`command::ops` inverts `command::argv`**, given the line's file hash and writer — the command format must stay readable for G-O8 anyway.
+6. **Commands are logged resolved**: every default the CLI or a form read from the books or the day written out, so `command::ops` (the inverse of `command::argv`) replays the live state — G-O8 asks every part written out already; property `replay_gives_the_live_state`.
 7. **Comment writers from the log line**; `; by:`/`; user:`/`; at:` leave `render` — the line already holds name, email, user and date.
 8. **`refs/abo/last` stays, for its log and lost bytes only**: the log on disk must extend its log — a reset would give ids and invoice numbers again; no ancestry is read.
 9. **Line and commit agree by construction**: both written from one value, checked by a property (`each_commit_holds_its_line`) — a check at run time would read history again.
 10. **Undo is the line `abo undo`**, replayed as `undo(after, before)`, so undo of undo is redo; other files as `git revert` writes them; defined while HEAD appended the last line.
-11. **`abo restore` writes abo's files from replay**, appends no line, and takes in `abo tidy` — both now write the files again.
-12. **Hand journal `journal/hand.journal`, given to hledger as a second `-f`**, not included by `main.journal` — so abo never writes it, not even to create it, and `render(m)` stays whole.
-13. **Hand entries count in reports, as hledger reads them, and nowhere else**; each checked as `abo post` would book it, with directives and duplicates of abo's entries — problems there hold nothing up.
-14. **`abo post --from=<line>`** books one, logged written out; the person takes it out, and the duplicate check says so until they do.
-15. **Notes: the hand journal only** — no mechanism; `abo comment` stays on bills and invoices.
+11. **`abo restore` writes abo's files from replay**, appends no line; `abo tidy` is retired in its favour (decided by the user).
+12. **The hand journal `journal/hand.journal` is an inbox, not part of the books** (decided by the user): no journal includes it, no report reads it — so abo never writes it, and reports are abo's books alone.
+13. **abo reads it alone (`hledger print -f journal/hand.journal`) and says, for each entry, the full command that books it**: `abo bill …` where it reads as a bill (as G-O13), else `abo post …`; the person runs it and deletes the entry — a full command line needs no new flag, so `post --from` is dropped.
+14. **Duplicate check kept** (decided by the user): an entry abo's books already hold — same date, accounts and amounts — is said as booked, to delete from the file. Nothing about the hand journal is a problem of the books or holds anything up.
+15. **Notes: kept by the person in the hand journal if they wish, read by no one**; `abo comment` stays on bills and invoices.
 16. **Documents**: the command names the path, the file field the full hash of a document, PDF or opening — replay needs only the hash.
 17. **Closed periods, prices, declarations: lines like any**, their conditions checked when made, not in replay; the hand journal declares nothing.
 18. **Copies by fast-forward only**; merges caught by the chain; P0–P4 and the `: abo-tree` message line go.
@@ -42,19 +42,21 @@ the chain, append, read. Every commit appends a line: `init` the first,
 writer) -> Vec<Op>`; `replay(log) -> Books`, in place, unchecked, `check`
 once. New properties `commands_read_back_as_written`,
 `each_commit_holds_its_line`, `the_log_replays_to_the_books` (replay equals
-`read` of the files after every step of every plan). G-O8's `replayed` reads
+`read` of the files after every step of every plan), and
+`replay_gives_the_live_state` (the log, replayed in fresh books on a later
+day, gives the state each live run gave, CLI and forms alike). G-O8's `replayed` reads
 `abo.log`. Replay timed on a 5 000-line log.
 
 **Phase 2, the log is the state.** `Store::open` replays; abo's files
 compared byte for byte with `render`; `abo restore` rewritten; `abo tidy`,
 the offer gate, protected differences, notes and writer lines in journals
-go. Hand journal: two `-f`, the checks of §2.11, `post --from`. `abo
+go. Hand journal: read alone, each entry offered its full command, the duplicate check. `abo
 upgrade`: the old reader (`store/last.rs` and the parts of `text.rs` and
 `store.rs` below) moves whole into `src/upgrade/`, called by upgrade alone.
 abo-web switches in the same change; WORKFLOWS (A2, F2, F8), DESIGN and
 README follow.
 
-**Phase 3, removal, once the user's books are upgraded.** `src/upgrade/`,
+**Phase 3, removal, once the user's books and the abo.money deployment are upgraded** (decided by the user). `src/upgrade/`,
 `from_history`, the `.abo/log.jsonl` reader and `lines_at`'s two-line
 commands go; books with no log are refused, naming the release that
 upgrades them.
@@ -77,7 +79,8 @@ upgrades them.
   `open`, `restore`, `hand_edit` (a change not committed in abo's files),
   `mends` (its form half goes), `write_lines` (appends the line, stamps no
   writer), `undo`, `undo_refused`, `lines`/`lines_at` (read `abo.log`).
-  `hledger_entries` to `src/hand.rs`; `hledger` passes the hand journal.
+  `hledger_entries` to `src/hand.rs`, which reads the hand journal alone and
+  writes each entry's command.
   Kept: `commit_as`, `recover`, `begin`, `end`, `converts`, `under_way`,
   `init` (writes the first line), `import`, `update`.
 - `src/model/text.rs`, about 900 of 1656 lines: `parse_noting` (becomes
@@ -113,7 +116,8 @@ upgrades them.
   `every_command_check_offers_runs` shrink to the fixed offers.
 - `tests/fuzz/history.py`: its hand-edit cases go; it replays `abo.log`.
 - New: `restoring_is_idempotent`, `a_broken_log_is_written_back`,
-  `the_hand_journal_is_the_persons`, `old_logs_replay_as_made` and upgrade
+  `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command`,
+  `replay_gives_the_live_state`, `old_logs_replay_as_made` and upgrade
   fixtures (old books in; opening, hand journal and log out).
 
 ## abo-web
@@ -126,7 +130,7 @@ upgrades them.
 - Banner and `AmissKind`: "Not as abo writes them" and "Changed outside
   abo" become one case, abo's files differing, with **Write them again**
   (`/restore`, admin) in place of `/tidy`; hand-journal problems a line of
-  their own, holding nothing up.
+  their own: each entry's command, holding nothing up.
 - `change_as`, `undo`, `undo_refused`, `update`, `import`, `init` keep
   their signatures; `tests/props.rs`'s `the_web_is_the_model` also checks
   one log line per change.
@@ -136,16 +140,16 @@ upgrades them.
 - **A command's meaning is frozen**: a change to rounding, a default or N12
   silently changes every old log's state. Guard: fixture logs with their
   rendered files (`old_logs_replay_as_made`).
-- **`ops` must invert `argv` exactly**: a default the CLI reads from the
-  books and does not write out — a template, a partner's address, a
-  prompt's answer — makes replay drift. Guard: the property over plans and
-  forms.
+- **Commands must be logged resolved**: a default the CLI or a form reads
+  from the books and does not write out — a template, a partner's address,
+  a prompt's answer — makes replay drift. MODEL §5.4 makes it a rule; guard:
+  `replay_gives_the_live_state` over CLI plans and web forms.
 - **Cost**: `apply` clones `Books` per operation today, so replay is O(n²)
   unless applied in place; phase 1 measures before phase 2 relies on it.
 - **The upgrade runs once on real books**: run on a copy first; the old
   reader stays until done.
-- **A hand entry breaking one of abo's balance assertions stops hledger's
-  reports**: said at its line; the pages that read the state still show.
+- **An entry typed but not yet booked counts nowhere**: the person must run
+  the offered command; `abo check` lists every such entry until then.
 - **`refs/abo/last` is local**: a fresh clone is unguarded against a reset
   until abo's first commit there, as today.
 - **`abo.log` matches common `*.log` ignore patterns**: abo adds it with
