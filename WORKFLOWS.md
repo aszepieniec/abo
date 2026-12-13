@@ -776,6 +776,7 @@ wrong and stuck findings, each verified before it is counted):
 | 18, d7f9d4b | 9 | 8 (89%) | 1 | 8 |
 | 19, c0b47d9 | 15 | 13 (87%) | 2 | 7 |
 | 20, 17692da | 18 | 15 (83%) | 3 | 4 |
+| 21, 36eb30a | 23 | 17 (74%) | 6 | 9 |
 
 **Families**, as of 2026-12-07:
 
@@ -917,6 +918,24 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 21, on the foundation (36eb30a): found 2026-12-13
+
+Old books upgraded with every report equal, then half a year of work checked
+by hand; replay byte for byte; about 400 random kills never left books
+broken. Twenty-three findings, each reproduced twice: most in setups of
+several copies (a second branch of the home, a clone used as a home, a
+detached HEAD or a branch without upstream in a clone, a home with a working
+tree taking pushes), the rest at the edges of one copy (a kill between the
+commit and refs/abo/last, abo.toml and abo.log removed by hand, an unborn
+HEAD), the inbox (date order against file order, an include of abo's
+journals, a posting's date) and the upgrade (books copied with `cp -a`, a
+typed entry breaking a rule, an upgrade in a clone not pushed).
+
+**Decided by the user (2026-12-13): two setups, then release.** abo works
+in two setups and refuses every other with the mend named: books that are
+their own home, and clones of a bare home on one branch. The release
+follows one round on those two setups that finds nothing wrong or stuck.
 
 ## Swarm round 20, on the foundation (17692da): found 2026-12-13
 
