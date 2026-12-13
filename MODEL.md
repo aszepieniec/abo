@@ -2,12 +2,12 @@
 
 DESIGN.md says how abo is built and why; WORKFLOWS.md what it is for. This
 document defines what the books *are*: a set of states, the invariants every
-state satisfies, the operations that take one state to the next, and the one
-text that represents each state. Where it departs from how abo works today, it
+state satisfies, the operations that take one state to the next, the log
+that keeps them, and the text abo writes for each state. Where it departs from how abo works today, it
 says so.
 
 The definitions are also code: `src/model`, whose types, `check`, `apply`,
-`render` and `parse` are the ones below, and whose tests are the claims this
+`render`, `parse` and `replay` are the ones below, and whose tests are the claims this
 document makes (§11). Where the two differ, the code is wrong or this is, and
 a test is what says which.
 
@@ -18,24 +18,28 @@ a test is what says which.
 **The model** is a set M of states. A state `m ∈ M` is a value of the type
 `Books` below whose invariants (§4) all hold.
 
+**The log** is the file `abo.log` in the books: a list of lines, oldest
+first, one for each change abo made, each holding the command that made it
+(§5.4). A line is only ever added at its end.
+
+**Replay** is a function `replay: Log → Books`, the state the log's
+commands make, run in order from empty books (§5.4). The books' state is
+`replay(log)`: no other file, and no commit, says what the books hold.
+
 **The representation** is a function `render: Books → Files`, from a state
-to the contents of the text files in the books' directory: `abo.toml`, the
-journal, each invoice's `.json`, `partners.toml`, each agreement's
-`contracts/<id>.toml`, `bills/index` and `contracts/index`. It is injective: two
-different states render to different files. The image of `render` is the set
-of *canonical* files. The binary files — bills' and agreements' documents,
-invoices' PDFs —
-are not rendered but kept as they came or were made; the state holds the hash
-of each (§2.5).
+to the text files abo writes (§7.1): `abo.toml`, the journal, each
+invoice's `.json`, `partners.toml`, each agreement's `contracts/<id>.toml`
+and the indexes. abo writes each as `render(replay(log))` has it, and reads
+none of them back. The binary files — bills' and agreements' documents,
+invoices' PDFs — are not rendered but kept as they came or were made; the
+state holds the hash of each (§2.5).
 
 **Reading** is a function `parse: Files → Books ∪ {Problems}`, with
 
     parse(render(m)) = m        for every m ∈ M.
 
-On files that are not canonical — a hand edit, books written by an older abo —
-`parse` returns the state it can read and the list of places where the files
-depart from canonical form, each named by file and line. It never refuses to
-read the books on that account (§8).
+It has one use: the opening of books kept before the log, whose state is
+read from the files an older abo wrote (§9).
 
 **An operation** is a partial function `M → M`: defined where its
 preconditions hold, and then giving a state that again satisfies every
@@ -69,18 +73,18 @@ says only that an input is well formed, or that a check agrees.
 
 The model may use hledger to compute balances and reports. It may not use
 hledger to decide any fact of its own — which entries are invoices, what a
-payment pays, whether something is reversed. Those are read by `parse` alone.
+payment pays, whether something is reversed. Those are read by `replay` alone.
 
 Three consequences follow from the definitions, and are why they are chosen:
 
 - A disagreement between two parts of abo about what the books say is
-  impossible: there is one `parse`, and every page, command and check reads
+  impossible: there is one `replay`, and every page, command and check reads
   its result.
 - A rule is stated once, as an invariant of M, and holds whichever command
   makes the change, because every command is an operation and an operation
   preserves the invariants.
-- A text abo did not write is recognisable as such, because it is not
-  canonical.
+- A change to abo's files that abo did not make changes no state: the files
+  then differ from `render(replay(log))`, and abo writes them again (§8).
 
 ---
 
@@ -107,7 +111,6 @@ struct Books {
     agreements:  Map<Id, Agreement>,                          // contracts with partners, in versions (§2.9)
     comments:    Map<usize, Comment>,                         // what people said of bills and invoices (§2.10)
     moved:       Map<Account, Account>,                       // accounts moved, still declared, and where to (§5.1)
-    notes:       Notes,                                       // the journals' comments, which abo reads nothing of (§2.11)
 }
 ```
 
@@ -164,7 +167,7 @@ own balance holds on the posting's date; and `A` itself is taken only while
 it holds no other commodity on any later day, so that a posting dated back
 never leaves it holding two. A posting to `A:C` in `C` goes
 where one to `A` in `C` does. So `Assets:Bank`, holding EUR, takes CHF as
-`Assets:Bank:CHF`, and only `Assets:Bank` and CHF are declared by hand;
+`Assets:Bank:CHF`, and only `Assets:Bank` and CHF are declared by command;
 emptied, it takes EUR again itself.
 
 Postings go to leaves alone (I-A2), a leaf being an account with none under
@@ -433,7 +436,7 @@ a PDF is filed with its entry or after it, never before, and is dated as it:
 the company has its PDF in hand when it books it, so none waits to be
 booked. Beside abo's own `invoices/2026/2026-0017.pdf`, which has no date in
 front, it is never one of those. The hash is a check: the file at that path has it, or
-`parse` reports it (§8). One map holds both, so a file is filed once, as an
+abo says it does not (§8). One map holds both, so a file is filed once, as an
 entry's document or as an agreement's, not as both.
 
 The document names its entry, not the entry its document: a booking and its
@@ -546,7 +549,7 @@ and the company's template, and kept as made; a credit note's from the
 invoice's content, negated, and its note. It is not made again: the template
 is the company's to change, and an invoice already sent must not change with
 it. Its hash is a check, so that a PDF changed or lost since is a problem
-`parse` reports (§8).
+abo reports (§8).
 
 Every invoice in the books is one abo issued, so every invoice has both. An
 invoice issued elsewhere — before abo, or by other software — is not an
@@ -773,7 +776,7 @@ A **comment** is a text a person wrote of one bill or one invoice:
 
 ```rust
 struct Comment {
-    of:   EntryId,         // a Bill or an Invoice entry
+    of:   EntryId,         // a Bill, an Invoice or an External entry
     text: Lines,           // not empty; no U+A789 (§7.2)
     by:   Option<Writer>,  // name, email, gateway user if any, date
 }
@@ -781,117 +784,59 @@ struct Comment {
 
 A comment's id is one more than the highest id held; the id of the last
 comment taken out is therefore given again. Nothing but `uncomment` names a
-comment.
+comment, and only `comment` and `uncomment` change one; abo-web calls them.
 
-Only `comment` and `uncomment` change a comment (§8, P2); abo-web calls
-them. Its *writer* is the author, author date and gateway user, if any, of
-the commit `comment` makes, written under it (§7.2), read from there alone,
-kept by undo, redo, tidy and restore; refused if it holds a comma, `<` or
-`>`, which end a tag's value, a name and an email.
+Its **writer** is the name, email, gateway user and date of the log line
+whose `comment` added it (§5.4). Replay sets it from the line, so undo, redo
+and restore keep it as they keep the line. It is none only for a comment
+that an opening holds without one (§9).
 
-Comments an abo before 2026-12-13 wrote lack `; by:`, not as abo writes
-them (§8). `abo tidy` writes it once from the latest commit of abo's in
-`refs/abo/last`'s history that `comment` made giving the id, read from its
-subject or, reworded, its `; comment:` tag; else `; by:` alone (P1).
+A comment moves nothing and is not an entry. It is written in the journal,
+under the entry it is on (§7.2), for whoever reads the journal; that entry's
+text therefore changes when a comment on it is added or taken out, and only
+then.
 
-A comment moves nothing and is not an entry, but it is written in the
-journal, as lines of the block of the entry it is on (§7.2). That entry's
-text therefore changes when a comment on it is added or taken out, and
-only then.
+### 2.11 The hand journal
 
-### 2.11 The journals' comments
+**The hand journal** is the file `journal/hand.journal`, the person's own.
+abo never writes it, commits it or takes it out, and the state holds nothing
+of it. It holds entries and comments, as hledger reads them, and no
+directive (`account`, `commodity`, `P`, `include`, `alias` and the rest),
+since a directive there would change how hledger reads abo's journals.
 
-A **note** is a comment as hledger reads one in a year's journal or in
-`accounts.journal` that is none of abo's tags and no line of a comment's
-text. A person writes one on lines of their own: between entries, after a
-year's last entry, and among the declarations; inside a block, only in an
-entry typed by hand, which tidy takes in with its notes. abo keeps each
-where it was written, and nothing abo does reads one.
+hledger reads it after abo's journals: every report abo makes, `abo
+balance` and `abo register` among them, gives hledger `journal/main.journal`
+and then the hand journal, where it is there. So its entries count in every
+report, as hledger reads them, and in nothing else: not on the Bills or
+Invoices pages, not in what a debt has open, and in no rule of §4.
 
-```rust
-struct Notes {
-    entries:   Map<EntryId, EntryNotes>,
-    ends:      Map<Year, Vec<Text>>,   // lines of their own after a year's last entry
-    decls:     Map<Decl, DeclNotes>,
-    decls_end: Vec<Text>,              // lines of their own after the last declaration
-}
+abo reads it only through hledger (`hledger print -O json`). Each entry in
+it is checked as `abo post` would book it on the books as they stand, today,
+one after another in the file's order; one that `post` would refuse is a
+problem at its line, naming the rules it breaks (§8). So is a directive, and
+an entry whose date, description and postings are those of an entry of
+abo's, as it is then booked twice. Such a problem holds no change of abo's
+up: it is mended in the hand journal, by whoever keeps it.
 
-struct EntryNotes {
-    before:   Vec<Text>,               // lines of their own above the entry, whole
-    on:       Said,                    // the entry's comment
-    postings: Map<usize, Said>,        // a posting's, by its place in postings(e), from 0
-}
+An entry of the hand journal becomes one of abo's by `abo post
+--from=<line>`, which books the entry at that line as `abo post` would, and
+logs it with every part written out (§5.4), so that the log never reads the
+hand journal. The person then takes it out of their file, which abo does
+not do: until then the entry is booked twice, and said to be.
 
-struct Said {
-    inline: Option<Text>,              // after `;` on the entry's date line, or the posting's line
-    lines:  Vec<Text>,                 // after `;` on each indented line under it
-}
-
-enum Decl { Account(Account), Commodity(Commodity), Price(Commodity, Date) }
-
-struct DeclNotes {
-    before: Vec<Text>,                 // lines of their own above the declaration, whole
-    inline: Option<Text>,              // after `;` on its line; a moved account's, after the comma that ends `moved:`'s value
-}
-```
-
-The places are hledger's. An indented comment line under a date line, before
-the first posting, belongs to the entry; one under a posting, to that
-posting. An entry's tags are on the lines between its date line and its
-first posting: a line `; id: N` under a posting is a note of that posting,
-which holds a tag of abo's own, and gives no id. Under `; id:` and above the postings, a line `; k: v` whose key
-is a tag of abo's own (§7.2) is one of the entry's tags, not a note,
-wherever it stands among the entry's comments. A line of a comment's text
-(§7.2) is a line of the text of the comment whose tag, `; comment: N`, is
-above it, where every line between is a line of that text or one of the
-entry's tags. Any other comment line there is a note of the entry, which
-`render` writes above `; id:`: so a line of a comment's text under such a
-note, and no comment's tag between, is a note too. parse, check and tidy
-read a block so. A line of its own between entries, begun by `;`, `#` or `*`,
-belongs to the entry below it, past any statement between; one after the
-last entry, to the year's end. In `accounts.journal`, a note is on a
-declaration's line, after `;`, or on lines of their own above it, begun by
-`;`, `#` or `*` at the line's start. An indented comment line there, which
-hledger reads as the comment of the declaration above it, tags and all, is
-refused at its line, and so is a declaration written a second time (§8),
-of an account, a commodity, or a commodity's price on a day, at its second
-line: abo would have to choose which declaration a note is of, and hledger
-may choose otherwise.
-
-`render` writes each note where it belongs: the entry's lines under its date
-line and above `; id:`, so that no note is read as one of abo's tags; a
-posting's lines under it; an inline note after two spaces and its `;`. A
-note's text is what follows its `;`, trailing spaces taken off, so a note
-written elsewhere in its entry, or with other spaces before its `;`, is not
-canonical, and tidying writes it in its place.
-
-**What abo reads of a note: nothing.** No rule names one, no operation takes
-or is refused for one, and no page or report shows one. hledger reads its
-tags (`doc:`), which may change what hledger reports; that is the note's
-author's to say. Two tags are not: a tag of abo's own (`id:`, `pays:` and
-the rest, §7.2), which hledger would read as abo's; and `type:` on a
-declaration, by which hledger types an account where abo types it by its
-name's first part. Each is a problem at its line (§8): the books are read
-and reports run, and nothing is changed until it is taken out by hand.
-Notes are written by hand, in a commit outside the log (G-O8). Every line
-of an entry abo wrote is abo's (§8, P2): a note added, edited or taken out
-there is a protected difference, and `abo restore` puts the entry back
-whole, its notes as abo's last commit holds them, the lines of their own
-above it kept. An entry never changes after it is added, so its notes stay
-with its id. A declaration taken out takes its inline note with it; its
-lines of their own go to `decls_end`, as no line a person wrote is dropped.
-Undo gives back the books before the change, their notes with them.
-
-A comment on a statement, or on a line of its own in `main.journal`, is no
-note: abo keeps none there (§8).
+A **note**, a person's remark on an entry, an account or a period, is a
+comment in the hand journal. abo reads none: no rule names one, no
+operation is taken or refused for one, and no page shows one. A note
+written into one of abo's files is a change abo did not make, and goes when
+abo writes that file again (§8).
 
 ---
 
 ## 3. Guarantees
 
 A **guarantee** is a property of the books that something reading them relies
-on. The readers are hledger; the files on disk and whoever reads or edits
-them; the record of what each debt owes; an invoice and the customer who
+on. The readers are hledger; the files on disk, the log and the hand
+journal, and whoever reads them; the record of what each debt owes; an invoice and the customer who
 received it; the bank statement; the reports and the periods closed; a bill's
 document; a partner, an employee, and their agreements; the corporate documents; and whoever runs a command. The list below is closed: it is what
 the books promise, and nothing else is promised.
@@ -933,13 +878,12 @@ not in the books.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-F1 | The files say the state and nothing else: `parse(render(m)) = m`, so each state has one text | §7 | `files_say_the_state` |
-| G-F2 | An edit to the files is never read as the same state with no problem | §7, §8 | `edits_are_noticed` |
-| G-F3 | Reading never fails, whatever the text: it gives a state, or problems | §8 | `edits_are_noticed` |
-| G-F4 | `abo tidy`, which is `render(parse(f))`, gives text read as the same state, and tidying it again changes nothing | §7, §8 | `tidying_is_idempotent` |
-| G-F5 | Books holding a problem — a hand edit, a file changed — are read; while they break a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs; `abo tidy` mends what is only not as abo writes it | §8 | `hand_edits_are_checked_and_tidied`, `every_command_check_offers_runs` |
-| G-F6 | `abo.toml` changes format only on purpose: what fresh books get is frozen, and books an older abo wrote read in a newer one as written, with no problem | §7.5 | `abo_toml_keeps_its_format`, `abo_toml_reads_across_versions` |
-| G-F7 | A key or value of `abo.toml` that abo does not know is refused, and said to be perhaps a newer abo's | §7.5 | `abo_toml_reads_across_versions` |
+| G-F1 | abo's files say the state: each is what `render(replay(log))` writes, and `parse(render(m)) = m`, so an opening is read back as the state it was written from | §1, §7 | `files_say_the_state` |
+| G-F2 | A change to abo's files, by hand or by git, changes no state: it is said at its file and line, and abo writes the file again, by `abo restore` or with its next change; restoring again changes nothing | §8 | `edits_are_noticed`, `restoring_is_idempotent` |
+| G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
+| G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
+| G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there; its entries count in reports as hledger reads them, and one `post` would refuse, a directive, or an entry booked twice is a problem at its line, which holds no change of abo's up | §2.11 | `the_hand_journal_is_the_persons` |
 
 ### Debts
 
@@ -1002,9 +946,8 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
-| G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, as the journal says under it, through any undo, redo, tidy or restore since | §2.10, §7.2 | `comments_are_signed_by_their_commit`, `a_comments_writer_reads_back_as_written` |
+| G-N2 | Who wrote a comment, and when, is the writer and date of the log line that added it, through any undo, redo or restore since | §2.10, §5.4 | `comments_are_signed_by_their_line` |
 | G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin: behind the gateway, by their user name, its `user:`; else by name and email both | §2.10 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
-| G-N4 | A comment hledger reads in a year's journal or in `accounts.journal` is written back where it was, through every operation and tidy; no rule reads it, and no operation is taken or refused for it | §2.11 | `comments_are_kept_and_read_by_nothing` |
 
 ### Corporate documents
 
@@ -1044,10 +987,10 @@ does, and that the books do not depend on the tree.
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
 | G-O6 | Changes sent at once are each made, one after another | §5 | `changes_at_once_are_each_made` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
-| G-O8 | Every commit abo makes holds the command of each of its operations, or of a change of several the one command that makes them all (§5.4), whoever made it, a terminal or a form: every part of the operation written out, a document named where it is filed. The commands of all of them, run in order in an empty directory, `abo init` first, on any later day, each document read from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. Commits abo did not make, and books from before commits held their commands, are outside it. One function writes an operation as its command, another as its commit's subject. A command is one line of its commit, a newline in a word written `\n`; one over two lines, as commits made before that hold, is read back whole | §5 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `abo-web::the_web_is_the_model`, `a_command_over_two_lines_is_read_whole` |
+| G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written out whole, a document named where it is filed, so that the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
-| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does taking the last entries out by hand, as the highest id abo's commits' journals ever held is kept; an invoice or credit note issued is not undone | §2.3, §5.3 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
+| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
@@ -1074,7 +1017,7 @@ and the code have drifted apart; the books are as they were.
 
 | | What | Rules | Tests |
 |---|---|---|---|
-| M-1 | Each problem `read` reports names a line of a file that is there | §8 | `problems_name_lines_that_are_there` |
+| M-1 | Each problem abo reports names a file that is there, and a line of it that is there where it names one | §8 | `problems_name_lines_that_are_there` |
 | M-2 | Every refusal names a rule this document defines | §4 | `refusals_name_a_rule` |
 | M-3 | Every rule this document defines is checked in the model's code | §4 | `every_rule_is_checked` |
 | M-4 | Every test a row of §3 names exists, and every test is named by a row | §3 | `every_guarantee_is_tested` |
@@ -1083,6 +1026,8 @@ and the code have drifted apart; the books are as they were.
 
 ### What the list leaves out
 
+- **G-F4, G-F7 and G-N4 are gone** with what they guaranteed: tidying,
+  reading `abo.toml` back, and notes kept inside abo's files (§8).
 - **Five tests served no guarantee:** `rendered_text_is_tidy`,
   `amounts_are_written_to_their_places`, `the_journal_is_in_order`,
   `the_files_are_exactly_the_states` and `canonical_text` tested §7's
@@ -1098,7 +1043,8 @@ and the code have drifted apart; the books are as they were.
 
 The invariants and conditions below are the rules that imply the guarantees
 of §3; each is there because a guarantee needs it, and §3 says which. Each is
-checked in one place, `check`, on the state an operation produces.
+checked in one place, `check`, on the state an operation produces and on the
+state replay gives (§5.4).
 
 Each is numbered so that tests and refusals can name it. An invariant is a
 property of the state alone, and says that an input is well formed or that a
@@ -1153,8 +1099,9 @@ not reused: those missing below were rules about a value now derived.
   and I-K0, every sum the books take is exact, and every product an invoice
   takes fits.
   Checked first, and alone: the rest computes with these numbers. So while
-  the books hold one, no change is made, not even one that takes out another:
-  it is mended by hand.
+  the books hold one, no change is made, not even one that takes out
+  another. No operation makes one, and `abo upgrade` writes no opening that
+  holds one (§9).
 - **I-D1** Every date is in the years 1 to 9999, which the files write as four
   digits and hledger reads. Checked first, and alone, with I-K3.
 
@@ -1464,7 +1411,7 @@ undo, while nothing has happened since.
 - **I-N1** A comment is on a `Bill`, an `Invoice` or an `External` entry;
   its text is not blank, holds nothing hidden but newlines, no U+A789, which the journal
   writes for a colon (§7.2), and at most 10 000 characters, so that its
-  command fits in its commit's message (§5.4).
+  command fits in its line of the log and its commit's message (§5.4).
 
 ---
 
@@ -1521,7 +1468,6 @@ Violations the books held before the operation are kept as `check` says them.
 | `comment(entry, text)` | a `Comment` on the bill or invoice `entry`: a carriage return a newline, a tab four spaces, each line without the spaces it ends with, and no blank line first or last |
 | `uncomment(id)` | removes comment `id` |
 | `undo()` | the state before the last operation (§5.3) |
-| `restore()` | each protected difference put back as `refs/abo/last` holds it (§8, P3); refused where there is none |
 
 A debt in another commodity than the company's — a bill, an invoice, an
 external invoice — given no cost, is booked at its day's price as its cost,
@@ -1532,6 +1478,9 @@ a cost in the debt's commodity, the entry balances in that commodity only
 as given, and is booked so, the debt at no cost: `Liabilities:Payable
 -10.14 CHF` beside `Expenses:General 10.01 USD @@ 8.52 CHF`. Its payment
 and write-off value it at its day's price all the same.
+
+`abo restore` and `abo upgrade` are no operations: restore changes no state
+(§8), and upgrade gives books from before a log (§9).
 
 No operation changes an entry once added, nor an agreement's version. Every
 one adds something; removes a document that names no bill, an account's
@@ -1730,67 +1679,98 @@ Undo restores the state before the last operation, and is defined only while
 that operation is the last: undo of anything older is not an operation. An
 older mistake is taken back with `revert`, which adds the opposite and
 removes nothing, as bookkeeping does it. In the model, undo is a function of
-the states after and before the last operation, `undo(after, before)`, which
-whoever holds the states keeps — the git history, in the books:
+the states after and before the last operation, `undo(after, before)`:
 
 - It is `before`, but that the ids `after` gave stay given: an entry the
   operation added leaves a gap where it was, so its id is never given again.
-- It is not made where git could not make it whole: over a file not
-  committed, or in a directory not writable, where git would commit a file
-  taken out that it could not take out. Begun and failed, it is taken back.
-- It is not defined where the operation was `restore`: taken back, a change
-  by hand would be in abo's last commit (§8, P3).
 - It is not defined where the operation issued an invoice or a credit note:
   one issued may be with the customer already, and is cancelled by a credit
   note (F5), not taken back. An external invoice, or its credit note, abo
   did not send: undo takes it back, and, being the last operation, no
   invoice abo issued came after it.
 
-This replaces today's undo, which reverses the text of any past commit. Over a
-state, "the last operation" is well defined; "the text of an old commit,
-reversed" is not, and is where the chains the verification runs found came
-from: settled twice, paid more than owed, a reversal naming what is gone, a
-statement over postings no longer cleared. Undo of an undo is redo of the
-last operation, and is allowed while nothing has happened since.
+In the books, `abo undo` appends the line `abo undo` to the log. Replay
+makes of it `undo(after, before)`, where `after` is the state the line
+above it left and `before` the state before that line. The line above may
+itself be an undo: undo of an undo is redo of what it took back, allowed
+while nothing has happened since.
+
+abo then writes its files from the state so replayed, and every other file
+the change taken back wrote — a document, a PDF, a file under `corporate/`
+— as the commit before that change holds it, as `git revert` writes it.
+So undo is defined while HEAD is abo's last commit (§5.4) and appended the
+log's last line; it is not made over a file not committed, nor in a
+directory not writable, and, begun and failed, it is taken back. `abo
+restore` appends no line (§8), so an undo right after one is refused.
 
 ### 5.4 The log
 
-Each operation writes its line into the message of the commit it makes: the
-command as it would be typed, and the stamp as the commit's author and date.
-A document is named where it is filed, so the bytes the command reads are in
-the commit beside it. The log is a record of what was done, not a source of
-the state: the state is read from the files alone. After its commands,
-the message names the commit's tree and its parent, `: abo-tree <tree>
-<parent>`, the parent left out where the commit has none, a line the shell
-that runs them does nothing with and git keeps. A commit is abo's where its
-message names its own tree and its own first parent; a message that names a
-tree alone, as abo's did before they named parents, where it names its own
-tree. A commit with abo's message and another tree or another parent,
-amended by hand, made again with its message, or rebased onto another
-commit, is not abo's, and undo does not take it back; one reworded keeps
-both, and is abo's (P1). abo's last commit reworded, a commit of abo's
-with its tree and its parent, is abo's last commit from then on:
-`refs/abo/last` moves to it, and undo takes it back. An entry with an id abo's last
-commit does not hold, written by such a commit or any commit by hand, is
-none of abo's, whatever its tags: a protected difference, which `abo
-restore` takes out (§8, P3). abo records its last commit as
-`refs/abo/last`, in `.git` alone, and reads
-what its commits gave — the highest id, the invoice numbers, the closed
-date — from that commit and those before it, not from HEAD's history:
-abo's commit amended, reworded, squashed or reset away by hand is still
-what abo gave. Books cloned, which have no such ref, take the latest
-commit of abo's in HEAD's history as abo's last commit; a later commit of
-abo's taken in on one line of history moves the ref to it (§8, P4).
-Replayed, it makes the same state (G-O8), but for what no command holds:
-an invoice PDF made again, and what a commit abo did not make changed. So
-the git history, not the log, is what restores a state.
+The log is the file `abo.log` at the books' root. Each change abo makes
+appends one line at its end, in the commit that makes the change; no line is
+changed or taken out after. A line is seven fields, separated by tabs:
+
+| Field | What it holds |
+|---|---|
+| date | the commit's author date, `2026-11-04T09:12:05+01:00` |
+| name | the commit's author's name |
+| email | the commit's author's email |
+| user | the gateway's user, where the change came through it; else empty |
+| before | the first 16 hex digits of the SHA-256 of the line above, without its newline; `-` on the first line |
+| file | the SHA-256 of the one file the line writes beside the state — a document filed, an invoice's or a credit note's PDF, the opening (§9) — else empty |
+| command | the command, as `command::shell` writes it, a newline in a word written `\n` |
+
+The command is the one that makes the change on any later day: every
+default it used written out, a document named by the path it is filed at,
+an invoice to a partner with the customer and tax number it copied. A name,
+email or user that holds a tab or a newline is refused, as no line could
+hold it. A document is known to the state by its hash, which the file field
+gives; its bytes are not needed to replay the log, only to write the file
+again where the disk has lost it (§8).
+
+**Replay.** The state is the log's lines applied in order to empty books.
+The first line opens them: `abo init` with its configuration, or `abo init
+--from=opening.json`, the state an opening holds (§9). Each later line is
+read into the operations its command makes on the state above it, by
+`command::ops`, which inverts `command::argv` and takes the line's file
+hash and writer where the operation needs them; then they are applied. An
+`abo undo` line makes the state of §5.3; a corporate command (§10) leaves
+the state as it was. Each line was checked when it was made, by the rules
+and the conditions of its day, so replay applies it without them, and
+checks the invariants once, on the state it ends with (§8).
+
+**The `before` field** makes the lines a hash chain: a line that now follows
+another line than the one it was written after — taken in from another
+copy, moved, or below one changed or taken out — does not hold the hash of
+the line above it. Replay stops above the first such line (§8).
+
+**The commit.** Every commit abo makes appends one line to the log, or none
+where it changes no state (`abo restore`); its message is a subject, a blank
+line, and the command of the line it appends, the same text, or `abo
+restore`; then the gateway's user, where there is one, as git's trailer
+`Gateway-User:`. abo reads no commit's message. One function writes an
+operation as its command, another as its commit's subject; both the line
+and the message are written from the one value, and a property checks that
+they agree (`each_commit_holds_its_line`).
+
+**abo's last commit** is the commit abo made last in these books, recorded
+as `refs/abo/last`, in `.git` alone. abo reads two things of it, and nothing
+else of git's history: its log, which the log on disk must extend (§8); and
+a document, a PDF or the opening that the disk and HEAD have both lost.
+Books cloned have no such ref: their log is read as it stands, and abo's
+next commit records one.
+
+**Its cost.** abo replays the whole log for each command: time linear in its
+lines, and one `check`. Should that pass a second, as the few thousand lines
+of a busy year might, the state replayed is kept in `.abo/`, keyed by the
+SHA-256 of the log it is the replay of, and only the lines after it are
+replayed. It is working state, never committed, and taken out whenever it
+does not match.
 
 Two or three operations may be made as one change: each applied to the
 state the one before leaves, each checked as if alone, none made if any is
-refused. The change is one commit, and undo takes back all, as the change
-was one. It is logged as one line, the one command that makes it all, so
-that the log, run again, makes it as one change, and an undo of it takes
-back what the undo it records took back:
+refused. The change is one commit and one line of the log, the one command
+that makes it all, so that replay makes it as one change, and an undo of it
+takes back all:
 
 - a bill paid when it came (G-O13), the `bill` and the `pay` of what the
   money account paid, dated as the bill or `--paid-on`, logged with the
@@ -1866,7 +1846,7 @@ force today. Each invoice has **Issue again**, the form filled in from it.
 
 ## 6. What changes for workflows
 
-Six workflows change shape under the model:
+Seven workflows change shape under the model:
 
 - **Settling** (B6). An invoice or a bill is settled when its payments reach
   what it owes; nothing marks it. A payment booked without naming what it pays
@@ -1881,6 +1861,9 @@ Six workflows change shape under the model:
   editing `abo.toml`; a period closed is not reopened (N6).
 - **Undo** (F2). Only the last change, while nothing has happened since.
   Anything older is reverted.
+- **Writing in the journal** (F8). An entry or a note of one's own goes in
+  the hand journal (§2.11). abo's files are abo's alone: a change typed
+  into one changes nothing, and goes when abo writes the file again (§8).
 - **Correcting an invoice that has been paid** (F5). Its payments are reverted
   first; then it is credited (I-R3). Today a credit note is taken with
   payments standing, and leaves the receivable below nought.
@@ -1891,15 +1874,18 @@ Six workflows change shape under the model:
 
 ---
 
-## 7. The canonical form
+## 7. The files abo writes
 
 ### 7.1 Files
 
 ```
+abo.log                      # the log (§5.4): the state is its replay
+opening.json                 # of books kept before the log: the files of the state they opened with (§9)
 abo.toml                     # the configuration, written by render
 journal/main.journal         # includes accounts.journal, then each year, in order; then, when the last id given is a gap, `; next id: N`
 journal/accounts.journal     # declarations, written by render
 journal/2026.journal         # the year's entries and statements
+journal/hand.journal         # the person's own, which abo never writes (§2.11)
 invoices/2026/2026-0017.json # invoice 2026-0017's content and its PDF's hash, written by render
 invoices/2026/2026-0017.pdf  # made at issue, kept as made
 bills/2026/…                 # bills' and plain entries' documents, kept as they came; known by their hash
@@ -1914,19 +1900,24 @@ templates/…                  # the company's, not the model's (§10)
 corporate/…                  # the corporate documents, arranged as the company arranges them; not the model's (§10)
 ```
 
-`render` writes the text files: `abo.toml`, the journal, each invoice's and
-credit note's `.json`, `partners.toml`, each agreement's `.toml`, and the two
-indexes: `bills/index`, a line for each bill's or plain entry's document, `<hash> <path>
-<entry id or ->`, and `contracts/index`, a line for each agreement's, `<hash> <path>
-<agreement>/<version>`, each in the order of the hashes. An invoice's
-`.json` holds its content and its PDF's hash; a credit note's, its note and its
-PDF's hash. The two kinds of binary file are not rendered — a bill's document
-is kept as it came, an invoice's PDF as it was made — and the state holds the
-hash of each, so `parse` can tell one that is missing or changed.
+**abo's files** are the log, the opening, every file `render` writes, and
+every file under `bills/`, `contracts/` and `invoices/`. Only abo writes
+them, and no one edits them by hand. The hand journal, `templates/` and
+`corporate/` are not abo's files.
 
-Every file above is in the books' git repository, and committed with the
-operation that writes it: an agreement's `.toml` and its documents under
-`contracts/` as much as the journal.
+`render` writes the text files: `abo.toml`, the journal, each invoice's and
+credit note's `.json`, `partners.toml`, each agreement's `.toml`, and the
+indexes: `bills/index`, a line for each bill's or plain entry's document,
+`<hash> <path> <entry id or ->`, and `contracts/index`, a line for each
+agreement's, `<hash> <path> <agreement>/<version>`, each in the order of the
+hashes. An invoice's `.json` holds its content and its PDF's hash; a credit
+note's, its note and its PDF's hash. The binary files are not rendered — a
+bill's document is kept as it came, an invoice's PDF as it was made — and
+the state holds the hash of each, so abo can tell one that is missing or
+changed.
+
+Every file above but the hand journal is committed with the change that
+writes it, by abo; the hand journal, by whoever keeps it.
 
 ### 7.2 An entry
 
@@ -1955,16 +1946,7 @@ operation that writes it: an agreement's `.toml` and its documents under
   every digit it has (I-K1), the commodity after it.
 - A posting with a cost has it after the amount, unsigned: `-250.00 USD @@
   230.00 EUR`.
-- One blank line after each entry. hledger begins an entry at its date
-  line, not at a blank line, and abo reads a year's journal so (§8): a
-  blank line missing, or one too many, is a matter of form.
-- No line ends in a space or a tab. A line of a year's journal is read
-  as hledger reads it: a line under a date line is indented by any spaces
-  and tabs, one at least, and the whitespace at a line's end is none, as
-  a comment's text ends in none (§5). Four spaces are the canonical
-  indentation; other indentation, and whitespace at a line's end, are a
-  matter of form, said at their line, which tidying writes as abo writes
-  it.
+- One blank line after each entry, and no line ends in a space or a tab.
 
 The kind is written as tags, and read back from them:
 
@@ -1978,9 +1960,8 @@ The kind is written as tags, and read back from them:
 | `Reversal` | `reverses: <id>` |
 
 A bill's or an invoice's comments follow its tags, by id: each the tag
-`comment: <id>`; its writer, `by: <name> <<email>>`, `user: <user>` where
-given and `at:` as git's `%ai`, or `by:` alone, abo's tags there alone;
-then a line for each line of its text, `    ;   <line>`, or `    ;` blank:
+`comment: <id>`, then a line for each line of its text, `    ;   <line>`,
+or `    ;` blank:
 
 ```
 2026-11-03 Kowalczyk Office Supplies, printer and office supplies
@@ -1988,26 +1969,13 @@ then a line for each line of its text, `    ;   <line>`, or `    ;` blank:
     ; bill:
     ; number: 2026-0481
     ; comment: 1
-    ; by: Anna Nowak <anna@example.com>
-    ; at: 2026-11-04 09:12:05 +0100
     ;   Chair goes to equipment꞉ ask the accountant.
     Expenses:General                              897.80 EUR
     ...
 ```
 
-A comment's line is read as every line under a date line is: the
-whitespace before its `;` is any, four spaces canonical, and the
-whitespace at its end none; and so is the `; id:` line. A tag line, under
-the date line and above the first posting, is read as hledger reads it:
-`; comment:2` and `;id: 1` are the tags `comment: 2` and `id: 1`, the
-spaces after `;` and about the colon form, which tidying writes as abo
-writes them. A tag's value ends at its first comma, as hledger reads it:
-`; comment: 1,` is the tag `comment: 1`, the comma form. Text after the
-comma, `; partner: bobs, notes here`, and a value given to a tag abo
-writes with none, `; bill: urgent`, are no form: the entry differs from
-abo's last commit, a protected difference (§8, P3). A line whose `;` is
-followed by three spaces or more is no tag line: a line of a comment's text in its form, or a note. Which comment
-a line of text is of, and which lines are tags, §2.11 says.
+Who wrote a comment is in the log (§2.10), not here; an opening's journal
+alone writes it under the tag (§9).
 
 hledger reads a tag wherever a word is followed by a colon in a comment, and
 so would read `Note: id: 7` in a comment's text as two tags of the entry,
@@ -2026,8 +1994,7 @@ as given in the invoice's content.
 
 A derived value written out — an invoice's postings and number, a reversal's
 postings, a statement's assertion — is written for hledger and for a person
-reading; `parse` does not read it as a fact. A file whose written value
-differs from the derived one is not canonical (§8).
+reading; `parse` does not read it as a fact.
 
 An external invoice carries its number as the tag's value, and its due
 date, agreement and partner, each if it has one; the credit note that
@@ -2074,10 +2041,7 @@ it is added, but for the comments under it (§2.10).
 - A year's entries and statements are in date order; on one date, entries by
   id, then statements by account and commodity.
 - A commodity is declared with a decimal point, and its places after it:
-  `commodity 1000.00 EUR`, `commodity 1000. JPY`. hledger takes the last
-  point or comma as the decimal mark, so `commodity 1.000,00 EUR` has 2
-  places, as abo reads it too, and makes hledger read every amount with a
-  comma: written otherwise than abo writes it, mended by hand.
+  `commodity 1000.00 EUR`, `commodity 1000. JPY`.
 - An amount is shown — in reports, pages and lists, and their JSON — rounded
   half away from nought to its commodity's places; a refusal says it with
   every digit it has, and the journal writes it padded to them, never rounded
@@ -2089,60 +2053,37 @@ it is added, but for the comments under it (§2.10).
 - Every posting's amount is written. Today one may be left off and hledger
   infers it; then abo's reading of an amount and hledger's could differ.
   Written out, they cannot.
-- A cost is a total, `@@`; a unit price, `@`, is not canonical.
+- A cost is a total, `@@`, never a unit price, `@`.
 - Tag names are in lower case. hledger matches tag names regardless of case,
-  so `Invoice:` would be an invoice to hledger and not to abo: canonical form
-  has only lower case, and `parse` reports anything else.
+  so abo writes them in lower case alone.
 - Nothing but entries and comments abo writes: no `include` but main's, no
   `alias`, no automated or periodic transactions, no hledger directive that
   changes how what follows is read.
 
 ### 7.5 abo.toml
 
-Written by `render` from `config`, keys in a fixed order, values
-in their canonical forms (an IBAN in groups of four, a BIC in capitals). In
+Written by `render` from `config`, keys in a fixed order, values in their
+canonical forms (an IBAN in groups of four, a BIC in capitals). In
 `abo.toml` and the `.json` files a number is written in its shortest form,
-`8.1`, not `8.10`, so that one value is one text. Only
-abo writes it: every change goes through `abo config`, `abo company` and `abo
-payment-options`; a comment written in it by hand, like any other hand edit,
-is a problem `parse` reports (§8), and holds every change up until mended.
+`8.1`, not `8.10`, so that one value is one text. abo reads it only in an
+opening (§9); every change goes through `abo config`, `abo company` and `abo
+payment-options`. A key added after the first format is written only where
+its value is not its default, so that fresh books' `abo.toml` stays as
+frozen in `src/model/format/abo.toml`, which a test holds `render` to: a
+change to it is made on purpose.
 
-**Its format across versions of abo.** A key's *default* is the value abo
-takes when the key is absent. Three rules:
+**Commands across versions.** A command abo has logged keeps its meaning:
+every later abo makes the same change of it, on the same state. A change of
+meaning — a default, a rounding, where an operation posts — is made as a new
+command or a new flag, never as a new reading of a line already logged. An
+abo that cannot read a line whose hash chain holds says that a newer abo may
+have written it, and changes nothing. So a log replays in every later abo to
+the state it made.
 
-1. A key added to `abo.toml` has a default, and that default is what abo did
-   before the key was added.
-2. abo writes a key added after the first format only when its value is not
-   its default.
-3. abo refuses an `abo.toml` that holds a key, or a value, it does not know,
-   and says that a newer abo may have written it.
-
-Books written by an older abo then read in a newer one as they were written:
-each key added since is absent, so it is read at its default, which is what
-the older abo did; and the newer abo writes the same text for them, so
-nothing in them is not canonical. Books written by a newer abo read in an older
-one exactly when they use nothing added since: a key at its default is absent,
-and one that is not is refused by rule 3, since ignoring it would change
-what the books say. Changing a key's default, a value's meaning, or a key's
-name is outside the rules: it is made as a new key, or as a migration.
-
-`company.cost_method` (fifo, average) is the first key added. For a while abo
-wrote it at its default too, `cost_method = "fifo"`; a line that holds a key
-at its default and that `render` does not write is therefore canonical too
-(§8), and the next change abo makes writes the file without it. The format of
-fresh books' `abo.toml` is frozen in `src/model/format/abo.toml`, and a test
-holds `render` to it, so that a change to it is made on purpose.
-
-`bill.payable` is the second. It breaks two rules on purpose. `abo init`
-writes it, though fresh books' default would give the same account, so
-that the payable is the configuration's, never a name's: against rule 2,
-so books opened by this abo are refused by an older one, which does not
-know the key (rule 3). And its default breaks rule 1: before it, the payable was the liability the last bill was
-owed on, so that the same postings booked one way or another as earlier
-bills had gone (G-O13). Absent, it is the first declared liability whose
-name holds `payable`, and owes in its own name or in its accounts in
-commodities: what abo did before any bill was booked, and never what
-earlier bills did.
+An opening's `abo.toml` is read as the abo that wrote it meant it: a key
+absent is at its default, which is what abo did before the key was added;
+`bill.payable`, absent, is the first declared liability whose name holds
+`payable` and that owes in its own name or in its accounts in commodities.
 
 ### 7.6 partners.toml and contracts/
 
@@ -2212,340 +2153,113 @@ bill says, and a plain entry's what its link says (§2.4).
 
 ---
 
-## 8. Reading what abo did not write
+## 8. Changes abo did not make
 
-`read` reads every file into a state and a list of problems. A problem is a
-place — file and line — and what is wrong with it: not readable (`parse` fails
-there), breaking an invariant (`check` names it), or not canonical. Files are
-canonical exactly when `render(parse(files)) = files`, so that last list needs
-no rules of its own: it is where the two differ. One exception: a line of
-`abo.toml` that holds a key at its default and that `render` does not write
-(§7.5).
+A **problem** is a place — a file, and a line where there is one — and what
+is wrong there. `abo check` lists them, each with its mend, and fails exactly
+while one is there; every page says the books hold problems, with a link to
+the list; pages and reports still read the books. There are five kinds, each
+with one mend.
 
-An entry typed by hand — a block of a year's journal with no `; id:` and
-no statement's tag, or an entry in `main.journal` — is read as hledger reads
-it, `hledger print -O json` of the files, and only so: its date,
-description, postings, amounts and costs are hledger's, its comments
-hledger's too. abo has no reader of its own for text it did not write, so
-the two cannot read it apart. What hledger reads that abo keeps nowhere —
-a code, a second date, a virtual posting, a balance assertion — is refused
-at its line; an entry hledger cannot read, one that does not balance say,
-is so read by abo neither: the books cannot be read, and the problem is
-hledger's reason at its line. A tag of abo's own on an entry typed by hand,
-in `main.journal` as in a year's journal, is a problem at its line, as in a
-note (§2.11): the books are read, and nothing is changed until it is taken
-out by hand.
+1. **A file of abo's differs from what abo writes**: a file `render` writes
+   whose bytes are not those of `render(replay(log))`, one missing, or one
+   in `journal/` that `render` does not write and is not the hand journal.
+   It is said at its first differing line. It changes no state, and is
+   mended one way: abo writes the file again. `abo restore` does, and so
+   does every change abo makes, which writes each of its files whole and
+   says which it wrote again. A change not committed in one is the
+   exception: abo's commit would drop it unseen, so it holds every change up
+   but `abo restore`, which writes the file again and shows what it took
+   out.
+2. **A document, a PDF or the opening is not as its hash says**: changed,
+   missing, or, under `bills/`, `contracts/` or `invoices/`, a file the
+   state does not name. `abo restore` puts its bytes back from HEAD, or else
+   from abo's last commit (§5.4), and takes out a file the state does not
+   name; one that neither holds is put back by hand.
+3. **The log does not read**: a line out of its hash chain (§5.4), a line
+   whose command abo cannot read or apply, or a log that does not extend the
+   log of abo's last commit — a line of it changed or taken out, as a reset
+   of HEAD takes the last ones out. The state is the replay of the lines
+   above the first that does not read, and abo makes no change but `abo
+   restore`. Restore writes the log back as abo's last commit holds it,
+   where the log on disk does not extend that one; else up to that first
+   line; then every file from it. A change so taken out, another copy's, is
+   made again by whoever made it, in a fresh clone. Where the chain holds
+   and abo cannot read or apply a line, a newer abo wrote it (§7.5): said
+   so, and nothing is mended.
+4. **The state breaks a rule**: books an older abo made, under rules since
+   tightened. A change is then made only if the books after it hold fewer
+   violations, and brings none of its own: declaring an account in use that
+   books from before do not declare goes ahead; an entry booked on top of
+   one that does not balance does not. While one is I-K3's or I-D1's, no
+   change is made.
+5. **The hand journal holds a problem** (§2.11): an entry `post` would
+   refuse, a directive, an entry booked twice, or text hledger cannot read.
+   It is mended there, by whoever keeps it, and holds no change of abo's up.
+   Where hledger cannot read it, no report is made until it is mended; the
+   other pages show the books.
 
-Where files are not canonical, hledger's reading of them is compared with
-its reading of `render(parse(files))` without the comments abo keeps (§2.11):
-for each entry, its date, its description, and each posting's account,
-dates, amounts, costs and balance assertion. A difference is a problem,
-mended by hand, as tidy would change what hledger reads; files hledger
-cannot read at all are said, and tidy writes them as abo reads them.
-Whether a year's journal is included is hledger's answer, `hledger files`,
-not abo's reading of include paths.
+`abo restore` changes no state and appends no line: it writes abo's files
+from the log, and commits them with `abo restore` as their command. It
+writes nothing in the hand journal, `templates/` or `corporate/`, and
+restoring again changes nothing. It loses nothing of the books, since abo's
+files say nothing the log does not; what a person typed there is in git, if
+committed, and in what restore shows otherwise.
 
-**Changes between abo's commits.** abo's last commit is the one
-`refs/abo/last` names (§5.4). What a person may change by hand, committed
-or not, and what abo does with what they change otherwise:
+**Copies.** The books have one copy that changes them; every other copy
+takes its commits by fast-forward only (`git pull --ff-only`). Lines from a
+copy that changed the books too, merged or rebased into this one, do not
+hold the hash of the line above them here, or leave a log that does not
+extend abo's last commit's: kind 3. Nothing else of git's history is read.
+How HEAD came to hold what it holds — amended, rebased, reset, squashed — is
+not abo's to read; the log it holds is.
 
-- **P0. Bytes, not git's reading of them.** A file is what its bytes
-  are: abo compares the bytes on disk with HEAD's, and with
-  `refs/abo/last`'s, itself, never through git's stat cache nor its
-  line-ending conversion. A copy whose git converts line endings —
-  `core.autocrlf` true or input, or a `text`, `eol` or `crlf` attribute
-  on a file of the books — is said so, with the setting to turn off; a
-  file it wrote otherwise than its commit holds is a change not committed,
-  differing in its line endings alone, which is mended by writing it again
-  as HEAD holds it (`git rm --cached`, then `git checkout HEAD --`), as
-  git's own restore, trusting its cache, writes nothing.
-- **P1. Trees, not histories.** abo compares the files at HEAD, and on
-  disk, with the files at `refs/abo/last`, and reads no other commit, no
-  history of a file, no reflog, but once, for comments an older abo wrote
-  (§2.10). How HEAD came to hold what it holds — amended, rebased, reset,
-  squashed — is not abo's to read; what it holds is.
-- **P2. What abo writes, abo alone changes.** These are abo's: every entry
-  with an id, and every entry and every price dated on or before
-  `company.closed_through`; `abo.toml`; `partners.toml`, `contracts/`, and the indexes; an invoice's
-  `.json` and PDF, and every document filed; and every declaration and
-  price `refs/abo/last` holds. Every file under `bills/` and `contracts/`
-  but abo's own there — `bills/index`, `contracts/index` and an
-  agreement's `contracts/<id>.toml` (§7.6) — is a document, whatever its
-  name: a `.keep`, an `index` or a `.json` in a directory below them too.
-  A document is filed where a line of its index names it, and abo commits
-  no other. An entry of abo's is abo's in every line of its block from
-  its date line: that line with its comment, its tags, its comments, the
-  notes under it and on its postings, and its postings. A person adds, by
-  hand: entries without an id dated after `company.closed_through`, which
-  `abo tidy` books as `abo post` would; declarations not there before,
-  and prices not there before dated after `company.closed_through`; and
-  notes on lines of their own (§2.11), none holding a tag of abo's own.
-  A comment is written by `abo comment` and taken out by `abo uncomment`,
-  and by nothing else.
-- **P3. A difference in what is abo's holds every change up.** A
-  *protected difference* is one between the files and `refs/abo/last`'s in
-  what P2 names abo's: an entry changed in any line of its block but in
-  form (§7.2), or taken out, an entry with an id
-  `refs/abo/last` does not hold added, a document or a `.json` changed or
-  not committed, an invoice's `.json` or PDF it does not hold added, a
-  document under `bills/` or `contracts/` committed that no line of its
-  index at `refs/abo/last` names, a setting or a
-  declaration changed, a price dated on or before `company.closed_through`
-  added. An index is
-  compared line for line as written, not as read: a line's path changed
-  by hand is a protected difference, whatever it says of the books, and
-  so are its line endings, a carriage return or the last newline, which
-  `abo restore` puts back byte for byte.
-  While one stands, abo makes no change but `abo restore`, tidying
-  included; reading goes on. `abo restore` puts back each part that
-  differs as `refs/abo/last` holds it — an entry whole, nothing of the
-  files' woven in, among the others of its file, an entry with an id it does not hold taken out, an
-  invoice's file it does not hold and a document no line of its index
-  names taken out, a price it does not hold dated on or before
-  `company.closed_through` taken out, and a file abo's alone
-  whole, an index line for line — and commits that as a
-  change of abo's. As no other change is made, `refs/abo/last` does not move
-  while one stands, and a hand change is never taken in by abo's next
-  commit. Every protected difference is said with the one mend, `abo
-  restore`, and with the hash of each commit by hand since abo's last
-  commit that changed its file; restore names them too, as `git show
-  <hash>` shows what it took out. Git holds what a person committed, so
-  restore loses none of it. An entry meant otherwise is changed as abo changes one: `abo
-  revert`, and booked again.
-- **P4. One line of history.** The books have one copy that changes them;
-  every other copy takes its commits by fast-forward only (`git pull
-  --ff-only`). Before any file is compared, abo compares where HEAD and
-  `refs/abo/last` are:
-  1. `refs/abo/last` is HEAD, or an ancestor of it: commits by hand on top
-     of abo's last, compared by P3; a later commit of abo's on that line,
-     taken in as a pull does, or abo's last commit reworded (§5.4), is
-     abo's last commit from then on.
-  2. HEAD is an ancestor of `refs/abo/last`: HEAD moved back, by a reset or
-     a branch checked out. `abo restore` moves it forward to abo's last
-     commit, as `git merge --ff-only` does, and loses nothing. So too where
-     what is not committed is abo's own change, left staged or on disk by
-     `git reset --soft` or `--mixed`: every file HEAD and abo's last commit
-     differ in is on disk as abo's last commit holds it, and no other file
-     changed. A file git does not track is no change of anyone's here. That is no change of anyone else's, and is not said as one:
-     HEAD and git's index are moved forward, the files left as they are.
-  3. Otherwise HEAD and abo's last commit are on two lines: a branch with
-     commits of its own, a reset onto another copy's line, a merge. Two
-     lines are mended one way: HEAD back to this copy's own line, at its
-     last commit before the other line joined it, named by its hash (`git
-     reset --hard <hash>`, or its branch checked out). That commit is the
-     latest on HEAD's first parents whose history holds abo's last commit,
-     with no commit of abo's off that commit's line and no merge of two
-     lines since: a merge's first parent, where this copy pulled the other
-     line in; else abo's last commit. A commit by hand on this copy's own
-     line after abo's last is so kept, and compared by P3. A change of
-     the other line is made again by whoever made it, in a fresh clone of
-     the books so mended. abo makes no change until then, `abo restore`
-     included. This is said before the books are read, so a merge whose
-     files cannot be read is said as two lines.
-  So no id or invoice number is given twice, and restore never writes one
-  line's content onto another. Books cloned have no `refs/abo/last`: the
-  first abo to open them takes as abo's last commit the latest commit of
-  abo's in HEAD's history, and compares the commits by hand after it by
-  P3; where that history holds none, HEAD.
+**Changes not committed** elsewhere than in abo's files — under `corporate/`
+(§10), or a file git does not track where abo would write one — hold every
+change up, and are settled by whoever made them: committed or taken out,
+abo naming the files and the git commands. In the hand journal they hold
+nothing up, since abo commits nothing there. A git that converts line
+endings (`core.autocrlf`, or a `text`, `eol` or `crlf` attribute on a file
+of the books) writes abo's files otherwise than abo does: said so, with the
+setting to turn off.
 
-How these are read, where they leave a choice. A commit of abo's is one
-whose message names its own tree and parent (§5.4): one made again on
-another parent, as a rebase onto another copy's line makes one, with its
-own side kept where the two conflict, is a commit by hand, and what it
-changes of abo's is a protected difference (P3); `refs/abo/last` moves to the
-latest such commit HEAD's history holds above it, or to abo's last commit
-reworded, and commits by hand between are compared as HEAD is.
+**The books are a git repository of their own**, `.git` at their root.
 
-A *block* of a year's journal is a date line, with the indented lines
-under it and the lines of their own begun by `;`, `#` or `*` directly above
-it; a date line is any line at the line's start that is no comment, as
-hledger begins an entry at each. A blank line, or one of spaces alone, ends a block
-and begins none. One missing between two entries, or one too many, is a
-matter of form, which tidying writes as abo writes it, and changes nothing
-compared. A line at the line's start begun by no date, directly under a
-block's lines and above none that begins a block, as `7` typed before a
-posting's account, is a line of that block, garbled: the entry differs,
-and `abo restore` puts it back. One that stands alone, as `:` typed on
-the blank line between two entries, is a block of no entry: hledger
-cannot read it, and it is said at its line; `abo restore` writes nothing
-in its place. abo reads a line of a block as hledger does (§7.2): its
-indentation, any spaces and tabs, and the whitespace at its end are form.
-A line of a block that abo cannot read is said at that line; what the
-entry as a whole breaks, at its date line.
-
-An entry of abo's is compared as read: its date, description, postings
-and tags, the comments on it, and the notes in its block (§2.11), but not
-the lines of their own above its date line; an invoice's or credit note's
-postings, which follow from what it says, as written. So form (§7.2) is
-no difference, and every other change in the block is. An invoice's
-`.json` is compared as what it says, not how it is laid out. A document is
-compared as HEAD's tree holds it; one changed on disk alone is a change not
-committed. `abo restore` waits, as every command does, on a change not
-committed, which its commit would take in. It writes an entry's block from
-its date line as `refs/abo/last` holds it in the place its block on disk
-holds, where its date and id place it there, so that no line of a
-person's moves across an entry; else, the block not on disk or out of
-place, where its date and id place it among the others; the lines of
-their own above its block on disk kept above it in either case. An
-entry's block is every line from its date line to the next block of
-abo's: a line at column 0 within it, which hledger reads as ending the
-entry, does not cut it, and the date line above such a line is the
-entry's, taken out with the rest. `abo restore` commits nothing its own
-reading of the books it would leave finds broken and the books before it
-did not: it says what breaks, and writes nothing; one placed after the year's last entry, above the year's end,
-the lines of their own after that entry (§2.11), which stay last. Nothing
-of the block on disk is woven in. A block that holds the entry's id and
-another's is taken out, and both entries written back. Where no block of
-the entry's id says its date, description and postings, a block of no
-id, of an id abo's last commit does not hold, or of one garbled, that
-says them is that entry, its id line changed: it is taken out, never left
-beside the entry written back. In a block with no `; id:` line, a line
-under the date line whose comment is `id` with one word at most after it,
-as `; id 2`, is its id line garbled; so is one with a posting typed before
-its `;`, as ` 7  ; id: 3`. A year's journal restore writes is included in
-`main.journal`. A block is of each id its `; id:` lines between its date
-line and its first posting give, whatever its tags say.
-More than one block of one id, as a copy of the block leaves, or a commit
-of another copy taken in by fast-forward, is a protected difference: the
-entry is put back as abo's last commit holds it, and the other blocks are
-taken out. An entry with an id abo's last commit does not hold, added by
-hand, is a protected difference, whatever its tags say, and `abo restore`
-takes it out; a person adds an entry without an id (P2). abo's last commit
-holds no entry in `main.journal`: an entry there with an `id:` tag is one
-with an id it does not hold. Where HEAD's history does not
-hold abo's last commit, as on a line by hand beside it, `abo restore`
-commits with two parents, HEAD and abo's last commit, and the tree it
-puts back: HEAD's history then holds abo's last commit, and the line
-that holds it, pulled or checked out later, is not a second line. A merge of two lines is mended in
-the copy that made it, HEAD back to its own line, as P4 says.
-`abo restore` is undone by nothing (§5.3).
-Two lines (P4, 3) are two that each hold commits of abo's: HEAD's history
-holds one that is not abo's last commit, nor one after it, nor abo's last
-commit reworded (§5.4), as a reset onto
-another copy's line or a merge of it leaves; or a merge joins two lines
-that each hold commits of abo's since their common one. A line of commits
-by hand alone beside abo's last commit, as an amend or a squash of abo's
-commit leaves, is compared by P3, as P1 says. Where the books cannot be
-read, `abo restore` puts back each file abo alone writes and each
-document, an invoice's file abo's last commit does not hold taken out,
-and each block of abo's whose date, description, postings or tags differ
-from abo's last commit's, or whose id another block has too, without the
-books read; the books so put back read, it puts back in the same commit
-every other part that differs from abo's last commit, as on books read.
-One commit: a second would make abo's last commit one that holds what the
-first left.
-Read or not, if the books, so put back, cannot be read, what cannot be read
-is a person's: `abo restore` writes nothing, and says what cannot be read,
-at its line.
-
-What follows are cases of these.
-
-- **An invoice taken out by hand is put back.** An invoice number abo's
-  last commit held, issued by abo or claimed by an invoice written
-  elsewhere, and no longer held, was taken out by hand, as with `git
-  revert`: a problem every change, tidy too, waits on until `abo restore`
-  puts it back as it was (G-I3). So is an issued invoice's date changed by hand. And a
-  `company.closed_through` earlier than abo's last commit held, moved
-  back by hand: put back (N6, G-P1). A change not committed that does any
-  of these breaks the books, and is mended by hand, not committed as it
-  is. abo's last commit is the one `refs/abo/last` names (§5.4), never
-  git's reflog: a commit of abo's amended, squashed or moved back over by
-  hand, as by `git reset --hard`, still holds what it gave, and what it
-  held is put back. Books checked out at another branch are compared with
-  abo's last commit all the same. Books cloned lose the ref, and with it
-  what a commit of abo's that HEAD's history no longer holds gave.
-- **What abo offers is tried first.** An offer is an `abo` command a
-  text abo says names in backticks — a line of `abo check`, a refusal,
-  any other message — that begins a clause after a `;`, a `:` or `, or`,
-  alone or after `then` or a phrase set off by a comma, or that heads a
-  line, alone or set off by a comma or a bracket. One that heads a
-  sentence saying what it does, stands within a clause, or is the command
-  run named in its own message, is what the line says, and no offer. Every offer is
-  run on a copy of the books before it is named, by one gate over the
-  whole text; so is an account offered in place of one typed. It runs if
-  abo takes it and, where it changes the books, it changes something: an
-  offer to change what is so already is none. One that would not run
-  alone is named with what it runs after, where that was tried on a copy
-  and runs: what is not committed committed, said "once committed";
-  another command the same text offers, said "after" it; or both. In a
-  line said of a place in the books, which begins with a file's path and a
-  colon, what the line says after such an offer, as the entry it takes in,
-  is what `abo check` says on the copy where what runs first ran: the line
-  there that begins as this one does, to the offer, gives the rest; where
-  there is none, the offer is struck. A refusal's own mend is an offer too,
-  in a clause of its own, and tried so.
-  Otherwise it is not offered: the line ends before its clause, and a
-  line it heads is left out. Not tried are a command named, not given —
-  `abo post` with none of what it takes —, one with a placeholder no
-  number stands for, `<date>` say, and `abo check`, which says the text.
-  Each command, and each sequence, is tried once a run.
-- **Reading never stops on a problem.** Pages and reports show the books, and
-  every page says that the books hold problems, with a link to the list.
-  Where hledger reads an account otherwise than abo, a report is hledger's
-  throughout: its figure there, and the totals made of it.
-- **On books that break a rule, an operation is made only if it mends.** It
-  is refused for a violation the books after it hold and the books before it
-  did not; and while the books before it hold a violation, it is made only
-  if the books after it hold fewer. So declaring an account in use that
-  books from before do not declare goes ahead; an entry booked on top of
-  one that does not balance does not. While text is not as abo writes it,
-  nothing is changed until `abo tidy` has written it so, and said what it
-  changed: a change would rewrite it unasked.
-- **Changes not committed hold every operation up, tidying included.** abo
-  commits every change it makes, so a change not committed is someone
-  else's, and theirs to settle: abo asks them to commit it themselves or to
-  take it out, naming the files and the git commands, and changes nothing
-  until they have. It says what the change breaks against the last commit,
-  for information, and offers no abo command as a way out of it: abo's
-  commit would sign the change as abo's own.
-- **`abo check`** lists the problems, each at its file and line — an entry at
-  its date line, an account where it is first posted to, a statement at its
-  own line — and says how each is mended: changes not committed, by settling
-  them first; then an undeclared account by declaring it, what is not
-  canonical by tidying, the rest by hand at the line named, and committed.
-- **`abo tidy`** rewrites what is committed canonically, as one commit, and
-  says what remains that tidying cannot mend. It drops nothing a person
-  wrote. A comment in a year's journal or in `accounts.journal` is kept
-  (§2.11), and tidying writes it back in its place. One abo keeps none of
-  — on a statement, on a line of its own in `main.journal`, a `#` comment
-  in a TOML file — parse reads past, so the books are read and reports
-  run, and says as a problem; tidying waits until it is taken out by
-  hand. So for a journal
-  abo does not write, included by hand; for a year's journal main.journal
-  does not include, which abo reads as hledger does, not at all; and for
-  what differs from abo's last commit in what abo alone writes, which
-  `abo restore` puts back (P3). It writes no books that break a rule, as hledger
-  might then read them no longer, nor books abo cannot read; and it takes in an entry typed by hand
-  only as `abo post` would book it, every condition met (N1, N2, N7, N15
-  and the rest), or not at all.
-- **The books are a git repository of their own**, `.git` at their root,
-  and a journal or other state git does not track is a change not
-  committed, holding every operation up, tidying included: said so, with
-  its mends, to commit it or to take it out, whether the books can be read
-  or not, and whatever its path, an agreement's `contracts/<id>.toml`
-  too. `abo restore` is never offered for it, and writes nothing while it
-  stands: it would commit or delete a file no commit holds. A document
-  committed under `bills/` or `contracts/` that no line of its index at
-  abo's last commit names is a protected difference (P3), as abo commits
-  none such: `abo restore` takes it out. One whose line was taken out of
-  the index by hand is the index's: `abo restore` puts the line back. The
-  index it compares with is abo's last commit's, and it puts that index
-  back line for line, so it never commits a line abo's last commit lacks.
-
-This replaces both today's refusal to read an `abo.toml` it would not have
-written, and its sweeping a hand edit into its own commit.
+This replaces reading abo's files back as the state, and every rule that
+reading needed: entries typed into abo's journals, protected differences,
+restore by entry, text not as abo writes it, notes inside abo's entries,
+and comparisons with git's history.
 
 ---
 
 ## 9. Books from before
 
-Books written before the model — under rules 1 to 4 — are not migrated: no real
-books were written then, only the demo, which is rebuilt on every start, and
-the tests', which are rebuilt with the code. `parse` reads such books as far as
-it can and reports the rest as not canonical (§8). Should real books from before
-ever turn up, a converter is written then, for what they hold.
+Books kept before the log have no `abo.log`. Every command but `abo upgrade`
+refuses them, naming it. `abo upgrade` gives them a log, in one commit:
 
-With the model, one set of invariants holds, and the 76 rule-version switches are gone.
+1. It reads them as the abo before the log did, and refuses where that abo
+   would refuse a change, but for text not as it writes it, notes, and
+   entries typed by hand: a difference from its last commit, two lines of
+   history, a rule broken, a change not committed. Those are mended first,
+   with that abo.
+2. It writes the hand journal, new: each entry typed by hand, its lines as
+   typed, then each note, as an hledger comment that says where it stood
+   (`; above entry 412:`, `; on account Assets:Bank:`).
+3. It signs a comment an abo before 2026-12-13 wrote without its writer
+   from abo's history, as that abo's `abo tidy` did; one that history cannot
+   sign keeps none.
+4. It writes the state read, without its notes, as that abo wrote it, the
+   writer under each comment included, into `opening.json`: an object of
+   each file's path and its text. It is the **opening**, written once.
+5. It starts the log with `abo init --from=opening.json`, the opening's
+   hash its file field (§5.4), and writes abo's files from the log.
+
+Replay reads the opening with `parse`, which reads a comment's writer
+written under its tag, `; by: <name> <<email>>`, `; user: <user>` and `;
+at:` as git's `%ai`, as only an opening holds it. Commits before the
+upgrade are outside G-O8, as commits made before commits held their
+commands are. With the model, one set of invariants holds, and the 76
+rule-version switches are gone.
 
 ---
 
@@ -2564,8 +2278,10 @@ With the model, one set of invariants holds, and the 76 rule-version switches ar
   `abo corporate add`, `mkdir`, `mv` and `rm` change the tree and nothing
   else (DESIGN §7). They are not operations, but are kept as operations are:
   each is one commit, its command logged (§5.4) and made again by the log
-  (G-O8). `add` logs each file by the path it landed at in the books, and
-  the log reads its bytes from that commit. Undo takes one back while it is
+  (G-O8). `add` logs each file by the path it landed at in the books, its
+  bytes read from that commit when the log is run again; replay reads
+  nothing of it, and a corporate line leaves the state as it was. Undo
+  takes one back while it is
   the last change, as it takes back any of abo's. Every directory under
   `corporate/` holds an empty `.keep`, which each of these commands writes
   into every directory that lacks one, so that a directory stays until it
@@ -2594,7 +2310,8 @@ With the model, one set of invariants holds, and the 76 rule-version switches ar
   another file. Every command, one that only reads too, is refused while
   one is there, naming it, until it is taken out by hand
   (`repo::no_links`).
-- **The log** and the rest of `.abo/` are working state, as today.
+- **`.abo/`** is working state, never committed; the log is not there but
+  in the books (§5.4).
 - **Reports** are functions of the state, not part of it.
 - **Users** are the gateway's (DESIGN §8): the author of a commit is the person
   the gateway names, and no state.
@@ -2643,7 +2360,7 @@ The commands are tested the same way, through the binary
 (`src/cli_tests.rs`): the model tests' plans, run as `abo` commands in books
 `abo init` opened, beside `model::apply` on the same operations. After every
 step, abo and the model agree on whether it is taken; the files on disk are
-what `render` writes for the model's state; and a refusal names the model's
+what `render` writes for the model's state, and the log replays to it; and a refusal names the model's
 rules and changes nothing. The other CLI properties are those §3 names under
 G-F5, G-C1 to G-C3 and G-O5 to G-O7; the corporate commands, which are not
 operations, are tested only under G-C1 to G-C3 and G-O8. The web pages are tested so too (abo-web's `tests/props.rs`):
