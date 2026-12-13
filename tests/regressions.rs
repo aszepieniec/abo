@@ -6991,17 +6991,21 @@ fn a_clone_off_the_homes_branch_is_refused() {
     post(&a, "Two");
 }
 
-/// A clone made its own home pushes to its old home by hand: refused there,
-/// as its changes are its own.
+/// Books that are their own home push a backup where the person likes:
+/// an earlier build set a push option on them that an ordinary remote
+/// refuses. abo takes it out at the next change, and the push goes.
 #[test]
-fn a_home_takes_no_push_from_books_that_are_their_own() {
-    let home = bare_home(&books("r21-ownpush", &[]));
-    let a = clone_of(&home, "a", false);
-    post(&a, "Through the home");
-    git(&a, &["config", "abo.home", "self"]);
-    post(&a, "Own");
-    let o = Command::new("git").args(["push", "-q", "origin", "HEAD:master"]).current_dir(&a).output().unwrap();
-    assert!(!o.status.success() && err(&o).contains("books that are their own home"), "{}", err(&o));
+fn books_that_are_their_own_home_push_a_backup() {
+    let dir = books("r21-backup", &[]);
+    let backup = dir.with_extension("backup.git");
+    let _ = std::fs::remove_dir_all(&backup);
+    git(dir.parent().unwrap(), &["init", "-q", "--bare", backup.to_str().unwrap()]);
+    git(&dir, &["config", "--add", "push.pushOption", "abo-home=self"]);
+    post(&dir, "One");
+    let left = Command::new("git").args(["config", "--get-all", "push.pushOption"]).current_dir(&dir).output().unwrap();
+    assert!(left.stdout.is_empty(), "{}", String::from_utf8_lossy(&left.stdout));
+    let o = Command::new("git").args(["push", "-q"]).arg(&backup).arg("master").current_dir(&dir).output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
 }
 
 /// A clone whose upstream was unset was taken for its own home: a reset

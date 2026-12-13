@@ -15,8 +15,8 @@ const KEY: &str = "abo.home";
 const BRANCH: &str = "abo.branch";
 /// The ref a bare home of abo's holds, which its clones look for.
 const BARE: &str = "refs/abo/home";
-/// The push option books that are their own home send with every push:
-/// a home refuses it.
+/// The push option an earlier build had books that are their own home send
+/// with every push: taken out where it is set.
 const FROM_OWN: &str = "abo-home=self";
 /// The mend that makes books their own home.
 pub const MAKE_OWN: &str = "`git config abo.home self`";
@@ -321,6 +321,7 @@ fn lost(root: &Path, tip: &str, head: &str) -> Vec<String> {
     let mut said: Vec<String> = mine
         .lines()
         .filter(|l| !held.contains(l))
+        .filter(|l| mine.lines().next() != Some(*l))
         .map(|raw| match crate::log::Line::read(raw) {
             Some(l) => format!("{} <{}>'s, of {}: {}", l.name, l.email, l.date, l.command),
             None => format!("a line of the log: {raw}"),
@@ -393,16 +394,11 @@ pub fn admits(root: &Path, old: Option<&str>, new: &str) -> std::result::Result<
 /// The hook's work, run by git in the home as each push comes (MODEL.md
 /// §8): each branch's old and new commit, read from standard input,
 /// refused unless the home takes it. Books with a working tree take no
-/// push; a bare home takes none from books that are their own home, and
-/// none but to the branch it holds.
+/// push; a bare home takes none but to the branch it holds.
 pub fn receive() -> Result<()> {
     let root = PathBuf::from(".");
     if !bare(&root) {
         bail!("these books have a working tree, and take no push: books that are their own home are changed in them alone, and a clone pushes to a bare home (MODEL.md §8). Make the copy that pushes its own home, {MAKE_OWN}, or keep the books in a bare home and clone it");
-    }
-    let options: usize = std::env::var("GIT_PUSH_OPTION_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    if (0..options).any(|i| std::env::var(format!("GIT_PUSH_OPTION_{i}")).is_ok_and(|o| o == FROM_OWN)) {
-        bail!("the push comes from books that are their own home, and a home takes a push from its clones alone: those books' changes are theirs. Make the change in a clone of this home");
     }
     let held = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     let mut input = String::new();
@@ -474,8 +470,7 @@ fn set(dir: &Path, key: &str, value: &str) {
 /// The books at `root` made their own home, changed on `branch` where none
 /// is recorded (MODEL.md §8): so set, with abo's hook, which refuses every
 /// push, as git's `receive.denyCurrentBranch=refuse` does to the branch
-/// checked out; and every push from them carries the option that a home
-/// refuses. Done quietly: books abo cannot write in keep what they have.
+/// checked out. Done quietly: books abo cannot write in keep what they have.
 pub fn own(root: &Path, branch: Option<&str>) {
     set(root, KEY, "self");
     if let (Some(b), None) = (branch, git(root, &["config", "--get", BRANCH])) {
@@ -483,17 +478,17 @@ pub fn own(root: &Path, branch: Option<&str>) {
     }
     hooks(root);
     set(root, "receive.denyCurrentBranch", "refuse");
-    if !git(root, &["config", "--get-all", "push.pushOption"]).is_some_and(|o| o.lines().any(|l| l == FROM_OWN)) {
-        let _ = repo::git_in(root, &["config", "--add", "push.pushOption", FROM_OWN]);
+    // Pushes from them are the person's own, a backup's say: no option an
+    // earlier build added goes with them.
+    if git(root, &["config", "--get-all", "push.pushOption"]).is_some_and(|o| o.lines().any(|l| l == FROM_OWN)) {
+        let _ = repo::git_in(root, &["config", "--unset-all", "push.pushOption", &format!("^{FROM_OWN}$")]);
     }
 }
 
-/// The bare repository at `dir` made a home of abo's: its hook; push
-/// options taken, which say a push from books that are their own home;
-/// and the ref its clones look for. Done quietly.
+/// The bare repository at `dir` made a home of abo's: its hook, and the
+/// ref its clones look for. Done quietly.
 fn install_bare(dir: &Path) {
     hooks(dir);
-    set(dir, "receive.advertisePushOptions", "true");
     if rev(dir, BARE).is_none() && git(dir, &["rev-parse", "-q", "--verify", BARE]).is_none() {
         if let Some(tree) = git(dir, &["hash-object", "-w", "-t", "tree", "--stdin"]) {
             let _ = repo::git_in(dir, &["update-ref", BARE, &tree]);

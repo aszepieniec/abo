@@ -2362,9 +2362,6 @@ receive` before each push (`pre-receive`). Books that are their own home
 take no push: the hook refuses every one, and `receive.denyCurrentBranch`
 is `refuse`, as abo sets it at each change. A bare home takes a push only
 if:
-- it does not come from books that are their own home, which send the
-  push option `abo-home=self` with every push (`push.pushOption`, set by
-  abo at each change); the home advertises push options to read it;
 - it is to the branch the home's HEAD names; another branch is never made
   or moved, only taken out;
 - it is a fast-forward, and adds no merge;
@@ -2372,7 +2369,9 @@ if:
   as it holds them, first;
 - each commit it adds that changes one of abo's files (§7.1), the hand
   journal aside, is a commit of abo's (§5.4).
-A branch a push makes is taken where its log is that of the last commit of
+Books that are their own home pushing into a bare home of abo's are not a
+supported setup, and abo guards nothing for it. A branch a push makes is
+taken where its log is that of the last commit of
 abo's from its tip back; the home's branch is never deleted. abo installs
 the hook in books that are their own home at each change, and in a bare
 home on the same computer at each fetch from it, with `refs/abo/home`; a

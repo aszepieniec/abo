@@ -943,8 +943,7 @@ config abo.home self`, the mend named), changed on the branch recorded as
 `abo.branch`, taking no push: abo's hook refuses each, and
 `receive.denyCurrentBranch` is `refuse`. A clone is changed where its
 branch follows the branch a bare home holds, the home holding
-`refs/abo/home`; the home refuses any other branch, and a push carrying
-`abo-home=self`, which books that are their own home send with each. Every
+`refs/abo/home`; the home refuses any other branch. Every
 other setup is refused, first in `abo check`, with its mend. abo's last
 commit moves before HEAD; a commit's refs move and its push is made with
 Ctrl-C ignored; a change that writes over a commit not abo's says what it
