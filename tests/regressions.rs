@@ -6551,6 +6551,8 @@ fn upgrade_carries_every_note_to_the_hand_journal() {
     ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
     // As an abo before the log kept them: no log, its last commit named by its tree.
     git(&dir, &["rm", "-q", "abo.log"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
+    git(&dir, &["add", "abo.toml"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
     let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
     let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
@@ -6581,6 +6583,8 @@ fn upgrade_carries_every_note_to_the_hand_journal() {
 fn upgrade_of_notes_alone_says_so() {
     let dir = books("r19-upgrade-notes-alone", &["--vat", "none"]);
     git(&dir, &["rm", "-q", "abo.log"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
+    git(&dir, &["add", "abo.toml"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
     let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
     let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
