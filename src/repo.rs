@@ -163,9 +163,10 @@ fn a_slug_is_sixty_characters_at_most() {
 pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
     let dir = dir.canonicalize().with_context(|| format!("{}", dir.display()))?;
     let mut root: Option<PathBuf> = None;
-    // By the disk's files, or HEAD's: one missing is a difference `abo
+    // By the disk's files, or HEAD's, or abo's last commit's, where HEAD
+    // holds neither: one missing is a difference `abo
     // restore` mends (MODEL.md §8).
-    let books = |a: &Path| ["abo.toml", crate::log::PATH].iter().any(|f| a.join(f).is_file()) || (a.join(".git").exists() && ["abo.toml", crate::log::PATH].iter().any(|f| git_in(a, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok()));
+    let books = |a: &Path| ["abo.toml", crate::log::PATH].iter().any(|f| a.join(f).is_file()) || (a.join(".git").exists() && ["HEAD", crate::store::LAST].iter().any(|r| ["abo.toml", crate::log::PATH].iter().any(|f| git_in(a, &["cat-file", "-e", &format!("{r}:{f}")]).is_ok())));
     for a in dir.ancestors().filter(|a| books(a)) {
         if root.as_ref().is_none_or(|r| r.starts_with(a.join(crate::corporate::ROOT))) {
             root = Some(a.to_path_buf());
@@ -265,6 +266,38 @@ pub fn git_identity() -> (String, String) {
     (git_global("user.name").unwrap_or_default(), git_global("user.email").unwrap_or_default())
 }
 
+/// While held, Ctrl-C and the signals a terminal or a shutdown sends are
+/// ignored, by abo and by the git it runs: a change is not stopped between
+/// its commit and its push, or the push's taking back, but by SIGKILL
+/// (MODEL.md §8). Each signal's action is put back whole when dropped, a
+/// server's handler too.
+pub(crate) struct Unstopped(#[cfg(unix)] Vec<(nix::sys::signal::Signal, nix::sys::signal::SigAction)>);
+
+impl Unstopped {
+    pub(crate) fn new() -> Unstopped {
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+            let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+            let held = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT];
+            // SAFETY: SIG_IGN, no handler run.
+            Unstopped(held.into_iter().filter_map(|s| unsafe { sigaction(s, &ignore) }.ok().map(|was| (s, was))).collect())
+        }
+        #[cfg(not(unix))]
+        Unstopped()
+    }
+}
+
+impl Drop for Unstopped {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        for (s, was) in &self.0 {
+            // SAFETY: the action that was there put back.
+            let _ = unsafe { nix::sys::signal::sigaction(*s, was) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -311,3 +344,4 @@ mod tests {
         }
     }
 }
+

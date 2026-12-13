@@ -1807,11 +1807,14 @@ commit of abo's from HEAD back, along first parents (§8): the one message
 abo reads is that of each commit so walked.
 
 **abo's last commit** is defined in books that are their own home (§8):
-the commit abo made last in them, or the last commit a push to them
-brought, recorded as `refs/abo/last`, in `.git` alone. It is read only
-where HEAD's history does not hold it, as after a reset or a rewrite past
-it: then the log read must extend its log (§8). In a copy that has a home,
-the home's last commit takes its place, and abo records none.
+the commit abo made last in them, recorded as `refs/abo/last`, in `.git`
+alone. abo moves it to a commit before it moves HEAD there, so that HEAD
+is never past it; where books that are their own home record none, as a
+clone just made its own home, the last commit of abo's from HEAD back is
+recorded when they are read. It is read only where HEAD's history does not
+hold it, as after a reset or a rewrite past it: then the log read must
+extend its log (§8). A clone has the home's last commit in its place, and
+abo records none.
 
 **Its cost.** abo replays the whole log for each command: time linear in its
 lines, and one `check`. Should that pass a second, as the few thousand lines
@@ -2302,18 +2305,44 @@ restoring again changes nothing. It loses nothing of the books, since abo's
 files say nothing the log does not; what a person typed there is in git, if
 committed, and in what restore shows otherwise.
 
-**The home.** The home of a copy of the books is the git repository whose
-history is the books':
-- the upstream of the branch HEAD is on, where it has one (`git rev-parse
-  @{u}`): that remote's branch;
-- else the copy itself. Books opened by `abo init` or from a downloaded
-  file, the server's books, and books only ever kept in one place are
-  their own home; a clone's home is the copy it was cloned from.
+**The two setups.** abo changes books in exactly two setups, and refuses
+every change in any other, naming the mend:
+
+(a) **Books that are their own home**: a repository with a working tree
+    whose git configuration sets `abo.home` to `self`, changed on the one
+    branch recorded as `abo.branch`. `abo init`, `abo upgrade` and books
+    opened from a downloaded file set both; `git config abo.home self` sets
+    the first by hand, and the branch HEAD is on at the next change is
+    recorded. Books that set nothing, follow no upstream and hold abo's
+    last commit (§5.4) are their own home too, as an abo before this rule
+    kept them so, and the key is set at their next change.
+(b) **A clone of a bare home**: a repository whose HEAD is on a branch
+    whose upstream is the one branch a bare repository holds, the branch
+    its HEAD names, where that repository holds the ref `refs/abo/home`,
+    which `abo receive --install` writes. The bare repository is the
+    clone's **home**.
+
+A copy is in a setup only as these define it: losing an upstream never
+makes a copy its own home. Every other setup is refused, each change in it
+and first among the problems `abo check` lists:
+- books that are their own home with HEAD detached, or on another branch
+  than the one recorded, an unborn one included: `git checkout <branch>`;
+- a clone with HEAD detached, on a branch without upstream, or following
+  another branch than the one the home holds: `git checkout <branch>`, the
+  branch that follows the home's; where none does, `git branch -u
+  <remote>/<branch>`;
+- a clone whose upstream is a repository with a working tree, or a bare
+  one without `refs/abo/home`, as a clone of a download link is: make the
+  home bare and clone it, or run `abo receive --install` in a bare one; or
+  make the clone its own home, `git config abo.home self`, and the home
+  then takes no change of it.
 
 A **change**, any command that commits, from the command line or the
-pages, is made in a copy that has a home so:
-1. abo fetches the home's branch. Where the home cannot be reached, the
-   change is refused.
+pages, is made in a clone so:
+1. abo reads the home's HEAD and `refs/abo/home` (`git ls-remote`), and
+   fetches the home's branch. Where the home cannot be reached, or is not
+   a bare home of abo's holding the branch the clone follows, the change
+   is refused.
 2. Where HEAD is the home's last commit, the change is made on it. Where
    HEAD is behind it, abo brings HEAD forward to it (`git merge
    --ff-only`) and reads the books again; a change not committed that git
@@ -2321,48 +2350,61 @@ pages, is made in a copy that has a home so:
    a commit the home does not, the change is refused, with the mend below.
 3. After its commit, abo pushes it to the home's branch, and says the
    change made only once the home took it. Refused there, or not sent, the
-   commit is taken back (`git reset --keep`), and so is the change.
+   commit is taken back (`git reset --keep`), and so is the change, with
+   the reason git gives. From the commit until the push is done or taken
+   back, abo ignores Ctrl-C and the signals a terminal or a shutdown sends.
 
-A copy that is its own home fetches and pushes nothing. `abo undo` brought
+Books that are their own home fetch and push nothing. `abo undo` brought
 forward takes nothing back, and names the change that is now the last.
 
-**What the home takes.** A push to a branch of the home is taken only if:
+**What a home takes.** A repository abo installs its hook in runs `abo
+receive` before each push (`pre-receive`). Books that are their own home
+take no push: the hook refuses every one, and `receive.denyCurrentBranch`
+is `refuse`, as abo sets it at each change. A bare home takes a push only
+if:
+- it does not come from books that are their own home, which send the
+  push option `abo-home=self` with every push (`push.pushOption`, set by
+  abo at each change); the home advertises push options to read it;
+- it is to the branch the home's HEAD names; another branch is never made
+  or moved, only taken out;
 - it is a fast-forward, and adds no merge;
 - the log at its last commit extends the home's: holds each of its lines,
   as it holds them, first;
 - each commit it adds that changes one of abo's files (§7.1), the hand
   journal aside, is a commit of abo's (§5.4).
 A branch a push makes is taken where its log is that of the last commit of
-abo's from its tip back; a branch that holds a log is never deleted. After
-a push, the home records its new last commit as abo's last commit. abo
-installs git hooks that hold the home to this: `pre-receive`, which runs
-`abo receive`, and `post-receive`, which records the commit. It installs
-them in books that are their own home, at `abo init` and at each change,
-and in a home on the same computer at each fetch from it; with a branch
-checked out there, it sets `receive.denyCurrentBranch` to `updateInstead`,
-so that git writes a push to the home's files, and refuses it while they
-hold a change not committed. A home elsewhere, a bare repository on a
-server, has them installed by `abo receive --install`, run in it.
+abo's from its tip back; the home's branch is never deleted. abo installs
+the hook in books that are their own home at each change, and in a bare
+home on the same computer at each fetch from it, with `refs/abo/home`; a
+bare home elsewhere, on a server, has them by `abo receive --install`, run
+in it.
 
 So the home's log only grows: no line of it is changed or taken out, and
 an id or number it gave is never given again (G-O12). Each change reaches
-the home on top of every change made there before it, so two copies never
+the home on top of every change made there before it, so two clones never
 give one number. A commit made by an abo from before the home or before
 the log changes abo's files and is not abo's, and the home refuses it.
 
-**A copy apart from its home.** Where HEAD holds a commit the home's last
+**A change over a commit not abo's.** Where HEAD holds one of abo's files
+otherwise than the state writes or names it, as a commit by hand or by an
+abo before the log leaves it, a change that writes the file again or takes
+it out says so, after it is made: the file, the commit, and the lines it
+held that abo does not write and those abo writes that it did not hold; for
+a document or a PDF, its size, and the command that shows it.
+
+**A clone apart from its home.** Where HEAD holds a commit the home's last
 commit, as last fetched, does not, `abo check` says so first, and every
 change is refused with the mend:
 - where the home is behind HEAD and would take its commits: `git push`;
 - else: set them aside and take the home's, `git branch aside-<commit> &&
-  git reset --hard <remote>/<branch>`, with each change of the books they
-  hold that the home does not: each line of HEAD's log that the home's
-  does not hold, with who made it, as the command that makes it again; and
-  each commit that changes abo's files with no line of the log, by its
-  subject. No change is lost unsaid.
-Where the home cannot be reached, the mend is to reach it. Books no longer
-to follow it are made their own home by `git branch --unset-upstream`; the
-home then takes no change of theirs.
+  git reset --hard <remote>/<branch>`, followed, where the commits set
+  aside hold another hand journal than the home's, by `git restore
+  --source=aside-<commit> -- journal/hand.journal`, which writes the
+  person's hand journal back; with each change of the books they hold that
+  the home does not: each line of HEAD's log that the home's does not
+  hold, with who made it, as the command that makes it again; and each
+  commit that changes abo's files with no line of the log, by its subject.
+  No change is lost unsaid.
 
 Of git's history abo reads the commits from HEAD back along first parents
 to the last of abo's; in a copy with a home, whether HEAD holds a commit

@@ -937,6 +937,21 @@ in two setups and refuses every other with the mend named: books that are
 their own home, and clones of a bare home on one branch. The release
 follows one round on those two setups that finds nothing wrong or stuck.
 
+**As built.** Books are their own home where git's configuration sets
+`abo.home=self` (by `abo init`, `abo upgrade`, a downloaded file, or `git
+config abo.home self`, the mend named), changed on the branch recorded as
+`abo.branch`, taking no push: abo's hook refuses each, and
+`receive.denyCurrentBranch` is `refuse`. A clone is changed where its
+branch follows the branch a bare home holds, the home holding
+`refs/abo/home`; the home refuses any other branch, and a push carrying
+`abo-home=self`, which books that are their own home send with each. Every
+other setup is refused, first in `abo check`, with its mend. abo's last
+commit moves before HEAD; a commit's refs move and its push is made with
+Ctrl-C ignored; a change that writes over a commit not abo's says what it
+held; the set-aside mend writes the hand journal back. Gone: a working tree
+taking pushes (`updateInstead`, the `post-receive` hook), and an upstream
+lost making a copy its own home.
+
 ## Swarm round 20, on the foundation (17692da): found 2026-12-13
 
 A year of every operation replayed byte for byte (no cache, another day, a

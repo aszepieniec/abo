@@ -1,13 +1,27 @@
-//! The books' home (MODEL.md §8): the one copy whose history is the books'.
-//! A copy whose branch has an upstream has that as its home; any other is
-//! its own. A change is made on the home's last commit and reaches the home
-//! before it is said made; the home takes no other history.
+//! The two setups abo works in (MODEL.md §8): books that are their own
+//! home, and a clone of a bare home on the one branch that home holds.
+//! Every other is refused, with its mend. A change in a clone is made on
+//! the home's last commit and reaches the home before it is said made; the
+//! home takes no other history.
 
 use crate::repo;
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
-/// The upstream of the branch HEAD is on: the home of these books.
+/// The key of git's configuration that makes books their own home, set to
+/// `self` by `abo init`, `abo upgrade`, or by hand: the mend `MAKE_OWN`.
+const KEY: &str = "abo.home";
+/// The branch books that are their own home are changed on, recorded.
+const BRANCH: &str = "abo.branch";
+/// The ref a bare home of abo's holds, which its clones look for.
+const BARE: &str = "refs/abo/home";
+/// The push option books that are their own home send with every push:
+/// a home refuses it.
+const FROM_OWN: &str = "abo-home=self";
+/// The mend that makes books their own home.
+pub const MAKE_OWN: &str = "`git config abo.home self`";
+
+/// The upstream of the branch HEAD is on: the home of a clone.
 pub struct Home {
     /// The remote, as git names it, and its URL.
     pub remote: String,
@@ -16,6 +30,8 @@ pub struct Home {
     pub branch: String,
     /// The ref that holds its last commit as last fetched, `refs/remotes/origin/master`.
     pub tracking: String,
+    /// Its directory, where it is on this computer.
+    local: Option<PathBuf>,
 }
 
 impl Home {
@@ -29,18 +45,101 @@ impl Home {
     }
 }
 
-/// The home of the books at `root`, where it is not they themselves.
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    repo::git_in(root, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The upstream of the branch HEAD is on, if it has one.
 pub fn of(root: &Path) -> Option<Home> {
-    let git = |args: &[&str]| repo::git_in(root, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let tracking = git(&["rev-parse", "--symbolic-full-name", "@{u}"])?;
-    let b = git(&["symbolic-ref", "-q", "--short", "HEAD"])?;
-    let remote = git(&["config", &format!("branch.{b}.remote")])?;
-    let branch = git(&["config", &format!("branch.{b}.merge")])?;
+    let tracking = git(root, &["rev-parse", "--symbolic-full-name", "@{u}"])?;
+    let b = git(root, &["symbolic-ref", "-q", "--short", "HEAD"])?;
+    let remote = git(root, &["config", &format!("branch.{b}.remote")])?;
+    let branch = git(root, &["config", &format!("branch.{b}.merge")])?;
     let url = match remote.as_str() {
         "." => root.display().to_string(),
-        r => git(&["remote", "get-url", r]).unwrap_or_else(|| r.to_string()),
+        r => git(root, &["remote", "get-url", r]).unwrap_or_else(|| r.to_string()),
     };
-    Some(Home { remote, url, branch, tracking })
+    let local = local(root, &url);
+    Some(Home { remote, url, branch, tracking, local })
+}
+
+/// Whether the books at `root` are their own home: so set; or, where
+/// nothing is set, books abo kept as their own home before it set it,
+/// with abo's last commit and no upstream.
+pub fn is_own(root: &Path) -> bool {
+    match git(root, &["config", "--get", KEY]) {
+        Some(v) => v == "self",
+        None => git(root, &["rev-parse", "--symbolic-full-name", "@{u}"]).is_none() && rev(root, crate::store::LAST).is_some(),
+    }
+}
+
+/// The setup of the books at `root` (MODEL.md §8), as far as it is read
+/// without reaching the home: refused, with its mend.
+pub enum Setup {
+    /// Their own home, changed on this branch.
+    Own(String),
+    /// A clone of this home.
+    Clone(Home),
+}
+
+pub fn setup(root: &Path) -> std::result::Result<Setup, String> {
+    let head = git(root, &["symbolic-ref", "-q", "--short", "HEAD"]);
+    let unborn = rev(root, "HEAD").is_none();
+    let at = |b: &Option<String>| match (b, unborn) {
+        (None, _) => format!("detached, at {}", git(root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default()),
+        (Some(b), true) => format!("on {b}, which holds no commit"),
+        (Some(b), false) => format!("on {b}"),
+    };
+    if is_own(root) {
+        return match (git(root, &["config", "--get", BRANCH]).or_else(|| head.clone()), &head) {
+            (Some(b), Some(h)) if b == *h && !unborn => Ok(Setup::Own(b)),
+            (Some(b), _) => Err(format!("these books are their own home, and abo changes them on their branch {b} alone; HEAD is {}: `git checkout {b}`", at(&head))),
+            (None, _) => Err(format!("these books are their own home, and abo changes them on one branch alone; HEAD is {}: `git checkout <branch>`, the branch that holds them", at(&head))),
+        };
+    }
+    let Some(h) = of(root) else {
+        // The branch that follows a home, which a clone is changed on.
+        let follows = git(root, &["for-each-ref", "--format=%(if)%(upstream)%(then)%(refname:short)%(end)", "refs/heads"]).unwrap_or_default();
+        let mend = match follows.lines().find(|l| !l.is_empty()) {
+            Some(b) => format!("`git checkout {b}`, the branch that follows the home"),
+            None => "`git branch -u <remote>/<branch>`, the home's branch".into(),
+        };
+        let none = match &head {
+            Some(_) if !unborn => ", which follows no home",
+            _ => "",
+        };
+        return Err(format!(
+            "these books are not their own home, and HEAD is {}{none}: abo changes a clone of a bare home only on the branch that follows the home's: {mend}. Or make them their own home, {MAKE_OWN}: their home, if any, then takes no change of theirs",
+            at(&head)
+        ));
+    };
+    if let Some(dir) = &h.local {
+        if !bare(dir) {
+            return Err(not_bare(&h));
+        }
+        if let Some(held) = git(dir, &["symbolic-ref", "-q", "HEAD"]).filter(|b| *b != h.branch) {
+            return Err(other_branch(&h, &held));
+        }
+    }
+    Ok(Setup::Clone(h))
+}
+
+fn bare(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--is-bare-repository"]).is_some_and(|b| b == "true")
+}
+
+fn not_bare(h: &Home) -> String {
+    format!(
+        "the books' home, {}, has a working tree: abo changes a clone only where its home is a bare repository, as a push would change the files under whoever works there. Make the home bare (`git clone --bare {} <home>.git`, and here `git remote set-url {} <home>.git`), and work in clones of it alone; or make these books their own home, {MAKE_OWN}, and their home takes no change of theirs",
+        h.named(),
+        h.url,
+        h.remote
+    )
+}
+
+fn other_branch(h: &Home, held: &str) -> String {
+    let b = held.trim_start_matches("refs/heads/");
+    format!("the books' home, {}, holds the books on its branch {b} alone, and HEAD follows {}: abo changes a clone on the home's branch alone: `git checkout {b}`", h.url, h.branch.trim_start_matches("refs/heads/"))
 }
 
 /// What making a change on the home's last commit did first.
@@ -66,20 +165,35 @@ fn below(root: &Path, a: &str, b: &str) -> bool {
 /// its last commit where HEAD is behind it. Refused, with the mend, where
 /// the home cannot be reached or HEAD holds a commit it does not.
 pub fn sync(root: &Path) -> Result<Synced> {
-    let Some(h) = of(root) else {
-        install(root);
-        return Ok(Synced::Own);
+    let h = match setup(root).map_err(anyhow::Error::msg)? {
+        Setup::Own(b) => {
+            own(root, Some(&b));
+            return Ok(Synced::Own);
+        }
+        Setup::Clone(h) => h,
     };
-    let spec = format!("+{}:{}", h.branch, h.tracking);
-    if let Err(e) = repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]) {
+    let unreached = |e: anyhow::Error| {
+        anyhow::anyhow!(
+            "the books' home, {}, cannot be reached ({e:#}), and abo makes a change only on the home's last commit: reach it, and run the command again. Where these books are no longer to follow it, make them their own home, {MAKE_OWN}: the home then takes no change of theirs",
+            h.named()
+        )
+    };
+    if let Some(dir) = &h.local {
+        install_bare(dir);
+    }
+    // A bare home of abo's, holding the books on the branch HEAD follows.
+    let ls = repo::git_in(root, &["ls-remote", "--symref", "--", &h.remote, "HEAD", BARE]).map_err(unreached)?;
+    if !ls.lines().any(|l| l.ends_with(&format!("\t{BARE}"))) {
         bail!(
-            "the books' home, {}, cannot be reached ({e:#}), and abo makes a change only on the home's last commit: reach it, and run the command again. Where these books are no longer to follow it, make them their own home: `git branch --unset-upstream`; the home then takes no change of theirs",
+            "the books' home, {}, is not a bare home of abo's: abo changes a clone only where its home is a bare repository that takes abo's history alone. Where it is one, run `abo receive --install` in it; else make these books their own home, {MAKE_OWN}, and their home takes no change of theirs",
             h.named()
         );
     }
-    if let Some(dir) = local(root, &h.url) {
-        install(&dir);
+    if let Some(held) = ls.lines().find_map(|l| l.strip_prefix("ref: ")?.strip_suffix("\tHEAD")).filter(|b| *b != h.branch) {
+        bail!("{}", other_branch(&h, held));
     }
+    let spec = format!("+{}:{}", h.branch, h.tracking);
+    repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(unreached)?;
     let head = rev(root, "HEAD").unwrap_or_default();
     let Some(tip) = rev(root, &h.tracking) else { bail!("the books' home, {}, holds no such branch: push the books there first, `git push -u {} HEAD`", h.named(), h.remote) };
     if head == tip {
@@ -126,20 +240,26 @@ pub fn taken(root: &Path) -> Option<usize> {
 /// After a change's commit: sent to the home. Refused there, or not sent,
 /// the commit is taken back, as HEAD was `before`, and the change refused.
 pub fn push(root: &Path, before: &str) -> Result<()> {
-    let Some(h) = of(root) else { return Ok(()) };
+    let Some(h) = of(root).filter(|_| !is_own(root)) else { return Ok(()) };
     let to = format!("HEAD:{}", h.branch);
     let out = repo::git().current_dir(root).args(["push", "-q", "--porcelain", "--", &h.remote, &to]).output()?;
     if out.status.success() {
         return Ok(());
     }
-    let said: Vec<String> = String::from_utf8_lossy(&out.stderr).lines().map(|l| l.trim_start_matches("remote:").trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:")).collect();
+    // What the home said, on stderr; and git's reason, which `--porcelain`
+    // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
+    let mut said: Vec<String> = String::from_utf8_lossy(&out.stderr).lines().map(|l| l.trim_start_matches("remote:").trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:")).collect();
+    said.extend(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l).to_string()));
+    if said.is_empty() {
+        said.push("it gave no reason".into());
+    }
     let back = repo::git_in(root, &["reset", "-q", "--keep", before]);
     let undone = match back {
         Ok(_) => "the change is not made: its commit is taken back".to_string(),
         Err(e) => format!("its commit could not be taken back ({e:#}): `git reset --keep {before}` takes it back"),
     };
     bail!(
-        "the books' home, {}, did not take the change: {}; {undone}. Run the command again: abo makes it on the home's last commit. Where the home takes no push at all, as a download link does not, the books change there alone; or these are made their own home, `git branch --unset-upstream`, and the home takes no change of theirs",
+        "the books' home, {}, did not take the change: {}; {undone}. Run the command again: abo makes it on the home's last commit",
         h.named(),
         said.join(" ")
     );
@@ -168,7 +288,17 @@ pub fn apart(root: &Path, h: &Home) -> Option<String> {
                 s += &format!(". The home would not take them: {why}");
             }
             let short = &head[..head.len().min(7)];
-            s += &format!(". Keep them aside and take the home's: `git branch aside-{short} && git reset --hard {}`, once anything not committed is committed or taken out", h.short());
+            // The hand journal is the person's, not the books': as these
+            // books hold it, written back once the home's is taken.
+            let hand = |r: &str| repo::git_bytes(root, &format!("{r}:{}", crate::store::HAND)).ok();
+            let back = match hand(&head) {
+                Some(b) if hand(&tip).as_ref() != Some(&b) => format!(" && git restore --source=aside-{short} -- {}", crate::store::HAND),
+                _ => String::new(),
+            };
+            s += &format!(". Keep them aside and take the home's: `git branch aside-{short} && git reset --hard {}{back}`, once anything not committed is committed or taken out", h.short());
+            if !back.is_empty() {
+                s += &format!(", which writes your {} back as these books hold it", crate::store::HAND);
+            }
             let lost = lost(root, &tip, &head);
             if lost.is_empty() {
                 s += "; no change of the books is in them but the home's";
@@ -262,9 +392,19 @@ pub fn admits(root: &Path, old: Option<&str>, new: &str) -> std::result::Result<
 
 /// The hook's work, run by git in the home as each push comes (MODEL.md
 /// §8): each branch's old and new commit, read from standard input,
-/// refused unless the home takes it.
+/// refused unless the home takes it. Books with a working tree take no
+/// push; a bare home takes none from books that are their own home, and
+/// none but to the branch it holds.
 pub fn receive() -> Result<()> {
     let root = PathBuf::from(".");
+    if !bare(&root) {
+        bail!("these books have a working tree, and take no push: books that are their own home are changed in them alone, and a clone pushes to a bare home (MODEL.md §8). Make the copy that pushes its own home, {MAKE_OWN}, or keep the books in a bare home and clone it");
+    }
+    let options: usize = std::env::var("GIT_PUSH_OPTION_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    if (0..options).any(|i| std::env::var(format!("GIT_PUSH_OPTION_{i}")).is_ok_and(|o| o == FROM_OWN)) {
+        bail!("the push comes from books that are their own home, and a home takes a push from its clones alone: those books' changes are theirs. Make the change in a clone of this home");
+    }
+    let held = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
     let zero = |h: &str| h.bytes().all(|b| b == b'0');
@@ -275,8 +415,12 @@ pub fn receive() -> Result<()> {
             continue;
         }
         let b = name.trim_start_matches("refs/heads/");
-        let why = if zero(new) {
-            repo::git_bytes(&root, &format!("{old}:{}", crate::log::PATH)).is_ok().then(|| format!("{b} holds the books, and the home keeps it"))
+        let why = if name != held {
+            // Another branch: taken out, as it holds none of the books'
+            // history, but never made or moved.
+            (!zero(new)).then(|| format!("the home holds the books on its branch {} alone, and takes no other", held.trim_start_matches("refs/heads/")))
+        } else if zero(new) {
+            Some(format!("{b} holds the books, and the home keeps it"))
         } else {
             admits(&root, (!zero(old)).then_some(old), new).err()
         };
@@ -290,42 +434,81 @@ pub fn receive() -> Result<()> {
 /// Says that a hook is abo's.
 const MARK: &str = "# abo's: the books' home takes only abo's history (MODEL.md §8).";
 
-/// The hooks: before a push, `abo receive`; after it, the branch checked
-/// out recorded as abo's last commit, which a reset past it then shows.
-fn hooks() -> [(&'static str, String); 2] {
+/// The hook before a push: `abo receive`.
+fn hook() -> String {
     let exe = std::env::current_exe().ok().filter(|p| p.file_stem().is_some_and(|s| s == "abo")).map(|p| p.display().to_string()).unwrap_or_else(|| "abo".into());
     let q = format!("'{}'", exe.replace('\'', r"'\''"));
-    [
-        ("pre-receive", format!("#!/bin/sh\n{MARK}\nabo={q}\ncommand -v \"$abo\" >/dev/null 2>&1 || abo=abo\nexec \"$abo\" receive\n")),
-        ("post-receive", format!("#!/bin/sh\n{MARK}\nhead=$(git symbolic-ref -q HEAD)\nwhile read old new ref; do\n  [ \"$ref\" = \"$head\" ] && git update-ref {} \"$new\"\ndone\nexit 0\n", crate::store::LAST)),
-    ]
+    format!("#!/bin/sh\n{MARK}\nabo={q}\ncommand -v \"$abo\" >/dev/null 2>&1 || abo=abo\nexec \"$abo\" receive\n")
 }
 
-/// The repository at `dir` made a home: abo's hooks, where no other hook
-/// is; and, with a branch checked out, a push to it written to its files,
-/// as `receive.denyCurrentBranch=updateInstead` does. Done quietly: a home
-/// abo cannot write in keeps what it has.
-pub fn install(dir: &Path) {
-    let Ok(at) = repo::git_in(dir, &["rev-parse", "--git-path", "hooks"]) else { return };
-    let to = dir.join(at.trim());
-    for (name, text) in hooks() {
-        let at = to.join(name);
-        match std::fs::read_to_string(&at) {
-            Ok(t) if t == text || !t.contains(MARK) => continue,
-            _ => {}
-        }
-        let _ = std::fs::create_dir_all(&to).and_then(|()| std::fs::write(&at, &text));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755));
+/// abo's hook installed in the repository at `dir`, where no other hook
+/// is; the one after a push, which an abo before kept, taken out.
+fn hooks(dir: &Path) {
+    let Some(at) = git(dir, &["rev-parse", "--git-path", "hooks"]) else { return };
+    let to = dir.join(at);
+    let at = to.join("post-receive");
+    if std::fs::read_to_string(&at).is_ok_and(|t| t.contains(MARK)) {
+        let _ = std::fs::remove_file(&at);
+    }
+    let at = to.join("pre-receive");
+    let text = hook();
+    match std::fs::read_to_string(&at) {
+        Ok(t) if t == text || !t.contains(MARK) => return,
+        _ => {}
+    }
+    let _ = std::fs::create_dir_all(&to).and_then(|()| std::fs::write(&at, &text));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A key of git's configuration set to `value`, where it is not.
+fn set(dir: &Path, key: &str, value: &str) {
+    if git(dir, &["config", "--get", key]).as_deref() != Some(value) {
+        let _ = repo::git_in(dir, &["config", key, value]);
+    }
+}
+
+/// The books at `root` made their own home, changed on `branch` where none
+/// is recorded (MODEL.md §8): so set, with abo's hook, which refuses every
+/// push, as git's `receive.denyCurrentBranch=refuse` does to the branch
+/// checked out; and every push from them carries the option that a home
+/// refuses. Done quietly: books abo cannot write in keep what they have.
+pub fn own(root: &Path, branch: Option<&str>) {
+    set(root, KEY, "self");
+    if let (Some(b), None) = (branch, git(root, &["config", "--get", BRANCH])) {
+        set(root, BRANCH, b);
+    }
+    hooks(root);
+    set(root, "receive.denyCurrentBranch", "refuse");
+    if !git(root, &["config", "--get-all", "push.pushOption"]).is_some_and(|o| o.lines().any(|l| l == FROM_OWN)) {
+        let _ = repo::git_in(root, &["config", "--add", "push.pushOption", FROM_OWN]);
+    }
+}
+
+/// The bare repository at `dir` made a home of abo's: its hook; push
+/// options taken, which say a push from books that are their own home;
+/// and the ref its clones look for. Done quietly.
+fn install_bare(dir: &Path) {
+    hooks(dir);
+    set(dir, "receive.advertisePushOptions", "true");
+    if rev(dir, BARE).is_none() && git(dir, &["rev-parse", "-q", "--verify", BARE]).is_none() {
+        if let Some(tree) = git(dir, &["hash-object", "-w", "-t", "tree", "--stdin"]) {
+            let _ = repo::git_in(dir, &["update-ref", BARE, &tree]);
         }
     }
-    let bare = repo::git_in(dir, &["rev-parse", "--is-bare-repository"]).is_ok_and(|b| b.trim() == "true");
-    let set = repo::git_in(dir, &["config", "--get", "receive.denyCurrentBranch"]).is_ok_and(|v| v.trim() == "updateInstead");
-    if !bare && !set {
-        let _ = repo::git_in(dir, &["config", "receive.denyCurrentBranch", "updateInstead"]);
+}
+
+/// `abo receive --install`: the bare repository at `dir` made a home of
+/// abo's. Books with a working tree are made their own home otherwise.
+pub fn install(dir: &Path) -> Result<()> {
+    if !bare(dir) {
+        bail!("{} has a working tree: `abo receive --install` makes a bare repository the home of its clones. Books with a working tree are their own home, by `abo init` or {MAKE_OWN}", dir.display());
     }
+    install_bare(dir);
+    Ok(())
 }
 
 /// The directory a home's URL names, where it is on this computer.

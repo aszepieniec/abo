@@ -129,7 +129,12 @@ pub fn cli_main() -> std::process::ExitCode {
     }
     let json = cli.json;
     let dir = cli.dir.clone().or_else(|| std::env::current_dir().ok());
-    match cli::run(cli) {
+    let r = cli::run(cli);
+    // A commit not abo's written over: said, whatever the command.
+    for o in store::overwritten() {
+        eprintln!("warning: {}", model::answer::printed(&o));
+    }
+    match r {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             // 2 when what was typed cannot be read, as clap's own; 1 for the rest.

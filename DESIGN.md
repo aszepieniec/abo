@@ -1032,10 +1032,11 @@ whoever keeps the books has no shell.
   server keeps no credential beyond the token, and a server taken over can
   serve bad commits but cannot change the copy.
 
-  The mirror's home is the link (MODEL.md §8): abo reads it as any books,
-  and refuses a change there, as the link takes no push; the books change
-  on the server. A mirror made its own home (`git branch --unset-upstream`)
-  changes on its own, and the server never takes its history.
+  The mirror is a clone of books with a working tree, a setup abo does
+  not change (MODEL.md §8): abo reads it as any books, and refuses a
+  change there before it commits; the books change on the server. A
+  mirror made its own home (`git config abo.home self`) changes on its
+  own, and the server never takes its history.
 
   The gateway forwards two more token paths (§8), one of them a POST,
   which its contract (item 12) has to allow without a session. A fetch is

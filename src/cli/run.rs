@@ -16,8 +16,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     // never the books' lock, which a change sending this push holds.
     if let Cmd::Receive { install } = cli.cmd {
         if install {
-            crate::home::install(&cli.dir.clone().unwrap_or_else(|| ".".into()));
-            return Ok(());
+            return crate::home::install(&cli.dir.clone().unwrap_or_else(|| ".".into()));
         }
         return crate::home::receive();
     }
@@ -58,6 +57,11 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     let reads = matches!(cli.cmd, Cmd::Init { .. } | Cmd::Check | Cmd::Log { .. } | Cmd::Balance { .. } | Cmd::Pl { .. } | Cmd::Bs { .. } | Cmd::Invoices { .. } | Cmd::Bills { .. } | Cmd::Entries { .. } | Cmd::Comments { .. } | Cmd::Register { .. });
     if !reads {
         if let Some(root) = repo::books_root(&here).ok().flatten() {
+            // `abo upgrade` makes books that follow no home their own (§8).
+            if matches!(cli.cmd, Cmd::Upgrade) && crate::home::of(&root).is_none() {
+                let branch = repo::git_in(&root, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
+                crate::home::own(&root, branch.as_deref().map(str::trim));
+            }
             crate::home::synced(&root)?;
         }
     }
@@ -1358,6 +1362,11 @@ fn currency_meant(s: &Store) -> Option<String> {
 
 /// How the problems `abo check` lists are mended, from what each is of.
 fn mending(s: &Store) -> String {
+    // The books' setup, or how they stand to their home: abo changes
+    // nothing until it is mended, as the first problem says.
+    if s.apart().is_some() {
+        return "To mend them, first:\n  the first, as it says: abo makes no change until then".into();
+    }
     // Changes abo did not make come first: abo changes nothing while they
     // are there, so no abo command is a way out of them.
     if let Ok(Some(why)) = s.hand_edit() {
