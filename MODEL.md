@@ -2448,8 +2448,9 @@ are the replay of that log, and a second log would give its ids and numbers
 again. It refuses books that are a copy with a home other than themselves
 (§8), naming the home: the log is given once, in the home, and each copy
 takes it with `git pull`; two copies upgraded would give two logs. A bare
-home is upgraded in a clone made its own home (`git branch
---unset-upstream`), and the upgrade sent there with `git push`. It refuses
+home is upgraded in a clone made its own home (`git config abo.home
+self`), the upgrade sent there with `git push`, and `abo receive
+--install` run in the home. It refuses
 a shallow clone, naming `git fetch --unshallow`: its history is too short
 to sign comments by (3). Otherwise it gives the books a
 log, in one commit:

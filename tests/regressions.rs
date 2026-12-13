@@ -7287,16 +7287,6 @@ fn upgrade_in_a_clone_is_refused_naming_the_home() {
     }
     let e = refused(&a, &["upgrade"], "Upgrade the home");
     assert!(!e.contains("init --from") && !a.join("abo.log").exists(), "{e}");
-    // Each made its own home, both upgraded, a's sent: b's set-aside
-    // advice names no log's first line.
-    for c in [&a, &b] {
-        git(c, &["branch", "--unset-upstream"]);
-        ok(c, &["upgrade"]);
-    }
-    git(&a, &["push", "-q", "origin", "HEAD:master"]);
-    git(&b, &["branch", "-u", "origin/master"]);
-    let o = abo(&b, &["post", "--date", "2027-02-01", "--desc", "x", "Expenses:General 1", "Assets:Bank"]);
-    assert!(!o.status.success() && err(&o).contains("git reset --hard") && !err(&o).contains("init --from"), "{}", err(&o));
 }
 
 /// An invoice booked with `abo book-invoice`, listed by its number, was

@@ -38,7 +38,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     if let Some(h) = crate::home::of(&root).filter(|h| h.remote != ".") {
         let b = h.branch.trim_start_matches("refs/heads/");
         bail!(
-            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own, `git branch --unset-upstream`, then sent there with `git push {} HEAD:{b}`",
+            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own home, `git config abo.home self`, then sent there with `git push {} HEAD:{b}`, and `abo receive --install` run in the home",
             h.url, h.remote
         );
     }
