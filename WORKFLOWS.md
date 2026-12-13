@@ -772,6 +772,7 @@ wrong and stuck findings, each verified before it is counted):
 | 14, c6d947d | 9 | 5 (56%) | 2 | 7 |
 | 15, 07a0eea | 3 | 2 (67%) | 1 | 2 |
 | 16, 8876068 | 10 | 4 (40%) | 2 | 8 |
+| 17, ff26462 | 6 | 5 (83%) | 1 | 5 |
 
 **Families**, as of 2026-12-07:
 
@@ -913,6 +914,45 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 17, on ff26462: found 2026-12-13
+
+Six findings, five wrong and one stuck, each reproduced twice; five
+brought by round 16's changes and Redesign A. Hand edits inside abo's
+entries were each a protected difference, put back whole, with the hand
+commit named; form went to tidy; a person's own lines and entries held;
+import, abo-web and the reports held.
+
+**Findings.**
+1. abo's `Comment N on …` commit reworded, amended, squashed or cut off
+   by a shallow clone: the comment signed by an earlier writer of id N,
+   or by none ("not committed"), check silent.
+2. A note on a line of its own above an entry restore puts back, a blank
+   line between: moved under that entry, so the next entry's.
+3. An entry typed into the closed period beside one after it: check said
+   "`abo tidy`, after `abo restore`, takes it in as entry N"; restore
+   takes it out, and the other entry's number was wrong too (three
+   testers).
+4. HEAD reset back over abo's own change, an untracked file lying in the
+   books: abo's change said one it did not make, restore refusing.
+5. A typed entry posting to an undeclared account: every command refused
+   "until `abo tidy` has written them so", and tidy refuses (I-A1). Stuck.
+6. A note at column 0 under an entry's date line: restore committed the
+   cut-off date line as an entry, `refs/abo/last` moved onto books that
+   do not balance.
+
+**To mend as MODEL says**, by mechanism:
+- A comment's writer is read from `refs/abo/last`'s history, which only
+  abo moves; where it cannot be read there (a shallow clone) it is said
+  so (1).
+- Restore writes an entry back in the place its block holds, moving no
+  line of a person's across an entry (2); it commits nothing its own
+  reading finds broken in what abo alone writes, putting back the whole
+  span from an entry's date line to the next of abo's (6).
+- An offer is tried for what its line says of it, not only that it runs;
+  every text abo prints passes the gate, refusals' fixed mends too (3, 5).
+- A file git does not track is no change of the person's in telling
+  abo's own change left by a reset (4).
 
 ## Swarm round 16, on 8876068: found 2026-12-12
 
