@@ -8647,3 +8647,167 @@ fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
     assert!(b.postings(pay).iter().any(|p| p.account == "Expenses:ExchangeLosses"));
     assert!(!b.writes_off(pay) && b.writes_off(off));
 }
+
+// ---- swarm round 17 ----
+
+/// abo's `Comment 1 on …` commit reworded, amended or squashed by hand:
+/// the comment was signed by an earlier writer of id 1, read from HEAD's
+/// history. A comment's writer is read from the history of
+/// `refs/abo/last`, which abo alone moves; its id from the tag its change
+/// adds, where its subject was reworded. In a shallow clone that does not
+/// hold the commit, said so, not "not committed" (MODEL §2.10).
+#[test]
+fn a_comments_writer_is_read_from_abos_last_commits_history() {
+    let abo = env!("CARGO_BIN_EXE_abo");
+    for how in ["reword", "amend", "squash"] {
+        let dir = books(&format!("r17-writer-{how}"), &["--vat", "none"]);
+        r11_as(&dir, "admin", "2027-02-01T10:00:00", &[abo, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
+        r11_as(&dir, "zed", "2027-03-01T10:00:00", &[abo, "comment", "1", "Zed: pay it now"]);
+        r11_as(&dir, "zed", "2027-03-01T11:00:00", &[abo, "uncomment", "1"]);
+        r11_as(&dir, "carol", "2027-03-03T10:00:00", &[abo, "comment", "1", "Carol: do not pay"]);
+        assert_eq!(r11_writer(&dir, 1), "carol");
+        match how {
+            "reword" => {
+                let body = String::from_utf8(Command::new("git").args(["log", "-1", "--format=%B"]).current_dir(&dir).output().unwrap().stdout).unwrap();
+                let msg = format!("Carol: on the paper bill\n{}", body.split_once('\n').unwrap().1);
+                r11_as(&dir, "carol", "2027-03-03T10:00:00", &["git", "commit", "-q", "--amend", "-m", &msg]);
+            }
+            "amend" => {
+                std::fs::write(dir.join("TODO.txt"), "call the supplier\n").unwrap();
+                git(&dir, &["add", "TODO.txt"]);
+                r11_as(&dir, "carol", "2027-03-03T10:00:00", &["git", "commit", "-q", "--amend", "--no-edit"]);
+            }
+            _ => {
+                git(&dir, &["reset", "-q", "--soft", "HEAD~2"]);
+                r11_as(&dir, "mal", "2027-03-04T10:00:00", &["git", "commit", "-q", "-m", "tidy history"]);
+            }
+        }
+        assert_eq!(r11_writer(&dir, 1), "carol", "{how}");
+        if how == "reword" {
+            let shallow = dir.with_extension("shallow");
+            let _ = std::fs::remove_dir_all(&shallow);
+            git(&dir, &["clone", "-q", "--depth", "1", &format!("file://{}", dir.display()), &shallow.display().to_string()]);
+            let said = ok(&shallow, &["comments"]);
+            assert!(said.contains("shallow clone") && !said.contains("not committed"), "{said}");
+        }
+    }
+}
+
+/// A note on a line of its own above an entry restore puts back, a blank
+/// line between: moved under that entry, so the next entry's. Restore
+/// writes an entry back in the place its block holds (MODEL §8).
+#[test]
+fn restore_puts_an_entry_back_where_its_block_stood() {
+    let dir = books("r17-note-stays", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 5000", "Equity:Opening"]);
+    ok(&dir, &["bill", "--date", "2027-03-05", "--desc", "Paper bill", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["post", "--date", "2027-03-20", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("2027-03-05 Paper bill", "; note one, on the bill\n\n2027-03-05 Papr bill")).unwrap();
+    by_hand(&dir, "a note above the bill, and a typo");
+    ok(&dir, &["restore"]);
+    let j = read(&dir, "journal/2027.journal");
+    let at = |s: &str| j.find(s).unwrap_or_else(|| panic!("{s}: {j}"));
+    assert!(at("2027-03-01 Capital") < at("; note one") && at("; note one") < at("2027-03-05 Paper bill") && !j.contains("Papr"), "{j}");
+}
+
+/// A note at column 0 under an entry's date line: restore committed the
+/// date line, cut off, as an entry, and the books did not balance. Restore
+/// puts back the whole span from the date line, and commits nothing its
+/// own reading finds broken (MODEL §8).
+#[test]
+fn restore_puts_back_a_block_cut_by_a_line_at_column_0() {
+    let dir = books("r17-col0", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 20", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Server", "Expenses:General 300", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replace("2027-02-01 Paper\n", "2027-02-01 Paper\n; a note of mine\n")).unwrap();
+    by_hand(&dir, "my note");
+    ok(&dir, &["restore"]);
+    let j = read(&dir, "journal/2027.journal");
+    assert_eq!(j.matches("2027-02-01 Paper").count(), 1, "{j}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An entry typed into the closed period beside one after it: check said
+/// `abo tidy`, after `abo restore`, takes each in, with numbers; restore
+/// takes the first out, and the second's number was wrong. What a line
+/// says of an offer after another is what abo says on the copy that ran
+/// first (MODEL §8).
+#[test]
+fn an_offer_after_another_says_what_is_so_then() {
+    let dir = books("r17-after", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 5000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-03-20", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    close(&dir, "2027-03-31");
+    let j = read(&dir, "journal/2027.journal");
+    let j = j.replace("\n2027-03-20 Pens", "\n2027-03-10 Hand coffee\n    Expenses:General  3.00 EUR\n    Assets:Bank\n\n2027-03-20 Pens");
+    std::fs::write(dir.join("journal/2027.journal"), j + "\n2027-04-02 Open hand\n    Expenses:General  2.00 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "one in the closed period, one after");
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    let line = |s: &str| said.lines().find(|l| l.contains(s) && l.contains("is an entry abo did not write")).unwrap_or_else(|| panic!("{s}: {said}")).to_string();
+    assert!(!line("Hand coffee").contains("`abo tidy`"), "{said}");
+    ok(&dir, &["restore"]);
+    ok(&dir, &["tidy"]);
+    let entries = ok(&dir, &["entries"]);
+    let id = entries.lines().find(|l| l.contains("Open hand")).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("{entries}")).to_string();
+    assert!(line("Open hand").contains(&format!("`abo tidy`, after `abo restore`, takes it in as entry {id},")), "{said}");
+    assert!(!entries.contains("Hand coffee"), "{entries}");
+}
+
+/// A typed entry posting to an undeclared account: every command refused
+/// "until `abo tidy` has written them so", and tidy refuses. A refusal's
+/// own mend is an offer, tried as every other (MODEL §8).
+#[test]
+fn a_refusals_own_mend_is_tried() {
+    let dir = books("r17-own-mend", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 7", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j + "\n2027-03-05 Lunch\n    Expenses:Food   20 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "lunch");
+    let said = refused(&dir, &["account", "add", "Expenses:Food"], "not written as abo writes them");
+    assert!(!said.contains("`abo tidy`"), "{said}");
+    // Where tidy runs, it is offered.
+    let dir = books("r17-own-mend-runs", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 7", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j + "\n2027-03-05 Lunch\n    Expenses:General   20 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "lunch");
+    let said = refused(&dir, &["account", "add", "Expenses:Food"], "not written as abo writes them");
+    assert!(said.contains("; `abo tidy` writes them so"), "{said}");
+}
+
+/// HEAD reset back over abo's own change, `--soft` or `--mixed`, a file
+/// git does not track lying in the books: abo called its own change one it
+/// did not make, and restore refused. Such a file is no change of anyone's
+/// in telling abo's own change (MODEL §8, P4).
+#[test]
+fn a_file_git_does_not_track_is_no_change_beside_abos_own_reset_away() {
+    for mode in ["--soft", "--mixed"] {
+        let dir = books(&format!("r17-reset{mode}"), &["--vat", "none"]);
+        ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 7", "Assets:Bank"]);
+        close(&dir, "2027-01-31");
+        git(&dir, &["reset", "-q", mode, "HEAD~1"]);
+        std::fs::write(dir.join("notes.txt"), "x\n").unwrap();
+        let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+        assert!(said.contains("`abo restore` moves it forward") && !said.contains("a change abo did not make"), "{mode}: {said}");
+        ok(&dir, &["restore"]);
+        assert!(read(&dir, "abo.toml").contains("closed_through"), "{mode}");
+        assert!(ok(&dir, &["check"]).contains("No problems"), "{mode}");
+    }
+}
+
+/// `abo check` said what holds undo up twice where the books held a
+/// problem too.
+#[test]
+fn check_says_what_holds_undo_up_once() {
+    let dir = books("r17-undo-once", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 7", "Assets:Bank"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j + "\n2027-01-05 Typed\n    Expenses:General  2.00 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "typed");
+    std::fs::write(dir.join("notes.txt"), "x\n").unwrap();
+    git(&dir, &["add", "notes.txt"]);
+    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
+    assert_eq!(said.matches("`abo undo` takes nothing back").count(), 1, "{said}");
+}

@@ -744,39 +744,94 @@ fn documents(root: &Path, last: &str) -> Vec<Difference> {
 
 /// `text`, a year's journal, with the blocks `out` says taken out, or the
 /// first of them alone; and each taken out, whole. `whole`, with the lines
-/// of their own above its date line; else those are left where they are.
-fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool, whole: bool) -> (String, Vec<String>) {
+/// of their own above its date line, and from its date line where a line
+/// at column 0 cut it; else those are left where they are. `mark`, a line
+/// left where the first was, its place.
+fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool, whole: bool, mark: Option<&str>) -> (String, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut drop = vec![false; lines.len()];
     let mut found = vec![];
-    for s in spans(&lines).into_iter().filter(|s| out(&lines[s.clone()])) {
+    let mut at = None;
+    let all = spans(&lines);
+    for (n, s) in all.iter().enumerate().filter(|(_, s)| out(&lines[(*s).clone()])) {
         if first && !found.is_empty() {
             break;
+        }
+        // Cut from its date line by a line at column 0: the spans before
+        // it back to its date line, which hold no entry of abo's, with it.
+        let mut s = s.clone();
+        let mut m = n;
+        while whole && date_line(&lines[s.clone()]).is_none() && m > 0 && all[m - 1].end == s.start && key(&lines[all[m - 1].clone()]).is_none() {
+            m -= 1;
+            s.start = all[m].start;
         }
         let block = lines[s.clone()].join("\n");
         let start = if whole { s.start } else { s.start + dated(&block) };
         found.push(block);
-        // With the blank line after it, or, last, the one before.
+        // With the blank line after it, or, last, the one before; where it
+        // is marked, the mark in its place, the blank line kept.
         let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
         let (from, to) = match s.end < lines.len() {
+            _ if mark.is_some() && at.is_none() => {
+                at = Some(start);
+                (start, s.end)
+            }
             true => (start, s.end + usize::from(blank(s.end))),
             false if start == s.start => (start - usize::from(start > 0 && blank(start - 1)), s.end),
             false => (start, s.end),
         };
         drop[from..to].iter_mut().for_each(|d| *d = true);
     }
-    (joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect()), found)
+    let mut kept = vec![];
+    for (i, (l, d)) in lines.iter().zip(drop).enumerate() {
+        if Some(i) == at {
+            kept.push(mark.unwrap_or_default());
+        }
+        if !d {
+            kept.push(*l);
+        }
+    }
+    (joined(kept), found)
 }
 
-/// Of the years' journals, every block `out` says taken out, whole.
-fn take(years: &mut BTreeMap<String, String>, out: impl Fn(&[&str]) -> bool) -> Vec<String> {
+/// Of the years' journals, every block `out` says taken out, whole; the
+/// first, where no year holds `mark` yet, marked by it.
+fn take(years: &mut BTreeMap<String, String>, out: impl Fn(&[&str]) -> bool, mark: &str) -> Vec<String> {
     let mut found = vec![];
+    let mut free = !years.values().any(|t| t.lines().any(|l| l == mark));
     for text in years.values_mut() {
-        let (t, f) = takings(text, &out, false, true);
+        let (t, f) = takings(text, &out, false, true, free.then_some(mark));
+        free &= f.is_empty();
         *text = t;
         found.extend(f);
     }
     found
+}
+
+/// `text` with `block` where the line `mark` is, if it is there and
+/// `block`'s date and id place it there: the place its block held.
+fn placed(text: &str, mark: &str, block: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let i = lines.iter().position(|l| *l == mark)?;
+    let at = order(&block.lines().collect::<Vec<_>>());
+    let fits = spans(&lines).into_iter().filter_map(|s| Some((s.start, order(&lines[s.clone()])?))).all(|(start, o)| (start < i) == (Some(o) < at));
+    fits.then(|| joined(lines[..i].iter().copied().chain(block.lines()).chain(lines[i + 1..].iter().copied()).collect()))
+}
+
+/// `text` with each line `mark` says taken out, and a blank line by it.
+fn unmarked(text: &str, mark: impl Fn(&str) -> bool) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut drop = vec![false; lines.len()];
+    let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
+    for i in (0..lines.len()).filter(|&i| mark(lines[i])) {
+        drop[i] = true;
+        if blank(i + 1) {
+            drop[i + 1] = true;
+        } else if i > 0 && blank(i - 1) {
+            drop[i - 1] = true;
+        }
+    }
+    joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect())
 }
 
 /// The number of lines of their own above `block`'s date line.
@@ -934,7 +989,9 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
         if done.contains_key(&key) {
             continue;
         }
-        let mut found = take(&mut years, |b| of(b, &key));
+        // Its place marked where its block stands (§8).
+        let mark = format!("\u{1}{key:?}");
+        let mut found = take(&mut years, |b| of(b, &key), &mark);
         // None of its key that says what it says: a block of no id, of one
         // abo's last commit does not hold or of another entry's that says
         // otherwise, or of its id line garbled, that does, is it.
@@ -944,7 +1001,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
             found.extend(take(&mut years, |b| {
                 let text = bare(&dated_on(&b.join("\n")));
                 self::key(b).is_none_or(|k| then.get(&k).is_none_or(|(_, t)| bare(&dated_on(t)) != text)) && (text == *was || garbled(b) == Some(*id))
-            }));
+            }, &mark));
         }
         for b in &found {
             todo.extend(ids(&b.lines().collect::<Vec<_>>()).into_iter().map(Key::Id).filter(|k| then.contains_key(k)));
@@ -963,7 +1020,7 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
                 main = cut(&main, block).0;
             } else if let Some(text) = years.get_mut(file) {
                 let was = bare(&dated_on(block));
-                let (t, found) = takings(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&dated_on(&b.join("\n"))) == was, true, false);
+                let (t, found) = takings(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&dated_on(&b.join("\n"))) == was, true, false, None);
                 *text = if found.is_empty() { cut(text, block).0 } else { t };
             }
         }
@@ -973,8 +1030,12 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
         if let Some((file, block)) = then.get(&key) {
             let block = above.into_iter().chain(dated_on(block).lines().map(str::to_string)).collect::<Vec<_>>().join("\n");
             let text = years.entry(file.clone()).or_default();
-            *text = with(text, &block);
+            // Where its block stood, if its date and id place it there.
+            *text = placed(text, &format!("\u{1}{key:?}"), &block).unwrap_or_else(|| with(text, &block));
         }
+    }
+    for text in years.values_mut() {
+        *text = unmarked(text, |l| l.starts_with('\u{1}'));
     }
     // Each year an entry is put back in, included, as hledger reads none
     // other.

@@ -187,6 +187,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 }
             }
             let written = s.written()?;
+            let shallow = s.shallow();
             let all: Vec<_> = s.books.comments.iter().filter(|(_, c)| of.is_none_or(|o| c.of == o)).collect();
             let at = |id: &usize| written.get(id).and_then(|w| jiff::Timestamp::from_second(w.time).ok());
             let json: Vec<_> = all
@@ -201,7 +202,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     return "No comments.".to_string();
                 }
                 let block = |(id, c): &(&usize, &model::Comment)| {
-                    let when = at(id).map_or("not committed".into(), |t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string());
+                    let when = at(id).map_or(if shallow { "written in a commit this shallow clone does not hold".into() } else { "not committed".into() }, |t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string());
                     let by = written.get(id).map_or("", |w| w.name.as_str());
                     let text: String = c.text.lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("\n    {l}") }).collect();
                     format!("{id}  {when}  {by} on {}{text}", model::name(&s.books, c.of))
@@ -946,9 +947,11 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             // Each offer in what is said tried first, as one gate over all (§8).
             let said: Vec<String> = s.problems.iter().chain(&undo).cloned().chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).collect();
             let said = gated(&s.root, &said, &[]);
-            emit(cli.json, &said, || {
-                let undo = undo.as_ref().map_or(String::new(), |u| format!("{u}\n"));
-                if s.problems.is_empty() { format!("{undo}{}", if undo.is_empty() { "No problems." } else { "The books hold no problem." }) } else { format!("{undo}{}", said.join("\n")) }
+            // What holds undo up is in `said`, gated: said once.
+            emit(cli.json, &said, || match (s.problems.is_empty(), said.is_empty()) {
+                (true, true) => "No problems.".to_string(),
+                (true, false) => format!("{}\nThe books hold no problem.", said.join("\n")),
+                (false, _) => said.join("\n"),
             })?;
             if !s.problems.is_empty() && cli.json {
                 std::process::exit(1);

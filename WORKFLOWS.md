@@ -954,6 +954,23 @@ import, abo-web and the reports held.
 - A file git does not track is no change of the person's in telling
   abo's own change left by a reset (4).
 
+**Mended** so: a comment's writer read from the history of
+`refs/abo/last`, its id from the subject or, the commit reworded, from
+the `; comment:` tag its change adds; in a shallow clone that does not
+hold it, said so (`Store::written`, `Store::shallow`) (1). Restore writes
+an entry back where its block stood, a mark left in its place, where its
+date and id place it there, else by order (`placed`); a block cut by a
+line at column 0 is taken from its date line (`takings`); and restore
+refuses what its reading of the books it would leave finds broken that
+the books before did not (`breaks`) (2, 6). The gate takes what a line of a
+place in the books says after an offer that runs after another from
+`abo check` on the copy where that other ran, once a copy, and strikes the offer where no such
+line is there (`checked`, `unplaced`, `of_a_file`); the refusal's fixed mend names
+`abo tidy` in a clause of its own, so tried (3, 5). `forwards` reads git
+status without files git does not track (4). `abo check` says what holds
+undo up once. Left: a writer read from `refs/abo/last` holds only until
+abo's next commit, made on HEAD, takes a squashed or amended history in.
+
 ## Swarm round 16, on 8876068: found 2026-12-12
 
 Ten findings, nine wrong and one stuck, each reproduced twice; four

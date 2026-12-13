@@ -90,6 +90,26 @@ impl Ran {
         if let Some(r) = SAID.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&key).copied()) {
             return r;
         }
+        let r = self.run(argvs, changing);
+        if let Ok(mut m) = SAID.get_or_init(Default::default).lock() {
+            m.insert(key, r);
+        }
+        r
+    }
+
+    /// The copy `argvs` ran on, each changing the books, kept: run on one
+    /// now where none is kept.
+    fn copy(&self, argvs: &[Vec<String>]) -> Option<PathBuf> {
+        let kept = |at: &HashMap<_, PathBuf>| at.get(&(argvs.to_vec(), true)).cloned();
+        if let Some(p) = self.at.lock().ok().and_then(|at| kept(&at)) {
+            return Some(p);
+        }
+        self.run(argvs, true);
+        self.at.lock().ok().and_then(|at| kept(&at))
+    }
+
+    /// `runs`, tried now: the copy kept where each ran.
+    fn run(&self, argvs: &[Vec<String>], changing: bool) -> bool {
         // From the copy the longest part of it ran on, if one is kept.
         let (from, done) = self.at.lock().ok().and_then(|at| (1..argvs.len()).rev().find_map(|k| at.get(&(argvs[..k].to_vec(), changing)).map(|p| (p.clone(), k)))).unwrap_or((self.root.clone(), 0));
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -102,9 +122,6 @@ impl Ran {
                 writable(&copy);
                 let _ = std::fs::remove_dir_all(&copy);
             }
-        }
-        if let Ok(mut m) = SAID.get_or_init(Default::default).lock() {
-            m.insert(key, r);
         }
         r
     }
@@ -119,18 +136,20 @@ impl Drop for Ran {
     }
 }
 
+/// `c`, run on a copy: no input, nothing said on stderr, and none of a
+/// hook's GIT_DIR, GIT_INDEX_FILE and the like, which name the books' own.
+fn quiet(c: &mut std::process::Command) {
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_") && !k.to_string_lossy().contains("_NAME") && !k.to_string_lossy().contains("_EMAIL") && !k.to_string_lossy().contains("_DATE")) {
+        c.env_remove(k);
+    }
+    c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+}
+
 /// Whether `argv` runs on the copy of the books at `copy`: abo given it,
 /// taken, and, where `changing` and it changes the books, changing
 /// something; `COMMIT`, what is not committed committed as a person
 /// commits, all of it, no hook run.
 fn step(copy: &Path, argv: &[String], changing: bool) -> bool {
-    let quiet = |c: &mut std::process::Command| {
-        // A hook's GIT_DIR, GIT_INDEX_FILE and the like name the books' own.
-        for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_") && !k.to_string_lossy().contains("_NAME") && !k.to_string_lossy().contains("_EMAIL") && !k.to_string_lossy().contains("_DATE")) {
-            c.env_remove(k);
-        }
-        c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    };
     if argv.is_empty() {
         let hooks = copy.join(".git").join("abo-no-hooks");
         let git = |args: &[&str]| {
@@ -210,14 +229,27 @@ pub fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String> {
         then.extend(uncommitted.then(|| vec![COMMIT.to_vec(), a.clone()]));
         then.extend(named.iter().enumerate().filter(|(p, _)| *p != x && alone[*p]).map(|(_, (_, pa))| vec![pa.clone(), a.clone()]));
     }
-    all(then);
+    // Meanwhile, what `abo check` says on each copy one ran on alone, for
+    // what a line says after an offer that runs after it.
+    let pres: Vec<Vec<Vec<String>>> = match alone.iter().all(|a| *a) {
+        true => vec![],
+        false => named.iter().zip(&alone).filter(|(_, ok)| **ok).map(|((_, a), _)| vec![a.clone()]).collect(),
+    };
+    let early: HashMap<Vec<Vec<String>>, Option<Vec<String>>> = std::thread::scope(|s| {
+        let said: Vec<_> = pres.iter().map(|p| s.spawn(|| (p.clone(), ran.copy(p).and_then(|c| checked(&c))))).collect();
+        all(then);
+        said.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
     let committed: Vec<bool> = named.iter().zip(&alone).map(|((_, a), ok)| !ok && uncommitted && ran.runs(&[COMMIT.to_vec(), a.clone()], true)).collect();
     // What each runs after, said; none, struck.
+    // And what runs before it, if anything does.
     let mut after: HashMap<&str, Option<String>> = HashMap::new();
+    let mut first: HashMap<&str, Vec<Vec<String>>> = HashMap::new();
     for (i, (cmd, argv)) in named.iter().enumerate() {
         let said = if alone[i] {
             Some(String::new())
         } else if committed[i] {
+            first.insert(cmd, vec![COMMIT.to_vec()]);
             Some(", once committed".to_string())
         } else {
             let before = |j: usize| {
@@ -226,26 +258,49 @@ pub fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String> {
                     return None;
                 }
                 if alone[j] && ran.runs(&[pa.clone(), argv.clone()], true) {
-                    return Some(format!(", after `{p}`"));
+                    return Some((format!(", after `{p}`"), vec![pa.clone()]));
                 }
-                ((alone[j] || committed[j]) && uncommitted && ran.runs(&[COMMIT.to_vec(), pa.clone(), argv.clone()], true)).then(|| format!(", once committed and after `{p}`"))
+                ((alone[j] || committed[j]) && uncommitted && ran.runs(&[COMMIT.to_vec(), pa.clone(), argv.clone()], true)).then(|| (format!(", once committed and after `{p}`"), vec![COMMIT.to_vec(), pa.clone()]))
             };
-            (0..named.len()).find_map(before)
+            (0..named.len()).find_map(before).map(|(said, pre)| {
+                first.insert(cmd, pre);
+                said
+            })
         };
         after.insert(cmd.as_str(), said);
     }
+    // What abo says on the copy where what runs first ran, once each.
+    let mut then = early;
+    let mut says = |pre: &Vec<Vec<String>>| then.entry(pre.clone()).or_insert_with(|| ran.copy(pre).and_then(|c| checked(&c))).clone();
     texts
         .iter()
         .map(|t| {
             t.split('\n')
                 .filter_map(|line| {
+                    // An offer of what runs after another, in a line of a
+                    // place in the books, is what its line says of it
+                    // there: the line's rest as `abo check` says it on the
+                    // copy that ran first; none there, struck.
+                    let mut line = line.to_string();
+                    let mut struck = vec![];
+                    let mut n = 0;
+                    while let Some(&(start, end)) = spans(&line).get(n) {
+                        n += 1;
+                        let Some(pre) = first.get(&line[start + 1..end - 1]).filter(|_| offer(&line, start, end).is_some() && of_a_file(&line)) else { continue };
+                        let head = format!("{}{}", unplaced(line[..start].trim_start()), &line[start..end]);
+                        match says(pre).and_then(|said| said.iter().find_map(|l| unplaced(l).strip_prefix(&head).map(str::to_string))) {
+                            Some(rest) => line = format!("{}{rest}", &line[..end]),
+                            None => struck.push(start),
+                        }
+                    }
+                    let line = line.as_str();
                     let mut out = String::new();
                     let mut at = 0;
                     for (start, end) in spans(line) {
                         let cmd = &line[start + 1..end - 1];
                         let (Some(said), Some(cut)) = (after.get(cmd), offer(line, start, end)) else { continue };
                         out.push_str(&line[at..start]);
-                        let Some(s) = said else {
+                        let Some(s) = said.as_ref().filter(|_| !struck.contains(&start)) else {
                             // Struck: the line ends before its clause; one
                             // it heads is left out.
                             let full = line.trim_end().ends_with('.');
@@ -273,6 +328,36 @@ pub fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String> {
                 .join("\n")
         })
         .collect()
+}
+
+/// `l`, a line abo says, without the file and line number it begins with:
+/// a line moves when what is before it changes.
+fn unplaced(l: &str) -> &str {
+    let mut w = l.splitn(3, ':');
+    match (w.next(), w.next(), w.next()) {
+        (Some(_), Some(n), Some(rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest.strip_prefix(' ').unwrap_or(rest),
+        _ => l,
+    }
+}
+
+/// What `abo check` says on the books at `copy`, offers not tried: its
+/// lines, or those of what it refuses with; none where it says neither.
+fn checked(copy: &Path) -> Option<Vec<String>> {
+    let exe = std::env::var_os("ABO_BIN").map(PathBuf::from).or_else(|| std::env::current_exe().ok())?;
+    let mut c = std::process::Command::new(exe);
+    c.arg("--dir").arg(copy).args(["--json", "check"]).env("ABO_TRYING", copy);
+    quiet(&mut c);
+    let said: Vec<String> = match serde_json::from_slice(&c.output().ok()?.stdout).ok()? {
+        serde_json::Value::Object(o) => vec![o.get("error")?.as_str()?.to_string()],
+        v => serde_json::from_value(v).ok()?,
+    };
+    Some(said.iter().flat_map(|t| t.lines().map(|l| l.trim_start().to_string())).collect())
+}
+
+/// Whether `line` is said of a place in the books: it begins with a file's
+/// path and a colon, `journal/2027.journal:7:` or `abo.toml:`.
+fn of_a_file(line: &str) -> bool {
+    line.trim_start().split_once(':').is_some_and(|(f, _)| !f.is_empty() && !f.contains(' ') && (f.contains('/') || f.contains('.')))
 }
 
 /// `text`, which abo says on the books at `root`, gated as `gated` says;

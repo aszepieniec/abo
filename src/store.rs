@@ -478,6 +478,7 @@ impl Store {
         if let (None, problems) = read_files(&self.root, &after, None) {
             bail!("`abo restore` writes nothing: what abo's last commit holds put back, the books could not be read:\n  {}\nWhat cannot be read is not abo's alone: mend it by hand at the line named, and commit that; `abo restore` then puts back the rest", problems.join("\n  "));
         }
+        breaks(&self.root, &after, &model::check(&self.books))?;
         let mut said = said;
         said.extend(shows(&self.root, &rev, &paths));
         let what = "Put back what abo's last commit holds";
@@ -539,6 +540,7 @@ impl Store {
                 bail!("{e}\nWhat abo's last commit holds put back, the books still cannot be read:\n  {}\nWhat cannot be read is not abo's alone: mend it by hand at the line named, and commit that; `abo restore` then puts back the rest", problems.join("\n  "));
             }
         }
+        breaks(&root, &last::applied(text_files(&root)?, &(puts.clone(), gone.clone())), &model::check(&held.books))?;
         let tracked = repo::git_in(&root, &["ls-files", "-z"])?;
         let gone: Vec<String> = gone.into_iter().filter(|f| root.join(f).exists() || tracked.split('\0').any(|t| t == f)).collect();
         let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
@@ -688,7 +690,7 @@ impl Store {
                     match form.iter().any(|p| waits(p)) {
                         // tidy waits on these too: mended by hand.
                         true => "abo changes nothing, `abo tidy` included, until they are mended by hand, as each line says, and committed",
-                        false => "abo changes nothing until `abo tidy` has written them so, and said what it changed",
+                        false => "abo changes nothing until they are written so; `abo tidy` writes them so, and says what it changed",
                     }
                 ),
             ));
@@ -1114,31 +1116,52 @@ impl Store {
     }
 
     /// Who wrote each comment and when (MODEL.md §2.10): the author of the
-    /// latest commit of abo's in HEAD's history that `comment` made giving
-    /// its id, its subject `Comment <id> on …`, and their date, as the
-    /// commit holds them: no mailmap.
+    /// latest commit of abo's in `LAST`'s history, which abo alone moves,
+    /// that `comment` made giving its id, and their date, as the commit
+    /// holds them: no mailmap. Its id is read from its subject, `Comment
+    /// <id> on …`, or, the commit reworded, from the tag it wrote.
     pub fn written(&self) -> Result<std::collections::BTreeMap<usize, Written>> {
         let mut out = std::collections::BTreeMap::new();
         if self.books.comments.is_empty() {
             return Ok(out);
         }
+        let from = match repo::git_in(&self.root, &["rev-parse", "--verify", "-q", LAST]) {
+            Ok(_) => LAST,
+            Err(_) => "HEAD",
+        };
         // %an and %ae, not %aN: as the commit records them, whatever a mailmap says.
-        let log = repo::git_env(&self.root, &["log", "--format=%T%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1f%B%x1e", "HEAD"], &bare())?;
+        let log = repo::git_env(&self.root, &["log", "--format=%H%x1f%T%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1f%B%x1e", from], &bare())?;
         for c in log.split('\x1e') {
-            let [t, p, n, e, at, user, b] = c.trim_start().splitn(7, '\x1f').collect::<Vec<_>>()[..] else { continue };
+            let [h, t, p, n, e, at, user, b] = c.trim_start().splitn(8, '\x1f').collect::<Vec<_>>()[..] else { continue };
             if !abos(b, t, p.split_whitespace().next()) {
                 continue;
             }
             let subject = b.lines().next().unwrap_or_default();
-            let Some(id) = subject.strip_prefix("Comment ").and_then(|r| r.split_once(" on ")).and_then(|(id, _)| id.parse::<usize>().ok()) else { continue };
-            if !self.books.comments.contains_key(&id) || out.contains_key(&id) {
-                continue;
+            let ids: Vec<usize> = match subject.strip_prefix("Comment ").and_then(|r| r.split_once(" on ")).and_then(|(id, _)| id.parse::<usize>().ok()) {
+                Some(id) => vec![id],
+                // Reworded: its id is the tag `comment` wrote.
+                None if b.lines().any(|l| l.starts_with("abo comment ")) => { // not said
+                    let d = repo::git_in(&self.root, &["diff-tree", "-p", "--unified=0", h, "--", "journal"]).unwrap_or_default();
+                    d.lines().filter_map(|l| l.strip_prefix('+')?.trim().strip_prefix("; comment: ")?.parse().ok()).collect()
+                }
+                None => continue,
+            };
+            for id in ids {
+                if !self.books.comments.contains_key(&id) || out.contains_key(&id) {
+                    continue;
+                }
+                let user = user.split('\x01').map(str::trim).find(|u| !u.is_empty()).map(String::from);
+                let Ok(time) = at.parse() else { continue };
+                out.insert(id, Written { name: n.into(), email: e.into(), user, time });
             }
-            let user = user.split('\x01').map(str::trim).find(|u| !u.is_empty()).map(String::from);
-            let Ok(time) = at.parse() else { continue };
-            out.insert(id, Written { name: n.into(), email: e.into(), user, time });
         }
         Ok(out)
+    }
+
+    /// Whether the books are a shallow clone: a comment's writing commit
+    /// may lie past its history's end (MODEL.md §2.10).
+    pub fn shallow(&self) -> bool {
+        repo::git_in(&self.root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|o| o.trim() == "true")
     }
 
     pub fn diff(&self, commit: &str) -> Result<String> {
@@ -1807,6 +1830,18 @@ fn read_files(root: &Path, files: &Files, reads: Option<Vec<String>>) -> (Option
     model::read_as_hledger_includes(files, reads, &|| hledger_entries(root, files))
 }
 
+/// What `abo restore` would leave, the files `after`, read: refused where
+/// that reading finds broken what the books `before` did not break, as it
+/// commits nothing broken (§8).
+fn breaks(root: &Path, after: &Files, before: &[Violation]) -> Result<()> {
+    let Some(books) = read_files(root, after, None).0 else { return Ok(()) };
+    let new: Vec<String> = model::check(&books).iter().filter(|v| !before.iter().any(|b| b.code == v.code && b.what == v.what)).map(|v| v.to_string()).collect();
+    if !new.is_empty() {
+        bail!("`abo restore` writes nothing: what abo's last commit holds put back, the books would break:\n  {}\nWhat breaks is not abo's alone: mend it by hand, and commit that; `abo restore` then puts back the rest", new.join("\n  "));
+    }
+    Ok(())
+}
+
 /// `name` in the books' git directory, as git finds it: in a worktree's
 /// too, where `.git` is a file.
 fn in_git(root: &Path, name: &str) -> Option<std::path::PathBuf> {
@@ -1896,13 +1931,14 @@ fn forward(root: &Path, rev: &str, said: &str) -> Result<(String, Vec<String>)> 
 /// Whether what is not committed at `root`, HEAD moved back from abo's
 /// last commit `rev` on its line, is what `rev` holds, so that HEAD moved
 /// forward to it loses nothing (P4): as after `git reset --soft` or
-/// `--mixed` over abo's own change. Every path git status names is one
-/// HEAD and `rev` differ in, and every one they differ in is on disk, byte
+/// `--mixed` over abo's own change. Every path git status names, a file
+/// git does not track aside, which is no change of anyone's, is one HEAD
+/// and `rev` differ in, and every one they differ in is on disk, byte
 /// for byte, as `rev` holds it, or, there not, not on disk (P0).
 fn forwards(root: &Path, rev: &str) -> bool {
     let Ok(differ) = repo::git_in(root, &["diff", "--no-renames", "--name-only", "-z", "HEAD", rev]) else { return false };
     let differ: std::collections::BTreeSet<&str> = differ.split('\0').filter(|p| !p.is_empty()).collect();
-    let Ok(status) = repo::git_in(root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]) else { return false };
+    let Ok(status) = repo::git_in(root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"]) else { return false };
     let named: Vec<&str> = status.split('\0').filter_map(|e| e.get(3..)).filter(|p| !p.is_empty()).collect();
     !differ.is_empty()
         && named.iter().all(|p| differ.contains(p))

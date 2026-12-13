@@ -785,9 +785,14 @@ comment.
 Only `comment` and `uncomment` change a comment (§8, P2); abo-web calls
 them. Who wrote a comment, and when, is not in the state: they are the
 author and the author's date of its *writing commit*, the latest commit of
-abo's in HEAD's history that `comment` made giving the comment's id, its
-subject `Comment <id> on …` (§5.4), as the commit holds them, whatever a
-mailmap says. Undo, redo, tidy and `abo restore` give no id, so a comment
+abo's in the history of `refs/abo/last`, which abo alone moves (§5.4),
+that `comment` made giving the comment's id, as the commit holds them,
+whatever a mailmap says. The id is read from the commit's subject,
+`Comment <id> on …`, or, the commit reworded, from the `; comment:` tag
+its change adds. So a commit of abo's amended, reworded or squashed by
+hand leaves the writer as it was. In a shallow clone a writing commit may
+lie past the history's end: the comment is then said to be written in a
+commit the clone does not hold, not to be not committed. Undo, redo, tidy and `abo restore` give no id, so a comment
 they leave or give back keeps its writer.
 
 A comment moves nothing and is not an entry, but it is written in the
@@ -2320,7 +2325,7 @@ or not, and what abo does with what they change otherwise:
      what is not committed is abo's own change, left staged or on disk by
      `git reset --soft` or `--mixed`: every file HEAD and abo's last commit
      differ in is on disk as abo's last commit holds it, and no other file
-     changed. That is no change of anyone else's, and is not said as one:
+     changed. A file git does not track is no change of anyone's here. That is no change of anyone else's, and is not said as one:
      HEAD and git's index are moved forward, the files left as they are.
   3. Otherwise HEAD and abo's last commit are on two lines: a branch with
      commits of its own, a reset onto another copy's line, a merge. Two
@@ -2376,9 +2381,17 @@ no difference, and every other change in the block is. An invoice's
 compared as HEAD's tree holds it; one changed on disk alone is a change not
 committed. `abo restore` waits, as every command does, on a change not
 committed, which its commit would take in. It writes an entry's block from
-its date line as `refs/abo/last` holds it, where its date and id place it
-among the others, the lines of their own above its block on disk kept
-above it; one placed after the year's last entry, above the year's end,
+its date line as `refs/abo/last` holds it in the place its block on disk
+holds, where its date and id place it there, so that no line of a
+person's moves across an entry; else, the block not on disk or out of
+place, where its date and id place it among the others; the lines of
+their own above its block on disk kept above it in either case. An
+entry's block is every line from its date line to the next block of
+abo's: a line at column 0 within it, which hledger reads as ending the
+entry, does not cut it, and the date line above such a line is the
+entry's, taken out with the rest. `abo restore` commits nothing its own
+reading of the books it would leave finds broken and the books before it
+did not: it says what breaks, and writes nothing; one placed after the year's last entry, above the year's end,
 the lines of their own after that entry (§2.11), which stay last. Nothing
 of the block on disk is woven in. A block that holds the entry's id and
 another's is taken out, and both entries written back. Where no block of
@@ -2453,7 +2466,13 @@ What follows are cases of these.
   offer to change what is so already is none. One that would not run
   alone is named with what it runs after, where that was tried on a copy
   and runs: what is not committed committed, said "once committed";
-  another command the same text offers, said "after" it; or both.
+  another command the same text offers, said "after" it; or both. In a
+  line said of a place in the books, which begins with a file's path and a
+  colon, what the line says after such an offer, as the entry it takes in,
+  is what `abo check` says on the copy where what runs first ran: the line
+  there that begins as this one does, to the offer, gives the rest; where
+  there is none, the offer is struck. A refusal's own mend is an offer too,
+  in a clause of its own, and tried so.
   Otherwise it is not offered: the line ends before its clause, and a
   line it heads is left out. Not tried are a command named, not given —
   `abo post` with none of what it takes —, one with a placeholder no
