@@ -23,15 +23,17 @@ pub struct Store {
     differ: Vec<String>,
 }
 
-/// The log on disk, read: its text, what each line read did, the state
-/// before its last line, and why abo makes no change but `abo restore`, if
-/// it does not read whole or does not extend abo's last commit's.
+/// The log, read: its text, as the commit of abo's it is read from holds
+/// it, what each line read did, the state before its last line, why abo
+/// makes no change but `abo restore`, if it does, and where it was read
+/// from (MODEL.md §8).
 #[derive(Clone, Debug, Default)]
 struct Log {
     text: String,
     whats: Vec<String>,
     before: Option<Books>,
     broken: Option<String>,
+    source: Source,
 }
 
 /// A change the rules refuse, with the rules it would break.
@@ -225,8 +227,8 @@ const CACHE: &str = ".abo/state.json";
 
 /// The log `text` of the books at `root` replayed: from the state kept in
 /// `.abo/` where that replays a part of it, which is kept anew.
-fn replayed(root: &Path, text: &str) -> std::result::Result<crate::log::Replayed, String> {
-    let opening = |h: &str| bytes_of(root, OPENING, h);
+fn replayed(root: &Path, from: &str, text: &str) -> std::result::Result<crate::log::Replayed, String> {
+    let opening = |h: &str| bytes_of(root, from, OPENING, h);
     let cached: Option<Cached> = std::fs::read(root.join(CACHE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let from = cached.filter(|c| text.len() >= c.len && text.is_char_boundary(c.len) && sha256(text[..c.len].as_bytes()) == c.key && c.lines > 0);
     let (lines, stopped) = crate::log::read(text);
@@ -267,37 +269,159 @@ fn replayed(root: &Path, text: &str) -> std::result::Result<crate::log::Replayed
 }
 
 /// The bytes of `rel`, a file whose hash the state holds, `hash`: on disk,
-/// else as HEAD holds it, else as abo's last commit does (MODEL.md §5.4).
-pub(crate) fn bytes_of(root: &Path, rel: &str, hash: &str) -> Option<Vec<u8>> {
+/// else as HEAD holds it, else as the commit the log is read from does,
+/// else as abo's last commit does (MODEL.md §5.4, §8).
+pub(crate) fn bytes_of(root: &Path, from: &str, rel: &str, hash: &str) -> Option<Vec<u8>> {
     if let Ok(b) = std::fs::read(root.join(rel)) {
         if sha256(&b) == hash {
             return Some(b);
         }
     }
-    ["HEAD", LAST].iter().find_map(|rev| repo::git_bytes(root, &format!("{rev}:{rel}")).ok().filter(|b| sha256(b) == hash))
+    ["HEAD", from, LAST].iter().filter(|r| !r.is_empty()).find_map(|rev| repo::git_bytes(root, &format!("{rev}:{rel}")).ok().filter(|b| sha256(b) == hash))
 }
 
-/// The log of abo's last commit, if there is one: the log on disk must
-/// extend it (MODEL.md §8).
-fn last_log(root: &Path) -> Option<String> {
-    repo::git_in(root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).ok()?;
-    repo::git_bytes(root, &format!("{LAST}:{}", crate::log::PATH)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+/// The log at `rev`, as its tree holds it.
+fn log_at(root: &Path, rev: &str) -> Option<String> {
+    repo::git_bytes(root, &format!("{rev}:{}", crate::log::PATH)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// abo's last commit moved to HEAD, where HEAD's log extends that commit's
-/// by lines made elsewhere, taken in by a pull: told by the logs alone, no
-/// ancestry read. So a reset after the pull is caught as one before it.
-fn forward(root: &Path) {
-    let Ok(both) = repo::git_in(root, &["rev-parse", "-q", "HEAD", LAST]) else { return };
-    if both.lines().map(str::trim).collect::<std::collections::BTreeSet<_>>().len() < 2 {
-        return;
+/// Whether a commit whose message is `msg` and whose log is `log` is abo's:
+/// its message holds, as a line of its own, the command of the log's last
+/// line, and the log holds its chain, as abo commits no other (MODEL.md §8).
+fn holds_last(msg: &str, log: &str) -> bool {
+    let (lines, stopped) = crate::log::read(log);
+    stopped.is_none() && lines.last().is_some_and(|l| msg.lines().any(|m| m == l.command))
+}
+
+/// Of two logs of abo's commits, at a merge, the one the books are read
+/// from: the longer; of two as long, the one whose last line comes first
+/// in byte order. It depends on the logs alone, so every copy chooses it.
+fn first_of(a: &str, b: &str) -> std::cmp::Ordering {
+    b.lines().count().cmp(&a.lines().count()).then_with(|| a.lines().last().cmp(&b.lines().last()))
+}
+
+/// The walk back from HEAD over the commits that changed the log, as `git
+/// log -- abo.log` gives them: a merge whose log is one parent's is not
+/// among them, as git follows that parent.
+#[derive(Default)]
+struct Walk {
+    /// The last commit that changed the log, and its log.
+    first: Option<(String, Option<String>)>,
+    /// Each commit of abo's found at a merge, by the commit walked from.
+    memo: std::collections::BTreeMap<String, Option<(String, String)>>,
+    /// The logs of abo's commits found at a merge and not chosen: another
+    /// copy's.
+    others: Vec<String>,
+    /// The log of abo's last commit, where there is one: a commit that
+    /// holds it holds a log abo wrote, whatever its message.
+    known: Option<String>,
+}
+
+impl Walk {
+    /// The last commit of abo's that changed the log, from `rev` back, and
+    /// its log; at a merge of two, the one `first_of` chooses.
+    fn abos(&mut self, root: &Path, rev: &str) -> Option<(String, String)> {
+        let mut rev = rev.to_string();
+        loop {
+            let out = repo::git_in(root, &["log", "-1", "--format=%H%x00%P%x00%B", &rev, "--", crate::log::PATH]).ok()?;
+            let mut f = out.splitn(3, '\0');
+            let (h, parents, msg) = (f.next()?.trim().to_string(), f.next().unwrap_or_default().to_string(), f.next().unwrap_or_default());
+            if h.is_empty() {
+                return None;
+            }
+            if let Some(m) = self.memo.get(&h) {
+                return m.clone();
+            }
+            let log = log_at(root, &h);
+            self.first.get_or_insert_with(|| (h.clone(), log.clone()));
+            if let Some(l) = log.filter(|l| holds_last(msg, l) || self.known.as_ref() == Some(l)) {
+                return Some((h, l));
+            }
+            let parents: Vec<&str> = parents.split_whitespace().collect();
+            match parents[..] {
+                [] => return None,
+                [p] => rev = p.to_string(),
+                _ => {
+                    let mut found: Vec<(String, String)> = parents.iter().filter_map(|p| self.abos(root, p)).collect();
+                    found.sort_by(|a, b| first_of(&a.1, &b.1));
+                    found.dedup_by(|a, b| a.1 == b.1);
+                    let pick = (!found.is_empty()).then(|| found.remove(0));
+                    self.others.extend(found.into_iter().map(|(_, l)| l));
+                    self.memo.insert(h, pick.clone());
+                    return pick;
+                }
+            }
+        }
     }
-    let Some(last) = last_log(root) else { return };
-    let Ok(head) = repo::git_bytes(root, &format!("HEAD:{}", crate::log::PATH)) else { return };
-    let head = String::from_utf8_lossy(&head);
-    if head.len() > last.len() && extends(&head, &last) {
-        let _ = repo::git_in(root, &["update-ref", LAST, "HEAD"]);
+}
+
+/// The log the books are the replay of, and where it is read from
+/// (MODEL.md §5.4, §8).
+#[derive(Clone, Debug, Default)]
+struct Source {
+    /// The log.
+    log: String,
+    /// The commit of abo's it is read from: the opening and the documents
+    /// come from its tree too.
+    from: String,
+    /// HEAD's log, where it is not that one; and why not.
+    head: Option<(String, String)>,
+    /// The logs of other copies' commits of abo's, merged and not chosen.
+    others: Vec<String>,
+}
+
+/// The log of the books at `root`: that of the last commit of abo's that
+/// changed it, from HEAD back; or, where HEAD's history does not hold abo's
+/// last commit and that log does not extend its log, as a reset takes
+/// lines out, abo's last commit's. None where no commit of abo's holds one.
+fn source(root: &Path) -> Option<Source> {
+    let last = repo::git_in(root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).ok().map(|h| h.trim().to_string());
+    let last = last.and_then(|h| Some((log_at(root, &h)?, h)));
+    // No log on disk, in HEAD, nor in abo's last commit: books from before
+    // the log (MODEL.md §9), whatever older commits hold.
+    if last.is_none() && !root.join(crate::log::PATH).exists() && log_at(root, "HEAD").is_none() {
+        return None;
     }
+    let mut w = Walk { known: last.as_ref().map(|(l, _)| l.clone()), ..Walk::default() };
+    let found = w.abos(root, "HEAD");
+    // A line of history that took in commits made elsewhere, a pull say:
+    // its log, extending abo's last commit's, is abo's last now.
+    if let (Some((h, l)), Some((ll, _))) = (&found, &last) {
+        if l.len() > ll.len() && extends(l, ll) {
+            let _ = repo::git_in(root, &["update-ref", LAST, h]);
+        }
+    }
+    // Read only where HEAD's history does not hold it, and the log found
+    // does not extend its log.
+    let unreached = last.filter(|(ll, h)| found.as_ref().is_none_or(|(_, l)| !extends(l, ll)) && repo::git_in(root, &["merge-base", "--is-ancestor", h, "HEAD"]).is_err());
+    let (first, others) = (w.first, w.others);
+    let head_log = first.as_ref().and_then(|(_, l)| l.clone()).unwrap_or_default();
+    let (log, from, why) = match (found, unreached) {
+        (_, Some((ll, h))) => {
+            let what = match head_log.is_empty() {
+                true => "is in no commit of HEAD's",
+                false => "does not extend the log of abo's last commit: a line of it was changed or taken out, as a reset of HEAD takes the last ones out",
+            };
+            (ll, h, format!("{}: {what}", crate::log::PATH))
+        }
+        (Some((h, l)), _) => {
+            let c = first.as_ref().map(|(c, _)| short(root, c)).unwrap_or_default();
+            let merged = repo::git_in(root, &["rev-parse", "--verify", "-q", &format!("{c}^2")]).is_ok();
+            let why = match merged {
+                true => format!("{}: {c} merged two copies' logs, as abo never does; the books are the log of abo's commit {}, the longer of them, or of two as long the one whose last line comes first", crate::log::PATH, short(root, &h)),
+                false => format!("{}: {c}, the last commit that changed it, is not abo's: its message does not hold the log's last line, as abo's commits do; the books are the log as abo's commit {} holds it", crate::log::PATH, short(root, &h)),
+            };
+            (l, h, why)
+        }
+        (None, _) => return None,
+    };
+    let head = (head_log != log).then_some((head_log, why));
+    Some(Source { log, from, head, others })
+}
+
+/// A commit's short hash.
+fn short(root: &Path, rev: &str) -> String {
+    repo::git_in(root, &["rev-parse", "--short", rev]).map_or_else(|_| rev.to_string(), |h| h.trim().to_string())
 }
 
 /// Whether the log `text` extends `last`: holds each of its lines, as it
@@ -322,40 +446,34 @@ impl Store {
         if changing(&root)?.exists() {
             let _ = repo::lock(&root, false);
         }
-        let text = match std::fs::read(root.join(crate::log::PATH)) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(_) if repo::git_bytes(&root, &format!("HEAD:{}", crate::log::PATH)).is_ok() || last_log(&root).is_some() => String::new(),
-            Err(_) => return Err(amiss(AmissKind::Unreadable, "these books have no log, abo.log: an abo before the log kept them. `abo upgrade` gives them one, once, and every command reads them after (MODEL §9)".into())),
+        // The log of the last commit of abo's that changed it (§8): the
+        // log on disk is abo's file as any other, and a difference from it
+        // one restore mends.
+        let Some(source) = source(&root) else {
+            let had = root.join(crate::log::PATH).exists() || repo::git_bytes(&root, &format!("HEAD:{}", crate::log::PATH)).is_ok();
+            return Err(amiss(AmissKind::Unreadable, match had {
+                true => format!("{} is in no commit of abo's: no commit that changed it holds its last line in its message, as abo's do; abo reads no log it did not commit", crate::log::PATH),
+                false => "these books have no log, abo.log: an abo before the log kept them. `abo upgrade` gives them one, once, and every command reads them after (MODEL §9)".into(),
+            }));
         };
+        let text = source.log.clone();
         let mut problems = vec![];
-        // A line of history that took in commits made elsewhere, a pull
-        // say: its log, extending abo's last commit's, is abo's last now.
-        forward(&root);
-        // The log of abo's last commit, which this one must extend; where it
-        // does not, it is what the books are read from, as `abo restore`
-        // writes it back (§8).
-        let last = last_log(&root);
         let mut broken = None;
-        let mut read_from = text.clone();
-        if let Some(l) = last.as_ref().filter(|l| !extends(&text, l)) {
-            let what = if text.is_empty() { "is missing".to_string() } else { "does not extend the log of abo's last commit: a line of it was changed or taken out, as a reset of HEAD takes the last ones out".to_string() };
-            let said = format!("{}: {what}; abo makes no change but `abo restore`, which writes it back as that commit holds it, and every file from it", crate::log::PATH);
+        if let Some((_, why)) = &source.head {
+            let said = format!("{why}; abo makes no change but `abo restore`, which writes it back so, with every file from it, and says each line it takes out");
             problems.push(said.clone());
             broken = Some(said);
-            read_from = l.clone();
         }
-        let r = replayed(&root, &read_from).map_err(|e| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {e}")))?;
+        let r = replayed(&root, &source.from, &text).map_err(|e| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {e}")))?;
         if let Some(e) = &r.stopped {
-            // Read, out of its chain: a newer abo's, or another copy's.
-            let said = match e.contains("could not be read back") {
-                true => format!("{e}; a newer abo may have written it: update abo, as this one changes nothing until then"),
-                false => format!("{e}; the books are its lines above, and abo makes no change but `abo restore`, which writes the log back up to that line, and every file from it; a change so taken out, another copy's, is made again by whoever made it, in a fresh clone"),
-            };
+            // In its chain, as abo's commits hold it, and not read: a newer
+            // abo's (§7.5).
+            let said = format!("{e}; a newer abo may have written it: update abo, as this one changes nothing until then");
             problems.push(said.clone());
             broken.get_or_insert(said);
         }
         let books = r.books;
-        let log = Log { text, whats: r.whats, before: r.before, broken };
+        let log = Log { text, whats: r.whats, before: r.before, broken, source };
         // The state's own problems, each where the files say it (§8, kind 4).
         let rendered = model::render(&books);
         let violations = model::check(&books);
@@ -377,13 +495,24 @@ impl Store {
             differ.push(name.clone());
             problems.push(format!("{said}; it changes nothing in the books, and `abo restore` writes it again as abo writes it, as does abo's next change"));
         }
+        // The log on disk, a file of abo's as any other: as the commit it
+        // is read from holds it (kind 1).
+        match std::fs::read(root.join(crate::log::PATH)) {
+            Ok(b) if b == log.text.as_bytes() => {}
+            Ok(b) => {
+                let a = String::from_utf8_lossy(&b);
+                let at = a.lines().zip(log.text.lines()).position(|(x, y)| x != y).unwrap_or(a.lines().count().min(log.text.lines().count()));
+                problems.push(format!("{}:{}: not as abo's commit {} holds it{}; `abo restore` writes it again so", crate::log::PATH, (at + 1).min(a.lines().count().max(1)), short(&root, &log.source.from), differs(&a, &log.text, at)));
+            }
+            Err(_) => problems.push(format!("{}: missing; `abo restore` writes it again as abo's commit {} holds it", crate::log::PATH, short(&root, &log.source.from))),
+        }
         // A merge or the like git stopped in: its own two ways out, before
         // anything abo does.
         if let Some(w) = under_way(&root) {
             problems.insert(0, format!("git is in the middle of something in the books: {w}"));
         }
         // The hashes the books hold are checks: the files must have them (kind 2).
-        problems.extend(documents(&root, &books));
+        problems.extend(documents(&root, &log.text, &books));
         // A git that converts line endings writes abo's files otherwise
         // than their commits hold them: said, whether or not it has yet.
         if let Some((what, mend)) = converts(&root) {
@@ -492,39 +621,36 @@ impl Store {
         if let Some((what, mend)) = converts(&self.root) {
             bail!("{what}: abo writes its files again once it does not; first {mend}");
         }
-        // The log written back: as abo's last commit holds it, where the log
-        // on disk does not extend it; else up to its first line that does
-        // not read (§8).
-        let mut text = self.log.text.clone();
-        if let Some(l) = last_log(&self.root).filter(|l| !extends(&text, l)) {
-            text = l;
+        // The log written back as the commit of abo's it is read from holds
+        // it (§8): whole, as no line of it is cut.
+        let text = self.log.text.clone();
+        let from = self.log.source.from.clone();
+        let r = replayed(&self.root, &from, &text).map_err(anyhow::Error::msg)?;
+        if let Some(e) = &r.stopped {
+            bail!("{e}; a newer abo may have written it: update abo, as this one writes nothing of these books until then");
         }
-        let r = replayed(&self.root, &text).map_err(anyhow::Error::msg)?;
-        let len: usize = text.split_inclusive('\n').take(r.read).map(str::len).sum();
-        let cut = text[len..].lines().count();
-        text.truncate(len);
         let books = r.books;
         let new = model::render(&books);
         let disk = text_files(&self.root)?;
         let mut puts: Vec<(String, Vec<u8>)> = new.iter().filter(|(k, v)| disk.get(*k) != Some(v) || std::fs::read(self.root.join(k)).ok().as_deref() != Some(v.as_bytes())).map(|(k, v)| (k.clone(), v.as_bytes().to_vec())).collect();
         let mut gone: Vec<String> = disk.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
         if std::fs::read(self.root.join(crate::log::PATH)).ok().as_deref() != Some(text.as_bytes()) {
-            puts.push((crate::log::PATH.into(), text.into_bytes()));
+            puts.push((crate::log::PATH.into(), text.as_bytes().to_vec()));
         }
         // Each file beside the state put back where it is not as its hash says.
         let mut lost = vec![];
-        for (rel, hash) in hashed(&self.root, &books) {
+        for (rel, hash) in hashed(&text, &books) {
             if std::fs::read(self.root.join(&rel)).is_ok_and(|b| sha256(&b) == hash) {
                 continue;
             }
-            match ["HEAD", LAST].iter().find_map(|rev| repo::git_bytes(&self.root, &format!("{rev}:{rel}")).ok().filter(|b| sha256(b) == hash)) {
+            match bytes_of(&self.root, &from, &rel, &hash) {
                 Some(b) => puts.push((rel, b)),
                 None => lost.push(rel),
             }
         }
         // And a file under bills/, contracts/ or invoices/ the state does
         // not name, taken out: one git tracks.
-        let named: std::collections::BTreeSet<String> = hashed(&self.root, &books).into_iter().map(|(p, _)| p).chain(new.keys().cloned()).collect();
+        let named: std::collections::BTreeSet<String> = hashed(&text, &books).into_iter().map(|(p, _)| p).chain(new.keys().cloned()).collect();
         let tracked = repo::git_in(&self.root, &["ls-files", "-z", "--", "bills", "contracts", "invoices", OPENING])?;
         for f in tracked.split('\0').filter(|f| !f.is_empty() && !named.contains(*f) && !rendered(f)) {
             gone.push(f.to_string());
@@ -560,9 +686,7 @@ impl Store {
         }
         // What it takes out that was never committed, shown: git holds the rest.
         let mut said: Vec<String> = paths.iter().map(|p| if gone.contains(p) { format!("{p}: taken out") } else { format!("{p}: written again") }).collect();
-        if cut > 0 {
-            said.push(format!("{}: its lines {} to {} taken out, from the first that does not read: {}", crate::log::PATH, r.read + 1, r.read + cut, r.stopped.clone().unwrap_or_default()));
-        }
+        said.extend(self.log_taken());
         let mut diff = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "-U0", "--no-color", "HEAD", "--"];
         diff.extend(paths.iter().map(String::as_str));
         let uncommitted: Vec<String> = repo::git_in(&self.root, &diff).unwrap_or_default().lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| format!("took out, not committed: {}", &l[1..])).collect();
@@ -574,9 +698,46 @@ impl Store {
         let what = "Write abo's files again";
         let argv = vec!["restore".to_string()];
         let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
-        let commit = self.commit(&paths, &puts, &gone, &[], &message(what, &[(&argv, what)]))?;
+        // Its message holds the log's last line too, as every commit of
+        // abo's that changes the log does (§8).
+        let last = crate::log::read(&text).0.last().map(|l| l.command.clone()).unwrap_or_default();
+        let restore = crate::command::shell(&["restore"]);
+        let msg = message(what, &[(&argv, what)]).replacen(&format!("{restore}\n"), &format!("{restore}\nThe log's last line:\n{last}\n"), 1);
+        let commit = self.commit(&paths, &puts, &gone, &[], &msg)?;
         *self = Store::open(&self.root)?;
         Ok((commit, said))
+    }
+
+    /// The lines of HEAD's log, and of another copy's merged in, that the
+    /// log abo reads does not hold, each said with whose it is; and those
+    /// it holds that HEAD's does not, put back (§8).
+    fn log_taken(&self) -> Vec<String> {
+        let src = &self.log.source;
+        let Some((head, _)) = &src.head else { return vec![] };
+        let ours: std::collections::BTreeSet<&str> = src.log.lines().collect();
+        let theirs: std::collections::BTreeSet<&str> = src.others.iter().flat_map(|l| l.lines()).collect();
+        let committed = head.lines().collect::<std::collections::BTreeSet<_>>();
+        let c = repo::git_in(&self.root, &["log", "-1", "--format=%h", "HEAD", "--", crate::log::PATH]).map(|h| h.trim().to_string()).unwrap_or_default();
+        let mut said = vec![];
+        let mut seen = std::collections::BTreeSet::new();
+        let at: Vec<(String, &str)> = head.lines().enumerate().map(|(i, l)| (format!("{}:{}", crate::log::PATH, i + 1), l)).chain(src.others.iter().flat_map(|l| l.lines()).map(|l| (crate::log::PATH.to_string(), l))).collect();
+        for (place, raw) in at.into_iter().filter(|(_, l)| !ours.contains(l)) {
+            if !seen.insert(raw) {
+                continue;
+            }
+            let line = crate::log::Line::read(raw);
+            let cmd = line.as_ref().map_or(raw, |l| l.command.as_str());
+            said.push(match (theirs.contains(raw), &line) {
+                // Which copy made it is not said: a clone cannot tell.
+                (true, Some(l)) => format!("{place}: taken out, {} <{}>'s line, from a copy merged in {c}: to make it again, run `{cmd}`", l.name, l.email),
+                _ => format!("{place}: taken out, a line {c} holds and no commit of abo's does: {cmd}"),
+            });
+        }
+        for (i, raw) in src.log.lines().enumerate().filter(|(_, l)| !committed.contains(l)) {
+            let cmd = crate::log::Line::read(raw).map_or(raw.to_string(), |l| l.command);
+            said.push(format!("{}:{}: put back, as abo's commit {} holds it: {cmd}", crate::log::PATH, i + 1, short(&self.root, &src.from)));
+        }
+        said
     }
 
     /// `abo restore` in the books at `dir`.
@@ -964,6 +1125,11 @@ impl Store {
         if repo::git_in(&self.root, &["rev-parse", "--verify", "-q", "HEAD~1"]).is_err() {
             return Ok(Some("the last change opened the books; there is nothing before it to go back to".into()));
         }
+        // A restore appends no line, though it may write lines back: the
+        // change undo would take back is not its (§5.3).
+        if repo::git_in(&self.root, &["log", "-1", "--format=%B", "HEAD"])?.lines().any(|l| l == crate::command::shell(&["restore"])) {
+            return Ok(Some(format!("the last change, {head}, is `abo restore`, which wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last; take one back by `abo revert <entry>`")));
+        }
         // HEAD appended the log's last line, and no other.
         let at = |rev: &str| repo::git_bytes(&self.root, &format!("{rev}:{}", crate::log::PATH)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let (now, was) = (at("HEAD"), at("HEAD~1"));
@@ -1142,14 +1308,14 @@ impl Store {
 
 /// Each hash the state `m` holds of a file beside it, with its path: every
 /// document, every PDF abo issued, and the opening.
-fn hashed(root: &Path, m: &Books) -> Vec<(String, String)> {
+fn hashed(log: &str, m: &Books) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = m.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
     for id in 1..=m.entries.len() {
         if let (Some(n), model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. }) = (m.number_text(id), &m.entries[id - 1].kind) {
             v.push((model::invoice_path(&n, "pdf"), pdf.clone()));
         }
     }
-    if let Some(l) = std::fs::read_to_string(root.join(crate::log::PATH)).ok().and_then(|t| t.lines().next().and_then(crate::log::Line::read)) {
+    if let Some(l) = log.lines().next().and_then(crate::log::Line::read) {
         if l.command.contains("--from=") && !l.file.is_empty() {
             v.push((OPENING.into(), l.file));
         }
@@ -1160,9 +1326,9 @@ fn hashed(root: &Path, m: &Books) -> Vec<(String, String)> {
 /// What is wrong with the files beside the state (MODEL.md §8, kind 2):
 /// one not as its hash says, missing, or, under `bills/`, `contracts/` or
 /// `invoices/`, one the state does not name.
-fn documents(root: &Path, m: &Books) -> Vec<String> {
+fn documents(root: &Path, log: &str, m: &Books) -> Vec<String> {
     let mut problems = vec![];
-    let binaries = hashed(root, m);
+    let binaries = hashed(log, m);
     let named: std::collections::HashSet<&str> = binaries.iter().map(|(p, _)| p.as_str()).collect();
     let kept = repo::git_in(root, &["ls-files", "-z", "--", "bills", "contracts", "invoices"]).unwrap_or_default();
     for f in kept.split('\0').filter(|f| !f.is_empty() && !named.contains(f) && !rendered(f)) {

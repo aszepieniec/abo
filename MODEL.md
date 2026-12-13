@@ -1734,23 +1734,32 @@ checks the invariants once, on the state it ends with (§8).
 **The `before` field** makes the lines a hash chain: a line that now follows
 another line than the one it was written after — taken in from another
 copy, moved, or below one changed or taken out — does not hold the hash of
-the line above it. Replay stops above the first such line (§8).
+the line above it. abo commits no log out of its chain, so a commit that
+holds one is not abo's (§8).
 
 **The commit.** Every commit abo makes appends one line to the log, or none
 where it changes no state (`abo restore`); its message is a subject, a blank
-line, and the command of the line it appends, the same text, or `abo
-restore`; then the gateway's user, where there is one, as git's trailer
-`Gateway-User:`. abo reads no commit's message. One function writes an
+line, and the command of the line it appends, the same text; then the
+gateway's user, where there is one, as git's trailer `Gateway-User:`.
+`abo restore`'s message holds `abo restore`, then the line `The log's last
+line:` and the command of the log's last line. One function writes an
 operation as its command, another as its commit's subject; both the line
 and the message are written from the one value, and a property checks that
 they agree (`each_commit_holds_its_line`).
 
+**A commit of abo's** is one whose message holds, as a line of its own, the
+command of the last line of the log its tree holds, and whose log holds its
+hash chain; or one whose log is that of abo's last commit (below), a log
+abo wrote. Every commit abo makes that changes the log is one, `abo
+restore`'s included. The log abo reads is that of the last commit of abo's
+that changed it, from HEAD back (§8): the one message abo reads is that of
+each commit so walked.
+
 **abo's last commit** is the commit abo made last in these books, recorded
-as `refs/abo/last`, in `.git` alone. abo reads two things of it, and nothing
-else of git's history: its log, which the log on disk must extend (§8); and
-a document, a PDF or the opening that the disk and HEAD have both lost.
-Books cloned have no such ref: their log is read as it stands, and abo's
-next commit records one.
+as `refs/abo/last`, in `.git` alone. It is read only where HEAD's history
+does not hold it, as after a reset or a rewrite past it: then the log read
+must extend its log (§8). Books cloned have no such ref, and abo's next
+commit records one.
 
 **Its cost.** abo replays the whole log for each command: time linear in its
 lines, and one `check`. Should that pass a second, as the few thousand lines
@@ -2056,7 +2065,8 @@ it is added, but for the comments under it (§2.10).
 
 ### 7.5 abo.toml
 
-Written by `render` from `config`, keys in a fixed order, values in their
+Written by `render` from `config`, its first line `log = "abo.log"`, then
+keys in a fixed order, values in their
 canonical forms (an IBAN in groups of four, a BIC in capitals). In
 `abo.toml` and the `.json` files a number is written in its shortest form,
 `8.1`, not `8.10`, so that one value is one text. abo reads it only in an
@@ -2073,6 +2083,12 @@ command or a new flag, never as a new reading of a line already logged. An
 abo that cannot read a line whose hash chain holds says that a newer abo may
 have written it, and changes nothing. So a log replays in every later abo to
 the state it made.
+
+**The first line** says that the books are the replay of their log. An abo
+before the log refuses a key it does not know, and with it every command on
+the books, `restore` and `tidy` included: so none commits a change the log
+does not hold, an invoice number the log gives again. An opening's
+`abo.toml`, written by an abo before the log, has no such line.
 
 An opening's `abo.toml` is read as the abo that wrote it meant it: a key
 absent is at its default, which is what abo did before the key was added;
@@ -2157,8 +2173,11 @@ with one mend.
 
 1. **A file of abo's differs from what abo writes**: a file `render` writes
    whose bytes are not those of `render(replay(log))`, one missing, or one
-   in `journal/` that `render` does not write and is not the hand journal.
-   It is said at its first differing line. It changes no state, and is
+   in `journal/` that `render` does not write and is not the hand journal;
+   or `abo.log` not as the commit it is read from holds it (kind 3), or
+   missing. abo.toml or abo.log missing, where HEAD holds it, is so too:
+   the books are found by HEAD's files as well as the disk's. It is said at
+   its first differing line. It changes no state, and is
    mended one way: abo writes the file again. `abo restore` does, and so
    does every change abo makes, which writes each of its files whole and
    says which it wrote again. A change not committed in one is the
@@ -2168,19 +2187,48 @@ with one mend.
 2. **A document, a PDF or the opening is not as its hash says**: changed,
    missing, or, under `bills/`, `contracts/` or `invoices/`, a file the
    state does not name. `abo restore` puts its bytes back from HEAD, or else
-   from abo's last commit (§5.4), and takes out a file the state does not
-   name; one that neither holds is put back by hand.
-3. **The log does not read**: a line out of its hash chain (§5.4), a line
-   whose command abo cannot read or apply, or a log that does not extend the
-   log of abo's last commit — a line of it changed or taken out, as a reset
-   of HEAD takes the last ones out. The state is the replay of the lines
-   above the first that does not read, and abo makes no change but `abo
-   restore`. Restore writes the log back as abo's last commit holds it,
-   where the log on disk does not extend that one; else up to that first
-   line; then every file from it. A change so taken out, another copy's, is
-   made again by whoever made it, in a fresh clone. Where the chain holds
-   and abo cannot read or apply a line, a newer abo wrote it (§7.5): said
-   so, and nothing is mended.
+   from the commit the log is read from (kind 3), or else from abo's last
+   commit (§5.4), and takes out a file the state does not name; one that
+   none of them holds is put back by hand.
+3. **The log is not abo's**: the last commit that changed `abo.log`, as
+   `git log -1 -- abo.log` finds it from HEAD, is not a commit of abo's
+   (§5.4), in a clone as in the copy that made it. The log read is then
+   that of the last commit of abo's that changed it, walking back from HEAD
+   over the commits that changed the log; the state is its replay, and abo
+   makes no change but `abo restore`. Restore writes that log back whole,
+   with the opening and the documents that commit's tree holds, and says
+   each line it takes out, with whose it is, and each it puts back. It
+   cuts no line of the log it reads. So:
+   - A line changed, cut short, added, moved or taken out, and committed by
+     hand: the commit's message does not hold the last line, or its log
+     does not hold its chain.
+   - A merge whose log is one parent's is not walked: git follows that
+     parent, and the log read is that parent's; the other parent's lines
+     are out of the books, and nothing says so. Any other merge is not abo's, as its message holds no line;
+     the walk goes on along each parent, and of the two commits of abo's
+     it finds, the log read is the longer, or, of two as long, the one
+     whose last line comes first in byte order. That depends on the two
+     logs alone, so each copy that holds the merge reads the same log, and
+     the copies agree after `abo restore`. The other log's lines are said
+     with who made them, as the commands that make them again.
+   - Commits of abo's squashed are abo's where the message still holds the
+     last line, as git's squash keeps every message; one reworded is not,
+     and its lines are taken out as a hand change's. abo cannot tell a
+     reword from a hand change; the copy that holds abo's last commit
+     (below) reads the log unchanged.
+   - The message holds the command alone: a change of the last line's date,
+     writer or file field, its command as abo wrote it, is not told by it.
+     A file field changed leaves its file not as its hash says (kind 2).
+   - **A reset**: where HEAD's history does not hold abo's last commit
+     (§5.4), and the log read does not extend its log, as a reset of HEAD
+     takes the last lines out, the log read is abo's last commit's. Ids and
+     invoice numbers given are so never given again (G-O12). A clone has no
+     such commit, and is unguarded against a reset made in it until abo's
+     first commit there.
+   Where the log read holds its chain and abo cannot read or apply a line,
+   a newer abo wrote it (§7.5): the state is the replay of the lines above
+   it, said so, and nothing is mended. The log on disk is a file of abo's
+   as any other: missing, or not as the commit holds it, kind 1.
 4. **The state breaks a rule**: books an older abo made, under rules since
    tightened. A change is then made only if the books after it hold fewer
    violations, and brings none of its own: declaring an account in use that
@@ -2198,11 +2246,10 @@ committed, and in what restore shows otherwise.
 
 **Copies.** The books have one copy that changes them; every other copy
 takes its commits by fast-forward only (`git pull --ff-only`). Lines from a
-copy that changed the books too, merged or rebased into this one, do not
-hold the hash of the line above them here, or leave a log that does not
-extend abo's last commit's: kind 3. Nothing else of git's history is read.
-How HEAD came to hold what it holds — amended, rebased, reset, squashed — is
-not abo's to read; the log it holds is.
+copy that changed the books too, merged or rebased into this one, are in a
+commit that is not abo's: kind 3. Of git's history abo reads the commits
+that changed the log, back to the last of abo's, and whether HEAD's history
+holds abo's last commit; nothing else.
 
 **Changes not committed** elsewhere than in abo's files — under `corporate/`
 (§10), or a file git does not track where abo would write one — hold every
@@ -2224,7 +2271,8 @@ and comparisons with git's history.
 
 ## 9. Books from before
 
-Books kept before the log have no `abo.log`. Every command but `abo upgrade`
+Books kept before the log have no `abo.log`: none on disk, in HEAD, or
+in abo's last commit (§5.4). Every command but `abo upgrade`
 refuses them, naming it. `abo upgrade` gives them a log, in one commit:
 
 1. It reads them as the abo before the log did, and refuses where that abo
@@ -2242,7 +2290,9 @@ refuses them, naming it. `abo upgrade` gives them a log, in one commit:
    writer under each comment included, into `opening.json`: an object of
    each file's path and its text. It is the **opening**, written once.
 5. It starts the log with `abo init --from=opening.json`, the opening's
-   hash its file field (§5.4), and writes abo's files from the log.
+   hash its file field (§5.4), and writes abo's files from the log:
+   `abo.toml` among them, whose first line an abo before the log refuses
+   (§7.5).
 
 Replay reads the opening with `parse`, which reads a comment's writer
 written under its tag, `; by: <name> <<email>>`, `; user: <user>` and `;

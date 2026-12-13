@@ -242,7 +242,8 @@ fn opened_from(dir: &Path, edit: impl Fn(&str, String) -> String) {
     std::fs::write(dir.join("opening.json"), &json).unwrap();
     std::fs::write(dir.join("abo.log"), format!("2026-01-01T10:00:00+01:00\tt\tt@example.invalid\t\t-\t{hash}\tabo init --from=opening.json\n")).unwrap();
     git(dir, &["add", "-A"]);
-    by_hand(dir, "Give the books a log");
+    // As `abo upgrade` commits it: its message holds the log's line.
+    by_hand(dir, "Give the books a log\n\nabo init --from=opening.json");
     from_before(dir);
 }
 
@@ -3472,8 +3473,9 @@ fn an_issued_invoice_taken_out_by_hand_is_put_back() {
     ok(&dir, &["invoice", "--to", "A", "--item", "1|10|x", "--date", "2027-03-01"]);
     ok(&dir, &["invoice", "--to", "C", "--item", "1|30|z", "--date", "2027-03-03"]);
     git(&dir, &["revert", "--no-edit", "HEAD"]);
-    // The revert takes the log's line out too: held up until it is back.
-    refused(&dir, &["invoice", "--to", "D", "--item", "1|40|w", "--date", "2027-03-04"], "does not extend the log of abo's last commit");
+    // The revert takes the log's line out too, in a commit not abo's: held
+    // up until it is back.
+    refused(&dir, &["invoice", "--to", "D", "--item", "1|40|w", "--date", "2027-03-04"], "is not abo's");
     ok(&dir, &["restore"]);
     assert_eq!(invoice(&dir, "2027-0003", "2027-03-04", "40"), "3");
     assert!(ok(&dir, &["check"]).contains("No problems"));
@@ -3766,8 +3768,9 @@ fn undo_takes_back_abos_last_change_alone() {
     git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
     refused(&dir, &["undo"], "does not extend the log of abo's last commit");
     ok(&dir, &["restore"]);
-    ok(&dir, &["undo"]);
-    assert!(read(&dir, "journal/2027.journal").contains("Ink") && !read(&dir, "journal/2027.journal").contains("Pens"));
+    // Right after a restore, undo is refused (MODEL §5.3): Ink stays too.
+    refused(&dir, &["undo"], "`abo restore`");
+    assert!(read(&dir, "journal/2027.journal").contains("Ink") && read(&dir, "journal/2027.journal").contains("Pens"));
 }
 
 /// A statement in a closed period: unrecord was offered once for each from
@@ -4161,14 +4164,13 @@ fn merged(name: &str, side: &str) -> PathBuf {
 }
 
 /// Two copies each issued invoice 2027-0001, merged taking theirs: each
-/// copy's advice put back its own, and the other's then the other's.
+/// copy's advice put back its own, and the other's then the other's. A
+/// merge whose log is one parent's is that parent's, abo's (MODEL §8,
+/// kind 3): the books are their log, in both copies, and the number is
+/// not given again.
 #[test]
 fn two_copies_merged_are_put_back_to_one_line() {
     let dir = merged("merged-theirs", "theirs");
-    // Their log does not extend this copy's last commit's: caught by the chain.
-    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("does not extend the log of abo's last commit") && said.contains("`abo restore`"), "{said}");
-    ok(&dir, &["restore"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
     invoice(&dir, "2027-0002", "2027-02-02", "100");
 }
@@ -4276,14 +4278,15 @@ fn a_merge_keeping_both_sides_is_caught_by_the_chain() {
     std::fs::write(dir.join("journal/2027.journal"), kept).unwrap();
     git(&dir, &["add", "-A"]);
     by_hand(&dir, "merged");
-    // The other copy's line does not follow this one's: caught by the chain.
+    // The merge is not abo's: one log is read, the same in every copy.
     let said = checked(&dir);
-    assert!(said.contains("abo.log:") && !said.contains("two entries have id"), "{said}");
+    assert!(said.contains("merged two copies' logs") && !said.contains("two entries have id"), "{said}");
     refused(&dir, &["post", "--date", "2027-03-06", "--desc", "Ink", "Expenses:General 1", "Assets:Bank"], "abo.log:");
-    ok(&dir, &["restore"]);
+    let r = ok(&dir, &["restore"]);
+    assert!(r.contains("to make it again, run `abo post"), "{r}");
     assert!(ok(&dir, &["check"]).contains("No problems"));
     let j = read(&dir, "journal/2027.journal");
-    assert!(j.contains("FromB") && !j.contains("FromA"), "{j}");
+    assert!(j.contains("FromB") != j.contains("FromA"), "{j}");
 }
 
 /// compare-books passed an invoice booked to the wrong customer: the
@@ -4456,11 +4459,11 @@ fn a_clone_of_a_merge_with_markers_reads_its_log_up_to_them() {
     by_hand(&dir, "merged, markers and all");
     let clone = dir.parent().unwrap().join("clone-merge");
     git(dir.parent().unwrap(), &["clone", "-q", dir.to_str().unwrap(), clone.to_str().unwrap()]);
-    // The markers are no line of the log: the books are its lines above.
+    // The merge is no commit of abo's: the books are one parent's log.
     git(&clone, &["config", "user.name", "c"]);
     git(&clone, &["config", "user.email", "c@example.invalid"]);
     let said = checked(&clone);
-    assert!(said.contains("not a line of the log") && said.contains("`abo restore`"), "{said}");
+    assert!(said.contains("merged two copies' logs") && said.contains("`abo restore`"), "{said}");
     ok(&clone, &["restore"]);
     assert!(ok(&clone, &["check"]).contains("No problems"));
 }
@@ -6206,7 +6209,8 @@ fn upgrade_writes_an_older_comments_writer_from_history() {
     std::fs::write(&j, old).unwrap();
     git(&dir, &["rm", "-q", "abo.log"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    git(&dir, &["add", "journal"]);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
+    git(&dir, &["add", "journal", "abo.toml"]);
     // Its commit named as an older abo named its own: by the tree it made.
     let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
     let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
@@ -6282,4 +6286,162 @@ fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
     assert!(!out.status.success());
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("I-K3") && !said.contains("overflow"), "{said}");
+}
+
+// ---- swarm round 19: the log's guard ----
+
+/// A clone of `dir`, beside it, with git's name and email set.
+fn cloned(dir: &Path, name: &str) -> PathBuf {
+    let c = dir.with_extension(name);
+    let _ = std::fs::remove_dir_all(&c);
+    git(dir.parent().unwrap(), &["clone", "-q", dir.to_str().unwrap(), c.to_str().unwrap()]);
+    git(&c, &["config", "user.name", "t"]);
+    git(&c, &["config", "user.email", "t@example.invalid"]);
+    c
+}
+
+/// `abo.log` with `from` changed to `to` on its line `n` (from 1).
+fn log_edited(dir: &Path, n: usize, from: &str, to: &str) {
+    let log: String = read(dir, "abo.log").lines().enumerate().map(|(i, l)| if i + 1 == n { l.replace(from, to) } else { l.to_string() } + "\n").collect();
+    std::fs::write(dir.join("abo.log"), log).unwrap();
+}
+
+/// In a clone, with no refs/abo/last, a line of the log above the last
+/// edited by hand and committed: restore cut every line below it, and an
+/// invoice number was given again. The commit is not abo's: its message
+/// does not hold the log's last line; restore writes back the log of abo's
+/// commit before it, whole (MODEL §8, kind 3).
+#[test]
+fn a_hand_edit_of_the_log_in_a_clone_is_written_back_whole() {
+    let dir = books("r19-logedit", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
+    invoice(&dir, "2027-0001", "2027-01-10", "100");
+    let c = cloned(&dir, "clone");
+    let was = read(&c, "abo.log");
+    log_edited(&c, 2, "12.50", "13.50");
+    by_hand(&c, "fix amount");
+    let said = checked(&c);
+    assert!(said.contains("is not abo's") && said.contains("`abo restore`"), "{said}");
+    refused(&c, &["post", "--date", "2027-02-01", "--desc", "Ink", "Expenses:General 1", "Assets:Bank"], "is not abo's");
+    let r = ok(&c, &["restore"]);
+    assert!(r.contains("abo.log:2: taken out") && r.contains("abo.log:2: put back"), "{r}");
+    assert_eq!(read(&c, "abo.log"), was);
+    invoice(&c, "2027-0002", "2027-02-01", "50");
+}
+
+/// The last line edited, or cut short, and committed: it was the books, a
+/// receivable of 1 000 against an invoice of 100, or a broken invoice.
+#[test]
+fn the_logs_last_line_changed_by_hand_is_not_the_books() {
+    for cut in [false, true] {
+        let dir = books(&format!("r19-lastline-{cut}"), &["--vat", "none"]);
+        invoice(&dir, "2027-0001", "2027-01-10", "100");
+        let c = cloned(&dir, "clone");
+        let was = read(&c, "abo.log");
+        match cut {
+            true => std::fs::write(c.join("abo.log"), &was[..was.len() - 30]).unwrap(),
+            false => log_edited(&c, 2, "1|100|Work", "1|1000|Work"),
+        }
+        by_hand(&c, "typo");
+        let v = json(&c, &["invoices"]);
+        assert!(v.to_string().contains("100") && !v.to_string().contains("1000"), "{v}");
+        assert!(checked(&c).contains("is not abo's"));
+        ok(&c, &["restore"]);
+        assert_eq!(read(&c, "abo.log"), was);
+        assert!(checked(&c).contains("No problems"));
+    }
+}
+
+/// Two copies, each with a line of its own, merged by hand: each copy took
+/// out the other's line, for ever. The log read at a merge is chosen by
+/// the logs alone, so both copies read the same, and settle; the other's
+/// line is said as the command that makes it again.
+#[test]
+fn two_copies_merged_settle_on_one_log() {
+    let dir = books("r19-merge", &["--vat", "none"]);
+    let a = cloned(&dir, "a");
+    let b = cloned(&dir, "b");
+    ok(&a, &["post", "--date", "2027-02-01", "--desc", "FromA", "Expenses:General 1", "Assets:Bank"]);
+    ok(&b, &["post", "--date", "2027-02-02", "--desc", "FromB", "Expenses:General 2", "Assets:Bank"]);
+    git(&b, &["fetch", "-q", a.to_str().unwrap(), "HEAD:theirs"]);
+    let _ = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&b).output().unwrap();
+    for f in ["abo.log", "journal/2027.journal"] {
+        let t: String = read(&b, f).lines().filter(|l| !l.starts_with("<<<<<<<") && !l.starts_with("=======") && !l.starts_with(">>>>>>>")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(b.join(f), t).unwrap();
+    }
+    git(&b, &["add", "-A"]);
+    by_hand(&b, "merge");
+    // A, with the merge, reads as B does.
+    git(&a, &["fetch", "-q", b.to_str().unwrap(), "HEAD:merged"]);
+    git(&a, &["merge", "-q", "--ff-only", "merged"]);
+    for c in [&a, &b] {
+        assert!(checked(c).contains("merged two copies' logs"));
+    }
+    let r = ok(&b, &["restore"]);
+    assert!(r.contains("from a copy merged in") && r.contains("to make it again, run `abo post") && !r.contains("another copy"), "{r}");
+    ok(&a, &["restore"]);
+    assert_eq!(read(&a, "abo.log"), read(&b, "abo.log"));
+    git(&a, &["fetch", "-q", b.to_str().unwrap(), "HEAD:restored"]);
+    git(&a, &["reset", "-q", "--hard", "restored"]);
+    for c in [&a, &b] {
+        assert!(checked(c).contains("No problems"), "{}", checked(c));
+    }
+}
+
+/// abo.toml taken out, or abo.log in a clone: every command stopped,
+/// restore too. The books are found by HEAD's files, and restore writes
+/// each back.
+#[test]
+fn a_missing_abo_toml_or_log_is_written_back() {
+    let dir = books("r19-missing", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    let c = cloned(&dir, "clone");
+    for (books, f) in [(&dir, "abo.toml"), (&c, "abo.log")] {
+        let was = read(books, f);
+        std::fs::remove_file(books.join(f)).unwrap();
+        assert!(checked(books).contains("`abo restore`"), "{f}");
+        ok(books, &["restore"]);
+        assert_eq!(read(books, f), was, "{f}");
+        assert!(checked(books).contains("No problems"), "{f}");
+    }
+}
+
+/// After a reset to before `abo upgrade`, restore committed books without
+/// opening.json, and could not put it back: it comes with the log, from
+/// abo's last commit.
+#[test]
+fn restore_after_a_reset_to_before_the_upgrade_puts_back_the_opening() {
+    let dir = books("r19-opening", &["--vat", "none"]);
+    opened_from(&dir, |_, t| t);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
+    let log = read(&dir, "abo.log");
+    git(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
+    ok(&dir, &["restore"]);
+    assert!(git_out(&dir, &["ls-tree", "--name-only", "HEAD"]).contains("opening.json"));
+    assert_eq!(read(&dir, "abo.log"), log);
+    assert!(checked(&dir).contains("No problems"));
+}
+
+/// `abo undo` right after a restore undid the restore, a filed document
+/// with it (MODEL §5.3): refused.
+#[test]
+fn undo_right_after_a_restore_is_refused() {
+    let dir = books("r19-undo", &["--vat", "none"]);
+    let doc = bill(&dir, "Hoster", "2027-01-07", "50");
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "Tea", "Expenses:General 2", "Assets:Bank"]);
+    git(&dir, &["revert", "-n", "HEAD"]);
+    git(&dir, &["rm", "-q", &doc]);
+    by_hand(&dir, "cleanup");
+    ok(&dir, &["restore"]);
+    refused(&dir, &["undo"], "`abo restore`");
+    assert!(dir.join(&doc).is_file());
+    assert!(checked(&dir).contains("No problems"));
+}
+
+/// The abo before the log, run on books after it, issued an invoice the new
+/// abo issued again. abo.toml's first line is a key that abo refuses.
+#[test]
+fn abo_toml_holds_the_key_an_abo_before_the_log_refuses() {
+    let dir = books("r19-mark", &["--vat", "none"]);
+    assert!(read(&dir, "abo.toml").starts_with("log = \"abo.log\"\n"));
 }

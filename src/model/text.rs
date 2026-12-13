@@ -148,7 +148,7 @@ fn render_as(m: &Books, signed: bool) -> Files {
     if let Vat::Flat { rate, .. } = &mut config.vat {
         short(rate);
     }
-    f.insert("abo.toml".into(), toml::to_string(&config).expect("a config renders"));
+    f.insert("abo.toml".into(), format!("{LOG_MARK}{}", toml::to_string(&config).expect("a config renders")));
 
     let mut sections = vec![];
     // A moved one says where to: hledger reads it as the account's tag.
@@ -324,6 +324,11 @@ fn toml_line(text: &str, e: &toml::de::Error) -> usize {
 /// The tags abo writes under an entry's date line.
 pub const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
 
+/// abo.toml's first line, in books that are the replay of their log: an
+/// abo before the log refuses a key it does not know, and so every command
+/// on them, which would write no line of the log (MODEL.md §7.5).
+pub const LOG_MARK: &str = "log = \"abo.log\"\n";
+
 /// The tags under a comment's that say who wrote it, as an opening holds
 /// them (§9).
 const WRITER: [&str; 3] = ["by", "user", "at"];
@@ -333,7 +338,10 @@ const WRITER: [&str; 3] = ["by", "user", "at"];
 /// opening are those an older abo wrote, and `.abo/`'s are abo's own.
 pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
     let mut errs = vec![];
-    let config = match f.get("abo.toml").map(|t| toml::from_str::<Config>(t)) {
+    // The mark of books that are a log's replay, a line left blank, so that
+    // each line keeps its number.
+    let unmarked = |t: &String| t.strip_prefix(LOG_MARK).map_or_else(|| t.clone(), |r| format!("\n{r}"));
+    let config = match f.get("abo.toml").map(|t| toml::from_str::<Config>(&unmarked(t))) {
         Some(Ok(c)) => c,
         Some(Err(e)) => {
             let newer = if e.message().starts_with("unknown field") || e.message().starts_with("unknown variant") {

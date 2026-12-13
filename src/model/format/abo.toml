@@ -1,3 +1,4 @@
+log = "abo.log"
 [company]
 name = "Test LLC"
 currency = "EUR"

@@ -1951,6 +1951,8 @@ fn old_logs_replay_as_made() {
     let text = std::fs::read_to_string(books.join("abo.log")).unwrap();
     let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, None, &args(&["frobnicate", "--all"])).unwrap();
     std::fs::write(books.join("abo.log"), &newer).unwrap();
+    // Committed as that abo commits it: its message holds the line.
+    crate::repo::git_in(&books, &["commit", "-q", "-am", "Frobnicate\n\nabo frobnicate --all"]).unwrap();
     let s = store::Store::open(&books).unwrap();
     assert!(s.problems.iter().any(|p| p.contains("a newer abo may have written it")), "{:?}", s.problems);
     let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));

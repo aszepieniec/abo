@@ -154,12 +154,15 @@ fn a_slug_is_sixty_characters_at_most() {
 }
 
 /// The books `dir` is in, if any: the nearest of it and its parents that
-/// holds an abo.toml, but for one under another's `corporate/`, which is a
+/// holds an abo.toml or an abo.log, on disk or in HEAD, but for one under another's `corporate/`, which is a
 /// file the company keeps there (MODEL.md §10), not books.
 pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
     let dir = dir.canonicalize().with_context(|| format!("{}", dir.display()))?;
     let mut root: Option<PathBuf> = None;
-    for a in dir.ancestors().filter(|a| a.join("abo.toml").is_file()) {
+    // By the disk's files, or HEAD's: one missing is a difference `abo
+    // restore` mends (MODEL.md §8).
+    let books = |a: &Path| ["abo.toml", crate::log::PATH].iter().any(|f| a.join(f).is_file()) || (a.join(".git").exists() && ["abo.toml", crate::log::PATH].iter().any(|f| git_in(a, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok()));
+    for a in dir.ancestors().filter(|a| books(a)) {
         if root.as_ref().is_none_or(|r| r.starts_with(a.join(crate::corporate::ROOT))) {
             root = Some(a.to_path_buf());
         }
