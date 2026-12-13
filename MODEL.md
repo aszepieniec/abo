@@ -859,7 +859,7 @@ takes the entry out of the file.
 
 An entry hledger cannot read is said at its line with hledger's reason, and
 the rest is read without it: its lines, from its date line to the next
-line at column 0, read as empty. `abo check` and the pages say it
+line at column 0, read as empty; a line in no entry, from itself. `abo check` and the pages say it
 all, but it is no problem of the books (§8): it holds nothing up, and `abo
 check` does not fail for it.
 

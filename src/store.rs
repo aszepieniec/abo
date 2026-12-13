@@ -735,7 +735,11 @@ impl Store {
             return Ok((String::new(), vec![]));
         }
         // What it takes out that was never committed, shown: git holds the rest.
-        let mut said: Vec<String> = paths.iter().map(|p| if gone.contains(p) { format!("{p}: taken out") } else { format!("{p}: written again") }).collect();
+        // A file a commit not abo's holds, said with what it held, as a
+        // change says it (§8).
+        let over = self.over(&paths, &new, &puts);
+        let said_of = |p: &String| over.iter().find(|o| o.starts_with(&format!("{p}: "))).cloned();
+        let mut said: Vec<String> = paths.iter().map(|p| said_of(p).unwrap_or_else(|| if gone.contains(p) { format!("{p}: taken out") } else { format!("{p}: written again") })).collect();
         said.extend(self.log_taken());
         let mut diff = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "-U0", "--no-color", "HEAD", "--"];
         diff.extend(paths.iter().map(String::as_str));

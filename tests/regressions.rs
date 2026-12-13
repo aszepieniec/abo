@@ -7310,3 +7310,34 @@ fn corporate_says_its_own_change() {
     let said = ok(&dir, &["corporate", "mkdir", "corporate/minutes"]);
     assert!(said.starts_with("Made the directory corporate/minutes."), "{said}");
 }
+
+// ---- round 22: what abo says ----
+
+/// An indented line above the first entry of the hand journal: said at its
+/// line, and every entry below it said nothing of, as no line at column 0
+/// above it was found to blank from. Blanked from itself, the rest read.
+#[test]
+fn the_inbox_reads_on_past_an_indented_line_above_the_first_entry() {
+    let dir = books("r22-indent", &["--vat", "none"]);
+    let typed = "; February\n    (ask Anna)\n\n2027-02-01 Pens\n    Expenses:General   5\n    Assets:Bank\n\n2027-02-02 Paper\n    Expenses:General   7\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said.len() == 3 && said[0].starts_with("journal/hand.journal:2: hledger cannot read it"), "{said:?}");
+    assert!(said[1].starts_with("journal/hand.journal:4: ") && said[2].starts_with("journal/hand.journal:8: "), "{said:?}");
+    // The first date line typed with a leading space: the rest read too.
+    std::fs::write(dir.join("journal/hand.journal"), format!(" {}", &typed[typed.find("2027").unwrap()..])).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said.len() == 2 && said[0].starts_with("journal/hand.journal:1: ") && said[1].contains("Paper"), "{said:?}");
+}
+
+/// `abo restore` over a commit by hand said "written again", the entry it
+/// held gone unsaid, where a change says what the commit held. Said so.
+#[test]
+fn restore_over_a_hand_commit_says_what_it_held() {
+    let dir = books("r22-restore-over", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-12-10 Printer paper\n    Equity:Opening   15.00 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "paper");
+    let said = ok(&dir, &["restore"]);
+    assert!(said.contains("journal/2027.journal: written again over commit ") && said.contains("+2027-12-10 Printer paper"), "{said}");
+}

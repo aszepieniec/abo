@@ -142,12 +142,16 @@ fn at_hand(err: &str, path: &Path) -> Option<usize> {
 
 /// The entry of `text` at `line` blanked, each of its lines left empty so
 /// that every other keeps its number: from the line at column 0 at or above
-/// `line` to the next. Its first line and the text of it; none where there
-/// is nothing at `line` to blank.
+/// `line` with no empty line between, or `line` itself where none is, to
+/// the next. Its first line and
+/// the text of it; none where there is nothing at `line` to blank.
 fn blank(text: &mut String, line: usize) -> Option<(usize, String)> {
     let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
     let starts = |l: &str| l.chars().next().is_some_and(|c| !c.is_whitespace() && !matches!(c, ';' | '#' | '*'));
-    let start = (1..=line.min(lines.len())).rev().find(|&i| starts(&lines[i - 1]))?;
+    let start = (1..=line.min(lines.len())).rev().take_while(|&i| i == line || !lines[i - 1].trim().is_empty()).find(|&i| starts(&lines[i - 1])).unwrap_or(line);
+    if start == 0 || start > lines.len() {
+        return None;
+    }
     let end = (start + 1..=lines.len()).find(|&i| starts(&lines[i - 1]) || lines[i - 1].trim().is_empty() && lines.get(i).is_some_and(|l| starts(l))).unwrap_or(lines.len() + 1);
     let first = lines[start - 1].trim().to_string();
     if first.is_empty() {
