@@ -773,6 +773,7 @@ wrong and stuck findings, each verified before it is counted):
 | 15, 07a0eea | 3 | 2 (67%) | 1 | 2 |
 | 16, 8876068 | 10 | 4 (40%) | 2 | 8 |
 | 17, ff26462 | 6 | 5 (83%) | 1 | 5 |
+| 18, d7f9d4b | 9 | 8 (89%) | 1 | 8 |
 
 **Families**, as of 2026-12-07:
 
@@ -914,6 +915,52 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 18, on d7f9d4b: found 2026-12-13
+
+Nine findings, eight wrong and one stuck, each reproduced twice; eight
+brought by round 17's mends and the writer in the journal. A year of
+everyday use, the import, abo-web, gateway writers and G-N3, and hand
+edits of each line kind inside abo's entries held.
+
+**Findings.**
+1. A protected difference not committed: check named "changed by hand in
+   <hash>", the hash of the trial copy's commit, in no object of the repo
+   (four testers).
+2. A blank line or a column-0 line inside abo's entry, below its date
+   line: restore put back the part to the cut, refused, the books left
+   unreadable.
+3. An entry typed by hand pasted inside a bill, above its postings: restore
+   wrote the bill back and left its old postings under the typed entry,
+   the payable booked twice.
+4. A second `; by:` or `; at:` under a comment's: called form, tidy
+   dropping it.
+5. `;by:` and `;at:` without the space: a hand change, or unreadable;
+   `;id:` beside them form.
+6. Books from before the writer: a commit of abo's reworded to another
+   comment's subject, believed over the tag its change adds; tidy signed
+   comment 4 with comment 5's writer, and 5 with none.
+7. Books from before the writer, in a shallow clone: tidy said it wrote who
+   wrote comments 1–4, and wrote `by:` alone for each, lost for good after.
+8. HEAD reset back over abo's own change: `abo undo` called abo's commit
+   one abo did not make, naming no `abo restore`.
+9. `git reset --mixed` over `abo file`: check said "To mend them, first:"
+   and nothing, restore failed on git's untracked files. Stuck.
+
+**To mend as MODEL says**, by mechanism:
+- What check says is said of the books, never of a trial copy: a hash
+  the copy made is not said (1).
+- Restore takes an entry's whole span, from its date line to the next
+  block of abo's, across blank lines and lines at column 0, and leaves
+  none of its lines behind (2, 3).
+- The writer lines are tags as every other: their spacing form, a second
+  one a hand change (4, 5).
+- The upgrade reads a comment's id from the tag its change adds, never
+  the subject; where history cannot say, it says so and writes nothing
+  (6, 7).
+- Where HEAD is behind abo's last commit, every command says so with
+  `abo restore`, and restore moves HEAD forward whatever files git does
+  not track (8, 9).
 
 ## Swarm round 17, on ff26462: found 2026-12-13
 
