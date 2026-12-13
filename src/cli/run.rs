@@ -682,6 +682,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Cmd::Restore => {
             let (commit, said) = Store::restore_at(&here)?;
             emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || match commit.is_empty() {
+                true if said.is_empty() => "abo's files are as abo writes them, from the log: there is nothing to write again.".to_string(),
                 true => format!("Wrote abo's files again, from the log, as the last commit holds them:\n  {}", said.join("\n  ")),
                 false => format!("Wrote abo's files again, from the log:\n  {}\nCommitted {commit}.", said.join("\n  ")),
             })
@@ -860,7 +861,8 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 Some(CorporateCmd::Mv { from, to }) => crate::corporate::mv(&mut s, &from, &to)?,
                 Some(CorporateCmd::Rm { paths }) => crate::corporate::rm(&mut s, &paths)?,
             };
-            let what = s.whats().last().cloned().unwrap_or_default();
+            // The log as the change left it: its own line last.
+            let what = Store::open(&s.root)?.whats().last().cloned().unwrap_or_default();
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": what }), || format!("{}. Committed {commit}.", past(&what)))
         }
         Cmd::Account { change } => {

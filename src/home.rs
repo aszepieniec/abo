@@ -188,9 +188,10 @@ fn lost(root: &Path, tip: &str, head: &str) -> Vec<String> {
     let home = log(tip);
     let held: std::collections::BTreeSet<&str> = home.lines().collect();
     let mine = log(head);
+    // A log's first line starts the books: none is made again.
     let mut said: Vec<String> = mine
         .lines()
-        .filter(|l| !held.contains(l))
+        .filter(|l| !held.contains(l) && crate::log::Line::read(l).is_none_or(|l| l.command.split_whitespace().nth(1) != Some("init")))
         .map(|raw| match crate::log::Line::read(raw) {
             Some(l) => format!("{} <{}>'s, of {}: {}", l.name, l.email, l.date, l.command),
             None => format!("a line of the log: {raw}"),

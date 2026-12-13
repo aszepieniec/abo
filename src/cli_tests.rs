@@ -946,7 +946,7 @@ fn restoring_is_idempotent(#[strategy(plan())] plan: Vec<Step>, file: proptest::
     let head = crate::repo::git_in(&books, &["rev-parse", "HEAD"]).unwrap();
     let files = store::text_files(&books).unwrap();
     prop_assert_eq!(&files, &model::render(&m));
-    prop_assert!(!abo(&books, today, &args(&["restore"])).ok, "nothing to write again");
+    prop_assert!(abo(&books, today, &args(&["restore"])).ok, "nothing to write again");
     prop_assert_eq!(crate::repo::git_in(&books, &["rev-parse", "HEAD"]).unwrap(), head);
     prop_assert_eq!(store::text_files(&books).unwrap(), files);
 }
