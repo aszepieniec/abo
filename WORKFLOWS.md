@@ -775,6 +775,7 @@ wrong and stuck findings, each verified before it is counted):
 | 17, ff26462 | 6 | 5 (83%) | 1 | 5 |
 | 18, d7f9d4b | 9 | 8 (89%) | 1 | 8 |
 | 19, c0b47d9 | 15 | 13 (87%) | 2 | 7 |
+| 20, 17692da | 18 | 15 (83%) | 3 | 4 |
 
 **Families**, as of 2026-12-07:
 
@@ -916,6 +917,43 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 20, on the foundation (17692da): found 2026-12-13
+
+A year of every operation replayed byte for byte (no cache, another day, a
+clone, the log and documents alone), its figures checked by hand; abo-web
+held but for one finding. Eighteen findings, each reproduced twice, in three
+places:
+
+1. Copies (clones, merges with `-X theirs` or `-s ours`, rebases,
+   cherry-picks, squashes, resets in a clone, an orphan history, an old abo
+   on a copy not upgraded): an issued invoice is taken out, said or not, and
+   its number given again; or the books cannot be read and no mend is named.
+   No copy sees what another did.
+2. The inbox reads what a typed entry means: one payment said to book two
+   entries; a payment at a cost offered a command that books a gain the
+   entry does not hold; one debt tried, another that would be accepted
+   missed.
+3. The upgrade: an upgrade over a reverted one gives a number again; notes
+   in an agreement's file, and notes and typed entries inside abo's or a
+   closed year's entries, lost by following its advice; Ctrl-C after its
+   commit loses the typed entries; a shallow clone loses every writer.
+
+Also: abo-web's restore does not say what it took out.
+
+**Decided by the user (2026-12-13): the books have one home.** abo makes a
+change only on the home's last commit, and the home takes only a push whose
+log extends its own. History then only moves forward; no merge is read.
+
+**To mend**, by mechanism:
+- One home: a change is made on the home's last commit and reaches the home
+  before it is said made; the home refuses every other push (1).
+- An offered command is one whose entry, booked, is the typed entry; an
+  entry booked already is one of abo's equal to it, one to one (2).
+- The upgrade writes the person's text before its commit, refuses where any
+  commit holds a log, carries every note and typed entry, and in a shallow
+  clone says so (3).
+- A restore from the web says what it took out.
 
 ## Swarm round 19, on the foundation (c0b47d9): found 2026-12-13
 
