@@ -17,7 +17,7 @@ Decided by the user on 2026-12-13, then settled here; each the simplest choice t
 5. **Append-only, hash-chained**: `before` is 16 hex digits of the SHA-256 of the line above — catches lines merged, moved, changed or taken out without reading git's history.
 6. **Commands are logged resolved**: every default the CLI or a form read from the books or the day written out, so `command::ops` (the inverse of `command::argv`) replays the live state — G-O8 asks every part written out already; property `replay_gives_the_live_state`.
 7. **Comment writers from the log line**; `; by:`/`; user:`/`; at:` leave `render` — the line already holds name, email, user and date.
-8. **`refs/abo/last` stays, for a reset alone**: read only where HEAD's history does not hold it, and then the log read must extend its log — a reset would give ids and invoice numbers again, and no commit HEAD holds tells it (round 19).
+8. **`refs/abo/last` stays, for a reset in books that are their own home alone**: there the log read must extend its log — a reset would give ids and invoice numbers again, and no commit HEAD holds tells it (round 19); a copy with a home has the home's last commit instead (24).
 9. **Line and commit agree by construction**: both written from one value, checked by a property (`each_commit_holds_its_line`); at run time abo reads the message of the commits that changed the log, back to the last of abo's (22).
 10. **Undo is the line `abo undo`**, replayed as `undo(after, before)`, so undo of undo is redo; other files as `git revert` writes them; defined while HEAD appended the last line.
 11. **`abo restore` writes abo's files from replay**, appends no line; `abo tidy` is retired in its favour (decided by the user).
@@ -27,12 +27,13 @@ Decided by the user on 2026-12-13, then settled here; each the simplest choice t
 15. **Notes: kept by the person in the hand journal if they wish, read by no one**; `abo comment` stays on bills and invoices.
 16. **Documents**: the command names the path, the file field the full hash of a document, PDF or opening — replay needs only the hash.
 17. **Closed periods, prices, declarations: lines like any**, their conditions checked when made, not in replay; the hand journal declares nothing.
-18. **Copies by fast-forward only**; merges caught by the commits' guard (22); P0–P4 and the `: abo-tree` message line go.
+18. **Copies by fast-forward only**, held so by the home (24); P0–P4 and the `: abo-tree` message line go.
 19. **Replay on every command**, lines applied unchecked and `check` once; past about a second, the state kept in `.abo/`, keyed by the log's hash.
 20. **A logged command keeps its meaning in every later abo** — replaces `abo.toml`'s rules across versions, as `abo.toml` is no longer read.
 21. **`abo upgrade`, once**: `opening.json` (old state rendered, writer lines in, notes out), first line `abo init --from=opening.json`; hand entries and notes to the hand journal; unsigned comments signed from history.
-22. **The commits guard the log** (decided by the user, round 19): a commit of abo's is one whose message holds the command of its log's last line, and whose log holds its chain; restore's message holds that line too. The log read is that of the last commit of abo's that changed it, from HEAD back, so a hand change of the log is one in every copy, a clone's too; restore writes that log back whole, with the opening and documents its commit's tree holds, and cuts no line. A merge of two logs reads the longer, or of two as long the one whose last line comes first: the same in each copy.
+22. **The commits guard the log** (decided by the user, round 19): a commit of abo's is one whose message holds the command of its log's last line, and whose log holds its chain; restore's message holds that line too. The log read is that of the last commit of abo's from HEAD back, along first parents, so a hand change of the log is one in every copy, a clone's too; restore writes that log back whole, with the opening and documents its commit's tree holds, and cuts no line. No merge is read. Where no commit of abo's holds a log, HEAD's is read as it stands, and `abo restore` takes it as the books.
 23. **Upgraded books are refused by the abo before the log**: abo.toml's first line, `log = "abo.log"`, a key that abo refuses, and with it every command.
+24. **The books have one home** (decided by the user, round 20). The home of a copy is the upstream of its branch, where it has one; a copy with none is its own home. A change in a copy with a home is made on the home's last commit: abo fetches it, brings HEAD forward where it is behind, refuses where HEAD holds a commit the home does not or the home cannot be reached, and pushes its commit before it says the change made, taking it back where the home refuses it. The home's hooks take a push only where it is a fast-forward adding no merge, its log extends the home's, and each commit it adds that changes abo's files is abo's. The home's log so only grows, and no number is given twice by two copies. A copy apart from its home is told to push, or to set its commits aside and take the home's, with each change of the books they hold said as the command that makes it again (MODEL.md §8).
 
 ## Plan
 
@@ -152,9 +153,10 @@ upgrades them.
   reader stays until done.
 - **An entry typed but not yet booked counts nowhere**: the person must run
   the offered command; `abo check` lists every such entry until then.
-- **`refs/abo/last` is local**: a fresh clone is unguarded against a reset
-  until abo's first commit there, as today; against a hand change of the
-  log it is guarded by the commits (22).
+- **A home abo cannot reach as a path**, a bare repository on a server,
+  holds its hooks only once `abo receive --install` runs there; until then
+  it takes any push git takes. A hook runs the `abo` it names, or the one
+  on the home's PATH.
 - **`abo.log` matches common `*.log` ignore patterns**: abo adds it with
   `--force`, and a tracked file stays tracked.
 - **Git still serves undo** for documents, PDFs and corporate files, read

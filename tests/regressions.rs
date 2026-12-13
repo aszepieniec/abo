@@ -92,6 +92,8 @@ fn typed(dir: &Path, o: &Output) {
         let copy = dir.with_extension(format!("typed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&copy);
         copy_dir(dir, &copy);
+        // Its own home: a command tried in the copy sends nothing home.
+        let _ = Command::new("git").args(["branch", "--unset-upstream"]).current_dir(&copy).output();
         let words: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
         let t = run(&copy, &words);
         let _ = std::fs::remove_dir_all(&copy);
@@ -1142,6 +1144,8 @@ fn the_log_travels_with_the_books() {
         // Who makes a change is not the books': a clone names them anew.
         git(&c, &["config", "user.name", "c"]);
         git(&c, &["config", "user.email", "c@example.invalid"]);
+        // Its own home: what it does stays in it.
+        git(&c, &["branch", "--unset-upstream"]);
         c
     };
     let copy = clone("copy");
@@ -4163,20 +4167,9 @@ fn merged(name: &str, side: &str) -> PathBuf {
     dir
 }
 
-/// Two copies each issued invoice 2027-0001, merged taking theirs: each
-/// copy's advice put back its own, and the other's then the other's. A
-/// merge whose log is one parent's is that parent's, abo's (MODEL §8,
-/// kind 3): the books are their log, in both copies, and the number is
-/// not given again.
-#[test]
-fn two_copies_merged_are_put_back_to_one_line() {
-    let dir = merged("merged-theirs", "theirs");
-    assert!(ok(&dir, &["check"]).contains("No problems"));
-    invoice(&dir, "2027-0002", "2027-02-02", "100");
-}
-
-/// The same, merged keeping ours: the books are this copy's log, whole,
-/// and the other copy's number is not given again here.
+/// Two copies each issued invoice 2027-0001, merged keeping ours: the merge
+/// is not read past its first parent, the books are this copy's log, whole,
+/// and the next number is not one given here.
 #[test]
 fn two_copies_merged_keeping_ours_are_this_copys_books() {
     let dir = merged("merged-ours", "ours");
@@ -4258,35 +4251,6 @@ fn a_branch_checked_out_behind_abos_last_commit_is_written_forward() {
     git(&dir, &["merge", "-q", "--no-edit", "side"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
     assert_eq!(read(&dir, "journal/2027.journal").matches("Side").count(), 1);
-}
-
-/// Two copies each booked id 2, merged keeping both sides: said as two
-/// entries of one id, which cannot be read, not as two lines.
-#[test]
-fn a_merge_keeping_both_sides_is_caught_by_the_chain() {
-    let dir = books("r4-both-sides", &[]);
-    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
-    let other = dir.with_extension("clone");
-    let _ = std::fs::remove_dir_all(&other);
-    copy_dir(&dir, &other);
-    ok(&other, &["post", "--date", "2027-03-01", "--desc", "FromA", "Expenses:General 2", "Assets:Bank"]);
-    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "FromB", "Expenses:General 3", "Assets:Bank"]);
-    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:theirs"]);
-    let _ = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&dir).output();
-    let j = read(&dir, "journal/2027.journal");
-    let kept: String = j.lines().filter(|l| !l.starts_with("<<<<<<<") && !l.starts_with("=======") && !l.starts_with(">>>>>>>")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(dir.join("journal/2027.journal"), kept).unwrap();
-    git(&dir, &["add", "-A"]);
-    by_hand(&dir, "merged");
-    // The merge is not abo's: one log is read, the same in every copy.
-    let said = checked(&dir);
-    assert!(said.contains("merged two copies' logs") && !said.contains("two entries have id"), "{said}");
-    refused(&dir, &["post", "--date", "2027-03-06", "--desc", "Ink", "Expenses:General 1", "Assets:Bank"], "abo.log:");
-    let r = ok(&dir, &["restore"]);
-    assert!(r.contains("to make it again, run `abo post"), "{r}");
-    assert!(ok(&dir, &["check"]).contains("No problems"));
-    let j = read(&dir, "journal/2027.journal");
-    assert!(j.contains("FromB") != j.contains("FromA"), "{j}");
 }
 
 /// compare-books passed an invoice booked to the wrong customer: the
@@ -4463,7 +4427,7 @@ fn a_clone_of_a_merge_with_markers_reads_its_log_up_to_them() {
     git(&clone, &["config", "user.name", "c"]);
     git(&clone, &["config", "user.email", "c@example.invalid"]);
     let said = checked(&clone);
-    assert!(said.contains("merged two copies' logs") && said.contains("`abo restore`"), "{said}");
+    assert!(said.contains("is not abo's") && said.contains("`abo restore`"), "{said}");
     ok(&clone, &["restore"]);
     assert!(ok(&clone, &["check"]).contains("No problems"));
 }
@@ -5946,6 +5910,7 @@ fn a_copy_whose_git_converts_line_endings_is_said_so() {
     r14_git(&clone, &["fetch", "-q", "origin", "refs/abo/*:refs/abo/*"]);
     r14_git(&clone, &["config", "user.name", "c"]);
     r14_git(&clone, &["config", "user.email", "c@example.invalid"]);
+    r14_git(&clone, &["branch", "--unset-upstream"]);
     assert!(!r14_crs(&clone).is_empty());
     // git's cache refreshed after a second: git says nothing changed.
     std::thread::sleep(Duration::from_millis(1100));
@@ -6290,13 +6255,16 @@ fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
 
 // ---- swarm round 19: the log's guard ----
 
-/// A clone of `dir`, beside it, with git's name and email set.
+/// A clone of `dir`, beside it, with git's name and email set, made its own home.
 fn cloned(dir: &Path, name: &str) -> PathBuf {
     let c = dir.with_extension(name);
     let _ = std::fs::remove_dir_all(&c);
     git(dir.parent().unwrap(), &["clone", "-q", dir.to_str().unwrap(), c.to_str().unwrap()]);
     git(&c, &["config", "user.name", "t"]);
     git(&c, &["config", "user.email", "t@example.invalid"]);
+    // Its own home, with no refs/abo/last: a hand commit there is caught
+    // by the commits alone (MODEL §8).
+    git(&c, &["branch", "--unset-upstream"]);
     c
 }
 
@@ -6349,42 +6317,6 @@ fn the_logs_last_line_changed_by_hand_is_not_the_books() {
         ok(&c, &["restore"]);
         assert_eq!(read(&c, "abo.log"), was);
         assert!(checked(&c).contains("No problems"));
-    }
-}
-
-/// Two copies, each with a line of its own, merged by hand: each copy took
-/// out the other's line, for ever. The log read at a merge is chosen by
-/// the logs alone, so both copies read the same, and settle; the other's
-/// line is said as the command that makes it again.
-#[test]
-fn two_copies_merged_settle_on_one_log() {
-    let dir = books("r19-merge", &["--vat", "none"]);
-    let a = cloned(&dir, "a");
-    let b = cloned(&dir, "b");
-    ok(&a, &["post", "--date", "2027-02-01", "--desc", "FromA", "Expenses:General 1", "Assets:Bank"]);
-    ok(&b, &["post", "--date", "2027-02-02", "--desc", "FromB", "Expenses:General 2", "Assets:Bank"]);
-    git(&b, &["fetch", "-q", a.to_str().unwrap(), "HEAD:theirs"]);
-    let _ = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&b).output().unwrap();
-    for f in ["abo.log", "journal/2027.journal"] {
-        let t: String = read(&b, f).lines().filter(|l| !l.starts_with("<<<<<<<") && !l.starts_with("=======") && !l.starts_with(">>>>>>>")).map(|l| format!("{l}\n")).collect();
-        std::fs::write(b.join(f), t).unwrap();
-    }
-    git(&b, &["add", "-A"]);
-    by_hand(&b, "merge");
-    // A, with the merge, reads as B does.
-    git(&a, &["fetch", "-q", b.to_str().unwrap(), "HEAD:merged"]);
-    git(&a, &["merge", "-q", "--ff-only", "merged"]);
-    for c in [&a, &b] {
-        assert!(checked(c).contains("merged two copies' logs"));
-    }
-    let r = ok(&b, &["restore"]);
-    assert!(r.contains("from a copy merged in") && r.contains("to make it again, run `abo post") && !r.contains("another copy"), "{r}");
-    ok(&a, &["restore"]);
-    assert_eq!(read(&a, "abo.log"), read(&b, "abo.log"));
-    git(&a, &["fetch", "-q", b.to_str().unwrap(), "HEAD:restored"]);
-    git(&a, &["reset", "-q", "--hard", "restored"]);
-    for c in [&a, &b] {
-        assert!(checked(c).contains("No problems"), "{}", checked(c));
     }
 }
 
@@ -6594,4 +6526,182 @@ fn upgrade_of_notes_alone_says_so() {
     by_hand(&dir, "a note");
     let said = ok(&dir, &["upgrade"]);
     assert!(said.contains("journal/hand.journal: 1 note, written there; kept there for you") && !said.contains("typed by hand"), "{said}");
+}
+
+// ---- round 20: the books have one home ----
+
+/// A clone, its home the copy it came from, made ready to change.
+fn clone_of(home: &Path, name: &str, bare: bool) -> PathBuf {
+    let c = home.with_extension(name);
+    let _ = std::fs::remove_dir_all(&c);
+    let mut args = vec!["clone", "-q"];
+    if bare {
+        args.push("--bare");
+    }
+    args.extend([home.to_str().unwrap(), c.to_str().unwrap()]);
+    git(home.parent().unwrap(), &args);
+    if !bare {
+        git(&c, &["config", "user.name", "t"]);
+        git(&c, &["config", "user.email", "t@example.invalid"]);
+    }
+    c
+}
+
+fn post(dir: &Path, desc: &str) -> String {
+    entry(dir, &["post", "--date", "2027-01-05", "--desc", desc, "Expenses:General 1", "Assets:Bank"])
+}
+
+/// Two clones changed the books, each unaware of the other, and each gave
+/// the same id; merged, one change was lost. Each change is made on the
+/// home's last commit, and reaches it before it is said made.
+#[test]
+fn two_clones_never_give_one_id() {
+    let home = books("r20-two", &[]);
+    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
+    let x = post(&a, "From A");
+    let y = post(&b, "From B");
+    assert_ne!(x, y);
+    // Both reached the home, and A, brought forward by its next change, holds both.
+    let z = post(&a, "A again");
+    let ids: Vec<String> = json(&home, &["entries"]).as_array().unwrap().iter().map(|e| e["entry"].to_string()).collect();
+    for i in [&x, &y, &z] {
+        assert!(ids.contains(i), "{i} in {ids:?}");
+    }
+    assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), git_out(&home, &["rev-parse", "HEAD"]));
+    assert!(read(&home, "abo.log").contains("From B") && read(&a, "abo.log").contains("From B"));
+}
+
+/// A reset in a clone took the last lines out, and its next change gave
+/// their ids again. The clone is behind its home, and is brought forward.
+#[test]
+fn a_reset_in_a_clone_is_brought_forward() {
+    let home = books("r20-reset", &[]);
+    let a = clone_of(&home, "a", false);
+    let x = post(&a, "One");
+    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+    let y = post(&a, "Two");
+    assert_ne!(x, y);
+    assert!(read(&a, "abo.log").contains("--desc=One"));
+}
+
+/// A bare home takes no push but abo's history: a hand commit of abo's
+/// files, a merge, or a push that takes commits out are refused there, and
+/// the clone is told to set its commits aside and take the home's.
+#[test]
+fn a_bare_home_takes_only_abos_history() {
+    let books = books("r20-bare", &[]);
+    let bare = clone_of(&books, "git", true);
+    let a = clone_of(&bare, "a", false);
+    post(&a, "One");
+    assert!(git_out(&bare, &["log", "-1", "--format=%s"]).contains("One"));
+    // A hand commit of a journal: refused by the home.
+    std::fs::write(a.join("journal/2027.journal"), read(&a, "journal/2027.journal") + "\n2027-01-06 Typed\n    Expenses:General  5 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&a, "typed");
+    let o = Command::new("git").args(["push", "-q"]).current_dir(&a).output().unwrap();
+    assert!(!o.status.success() && err(&o).contains("is not a commit of abo's"), "{}", err(&o));
+    // abo says so, and refuses every change with the mend that works.
+    assert!(checked(&a).contains("git reset --hard origin/master"));
+    refused(&a, &["post", "--date", "2027-01-07", "--desc", "Two", "Expenses:General 1", "Assets:Bank"], "Keep them aside and take the home's");
+    git(&a, &["reset", "-q", "--hard", "origin/master"]);
+    post(&a, "Two");
+    // A push that takes the last commit out: refused.
+    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+    let o = Command::new("git").args(["push", "-q", "-f"]).current_dir(&a).output().unwrap();
+    assert!(!o.status.success() && err(&o).contains("does not follow the home's last commit"), "{}", err(&o));
+}
+
+/// A copy that made a change while it was its own home, set to follow the
+/// home again: apart from it, it is told each line it holds that the home
+/// does not, as the command that makes it again.
+#[test]
+fn a_copy_apart_from_its_home_says_each_line_it_holds() {
+    let home = books("r20-apart", &[]);
+    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
+    git(&b, &["branch", "--unset-upstream"]);
+    post(&b, "Only in B");
+    git(&b, &["branch", "-q", "-u", "origin/master"]);
+    post(&a, "From A");
+    let said = refused(&b, &["post", "--date", "2027-01-07", "--desc", "Next", "Expenses:General 1", "Assets:Bank"], "git branch aside-");
+    assert!(said.contains("abo post --date=2027-01-05 --desc='Only in B'") || said.contains("--desc=Only in B") || said.contains("Only in B"), "{said}");
+    assert!(said.contains("git reset --hard origin/master"), "{said}");
+}
+
+/// A home that cannot be reached refuses the change, naming the mends; the
+/// books still read.
+#[test]
+fn an_unreachable_home_refuses_a_change() {
+    let home = books("r20-gone", &[]);
+    let a = clone_of(&home, "a", false);
+    std::fs::rename(&home, home.with_extension("moved")).unwrap();
+    let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "cannot be reached");
+    assert!(said.contains("git branch --unset-upstream"), "{said}");
+    ok(&a, &["entries"]);
+}
+
+/// A push the home refuses — its files hold a change not committed, which
+/// git will not write over — takes the change back in the clone.
+#[test]
+fn a_change_the_home_refuses_is_taken_back() {
+    let home = books("r20-refused", &[]);
+    let a = clone_of(&home, "a", false);
+    std::fs::write(home.join("journal/main.journal"), read(&home, "journal/main.journal") + "; typed\n").unwrap();
+    let head = git_out(&a, &["rev-parse", "HEAD"]);
+    let log = read(&a, "abo.log");
+    refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "did not take the change");
+    assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), head);
+    assert_eq!(read(&a, "abo.log"), log);
+    assert!(git_out(&a, &["status", "--porcelain"]).trim().is_empty());
+}
+
+/// An orphan history, one commit by hand holding the books: "abo reads no
+/// log it did not commit", and nothing after it. The log is read as it
+/// stands, and `abo restore` takes it as the books.
+#[test]
+fn an_orphan_history_is_taken_by_restore() {
+    let home = books("r20-orphan", &[]);
+    post(&home, "One");
+    // A clone made its own home: no refs/abo/last there either.
+    let dir = cloned(&home, "orphan");
+    git(&dir, &["checkout", "-q", "--orphan", "fresh"]);
+    git(&dir, &["commit", "-q", "-m", "Fresh start"]);
+    let said = checked(&dir);
+    assert!(said.contains("is in no commit of abo's") && said.contains("`abo restore`"), "{said}");
+    refused(&dir, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "abo restore");
+    let r = ok(&dir, &["restore"]);
+    assert!(r.contains("taken as the books"), "{r}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    let n: usize = post(&dir, "Two").parse().unwrap();
+    assert!(n > 1);
+}
+
+/// A branch from before the last change, a change made on it, and merged
+/// back keeping the other side: the branch's change was out of the books,
+/// unsaid. The merge is not read past its first parent, and the books that
+/// are their own home read abo's last commit's log.
+#[test]
+fn a_merge_keeping_ours_in_the_home_is_caught() {
+    let dir = books("r20-ours", &[]);
+    post(&dir, "One");
+    post(&dir, "Two");
+    git(&dir, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    ok(&dir, &["restore"]);
+    let x = post(&dir, "On side");
+    git(&dir, &["checkout", "-q", "master"]);
+    git(&dir, &["merge", "-q", "--no-edit", "-s", "ours", "side"]);
+    assert!(checked(&dir).contains("does not extend the log of abo's last commit"));
+    ok(&dir, &["restore"]);
+    let y = post(&dir, "After");
+    assert_ne!(x, y);
+}
+
+/// `abo undo` in a clone the home had moved past would take back another's
+/// change: brought forward, it takes nothing back, and names that change.
+#[test]
+fn undo_brought_forward_takes_nothing_back() {
+    let home = books("r20-undo", &[]);
+    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
+    post(&a, "Mine");
+    post(&b, "Theirs");
+    refused(&a, &["undo"], "Book Theirs");
+    assert!(read(&home, "abo.log").contains("Theirs"));
 }

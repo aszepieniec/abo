@@ -1010,7 +1010,7 @@ does, and that the books do not depend on the tree.
 | G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that replaying the log gives the state the live run gave, and the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
-| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
+| G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's, nor another copy, as each change is made on the home's last commit and the home's log only grows (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
@@ -1787,17 +1787,18 @@ they agree (`each_commit_holds_its_line`).
 
 **A commit of abo's** is one whose message holds, as a line of its own, the
 command of the last line of the log its tree holds, and whose log holds its
-hash chain; or one whose log is that of abo's last commit (below), a log
-abo wrote. Every commit abo makes that changes the log is one, `abo
-restore`'s included. The log abo reads is that of the last commit of abo's
-that changed it, from HEAD back (§8): the one message abo reads is that of
-each commit so walked.
+hash chain; or, in books that are their own home (§8), one whose log is
+that of abo's last commit (below), a log abo wrote. Every commit abo makes
+is one, `abo restore`'s included. The log abo reads is that of the last
+commit of abo's from HEAD back, along first parents (§8): the one message
+abo reads is that of each commit so walked.
 
-**abo's last commit** is the commit abo made last in these books, recorded
-as `refs/abo/last`, in `.git` alone. It is read only where HEAD's history
-does not hold it, as after a reset or a rewrite past it: then the log read
-must extend its log (§8). Books cloned have no such ref, and abo's next
-commit records one.
+**abo's last commit** is defined in books that are their own home (§8):
+the commit abo made last in them, or the last commit a push to them
+brought, recorded as `refs/abo/last`, in `.git` alone. It is read only
+where HEAD's history does not hold it, as after a reset or a rewrite past
+it: then the log read must extend its log (§8). In a copy that has a home,
+the home's last commit takes its place, and abo records none.
 
 **Its cost.** abo replays the whole log for each command: time linear in its
 lines, and one `check`. Should that pass a second, as the few thousand lines
@@ -2228,11 +2229,10 @@ with one mend.
    from the commit the log is read from (kind 3), or else from abo's last
    commit (§5.4), and takes out a file the state does not name; one that
    none of them holds is put back by hand.
-3. **The log is not abo's**: the last commit that changed `abo.log`, as
-   `git log -1 -- abo.log` finds it from HEAD, is not a commit of abo's
-   (§5.4), in a clone as in the copy that made it. The log read is then
-   that of the last commit of abo's that changed it, walking back from HEAD
-   over the commits that changed the log; the state is its replay, and abo
+3. **The log is not abo's**: HEAD's log is not that of the last commit of
+   abo's (§5.4) from HEAD back, along first parents, in a clone as in the
+   copy that made it. The log read is then that commit's; the state is its
+   replay, and abo
    makes no change but `abo restore`. Restore writes that log back whole,
    with the opening and the documents that commit's tree holds, and says
    each line it takes out, with whose it is, and each it puts back. It
@@ -2240,29 +2240,35 @@ with one mend.
    - A line changed, cut short, added, moved or taken out, and committed by
      hand: the commit's message does not hold the last line, or its log
      does not hold its chain.
-   - A merge whose log is one parent's is not walked: git follows that
-     parent, and the log read is that parent's; the other parent's lines
-     are out of the books, and nothing says so. Any other merge is not abo's, as its message holds no line;
-     the walk goes on along each parent, and of the two commits of abo's
-     it finds, the log read is the longer, or, of two as long, the one
-     whose last line comes first in byte order. That depends on the two
-     logs alone, so each copy that holds the merge reads the same log, and
-     the copies agree after `abo restore`. The other log's lines are said
-     with who made them, as the commands that make them again.
+   - A merge is not abo's, as its message holds no line, and the walk
+     goes on along its first parent: no merge is read. A merge reaches no
+     home (below), so it is in a copy that holds a commit its home does
+     not, and is mended there.
    - Commits of abo's squashed are abo's where the message still holds the
      last line, as git's squash keeps every message; one reworded is not,
      and its lines are taken out as a hand change's. abo cannot tell a
-     reword from a hand change; the copy that holds abo's last commit
-     (below) reads the log unchanged.
+     reword from a hand change; books that are their own home and hold
+     abo's last commit read the log unchanged.
    - The message holds the command alone: a change of the last line's date,
      writer or file field, its command as abo wrote it, is not told by it.
      A file field changed leaves its file not as its hash says (kind 2).
-   - **A reset**: where HEAD's history does not hold abo's last commit
-     (§5.4), and the log read does not extend its log, as a reset of HEAD
-     takes the last lines out, the log read is abo's last commit's. Ids and
-     invoice numbers given are so never given again (G-O12). A clone has no
-     such commit, and is unguarded against a reset made in it until abo's
-     first commit there.
+   - **A reset**: in books that are their own home, where HEAD's history
+     does not hold abo's last commit (§5.4), and the log read does not
+     extend its log, as a reset of HEAD takes the last lines out, the log
+     read is abo's last commit's. Ids and invoice numbers given are so
+     never given again (G-O12). In a copy that has a home, a reset leaves
+     HEAD behind the home's last commit, and the next change brings it
+     forward again.
+   - **No commit of abo's** from HEAD back holds a log, as in a history
+     begun again by hand (an orphan branch) or books committed by hand from
+     their log and documents: HEAD's log, or, where nothing is committed
+     yet, the disk's, is read as it stands, where it holds its chain. abo
+     makes no change but `abo restore`, which takes it as the books: it
+     writes abo's files from it, commits them, an empty commit where none
+     differs, and says how many lines it took and the last. Where nothing
+     is committed, the files are committed first, by hand. A log that does
+     not hold its chain is mended by hand, or the history of a copy that
+     holds the books is taken; abo names both.
    Where the log read holds its chain and abo cannot read or apply a line,
    a newer abo wrote it (§7.5): the state is the replay of the lines above
    it, said so, and nothing is mended. The log on disk is a file of abo's
@@ -2282,12 +2288,72 @@ restoring again changes nothing. It loses nothing of the books, since abo's
 files say nothing the log does not; what a person typed there is in git, if
 committed, and in what restore shows otherwise.
 
-**Copies.** The books have one copy that changes them; every other copy
-takes its commits by fast-forward only (`git pull --ff-only`). Lines from a
-copy that changed the books too, merged or rebased into this one, are in a
-commit that is not abo's: kind 3. Of git's history abo reads the commits
-that changed the log, back to the last of abo's, and whether HEAD's history
-holds abo's last commit; nothing else.
+**The home.** The home of a copy of the books is the git repository whose
+history is the books':
+- the upstream of the branch HEAD is on, where it has one (`git rev-parse
+  @{u}`): that remote's branch;
+- else the copy itself. Books opened by `abo init` or from a downloaded
+  file, the server's books, and books only ever kept in one place are
+  their own home; a clone's home is the copy it was cloned from.
+
+A **change**, any command that commits, from the command line or the
+pages, is made in a copy that has a home so:
+1. abo fetches the home's branch. Where the home cannot be reached, the
+   change is refused.
+2. Where HEAD is the home's last commit, the change is made on it. Where
+   HEAD is behind it, abo brings HEAD forward to it (`git merge
+   --ff-only`) and reads the books again; a change not committed that git
+   would write over refuses the change, naming its files. Where HEAD holds
+   a commit the home does not, the change is refused, with the mend below.
+3. After its commit, abo pushes it to the home's branch, and says the
+   change made only once the home took it. Refused there, or not sent, the
+   commit is taken back (`git reset --keep`), and so is the change.
+
+A copy that is its own home fetches and pushes nothing. `abo undo` brought
+forward takes nothing back, and names the change that is now the last.
+
+**What the home takes.** A push to a branch of the home is taken only if:
+- it is a fast-forward, and adds no merge;
+- the log at its last commit extends the home's: holds each of its lines,
+  as it holds them, first;
+- each commit it adds that changes one of abo's files (§7.1), the hand
+  journal aside, is a commit of abo's (§5.4).
+A branch a push makes is taken where its log is that of the last commit of
+abo's from its tip back; a branch that holds a log is never deleted. After
+a push, the home records its new last commit as abo's last commit. abo
+installs git hooks that hold the home to this: `pre-receive`, which runs
+`abo receive`, and `post-receive`, which records the commit. It installs
+them in books that are their own home, at `abo init` and at each change,
+and in a home on the same computer at each fetch from it; with a branch
+checked out there, it sets `receive.denyCurrentBranch` to `updateInstead`,
+so that git writes a push to the home's files, and refuses it while they
+hold a change not committed. A home elsewhere, a bare repository on a
+server, has them installed by `abo receive --install`, run in it.
+
+So the home's log only grows: no line of it is changed or taken out, and
+an id or number it gave is never given again (G-O12). Each change reaches
+the home on top of every change made there before it, so two copies never
+give one number. A commit made by an abo from before the home or before
+the log changes abo's files and is not abo's, and the home refuses it.
+
+**A copy apart from its home.** Where HEAD holds a commit the home's last
+commit, as last fetched, does not, `abo check` says so first, and every
+change is refused with the mend:
+- where the home is behind HEAD and would take its commits: `git push`;
+- else: set them aside and take the home's, `git branch aside-<commit> &&
+  git reset --hard <remote>/<branch>`, with each change of the books they
+  hold that the home does not: each line of HEAD's log that the home's
+  does not hold, with who made it, as the command that makes it again; and
+  each commit that changes abo's files with no line of the log, by its
+  subject. No change is lost unsaid.
+Where the home cannot be reached, the mend is to reach it. Books no longer
+to follow it are made their own home by `git branch --unset-upstream`; the
+home then takes no change of theirs.
+
+Of git's history abo reads the commits from HEAD back along first parents
+to the last of abo's; in a copy with a home, whether HEAD holds a commit
+the home does not; in books that are their own home, whether HEAD's
+history holds abo's last commit. Nothing else.
 
 **Changes not committed** elsewhere than in abo's files — under `corporate/`
 (§10), or a file git does not track where abo would write one — hold every

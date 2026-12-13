@@ -904,6 +904,15 @@ pub(crate) enum Cmd {
     Restore,
     /// Give books an abo before the log kept their log, once (MODEL.md §9).
     Upgrade,
+    /// The books' home's hook: a push read from standard input, refused
+    /// unless the home takes it (MODEL.md §8). Run by git; by hand only
+    /// with --install, in a home abo makes no change in, a bare repository.
+    #[command(hide = true)]
+    Receive {
+        /// Install the hooks in the repository here, and nothing else.
+        #[arg(long)]
+        install: bool,
+    },
     /// List where invoices ask to be paid; add, change or remove an option.
     PaymentOptions {
         #[command(subcommand)]

@@ -12,6 +12,15 @@ use std::path::PathBuf;
 
 pub(crate) fn run(cli: Cli) -> Result<()> {
     NI.store(cli.ni, std::sync::atomic::Ordering::Relaxed);
+    // Run by git in the books' home, as a push comes: its git directory,
+    // never the books' lock, which a change sending this push holds.
+    if let Cmd::Receive { install } = cli.cmd {
+        if install {
+            crate::home::install(&cli.dir.clone().unwrap_or_else(|| ".".into()));
+            return Ok(());
+        }
+        return crate::home::receive();
+    }
     let missing = preflight()?;
     // A missing optional program is said on stderr before the command does
     // anything, by the commands that need it (abo-web's server says it in its
@@ -44,6 +53,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Cmd::Init { .. } => None,
         _ => repo::books_root(&here).ok().flatten().map(|root| repo::lock(&root, true)).transpose()?,
     };
+    // A change is made on the home's last commit (MODEL.md §8): fetched,
+    // and brought forward to it, before the books are read for it.
+    let reads = matches!(cli.cmd, Cmd::Init { .. } | Cmd::Check | Cmd::Log { .. } | Cmd::Balance { .. } | Cmd::Pl { .. } | Cmd::Bs { .. } | Cmd::Invoices { .. } | Cmd::Bills { .. } | Cmd::Entries { .. } | Cmd::Comments { .. } | Cmd::Register { .. });
+    if !reads {
+        if let Some(root) = repo::books_root(&here).ok().flatten() {
+            crate::home::synced(&root)?;
+        }
+    }
 
     match cli.cmd {
         Cmd::Init { name, flags } => {
@@ -661,6 +678,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let said = s.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
         }
+        Cmd::Receive { .. } => crate::home::receive(),
         Cmd::Restore => {
             let (commit, said) = Store::restore_at(&here)?;
             emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || match commit.is_empty() {

@@ -955,6 +955,19 @@ log extends its own. History then only moves forward; no merge is read.
   clone says so (3).
 - A restore from the web says what it took out.
 
+**Mended (1), as built.** A copy's home is the upstream of its branch, or
+itself where it has none. A change fetches the home, brings HEAD forward,
+and pushes its commit before saying it made, taking it back where the home
+refuses it; a copy apart from its home is told to push, or to set its
+commits aside and take the home's, with each line they hold said as its
+command. The home's hooks (`abo receive`) take only fast-forwards adding no
+merge, whose log extends the home's and whose commits that change abo's
+files are abo's. The walk is along first parents; the merge rule, and
+`refs/abo/last` in copies with a home, are gone. Where no commit of abo's
+holds a log (an orphan history, books committed from their log alone),
+`abo restore` takes HEAD's as the books. The round's repros of copies end
+with no number given twice, or refused with the mend named (MODEL.md §8).
+
 ## Swarm round 19, on the foundation (c0b47d9): found 2026-12-13
 
 The first round on books that are the replay of `abo.log`. A year of every
