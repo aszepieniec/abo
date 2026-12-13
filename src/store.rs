@@ -1968,6 +1968,12 @@ impl Store {
 /// process killed, is taken back by the next abo to hold the books
 /// (`repo::lock`). In git's own directory: a commit writes there, `.abo`
 /// may not be writable.
+/// Whether a change stopped half way in the books at `root`: its record is
+/// there, for whoever takes the books' lock next to take it back.
+pub fn stopped(root: &Path) -> bool {
+    changing(root).is_ok_and(|p| p.exists())
+}
+
 fn changing(root: &Path) -> Result<PathBuf> {
     let git = root.join(".git");
     Ok(if git.is_dir() { git.join("abo-changing") } else { root.join(repo::git_in(root, &["rev-parse", "--git-path", "abo-changing"])?.trim()) })

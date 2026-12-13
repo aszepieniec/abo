@@ -246,7 +246,8 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
         Op::Comment { of, text } => {
             a = vec![s("comment")];
             match m.entry(*of).map(|e| &e.kind) {
-                Some(model::Kind::External(_, more)) => a.extend([flag("number", &more.number), s("--")]),
+                // By --number where that names it, as `named` says.
+                Some(model::Kind::External(_, more)) if crate::input::external(m, &more.number).ok() == Some(*of) => a.extend([flag("number", &more.number), s("--")]),
                 _ => a.extend([s("--"), debt(m, *of)]),
             }
             a.push(text.clone());
@@ -392,10 +393,11 @@ fn debt(m: &Books, id: model::EntryId) -> String {
 }
 
 /// A debt as the last words of a command: an invoice written elsewhere by
-/// --number, which a bare argument never names; any other after `--`.
+/// --number, where its number names it and not another of that number, one
+/// reverted say; any other after `--`, by its id.
 fn named(m: &Books, id: model::EntryId) -> Vec<String> {
     match m.entry(id).map(|e| &e.kind) {
-        Some(model::Kind::External(_, more)) => vec![format!("--number={}", more.number)],
+        Some(model::Kind::External(_, more)) if crate::input::external(m, &more.number).ok() == Some(id) => vec![format!("--number={}", more.number)],
         _ => vec!["--".into(), debt(m, id)],
     }
 }
