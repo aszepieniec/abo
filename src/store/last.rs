@@ -338,14 +338,6 @@ fn claims(f: &Files) -> BTreeMap<Key, Vec<(String, String)>> {
     out
 }
 
-/// Of the blocks of `key` now, the one whose notes are kept: the one that
-/// says what abo's last commit's block, `then`, says, its tags too, else
-/// its date, description and postings, else the first.
-fn kept<'a>(then: &str, now: Option<&'a Vec<(String, String)>>) -> Option<&'a str> {
-    let now = now?;
-    now.iter().find(|(_, t)| told(t) == told(then)).or_else(|| now.iter().find(|(_, t)| bare(t) == bare(then))).or(now.first()).map(|(_, t)| t.as_str())
-}
-
 /// The blocks abo writes in the year's journals of `f`, by their key: each
 /// one's file and text.
 fn blocks(f: &Files) -> BTreeMap<Key, (String, String)> {
@@ -368,19 +360,13 @@ fn bare(text: &str) -> String {
     text.lines().map(|l| l.split(';').next().unwrap_or_default().split_whitespace().map(word).collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// What a block says, as `bare`, and its tags of abo's but its id, each
-/// as written: a block of abo's whose tags were changed by hand differs.
+/// What a block says from its date line, as read: `bare`, and each of its
+/// comments, `꞉` read as `:`. A block of abo's changed in any line but in
+/// its form differs (§8, P3).
 fn told(text: &str) -> String {
-    // Its tags: from its `; id:` line to its first posting; a line above
-    // it is a note (§2.11).
-    let lines: Vec<&str> = text.lines().collect();
-    let from = lines.iter().position(|l| l.starts_with("    ; id: ")).unwrap_or(0);
-    let tags = tagged(&lines[from..]).filter_map(|l| {
-        let t = model::tag_end(l).0.trim_start().strip_prefix("; ")?;
-        let (k, _) = t.split_once(':')?;
-        (k != "id" && model::TAGS.contains(&k)).then(|| t.split_whitespace().collect::<Vec<_>>().join(" "))
-    });
-    std::iter::once(bare(text)).chain(tags).collect::<Vec<_>>().join("\n")
+    let rest = dated_on(text);
+    let comments = rest.lines().filter_map(|l| l.split_once(';')).map(|(_, c)| c.trim_end().replace(model::COLON, ":"));
+    std::iter::once(bare(&rest)).chain(comments).collect::<Vec<_>>().join("\n")
 }
 
 /// A tag of abo's own that abo writes with no value, `; bill:`, given one
@@ -435,6 +421,29 @@ fn documents_at(root: &Path, rev: &str) -> BTreeMap<String, String> {
 /// abo's, against abo's last commit, `last`: each protected difference
 /// (P2, P3). `disk`, the files on disk, else HEAD's.
 pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, disk: bool) -> Vec<Difference> {
+    let mut out = found(root, last, files, books, abos, disk);
+    // Each said with the commits by hand since abo's last commit that
+    // changed its file (P3).
+    for d in &mut out {
+        let hashes = hand_commits(root, last, &[d.said.split(':').next().unwrap_or_default()]);
+        if !hashes.is_empty() {
+            d.said = format!("{}; changed by hand in {}", d.said, hashes.join(", "));
+        }
+    }
+    out
+}
+
+/// The commits by hand since abo's last commit, `last`, that changed
+/// `paths`, newest first, by their short hash: where a protected
+/// difference came from, which git holds (P3).
+pub(super) fn hand_commits(root: &Path, last: &str, paths: &[&str]) -> Vec<String> {
+    let mut args = vec!["log", "--format=%h", &format!("{last}..HEAD"), "--"].into_iter().map(String::from).collect::<Vec<_>>();
+    args.extend(paths.iter().map(|p| p.to_string()));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    repo::git_in(root, &args).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, disk: bool) -> Vec<Difference> {
     let mut out = vec![];
     // Nothing differs from abo's last commit where git says so: no file
     // need be read.
@@ -477,16 +486,24 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
         // A value given by hand to a tag abo writes with none, `; bill:
         // urgent`, is no form: abo reads it nowhere, and tidy would drop it.
         let valued = now.get(&key).and_then(|(_, t)| valued(t));
+        // The comments on it and the notes in its block, abo's as every
+        // line of it is (P2); the lines of their own above it apart.
+        let inner = |m: &Books| {
+            let n = m.notes.entries.get(&id).map(|n| (n.on.clone(), n.postings.clone())).unwrap_or_default();
+            (m.comments.iter().filter(|(_, c)| c.of == id).map(|(k, c)| (*k, c.text.clone())).collect::<Vec<_>>(), n)
+        };
         match (was, is) {
-            (Some(w), Some(i)) if w != i || (derived(w) && text(&then) != text(&now)) || valued.is_some() => {
+            (Some(w), Some(i)) if w != i || inner(&h.books) != inner(books) || (derived(w) && text(&then) != text(&now)) || valued.is_some() => {
                 let how = if let Some(t) = valued.clone().filter(|_| w == i) {
                     format!(": its tag `{t}` was given a value, which abo writes none of and reads nowhere")
                 } else if w.date != i.date {
                     format!(": it is dated {}, where it held {}", i.date, w.date)
                 } else if w.description != i.description {
                     format!(": it is described {:?}, where it held {:?}", i.description, w.description)
-                } else {
+                } else if w != i || derived(w) && text(&then) != text(&now) {
                     ": its postings or tags".to_string()
+                } else {
+                    ": its comments or notes".to_string()
                 };
                 add(format!("{}: {}, which abo's last commit holds, was changed by hand{how}; {RESTORE}", file(&now), name(&h.books, id, w)), Part::Block(key));
             }
@@ -535,31 +552,6 @@ pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books,
                 add(format!("{k}:{at}: {:?}, an entry typed by hand in the period abo's last commit holds closed through {c}; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Typed(k.clone(), block.join("\n")));
             }
         }
-    }
-    // A comment, part of its entry's block: one added or taken out by hand;
-    // its text a person edits (§2.10).
-    for (cid, c) in h.books.comments.iter().filter(|(cid, _)| !books.comments.contains_key(*cid)) {
-        let file = now.get(&Key::Id(c.of)).or(then.get(&Key::Id(c.of))).map_or("journal/", |(f, _)| f.as_str());
-        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds, was taken out by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
-    }
-    for (cid, c) in books.comments.iter().filter(|(cid, c)| !h.books.comments.contains_key(*cid) && c.of <= h.abos) {
-        let file = now.get(&Key::Id(c.of)).map_or("journal/", |(f, _)| f.as_str());
-        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds no comment of, was added by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
-    }
-    // The entry a comment is on is abo's: one moved by hand to another
-    // entry, its text the person's, which `abo restore` puts back on its
-    // entry (§2.10).
-    for (cid, c) in h.books.comments.iter() {
-        let Some(n) = books.comments.get(cid).filter(|n| n.of != c.of) else { continue };
-        let file = now.get(&Key::Id(n.of)).or(then.get(&Key::Id(c.of))).map_or("journal/", |(f, _)| f.as_str());
-        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds, was moved by hand to entry {}; {RESTORE}", c.of, n.of), Part::Block(Key::Id(c.of)));
-    }
-    // A comment no line of whose text under its tag says something, a line
-    // deleted, moved or garbled: its text is the latest committed where one
-    // did (§8), which `abo restore` writes.
-    for (cid, c) in h.books.comments.iter().filter(|(cid, c)| books.comments.get(*cid).is_some_and(|n| n.of == c.of && n.text.trim().is_empty())) {
-        let file = now.get(&Key::Id(c.of)).or(then.get(&Key::Id(c.of))).map_or("journal/", |(f, _)| f.as_str());
-        add(format!("{file}: comment {cid} on entry {}, which abo's last commit holds, has no line of its text under its tag that says something, as by a line taken out, moved or garbled by hand; {RESTORE}", c.of), Part::Block(Key::Id(c.of)));
     }
     for k in h.books.statements.keys().chain(books.statements.keys().filter(|k| !h.books.statements.contains_key(*k))).collect::<BTreeSet<_>>() {
         let how = match (h.books.statements.get(k), books.statements.get(k)) {
@@ -751,14 +743,9 @@ fn documents(root: &Path, last: &str) -> Vec<Difference> {
 }
 
 /// `text`, a year's journal, with the blocks `out` says taken out, or the
-/// first of them alone; and the first taken out, if one was.
-fn taking(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, Option<String>) {
-    let (t, all) = takings(text, out, first);
-    (t, all.into_iter().next())
-}
-
-/// `taking`, and every block taken out.
-fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, Vec<String>) {
+/// first of them alone; and each taken out, whole. `whole`, with the lines
+/// of their own above its date line; else those are left where they are.
+fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool, whole: bool) -> (String, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut drop = vec![false; lines.len()];
     let mut found = vec![];
@@ -766,13 +753,40 @@ fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool) -> (String, V
         if first && !found.is_empty() {
             break;
         }
-        found.push(lines[s.clone()].join("\n"));
+        let block = lines[s.clone()].join("\n");
+        let start = if whole { s.start } else { s.start + dated(&block) };
+        found.push(block);
         // With the blank line after it, or, last, the one before.
         let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
-        let (from, to) = if s.end < lines.len() { (s.start, s.end + usize::from(blank(s.end))) } else { (s.start - usize::from(s.start > 0 && blank(s.start - 1)), s.end) };
+        let (from, to) = match s.end < lines.len() {
+            true => (start, s.end + usize::from(blank(s.end))),
+            false if start == s.start => (start - usize::from(start > 0 && blank(start - 1)), s.end),
+            false => (start, s.end),
+        };
         drop[from..to].iter_mut().for_each(|d| *d = true);
     }
     (joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect()), found)
+}
+
+/// Of the years' journals, every block `out` says taken out, whole.
+fn take(years: &mut BTreeMap<String, String>, out: impl Fn(&[&str]) -> bool) -> Vec<String> {
+    let mut found = vec![];
+    for text in years.values_mut() {
+        let (t, f) = takings(text, &out, false, true);
+        *text = t;
+        found.extend(f);
+    }
+    found
+}
+
+/// The number of lines of their own above `block`'s date line.
+fn dated(block: &str) -> usize {
+    block.lines().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(0)
+}
+
+/// `block` from its date line: what is abo's of an entry's block (P2).
+fn dated_on(block: &str) -> String {
+    block.lines().skip(dated(block)).collect::<Vec<_>>().join("\n")
 }
 
 /// Of `l`, in a block with no `; id:` line, its id line garbled: the word
@@ -786,10 +800,6 @@ fn id_word(l: &str) -> Option<&str> {
     }
     let words: Vec<&str> = rest.trim_start_matches([':', '=', ' ', '\t']).split_whitespace().collect();
     (words.len() <= 1).then(|| words.first().copied().unwrap_or(""))
-}
-
-fn id_line(l: &str) -> bool {
-    id_word(l).is_some()
 }
 
 /// The id a block's id line, garbled, gives: where it has no `; id:` line,
@@ -868,329 +878,6 @@ fn with(text: &str, block: &str) -> String {
     joined(out)
 }
 
-/// The lines of each comment of a block by its id: its tag's, then those of
-/// its text, as `model::roles` reads them. A comment's tag written again is
-/// one tag, and a line of its text under it that the text above holds
-/// already is one line (§8): a comment pasted twice is the comment once.
-fn comments(block: &str) -> BTreeMap<String, Vec<&str>> {
-    let lines: Vec<&str> = block.lines().collect();
-    let mut out: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    // The comment whose text the lines are, and whether its tag is one
-    // written again.
-    let mut at: Option<(String, bool)> = None;
-    let text = |l: &str| model::comment_text(l).map(|t| t.trim_end().to_string());
-    for (l, role) in lines.iter().zip(model::roles(&lines)) {
-        match role {
-            model::Role::Comment => {
-                let c = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim().to_string();
-                let again = out.contains_key(&c);
-                out.entry(c.clone()).or_default();
-                at = Some((c, again));
-            }
-            model::Role::Text => {
-                let (c, again) = at.clone().unwrap_or_default();
-                let held = out.entry(c).or_default();
-                if !(again && held.iter().any(|h| text(h) == text(l))) {
-                    held.push(l);
-                }
-            }
-            model::Role::Tag => {}
-            _ => at = None,
-        }
-    }
-    out
-}
-
-/// Each comment of a year's journal `text`, by its id, as abo reads it
-/// (`comments`): the entry it is on, and its text, a line each, its form
-/// aside, `꞉` read as `:` (§7.2). A comment's id in two blocks is the
-/// first's.
-pub(super) fn comment_texts(text: &str) -> BTreeMap<usize, (model::EntryId, Vec<String>)> {
-    let text = model::formed(text);
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = BTreeMap::new();
-    for s in spans(&lines) {
-        let block = &lines[s];
-        let Some(&id) = ids(block).first() else { continue };
-        for (c, ls) in comments(&block.join("\n")) {
-            let Ok(c) = c.parse::<usize>() else { continue };
-            let t = ls.iter().filter_map(|l| model::comment_text(l)).map(|t| t.trim_end().replace(model::COLON, ":")).collect();
-            out.entry(c).or_insert((id, t));
-        }
-    }
-    out
-}
-
-/// Whether a comment's lines say something: one of them not blank.
-fn says(lines: &[&str]) -> bool {
-    lines.iter().any(|l| model::comment_text(l).is_some_and(|t| !t.trim().is_empty()))
-}
-
-/// `then`, a block as abo's last commit holds it, with the text of each of
-/// its comments as `now`, the block as it is, holds it, where a line of it
-/// under its tag says something; else as `before` gives it, the text the
-/// latest commit in HEAD's history where one did holds, if any; else as
-/// `then` holds it (§8, P3).
-fn commented(then: &str, now: &str, before: impl Fn(&str) -> Option<Vec<String>>) -> String {
-    let text = comments(now);
-    let mut out: Vec<String> = vec![];
-    let lines: Vec<&str> = then.lines().collect();
-    for (l, role) in lines.iter().zip(model::roles(&lines)) {
-        match role {
-            model::Role::Comment => {
-                out.push(l.to_string());
-                let c = model::tag_end(l).0.strip_prefix("    ; comment: ").unwrap_or_default().trim();
-                match text.get(c).filter(|t| says(t)) {
-                    Some(t) => out.extend(t.iter().map(|l| l.to_string())),
-                    None => match before(c) {
-                        Some(t) => out.extend(t),
-                        None => out.extend(comments(then).get(c).into_iter().flatten().map(|l| l.to_string())),
-                    },
-                }
-            }
-            model::Role::Text => {}
-            _ => out.push(l.to_string()),
-        }
-    }
-    out.join("\n")
-}
-
-/// `text`, a year's journal, with comment `cid` taken out of each block
-/// not of entry `id`: its tag and the lines of its text, as `model::roles`
-/// reads them. Its text, the first of them a line of which says something.
-/// What follows its tag's comma is a note, kept on that block under its
-/// date line, as tidy writes every comma's note (§7.2).
-fn moved(text: &str, cid: &str, id: model::EntryId) -> (String, Option<Vec<String>>) {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut drop = vec![false; lines.len()];
-    let mut notes: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    let mut found = None;
-    for s in spans(&lines) {
-        let block = &lines[s.clone()];
-        if ids(block).contains(&id) {
-            continue;
-        }
-        let date = s.start + block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(0);
-        let (mut at, mut mine) = (false, vec![]);
-        for (i, (l, role)) in block.iter().zip(model::roles(block)).enumerate() {
-            match role {
-                model::Role::Comment => {
-                    let (tag, rest) = model::tag_end(l);
-                    at = tag.strip_prefix("    ; comment: ").unwrap_or_default().trim() == cid;
-                    drop[s.start + i] |= at;
-                    if let Some(r) = rest.filter(|_| at) {
-                        notes.entry(date).or_default().push(format!("    ; {r}\n"));
-                    }
-                }
-                model::Role::Text if at => {
-                    drop[s.start + i] = true;
-                    mine.push(*l);
-                }
-                model::Role::Tag => {}
-                _ => at = false,
-            }
-        }
-        if found.is_none() && says(&mine) {
-            found = Some(mine.iter().map(|l| l.to_string()).collect());
-        }
-    }
-    let mut out = String::new();
-    for (i, l) in text.split_inclusive('\n').enumerate() {
-        if !drop.get(i).copied().unwrap_or(false) {
-            out.push_str(l);
-        }
-        for n in notes.get(&i).into_iter().flatten() {
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(n);
-        }
-    }
-    (out, found)
-}
-
-/// The text of comment `cid` on entry `id`, in the year's journal `file`,
-/// as the latest commit in HEAD's history where a line of it says
-/// something holds it (§8): its lines, if one does.
-fn said_before(root: &Path, file: &str, id: model::EntryId, cid: &str) -> Option<Vec<String>> {
-    let log = repo::git_in(root, &["log", "--format=%H", "HEAD", "--", file]).ok()?;
-    for c in log.lines() {
-        let Ok(text) = repo::git_in(root, &["show", &format!("{c}:{file}")]) else { continue };
-        let text = model::formed(&text);
-        let lines: Vec<&str> = text.lines().collect();
-        for s in spans(&lines).into_iter().filter(|s| ids(&lines[s.clone()]).contains(&id)) {
-            let block = lines[s].join("\n");
-            if let Some(t) = comments(&block).get(cid).filter(|t| says(t)) {
-                return Some(t.iter().map(|l| l.to_string()).collect());
-            }
-        }
-    }
-    None
-}
-
-/// A block's notes, by their places (§2.11): its lines of their own above
-/// it, after `;` on its date line, its own under that line, and each
-/// posting's, after `;` on its line and under it.
-#[derive(Default)]
-struct Noted {
-    before: Vec<String>,
-    inline: Option<String>,
-    lines: Vec<String>,
-    postings: Vec<(Option<String>, Vec<String>)>,
-}
-
-/// A block of an entry split into its notes and what is abo's of it: its
-/// date line, its tags and comments, and its postings, each with no note.
-/// Its tags and comments are as `model::roles` reads them; its id line
-/// garbled, where it has no `; id:` line, is abo's, and no note (§8).
-fn split(block: &str) -> (Noted, String, Vec<String>, Vec<String>) {
-    let mut n = Noted::default();
-    let (mut head, mut tags, mut postings) = (String::new(), vec![], vec![]);
-    let lines: Vec<&str> = block.lines().collect();
-    let idd = tagged(&lines).any(|l| l.starts_with("    ; id: "));
-    let date = lines.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(lines.len());
-    n.before = lines[..date].iter().map(|l| l.trim_end().to_string()).collect();
-    if let Some(l) = lines.get(date) {
-        let (h, c) = l.split_once(';').map_or((*l, None), |(h, c)| (h, Some(c)));
-        head = h.trim_end().to_string();
-        n.inline = c.map(|c| c.trim_end().to_string());
-    }
-    // The id line garbled, as `; id 2`, or with a posting typed before its
-    // `;`, ` 7  ; id: 3`: read as the id line it was.
-    let garbled = match idd {
-        true => None,
-        false => (date + 1..lines.len()).take_while(|&i| !model::posted(lines[i]) || id_line(lines[i])).find(|&i| id_line(lines[i])),
-    };
-    let shown: Vec<&str> = lines.iter().enumerate().map(|(i, l)| if Some(i) == garbled { "    ; id: 0" } else { *l }).collect();
-    let roles = model::roles(&shown);
-    for (i, l) in lines.iter().enumerate().skip(date + 1) {
-        if Some(i) == garbled {
-            continue;
-        }
-        match roles[i] {
-            // What follows the comma that ends a tag's value is a note.
-            model::Role::Tag | model::Role::Comment => {
-                let (t, rest) = model::tag_end(l);
-                tags.push(t.to_string());
-                n.lines.extend(rest.map(|r| format!(" {r}")));
-                continue;
-            }
-            model::Role::Text => {
-                tags.push(l.to_string());
-                continue;
-            }
-            model::Role::Note | model::Role::Head => {
-                let t = l.trim_start().strip_prefix(';').unwrap_or_default().trim_end().to_string();
-                match n.postings.last_mut() {
-                    Some((_, under)) => under.push(t),
-                    None => n.lines.push(t),
-                }
-                continue;
-            }
-            model::Role::Posting => {}
-        }
-        // A line no posting, garbled, as `7` typed at the start of a line
-        // of a comment's text: no account and amount before its `;`. What
-        // follows its `;` is a person's note, kept in its place; the
-        // postings keep theirs (§8).
-        let account = l.trim_start().split_once("  ").filter(|(a, r)| !a.contains(" ;") && !r.split(';').next().unwrap_or_default().trim().is_empty());
-        if account.is_none() {
-            if let Some((_, t)) = l.split_once(';') {
-                let t = t.trim_end().to_string();
-                match n.postings.last_mut() {
-                    Some((_, under)) => under.push(t),
-                    None => n.lines.push(t),
-                }
-            }
-            continue;
-        }
-        // The account's name ends at two spaces, and may hold `;`.
-        let (line, c) = match l.trim_start().split_once("  ").and_then(|(_, r)| r.split_once(';')) {
-            Some((_, c)) => (&l[..l.len() - c.len() - 1], Some(c.trim_end().to_string())),
-            None => (*l, None),
-        };
-        postings.push(line.trim_end().to_string());
-        n.postings.push((c, vec![]));
-    }
-    (n, head, tags, postings)
-}
-
-/// `then`, an entry's block as abo's last commit holds it, with the notes
-/// of `now`, the block as it is, in their places, as `render` writes them
-/// (§2.11): a person's, kept where they are; a note of a posting `then`
-/// does not hold, under its last. A line of `now` that says one of the
-/// entry's own tags or lines of its comments' text, which `now` does not
-/// hold as such, moved or with its id line garbled, is the entry's, and no
-/// note beside it (§8).
-fn noted(then: &str, now: &str) -> String {
-    let (mut n, _, held, _) = split(now);
-    let (_, head, tags, postings) = split(then);
-    // The entry's own lines `now` holds as no tag or text.
-    let mut missing: Vec<&String> = tags.iter().collect();
-    for l in &held {
-        if let Some(i) = missing.iter().position(|m| *m == l) {
-            missing.remove(i);
-        }
-    }
-    let mut own = |t: &String| match missing.iter().position(|m| **m == format!("    ;{t}")) {
-        Some(i) => {
-            missing.remove(i);
-            true
-        }
-        None => false,
-    };
-    n.inline = n.inline.filter(|t| !own(t));
-    n.lines.retain(|t| !own(t));
-    for (_, under) in n.postings.iter_mut() {
-        under.retain(|t| !own(t));
-    }
-    let mut out: Vec<String> = n.before.clone();
-    out.push(head + &n.inline.map_or(String::new(), |t| format!("  ;{t}")));
-    out.extend(n.lines.iter().map(|t| format!("    ;{t}")));
-    out.extend(tags);
-    let last = postings.len().saturating_sub(1);
-    for (i, p) in postings.into_iter().enumerate() {
-        let (inline, under) = n.postings.get(i).cloned().unwrap_or_default();
-        out.push(p + &inline.map_or(String::new(), |t| format!("  ;{t}")));
-        out.extend(under.iter().map(|t| format!("    ;{t}")));
-        if i == last {
-            for (inline, under) in n.postings.iter().skip(i + 1) {
-                out.extend(inline.iter().chain(under).map(|t| format!("    ;{t}")));
-            }
-        }
-    }
-    out.join("\n")
-}
-
-/// `text`, a year's journal, with the lines of entry `id`'s own, as abo's
-/// last commit holds its block, `mine` — its id line, tags and comments —
-/// taken out of each block that holds its id but is another entry's: one
-/// that says what that entry's block says in abo's last commit, `then`,
-/// and not what `mine` says. A line both entries hold stays.
-fn unclaimed(text: &str, id: model::EntryId, mine: &str, then: &BTreeMap<Key, (String, String)>) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut drop = vec![false; lines.len()];
-    let own = split(mine).2;
-    for s in spans(&lines) {
-        let block = &lines[s.clone()];
-        let b = bare(&block.join("\n"));
-        if !ids(block).contains(&id) || b == bare(mine) {
-            continue;
-        }
-        let Some((_, theirs)) = ids(block).into_iter().filter(|j| *j != id).find_map(|j| then.get(&Key::Id(j)).filter(|(_, t)| bare(t) == b)) else { continue };
-        let theirs = split(theirs).2;
-        for l in own.iter().filter(|l| !theirs.contains(l)) {
-            if let Some(i) = s.clone().find(|&i| !drop[i] && lines[i].trim_end() == l.as_str()) {
-                drop[i] = true;
-            }
-        }
-    }
-    if !drop.contains(&true) {
-        return text.to_string();
-    }
-    joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect())
-}
-
 /// `text` with the lines of `block` taken out where they first stand
 /// together, and a blank line by them; and whether they were.
 fn cut(text: &str, block: &str) -> (String, bool) {
@@ -1236,13 +923,38 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
     // the last commit's date and id place it.
     let then = blocks(&h.files);
     let mut years: BTreeMap<String, String> = disk.iter().filter(|(k, _)| year(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    // A comment's text as it is now: a person's to edit (§2.10); and the
-    // notes on a block, a person's, kept (§2.11).
-    let now = claims(&disk);
     let mut main = disk.get("journal/main.journal").cloned().unwrap_or_default();
-    // Each block taken out as typed, whose notes an entry put back in its
-    // place keeps, as of a copy of it.
-    let mut taken: Vec<String> = vec![];
+    // Each entry put back whole, as abo's last commit holds it from its
+    // date line: every block of its key taken out, the lines of their own
+    // above them kept above it.
+    // An entry whose block was taken out with it is put back too.
+    let mut todo: Vec<Key> = parts.iter().filter_map(|p| if let Part::Block(k) = p { Some(k.clone()) } else { None }).collect();
+    let mut done: BTreeMap<Key, Vec<String>> = BTreeMap::new();
+    while let Some(key) = todo.pop() {
+        if done.contains_key(&key) {
+            continue;
+        }
+        let mut found = take(&mut years, |b| of(b, &key));
+        // None of its key that says what it says: a block of no id, of one
+        // abo's last commit does not hold or of another entry's that says
+        // otherwise, or of its id line garbled, that does, is it.
+        let was = then.get(&key).map(|(_, t)| bare(&dated_on(t)));
+        let says = |b: &str| Some(bare(&dated_on(b))) == was;
+        if let (false, Some(was), Key::Id(id)) = (found.iter().any(|b| says(b)), &was, &key) {
+            found.extend(take(&mut years, |b| {
+                let text = bare(&dated_on(&b.join("\n")));
+                self::key(b).is_none_or(|k| then.get(&k).is_none_or(|(_, t)| bare(&dated_on(t)) != text)) && (text == *was || garbled(b) == Some(*id))
+            }));
+        }
+        for b in &found {
+            todo.extend(ids(&b.lines().collect::<Vec<_>>()).into_iter().map(Key::Id).filter(|k| then.contains_key(k)));
+        }
+        // The lines of their own above each, kept above it.
+        let above = found.iter().flat_map(|b| b.lines().take(dated(b)).map(str::to_string)).collect();
+        done.insert(key, above);
+    }
+    // Each block taken out as typed, its lines of their own above it left
+    // where they are (§2.11).
     for p in parts {
         // As read, an id typed by hand set aside (§8): no id abo's last
         // commit holds.
@@ -1250,103 +962,23 @@ pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Pa
             if file == "journal/main.journal" {
                 main = cut(&main, block).0;
             } else if let Some(text) = years.get_mut(file) {
-                let was = bare(block);
-                let (t, found) = taking(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&b.join("\n")) == was, true);
-                *text = match found {
-                    Some(b) => {
-                        taken.push(b);
-                        t
-                    }
-                    None => {
-                        taken.push(block.clone());
-                        cut(text, block).0
-                    }
-                };
+                let was = bare(&dated_on(block));
+                let (t, found) = takings(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&dated_on(&b.join("\n"))) == was, true, false);
+                *text = if found.is_empty() { cut(text, block).0 } else { t };
             }
         }
     }
-    // The entry a comment is on is abo's (§2.10): each comment of a block
-    // put back, found on another entry, taken out there, its text the
-    // person's, kept where its own block holds none that says something.
-    let mut elsewhere: BTreeMap<(model::EntryId, String), Vec<String>> = BTreeMap::new();
-    for p in parts {
-        let Part::Block(Key::Id(id)) = p else { continue };
-        let Some((_, block)) = then.get(&Key::Id(*id)) else { continue };
-        for cid in comments(block).keys() {
-            for text in years.values_mut() {
-                let (t, found) = moved(text, cid, *id);
-                *text = t;
-                if let Some(f) = found {
-                    elsewhere.entry((*id, cid.clone())).or_insert(f);
-                }
-            }
-        }
-    }
-    for key in parts.iter().filter_map(|p| match p {
-        Part::Block(k) => Some(k),
-        _ => None,
-    }) {
-        // A block of the key that abo's last commit held as another
-        // entry's, which says what that one's said there, is that entry's:
-        // the lines of this entry's own found in it, as its id line moved
-        // there, are taken out of it, and the block and its notes stay
-        // with that entry (§8).
-        if let (Key::Id(id), Some((_, mine))) = (key, then.get(key)) {
-            for text in years.values_mut() {
-                *text = unclaimed(text, *id, mine, &then);
-            }
-        }
-        let mut had = false;
-        for text in years.values_mut() {
-            let (t, found) = takings(text, |b| of(b, key), false);
-            had |= !found.is_empty();
-            *text = t;
-            // One of them may be another entry's, its id changed by hand.
-            taken.extend(found);
-        }
-        if let Some((file, block)) = then.get(key) {
-            // Taken out under its own key, it may be there under another,
-            // as an id changed by hand to one abo's last commit does not
-            // hold, or another entry's, or none; or under its id line
-            // garbled: that copy is it.
-            let was = bare(block);
-            let id = match key {
-                Key::Id(n) => Some(*n),
-                _ => None,
-            };
-            let copy = |b: &[&str]| {
-                let text = bare(&b.join("\n"));
-                let theirs = self::key(b).is_none_or(|k| then.get(&k).is_none_or(|(_, t)| bare(t) != text));
-                theirs && (text == was || (id.is_some() && garbled(b) == id))
-            };
-            // That copy's notes are kept, as of the block of its id.
-            let mut of_copy: Option<String> = None;
-            for text in years.values_mut().filter(|_| !had) {
-                let (t, found) = taking(text, copy, true);
-                if let Some(b) = found {
-                    *text = t;
-                    of_copy = Some(b);
-                    break;
-                }
-            }
-            if !had && of_copy.is_none() {
-                of_copy = taken.iter().find(|b| copy(&b.lines().collect::<Vec<_>>())).cloned();
-            }
-            let block = match (key, of_copy.as_deref().or(kept(block, now.get(key)))) {
-                (Key::Id(id), Some(n)) => noted(&commented(block, n, |c| elsewhere.get(&(*id, c.to_string())).cloned().or_else(|| said_before(root, file, *id, c))), n),
-                _ => block.clone(),
-            };
+    let into: BTreeSet<String> = done.keys().filter_map(|k| then.get(k)).map(|(f, _)| f.clone()).collect();
+    for (key, above) in done {
+        if let Some((file, block)) = then.get(&key) {
+            let block = above.into_iter().chain(dated_on(block).lines().map(str::to_string)).collect::<Vec<_>>().join("\n");
             let text = years.entry(file.clone()).or_default();
             *text = with(text, &block);
         }
     }
     // Each year an entry is put back in, included, as hledger reads none
     // other.
-    let into: BTreeSet<&String> = parts.iter().filter_map(|p| match p {
-        Part::Block(k) => then.get(k).map(|(f, _)| f),
-        _ => None,
-    }).collect();
-    for f in into {
+    for f in &into {
         main = including(&main, f.strip_prefix("journal/").unwrap_or(f));
     }
     for (k, v) in years {

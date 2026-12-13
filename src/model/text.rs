@@ -856,7 +856,7 @@ fn tag_form(body: &str) -> Option<String> {
         return None;
     }
     // Its value ends at a comma, as hledger reads it: what follows, blank,
-    // is form; else it is the person's, kept after the comma (`tag_end`).
+    // is form; else it is kept after the comma (`tag_end`).
     let (value, rest) = value.split_once(',').unwrap_or((value, ""));
     let (value, rest) = (value.trim_matches(hs_space), rest.trim_matches(hs_space));
     let tag = if value.is_empty() { format!("; {name}:") } else { format!("; {name}: {value}") };
@@ -866,8 +866,8 @@ fn tag_form(body: &str) -> Option<String> {
 /// `l`, a line `roles` reads as a tag or a comment's tag, in its form
 /// (`formed`), cut at the comma that ends its value, as hledger reads every
 /// tag's (MODEL.md §7.2): the tag, and what follows the comma, if anything
-/// does. That is the person's, never dropped: a note (§2.11), which tidy
-/// writes on a line of its own.
+/// does. That is read as a note, so the entry differs from abo's last
+/// commit (§7.2, §8 P3).
 pub fn tag_end(l: &str) -> (&str, Option<&str>) {
     match l.split_once(',') {
         Some((t, r)) => (t.trim_end(), Some(r.trim()).filter(|r| !r.is_empty())),

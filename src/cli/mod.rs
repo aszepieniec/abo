@@ -10,7 +10,8 @@ mod run;
 pub(crate) use args::{command, Cli};
 #[cfg(test)]
 pub(crate) use args::PASSED_HELP;
-pub(crate) use offers::{gate, runs, tried, tried_all};
+pub use offers::{gate, gated};
+pub(crate) use offers::{runs, tried, tried_all};
 pub(crate) use run::{hints, run};
 #[cfg(test)]
 pub(crate) use offers::copy_books;

@@ -970,6 +970,17 @@ Not mended, by the user's decision of 2026-12-13 (Redesign A): 1 and 10,
 moot once every line inside an entry abo wrote is abo's. Rough, left:
 check over a protected difference takes about 1 s more, the offers tried.
 
+**Redesign A** (decided 2026-12-13): inside an entry abo wrote, only abo
+writes. Every line of its block from its date line is abo's: a comment's
+text edited, a note added, `; comment: 1, x`, a comment moved, each is a
+protected difference, said with the hand commit's hash; `abo restore`
+puts the entry back whole and says `git show <hash>` for what it took
+out. A person's own lines stay theirs: entries typed by hand, notes on
+lines of their own, declarations. A comment's writer is the author of
+the `Comment <id> on …` commit of abo's that gave its id; the walk
+through hand commits is gone, and so is restore's weaving of a person's
+text into abo's entries.
+
 ## Swarm round 15, on 07a0eea: found 2026-12-12
 
 Three findings wrong, none stuck, each reproduced twice; two brought by

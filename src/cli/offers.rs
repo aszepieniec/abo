@@ -142,7 +142,8 @@ fn step(copy: &Path, argv: &[String], changing: bool) -> bool {
         };
         return git(&["add", "-A"]) && git(&["commit", "-q", "--no-verify", "-m", "Committed by hand"]);
     }
-    let Ok(exe) = std::env::current_exe() else { return false };
+    // abo itself; from another program, as abo-web, the abo `ABO_BIN` names.
+    let Some(exe) = std::env::var_os("ABO_BIN").map(PathBuf::from).or_else(|| std::env::current_exe().ok()) else { return false };
     // The books are the copy, whatever --dir was typed, before the command or after it.
     let mut args = vec![];
     let mut it = argv.iter();
@@ -174,7 +175,7 @@ fn step(copy: &Path, argv: &[String], changing: bool) -> bool {
 /// or both — where that was tried and runs; otherwise the line ends before
 /// its clause, or, one it heads, is left out. `own`, the command run, is
 /// what its own messages say of it, and no offer there.
-pub(crate) fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String> {
+pub fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String> {
     if std::env::var_os("ABO_TRYING").is_some() || !texts.iter().any(|t| t.contains("`abo ")) {
         return texts.to_vec();
     }
@@ -277,7 +278,7 @@ pub(crate) fn gated(root: &Path, texts: &[String], own: &[String]) -> Vec<String
 /// `text`, which abo says on the books at `root`, gated as `gated` says;
 /// where it is what `own`, the command run, says of itself, that command
 /// named in it is what it says, and no offer.
-pub(crate) fn gate(root: &Path, text: &str, own: &[String]) -> String {
+pub fn gate(root: &Path, text: &str, own: &[String]) -> String {
     gated(root, &[text.to_string()], own).swap_remove(0)
 }
 
