@@ -6540,9 +6540,12 @@ fn clone_of(home: &Path, name: &str, bare: bool) -> PathBuf {
     c
 }
 
-/// A bare home of the books `books`, beside them: the copy clones are made of.
+/// A bare home of the books `books`, beside them: the copy clones are made
+/// of, made a home of abo's by `abo receive --install`.
 fn bare_home(books: &Path) -> PathBuf {
-    clone_of(books, "git", true)
+    let home = clone_of(books, "git", true);
+    ok(&home, &["receive", "--install"]);
+    home
 }
 
 fn post(dir: &Path, desc: &str) -> String {
@@ -6588,7 +6591,7 @@ fn a_reset_in_a_clone_is_brought_forward() {
 #[test]
 fn a_bare_home_takes_only_abos_history() {
     let books = books("r20-bare", &[]);
-    let bare = clone_of(&books, "git", true);
+    let bare = bare_home(&books);
     let a = clone_of(&bare, "a", false);
     post(&a, "One");
     assert!(git_out(&bare, &["log", "-1", "--format=%s"]).contains("One"));
@@ -6615,9 +6618,11 @@ fn a_bare_home_takes_only_abos_history() {
 fn a_copy_apart_from_its_home_says_each_line_it_holds() {
     let home = bare_home(&books("r20-apart", &[]));
     let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
+    git(&b, &["branch", "--unset-upstream"]);
     git(&b, &["config", "abo.home", "self"]);
     post(&b, "Only in B");
     git(&b, &["config", "--unset", "abo.home"]);
+    git(&b, &["branch", "-u", "origin/master"]);
     post(&a, "From A");
     let said = refused(&b, &["post", "--date", "2027-01-07", "--desc", "Next", "Expenses:General 1", "Assets:Bank"], "git branch aside-");
     assert!(said.contains("abo post --date=2027-01-05 --desc='Only in B'") || said.contains("--desc=Only in B") || said.contains("Only in B"), "{said}");
@@ -6632,7 +6637,7 @@ fn an_unreachable_home_refuses_a_change() {
     let a = clone_of(&home, "a", false);
     std::fs::rename(&home, home.with_extension("moved")).unwrap();
     let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "cannot be reached");
-    assert!(said.contains("git config abo.home self"), "{said}");
+    assert!(!said.contains("abo.home"), "{said}");
     ok(&a, &["entries"]);
 }
 
@@ -7021,7 +7026,7 @@ fn losing_an_upstream_makes_no_own_home() {
     invoice(&a, "2027-0001", "2027-01-10", "100");
     git(&a, &["branch", "--unset-upstream"]);
     let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "follows no home");
-    assert!(said.contains("git config abo.home self"), "{said}");
+    assert!(!said.contains("git config abo.home self"), "{said}");
     git(&a, &["config", "abo.home", "self"]);
     assert!(checked(&a).contains("No problems"));
     git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
@@ -7098,10 +7103,11 @@ fn ctrl_c_between_commit_and_push_is_ignored() {
     assert!(checked(&a).contains("No problems"));
 }
 
-/// A clone's commit of its hand journal, set aside as the mend says: the
-/// person's hand journal was gone. The mend writes it back.
+/// A clone's commit of its hand journal, set aside as the mend said: the
+/// person's hand journal was gone. Commits of the hand journal alone are
+/// put on the home's, `git pull --rebase`.
 #[test]
-fn setting_commits_aside_keeps_the_hand_journal() {
+fn commits_of_the_hand_journal_alone_are_put_on_the_homes() {
     let home = bare_home(&books("r21-aside", &[]));
     let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
     std::fs::write(a.join("journal/hand.journal"), "2027-02-05 Lunch\n    Expenses:General  40 EUR\n    Assets:Bank\n").unwrap();
@@ -7110,12 +7116,14 @@ fn setting_commits_aside_keeps_the_hand_journal() {
     post(&b, "Bus");
     git(&a, &["fetch", "-q"]);
     let said = checked(&a);
-    let mend = said.split('`').find(|s| s.starts_with("git branch aside-")).unwrap_or_else(|| panic!("{said}"));
-    assert!(mend.contains("git restore --source=aside-"), "{mend}");
+    let mend = said.split('`').find(|s| s.starts_with("git pull --rebase")).unwrap_or_else(|| panic!("{said}"));
     let o = Command::new("sh").args(["-c", mend]).current_dir(&a).output().unwrap();
     assert!(o.status.success(), "{}", err(&o));
     assert!(read(&a, "journal/hand.journal").contains("Lunch"));
     post(&a, "After");
+    assert!(read(&b, "journal/hand.journal").is_empty());
+    post(&b, "Later");
+    assert!(read(&b, "journal/hand.journal").contains("Lunch"));
 }
 
 /// A change in books whose journal a commit by hand changed: it wrote the
@@ -7309,4 +7317,132 @@ fn corporate_says_its_own_change() {
     ok(&dir, &["account", "add", "Expenses:Office"]);
     let said = ok(&dir, &["corporate", "mkdir", "corporate/minutes"]);
     assert!(said.starts_with("Made the directory corporate/minutes."), "{said}");
+}
+
+// ---- round 22: setups ----
+
+fn sh(dir: &Path, cmd: &str) {
+    let o = Command::new("sh").args(["-c", cmd]).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{cmd}: {}", err(&o));
+}
+
+/// The command a message names that starts with `start`.
+fn named<'a>(said: &'a str, start: &str) -> &'a str {
+    said.split('`').find(|s| s.starts_with(start)).unwrap_or_else(|| panic!("no `{start}` in: {said}"))
+}
+
+/// A clone of an ordinary bare backup: abo made the backup a home at its
+/// first change. Only `abo receive --install` makes a home; the clone is
+/// refused, first in `abo check`, with the mend.
+#[test]
+fn a_clone_of_an_ordinary_backup_is_refused() {
+    let dir = books("r22-backup", &[]);
+    let backup = clone_of(&dir, "backup", true);
+    let c = clone_of(&backup, "c", false);
+    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is not a bare home of abo's");
+    assert!(said.contains("`abo receive --install`"), "{said}");
+    assert!(checked(&c).starts_with(said.trim_start_matches("Error: ").lines().next().unwrap()));
+    assert!(git_out(&backup, &["for-each-ref"]).lines().all(|l| !l.contains("refs/abo/home")));
+    ok(&backup, &["receive", "--install"]);
+    post(&c, "Now");
+}
+
+/// A clone of a clone was told to make a bare home of its own, a second
+/// home. It is told to follow the home of the clone it came from.
+#[test]
+fn a_clone_of_a_clone_is_told_to_follow_its_home() {
+    let home = bare_home(&books("r22-cc", &[]));
+    let a = clone_of(&home, "a", false);
+    let c = clone_of(&a, "c", false);
+    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is a clone with a working tree");
+    assert!(!said.contains("--bare") && !said.contains("abo.home"), "{said}");
+    sh(&c, named(&said, "git remote set-url origin "));
+    post(&c, "From C");
+    assert!(git_out(&home, &["show", "master:abo.log"]).contains("From C"));
+}
+
+/// A clone was told `git config abo.home self` while it followed the home,
+/// unreached: then it pushed there, and two numbers were one. It is told
+/// to reach the home; and books that are their own home and follow a home
+/// of abo's are refused, naming `git branch --unset-upstream`.
+#[test]
+fn a_clone_of_a_home_is_never_made_its_own_home() {
+    let home = bare_home(&books("r22-own", &[]));
+    let a = clone_of(&home, "a", false);
+    let away = home.with_extension("away");
+    std::fs::rename(&home, &away).unwrap();
+    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "cannot be reached");
+    assert!(!said.contains("abo.home"), "{said}");
+    assert!(checked(&a).contains("cannot be reached"));
+    std::fs::rename(&away, &home).unwrap();
+    for (how, says) in [(&["checkout", "-q", "--detach"][..], "HEAD is detached"), (&["checkout", "-q", "-b", "wip"][..], "follows no home")] {
+        git(&a, how);
+        let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], says);
+        assert!(!said.contains("abo.home"), "{said}");
+        git(&a, &["checkout", "-q", "master"]);
+    }
+    git(&a, &["config", "abo.home", "self"]);
+    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "`git branch --unset-upstream`");
+    assert!(checked(&a).contains("a bare home of abo's: two homes"), "{said}");
+    git(&a, &["config", "--unset", "abo.home"]);
+    post(&a, "Clone again");
+}
+
+/// The set-aside mend wrote one person's hand journal whole over the
+/// home's, a teammate's entry lost. Written back only where the home's is
+/// as it was when the two parted; else both are named, to merge by hand.
+#[test]
+fn setting_commits_aside_loses_no_entry_of_the_homes_hand_journal() {
+    for theirs in [false, true] {
+        let home = bare_home(&books(&format!("r22-aside-{theirs}"), &[]));
+        let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
+        std::fs::write(a.join("journal/hand.journal"), "2027-02-05 Lunch\n    Expenses:General  40 EUR\n    Assets:Bank\n").unwrap();
+        std::fs::write(a.join("abo.toml"), read(&a, "abo.toml") + "# mine\n").unwrap();
+        git(&a, &["add", "journal/hand.journal"]);
+        by_hand(&a, "lunch, and a note");
+        if theirs {
+            std::fs::write(b.join("journal/hand.journal"), "2027-02-06 Taxi\n    Expenses:General  20 EUR\n    Assets:Bank\n").unwrap();
+            git(&b, &["add", "journal/hand.journal"]);
+            by_hand(&b, "taxi");
+            git(&b, &["push", "-q"]);
+        }
+        post(&b, "Bus");
+        let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "git branch aside-");
+        let mend = named(&said, "git branch aside-");
+        assert_eq!(mend.contains("git checkout aside-"), !theirs, "{said}");
+        assert_eq!(said.contains("merge yours, `git show aside-"), theirs, "{said}");
+        sh(&a, mend);
+        let hand = read(&a, "journal/hand.journal");
+        assert!(hand.contains(if theirs { "Taxi" } else { "Lunch" }), "{hand}");
+        post(&a, "After");
+    }
+}
+
+/// `abo upgrade` in a clone made its own home, as its refusal names, was
+/// refused again; then the clone stayed a second home. Upgraded, sent, and
+/// the home installed, it is told to follow the home again.
+#[test]
+fn a_bare_home_is_upgraded_in_a_clone_made_its_own_home() {
+    // The home made abo's after the upgrade is sent, as named, or before.
+    for first in [false, true] {
+        let dir = books(&format!("r22-upgrade-{first}"), &["--vat", "none"]);
+        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+        before_log(&dir, |t| t);
+        let home = clone_of(&dir, "git", true);
+        if first {
+            ok(&home, &["receive", "--install"]);
+        }
+        let a = clone_of(&home, "a", false);
+        let said = refused(&a, &["upgrade"], "Upgrade the home");
+        assert!(said.contains("`git config --unset abo.home`"), "{said}");
+        git(&a, &["config", "abo.home", "self"]);
+        ok(&a, &["upgrade"]);
+        git(&a, &["push", "-q", "origin", "HEAD:master"]);
+        ok(&home, &["receive", "--install"]);
+        assert!(checked(&a).contains("`git config --unset abo.home`"));
+        git(&a, &["config", "--unset", "abo.home"]);
+        post(&a, "Upgraded");
+        let b = clone_of(&home, "b", false);
+        post(&b, "Too");
+    }
 }

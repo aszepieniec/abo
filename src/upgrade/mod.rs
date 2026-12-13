@@ -35,10 +35,10 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     }
     // A clone with a home: the log is given once, in the home, and each
     // clone takes it from there; two clones upgraded give two logs.
-    if let Some(h) = crate::home::of(&root).filter(|h| h.remote != ".") {
+    if let Some(h) = crate::home::of(&root).filter(|h| h.remote != "." && !crate::home::is_own(&root)) {
         let b = h.branch.trim_start_matches("refs/heads/");
         bail!(
-            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own home, `git config abo.home self`, then sent there with `git push {} HEAD:{b}`, and `abo receive --install` run in the home",
+            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own home, `git config abo.home self`, then sent there with `git push {} HEAD:{b}`, and `abo receive --install` run in the home; then clone the home again, or here `git config --unset abo.home`, so that the books have one home",
             h.url, h.remote
         );
     }
