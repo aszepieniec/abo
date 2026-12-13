@@ -8599,3 +8599,64 @@ fn the_currency_is_not_changed_while_a_period_is_closed() {
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["config", "set", "company.currency", "USD"]);
 }
+
+// ---- swarm round 16: money ----
+
+/// A price of USD in EUR and a price of EUR in USD both declared: the asset
+/// was at the one, as hledger's `-X` finds it, and its exchange difference
+/// not realised at the other; Difference -110.00. So with a price found
+/// through a third commodity, which hledger chains and abo did not. A thing
+/// held is valued at one price, found once: its line at it, and its
+/// difference not realised its line less its cost (MODEL §5.2).
+#[test]
+fn a_thing_held_is_valued_at_one_price() {
+    let nil = "Difference (should be nil)                                0.00 EUR";
+    let dir = books("r16-one-price", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy USD", "Assets:Bank 100 USD @@ 90.00", "Assets:Bank -90.00"]);
+    ok(&dir, &["price", "add", "2026-02-15", "USD", "0.90"]);
+    ok(&dir, &["price", "add", "2026-03-01", "EUR", "0.50", "USD"]);
+    let bs = ok(&dir, &["bs", "2026-12-12"]);
+    assert!(bs.contains("100.00 USD (90.00 EUR)") && bs.contains(nil) && !bs.contains("not realised"), "{bs}");
+    // Through a third commodity: at hledger's 120.00, 30.00 not realised.
+    let dir = books("r16-chain", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy USD", "Assets:Bank 100 USD @@ 90.00", "Assets:Bank -90.00"]);
+    ok(&dir, &["price", "add", "2026-02-15", "USD", "0.80", "CHF"]);
+    ok(&dir, &["price", "add", "2026-02-15", "CHF", "1.50"]);
+    let bs = ok(&dir, &["bs", "2026-12-12"]);
+    let line = bs.lines().find(|l| l.contains("not realised")).unwrap_or_default();
+    assert!(bs.contains("100.00 USD (120.00 EUR)") && line.contains("30.00 EUR") && bs.contains(nil), "{bs}");
+}
+
+/// A payment in another commodity at a cost, booking an exchange loss:
+/// abo-web said "Written off in full", abo "settled". A payment is a
+/// write-off by abo's one test, `Books::writes_off`: a posting to income or
+/// an expense, the exchange accounts aside.
+#[test]
+fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
+    let dir = books("r16-writes-off", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.94"]);
+    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
+    ok(&dir, &["account", "add", "Expenses:BadDebt"]);
+    for date in ["2026-01-31", "2026-02-01"] {
+        ok(&dir, &["invoice", "--to", "Customer", "--item", "1|1000|Work", "--currency", "USD", "--date", date]);
+    }
+    ok(&dir, &["pay", "2026-0001", "--date", "2026-03-20", "--cost", "930.00 EUR"]);
+    ok(&dir, &["write-off", "2026-0002", "--to", "Expenses:BadDebt", "--date", "2026-03-20"]);
+    let said = ok(&dir, &["invoices"]);
+    let status = |n: &str| said.lines().find(|l| l.starts_with(n)).unwrap_or_default().to_string();
+    assert!(status("2026-0001").ends_with("settled") && status("2026-0002").ends_with("written off"), "{said}");
+    let s = abo::store::Store::open(&dir).unwrap();
+    let b = &s.books;
+    let standing = b.standing();
+    let paid_by = |d: usize| b.payments(d, &standing);
+    let [pay] = paid_by(1)[..] else { panic!("one payment") };
+    let [off] = paid_by(2)[..] else { panic!("one write-off") };
+    assert!(b.postings(pay).iter().any(|p| p.account == "Expenses:ExchangeLosses"));
+    assert!(!b.writes_off(pay) && b.writes_off(off));
+}

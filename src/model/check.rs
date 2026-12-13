@@ -569,7 +569,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
             Kind::Payment { of, .. } => m.debt(*of),
             _ => None,
         } {
-            let money = !ps.iter().any(|p| matches!(class(&p.account), "Income" | "Expenses") && !super::ops::exchange(m, &p.account));
+            let money = !m.writes_off(id);
             if let Some(c) = ps.iter().find(|p| p.account == d.account).and_then(|p| p.cost.as_ref()) {
                 let paid = |p: &&Posting| p.account != d.account && p.cost.is_none() && p.amount.commodity == c.commodity && !super::ops::exchange(m, &p.account);
                 if money && ps.iter().filter(paid).map(|p| p.amount.quantity).sum::<Decimal>().is_zero() {
