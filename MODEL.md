@@ -805,38 +805,50 @@ includes it and no report reads it: its entries count in nothing until abo
 books them.
 
 abo reads it alone, as hledger reads a journal (`hledger print -O json -f
-journal/hand.journal`), and says, for each entry in turn, either that it is
-booked already or the command that books it. An amount with no commodity is
-in the company's currency, as `abo post` reads one.
+journal/hand.journal`), and says, for each entry in turn, that it is
+booked already, the command that books it, or that no command books it as
+typed. An amount with no commodity is in the company's currency, as `abo
+post` reads one.
 
-An entry is **booked already** where an entry of abo's that stands, dated
-on its day, moves what it moves, by account and commodity (a bill with its
-payments of that day as one), and no entry above it in the hand journal is
-booked already by that same entry of abo's. Two alike entries typed are so
-booked by two alike entries of abo's, not one.
+Two lists of entries are **equal** where every entry of both is dated the
+same day, the first of each has the same description, and their postings,
+taken together, sum to the same amount and the same cost on each account,
+in each commodity and each commodity of a cost; an account whose amounts
+sum to nought counts as none. An entry typed is taken as hledger reads it,
+an amount it leaves out written in, a unit cost as its total.
 
-The **command offered** for an entry not booked already is the command
-whose operations, applied to the books after the commands offered for the
-entries above it, are accepted as abo accepts a change (§5); it is written
-out whole, as the log writes a command (§5.4). By the postings:
+An entry typed is **booked already** where entries of abo's that stand
+equal it: one entry, or a bill and the payment booked right after it, as
+`abo bill` books a bill paid when it came (G-O13). Each entry of abo's is
+taken for one entry typed at most, those above in the hand journal first:
+two alike entries typed are booked already by two alike entries of abo's,
+not by one.
 
-- one that takes a debt off, the payable debited or the receivable
-  credited, against one money account: `abo pay`, of the debt standing on
-  that account in that commodity whose open amount is the amount paid, else
-  the first whose open amount covers it;
-- one that debits the receivable: `abo book-invoice`, an invoice sent
-  without abo, its number the entry's code, `2026-02-03 (2026-017) Sold`;
-  with none, the command is said with `--number=NUMBER`, for the person to
-  write the number it prints, and is not offered to run as it is;
-- else `abo bill`, where the postings read as a bill's, or a bill paid when
-  it came (G-O13); else `abo post`.
+The **command offered** for an entry not booked already is the first of
+these whose operations, applied to the books after the commands offered
+for the entries above it and accepted as abo accepts a change (§5), book
+entries equal to it:
 
-Where the operations are refused for an account the entry names that is
-not declared, `abo account add` of each such account is offered to run
-first, and the operations are tried after them; where N8 refuses a bill as
-one booked already, it is offered with `--again`. Refused otherwise, the
-entry is said with the refusal, and no command. The person runs the
-commands, and takes the entry out of the file.
+- `abo bill` of its date, description and postings, then the same with
+  `--again`;
+- `abo post` of the same;
+- `abo book-invoice` of the same, its number the entry's code,
+  `2026-02-03 (2026-017) Sold`, where it has one;
+- for each debt open on an account the entry posts to in the debt's
+  commodity, of what the entry posts there: `abo pay` from each other
+  account the entry names, at a cost of what that account posts where its
+  commodity is not the debt's; and `abo write-off` to each.
+
+It is written out whole, as the log writes a command (§5.4). Where the
+entry names an account not declared, `abo account add` of each such
+account is offered to run first, and the commands are tried after them.
+Where no command of the list books entries equal to it, none is offered:
+abo says that no command of abo's books it as typed, and names, with no
+arguments, those whose operations were accepted. So a payment typed is
+offered `abo pay` only where it is described as `abo pay` describes it,
+`Pay` and the bill's description, and posts to the debt's account as abo
+keeps it, `Liabilities:Payable:EUR`. The person runs the commands, and
+takes the entry out of the file.
 
 An entry hledger cannot read is said at its line with hledger's reason, and
 the rest is read without it: its lines, from its date line to the next
@@ -903,7 +915,7 @@ not in the books.
 | G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already, one entry of abo's for each typed | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
