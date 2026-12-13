@@ -95,7 +95,13 @@ pub struct Out {
 
 /// `abo --json ARGS` in `dir`, on `today`.
 pub fn abo(dir: &Path, today: Date, args: &[String]) -> Out {
+    abo_env(dir, today, args, &[])
+}
+
+/// `abo`, with `env` besides.
+pub fn abo_env(dir: &Path, today: Date, args: &[String], env: &[(&str, String)]) -> Out {
     let o = Command::new(exe())
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .arg("--json")
         .args(args)
         .current_dir(dir)
@@ -278,9 +284,16 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
         });
         let expected = model_op.as_ref().map(|op| model::apply(&m, op, today));
         match (o.ok, expected) {
-            (true, Some(Ok(n))) => {
-                prop_assert_eq!(store::text_files(&books).unwrap(), model::render(&n), "{:?}", argv);
+            (true, Some(Ok(mut n))) => {
                 let s = store::Store::open(&books).unwrap();
+                // A comment added is signed with its commit's author and
+                // date, which the store gives (MODEL.md §2.10).
+                let author = crate::repo::git_in(&books, &["log", "-1", "--format=%an <%ae> %at"]).unwrap();
+                for (id, c) in n.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !m.comments.contains_key(*id)) {
+                    c.by = s.books.comments.get(id).and_then(|c| c.by.clone());
+                    prop_assert!(c.by.as_ref().is_some_and(|w| format!("{} {}", w.by(), w.time) == author.trim()), "{:?}: comment {} signed {:?}, its commit {}", argv, id, c.by, author);
+                }
+                prop_assert_eq!(store::text_files(&books).unwrap(), model::render(&n), "{:?}", argv);
                 prop_assert_eq!(s.problems, Vec::<String>::new(), "{:?}", argv);
                 // A change that changes nothing makes no commit, for undo
                 // to take back.
@@ -1115,7 +1128,9 @@ pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
                 *p = doc.display().to_string();
             }
         }
-        let o = abo(&again, day, &argv);
+        // As its stamp: a comment is signed with it (G-O8).
+        let date = crate::repo::git_in(books, &["log", "-1", "--format=%ad", "--date=raw", l["commit"].as_str().unwrap()]).unwrap();
+        let o = abo_env(&again, day, &argv, &[("GIT_AUTHOR_DATE", date.trim().to_string())]);
         if !o.ok {
             return Err(format!("{argv:?} did not run again: {}", o.stderr));
         }
@@ -1292,7 +1307,8 @@ fn an_unreadable_date_exits_2(#[strategy("[a-z0-9 -]{0,10}")] junk: String, #[st
 }
 
 /// G-N2: who wrote a comment, and when, is the author and date of the commit
-/// that added it — whoever comments after, and whatever is taken out around it.
+/// that added it, as written under it — whoever comments after, and whatever
+/// is taken out around it.
 #[test]
 fn comments_are_signed_by_their_commit() {
     let (_parent, books) = opened();

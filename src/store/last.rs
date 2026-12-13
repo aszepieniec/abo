@@ -490,7 +490,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
         // line of it is (P2); the lines of their own above it apart.
         let inner = |m: &Books| {
             let n = m.notes.entries.get(&id).map(|n| (n.on.clone(), n.postings.clone())).unwrap_or_default();
-            (m.comments.iter().filter(|(_, c)| c.of == id).map(|(k, c)| (*k, c.text.clone())).collect::<Vec<_>>(), n)
+            (m.comments.iter().filter(|(_, c)| c.of == id).map(|(k, c)| (*k, c.clone())).collect::<Vec<_>>(), n)
         };
         match (was, is) {
             (Some(w), Some(i)) if w != i || inner(&h.books) != inner(books) || (derived(w) && text(&then) != text(&now)) || valued.is_some() => {

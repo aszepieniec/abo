@@ -652,7 +652,8 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // last; a tab four spaces, as pasted from a table.
             let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ").lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_matches('\n').to_string();
             let id = m.comments.keys().last().map_or(1, |k| k + 1);
-            n.comments.insert(id, Comment { of, text });
+            // Its writer is its commit's author, which the store gives.
+            n.comments.insert(id, Comment { of, text, by: None });
         }
         Op::Uncomment { id } => drop(n.comments.remove(&id).ok_or(format!("there is no comment {id}"))?),
     }

@@ -971,6 +971,17 @@ status without files git does not track (4). `abo check` says what holds
 undo up once. Left: a writer read from `refs/abo/last` holds only until
 abo's next commit, made on HEAD, takes a squashed or amended history in.
 
+**Writer in the journal** (decided 2026-12-13): `abo comment` writes the
+comment's writer under its tag, `; by: <name> <<email>>`, `; user:` where
+the gateway gives one, and `; at:` the commit's author date as git's `%ai`
+writes it; abo reads them from there alone, and no history (MODEL §2.10).
+A hand change to them is a protected difference; undo, redo, tidy and
+restore keep them, uncomment takes them out. A writer holding a comma,
+`<` or `>` is refused. Comments written before lack `; by:`, not as abo
+writes them; `abo tidy` writes it once, from `refs/abo/last`'s history.
+`Store::shallow` is gone, and so is the case left above: the round 17
+repros print Carol, and still do after another's `abo comment`.
+
 ## Swarm round 16, on 8876068: found 2026-12-12
 
 Ten findings, nine wrong and one stuck, each reproduced twice; four

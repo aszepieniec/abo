@@ -22,7 +22,7 @@ pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
 pub use ops::{apply, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
-pub use text::{comment_text, tag_end, TIDY_BACK, formed, roles, Role, hand_ids, posted, parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
+pub use text::{comment_text, unsigned, tag_end, TIDY_BACK, formed, roles, Role, hand_ids, posted, parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
 
 pub use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -148,15 +148,64 @@ impl Notes {
     }
 }
 
-/// What someone said of a bill or an invoice: written under its entry. Who
-/// said it and when is git's, the commit that wrote its lines (MODEL.md
-/// §2.10). It moves nothing.
+/// What someone said of a bill or an invoice: written under its entry,
+/// with who said it and when (MODEL.md §2.10). It moves nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     /// The bill or invoice it is on.
     pub of: EntryId,
     /// Lines, not empty.
     pub text: String,
+    /// The author of the commit `comment` made; none where the journal
+    /// does not say it.
+    pub by: Option<Writer>,
+}
+
+/// Who wrote a comment, and when: the author of the commit `comment`
+/// made, as git took it, and that commit's author date.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Writer {
+    pub name: String,
+    pub email: String,
+    /// The gateway's name for them, where it gave one.
+    pub user: Option<String>,
+    /// Seconds since 1970-01-01 UTC.
+    pub time: i64,
+    /// The offset from UTC as git writes it: +0200.
+    pub tz: String,
+}
+
+impl Writer {
+    /// The date as written after `; at:`, as git's `%ai` writes it:
+    /// `2026-12-13 10:00:00 +0100`.
+    pub fn at(&self) -> String {
+        let offset = jiff::fmt::strtime::parse("%z", &self.tz).ok().and_then(|t| t.offset()).unwrap_or(jiff::tz::Offset::UTC);
+        jiff::Timestamp::from_second(self.time).map_or_else(|_| String::new(), |t| t.to_zoned(jiff::tz::TimeZone::fixed(offset)).strftime("%Y-%m-%d %H:%M:%S %z").to_string())
+    }
+
+    /// Who and when, from what `; by:` and `; at:` say; none where they
+    /// say otherwise than `at` and `Writer::by` write.
+    pub fn read(by: &str, user: Option<&str>, at: &str) -> Option<Writer> {
+        let (name, email) = by.strip_suffix('>')?.split_once(" <")?;
+        let t = jiff::fmt::strtime::parse("%Y-%m-%d %H:%M:%S %z", at).ok()?;
+        let o = t.offset()?.seconds();
+        let tz = format!("{}{:02}{:02}", if o < 0 { '-' } else { '+' }, o.abs() / 3600, o.abs() % 3600 / 60);
+        let w = Writer { name: name.into(), email: email.into(), user: user.map(String::from), time: t.to_timestamp().ok()?.as_second(), tz };
+        (w.at() == at && w.by() == by && w.unwritable().is_none()).then_some(w)
+    }
+
+    /// What of theirs the journal cannot hold as a tag's value, if
+    /// anything: a comma, which ends one, `<` or `>`, which end a name and
+    /// an email, or a character that does not show.
+    pub fn unwritable(&self) -> Option<&str> {
+        let bad = |t: &str| t.chars().any(|c| matches!(c, ',' | '<' | '>') || c.is_control());
+        [&self.name, &self.email].into_iter().chain(&self.user).map(String::as_str).find(|t| bad(t))
+    }
+
+    /// As written after `; by:`: `Name <email>`.
+    pub fn by(&self) -> String {
+        format!("{} <{}>", self.name, self.email)
+    }
 }
 
 /// What a comment's text holds in the journal for a colon, which hledger

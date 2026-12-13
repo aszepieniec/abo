@@ -1490,7 +1490,13 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
         }
         Kind::Gone => {}
     }
-    t.extend(m.comments.iter().filter(|(_, c)| c.of == id).map(|(cid, _)| ("comment", cid.to_string())));
+    for (cid, c) in m.comments.iter().filter(|(_, c)| c.of == id) {
+        t.push(("comment", cid.to_string()));
+        match &c.by {
+            Some(w) => t.extend([("by", w.by()), ("at", w.at())].into_iter().chain(w.user.clone().map(|u| ("user", u)))),
+            None => t.push(("by", String::new())),
+        }
+    }
     t.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
@@ -3125,4 +3131,29 @@ fn abo_toml_reads_across_versions() {
     // A key at its default changed by hand is still a change by hand.
     f.insert("abo.toml".into(), text.replace("tax_id = \"\"", "tax_id  = ''"));
     assert!(read(&f).1.iter().any(|p| p.starts_with("abo.toml:5: not as abo writes it")), "{:?}", read(&f).1);
+}
+
+/// MODEL.md §2.10, §7.2: a comment's writer is written under its tag and
+/// read back as written, its gateway user too; one the journal cannot hold
+/// as a tag is none; and one an older abo left out is not as abo writes it.
+#[test]
+fn a_comments_writer_reads_back_as_written() {
+    let w = Writer { name: "Anna Nowak".into(), email: "anna@example.com".into(), user: Some("anna".into()), time: 1764590400, tz: "-0130".into() };
+    assert_eq!((w.by(), w.at()), ("Anna Nowak <anna@example.com>".into(), "2025-12-01 10:30:00 -0130".into()));
+    let postings = vec![Posting::new("Expenses:Hosting", Decimal::new(1000, 2), "EUR"), Posting::new(PAYABLE, Decimal::new(-1000, 2), "EUR")];
+    let bill = Op::Bill { date: day("2025-12-01"), description: "Paper".into(), postings, document: None, again: false, more: BillMore::default() };
+    let mut m = apply(&apply(&fresh(), &bill, day("2025-12-01")).unwrap(), &Op::Comment { of: 1, text: "Note: ask".into() }, day("2025-12-01")).unwrap();
+    for by in [Some(w.clone()), Some(Writer { user: None, tz: "+0000".into(), ..w.clone() }), None] {
+        m.comments.get_mut(&1).unwrap().by = by;
+        assert_eq!(read(&render(&m)), (Some(m.clone()), vec![]));
+    }
+    for name in ["Nowak, Anna", "Anna <x>", "Anna\tNowak"] {
+        let bad = Writer { name: name.into(), ..w.clone() };
+        assert!(bad.unwritable().is_some() && Writer::read(&bad.by(), None, &bad.at()).is_none(), "{name:?}");
+    }
+    let mut f = render(&m);
+    let j = f["journal/2025.journal"].replace("    ; by:\n", "");
+    f.insert("journal/2025.journal".into(), j);
+    assert!(read(&f).1.iter().any(|p| p.contains("does not say who wrote it; `abo tidy` writes that")), "{:?}", read(&f).1);
+    assert_eq!(unsigned(&f), vec![1]);
 }

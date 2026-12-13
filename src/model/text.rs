@@ -295,6 +295,10 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files) -> String {
     // written so that hledger reads no tag there (§7.2).
     for (cid, c) in m.comments.iter().filter(|(_, c)| c.of == id) {
         s += &format!("    ; comment: {cid}\n");
+        s += &match &c.by {
+            Some(w) => format!("    ; by: {}\n{}    ; at: {}\n", w.by(), w.user.as_ref().map_or(String::new(), |u| format!("    ; user: {u}\n")), w.at()),
+            None => "    ; by:\n".into(),
+        };
         for l in c.text.split('\n') {
             s += &if l.is_empty() { "    ;\n".to_string() } else { format!("    ;   {}\n", l.replace(':', &COLON.to_string())) };
         }
@@ -735,6 +739,26 @@ fn own_tags(f: &Files) -> Vec<String> {
 /// The tags abo writes.
 pub const TAGS: [&str; 14] = ["id", "bill", "number", "due", "partner", "pays", "reverses", "invoice", "agreement", "credits", "statement", "clears", "comment", "external-invoice"];
 
+/// The tags abo writes under a comment's, of who wrote it and when: tags
+/// there alone, so that a note elsewhere may hold them (MODEL.md §2.10).
+const WRITER: [&str; 3] = ["by", "user", "at"];
+
+/// The comments of a year's journal in `f` under whose tag no `; by:`
+/// line stands, as an abo before 2026-12-13 wrote them (MODEL.md §2.10).
+pub fn unsigned(f: &Files) -> Vec<usize> {
+    let mut out = vec![];
+    for (_, text) in f.iter().filter(|(k, _)| is_year(k)) {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let Some(id) = l.strip_prefix("    ; comment: ").and_then(|c| c.trim().parse().ok()) else { continue };
+            if !lines[i + 1..].iter().take_while(|l| l.starts_with("    ;") && !l.starts_with("    ; comment: ")).any(|l| l.starts_with("    ; by:")) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 fn by_hand(block: &[(usize, &str)]) -> bool {
     !block.iter().take_while(|(_, l)| !posted(l)).any(|(_, l)| l.starts_with("    ; id: ") || l.starts_with("    ; statement: "))
 }
@@ -796,7 +820,7 @@ pub fn roles(block: &[&str]) -> Vec<Role> {
                 open = true;
                 return Role::Comment;
             }
-            if l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k)) {
+            if l.strip_prefix("    ; ").and_then(|t| t.split_once(':')).is_some_and(|(k, _)| TAGS.contains(&k) || (open && WRITER.contains(&k))) {
                 return Role::Tag;
             }
             if open && comment_text(l).is_some() {
@@ -1091,7 +1115,7 @@ fn parse_block<'a>(
     let mut tags: Vec<(&str, &str)> = vec![];
     let mut postings = vec![];
     // Its comments: an id, and the lines under it.
-    let mut comments: Vec<(usize, Vec<String>)> = vec![];
+    let mut comments: Vec<(usize, Vec<String>, Vec<(&str, &str)>)> = vec![];
     // A tag abo writes: its key one of these, before the postings, among
     // the comments abo keeps too. Any other line hledger reads as a comment
     // is one abo keeps none of, read past.
@@ -1117,17 +1141,20 @@ fn parse_block<'a>(
         let note = line.trim_start().strip_prefix(';').map(|t| t.trim_end().to_string());
         match role {
             Role::Text => {
-                if let (Some(t), Some((_, lines))) = (comment_text(line), comments.last_mut()) {
+                if let (Some(t), Some((_, lines, _))) = (comment_text(line), comments.last_mut()) {
                     lines.push(t.replace(COLON, ":"));
                 }
             }
             Role::Comment => {
                 let c = line.strip_prefix("    ; comment: ").unwrap_or_default();
-                comments.push((c.trim().parse().map_err(|_| format!("{c:?} is not a comment's id"))?, vec![]));
+                comments.push((c.trim().parse().map_err(|_| format!("{c:?} is not a comment's id"))?, vec![], vec![]));
             }
             Role::Tag => {
                 if let Some((k, v)) = line.strip_prefix("    ; ").and_then(|t| t.split_once(':')) {
-                    tags.push((k, v.trim_start()));
+                    match comments.last_mut() {
+                        Some((_, _, by)) if WRITER.contains(&k) => by.push((k, v.trim())),
+                        _ => tags.push((k, v.trim_start())),
+                    }
                 }
             }
             Role::Note | Role::Head => {
@@ -1246,8 +1273,13 @@ fn parse_block<'a>(
     if !said.is_empty() {
         m.notes.entries.insert(n, said);
     }
-    for (cid, lines) in comments {
-        if m.comments.insert(cid, Comment { of: n, text: lines.join("\n") }).is_some() {
+    for (cid, lines, by) in comments {
+        let said = |k: &str| by.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let by = match (said("by").unwrap_or_default(), said("at")) {
+            ("", None) if said("user").is_none() => None,
+            (w, at) => Some(Writer::read(w, said("user"), at.unwrap_or_default()).ok_or(format!("`; by: {w}` and `; at: {}` do not say who wrote comment {cid}, and when, as abo writes it", at.unwrap_or_default()))?),
+        };
+        if m.comments.insert(cid, Comment { of: n, text: lines.join("\n"), by }).is_some() {
             return Err(format!("two comments have id {cid}"));
         }
     }
@@ -1364,7 +1396,7 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Books>, Vec<String>) {
                 let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).or_else(|| a.split('\n').position(|l| l.ends_with('\r'))).unwrap_or(a.lines().count().min(b.lines().count()));
                 let line = (at + 1).min(a.lines().count().max(1));
                 let how = differs(a, b, at);
-                let derived = if how.starts_with(": abo writes a blank line") || how.ends_with("is form") { String::new() } else { derived(a, line - 1) };
+                let derived = if how.starts_with(": abo writes a blank line") || how.ends_with("is form") || how.ends_with("from abo's history") { String::new() } else { derived(a, line - 1) };
                 problems.push(format!("{name}:{line}: not as abo writes it{how}{derived}"));
             }
             (None, _) => problems.push(format!("{name}: missing")),
@@ -1391,6 +1423,8 @@ fn differs(a: &str, b: &str, at: usize) -> String {
         // Entries begin at their date lines; the blank line between them
         // is form alone (MODEL.md §7.2).
         (Some(x), Some("")) if !x.trim().is_empty() => format!(": abo writes a blank line above {}", q(x)),
+        // A comment written by an abo before its writer was (MODEL.md §2.10).
+        (Some(x), Some("    ; by:")) if !x.trim_start().starts_with("; by:") => ": the comment above does not say who wrote it; `abo tidy` writes that, from abo's history".into(),
         // Whitespace hledger reads as form (§8): said as such.
         (Some(x), Some(y)) if formed(x).trim_end() == y => format!(": it says {}, where abo writes {}, which hledger reads alike: its indentation, or space at its end, is form", q(x), q(y)),
         (Some(x), Some(y)) => format!(": it says {}, where abo writes {}", q(x), q(y)),

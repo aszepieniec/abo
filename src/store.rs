@@ -8,22 +8,8 @@ use anyhow::{bail, Context as _, Result};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 
-/// Who wrote something into the books, and when, as git says it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Written {
-    pub name: String,
-    pub email: String,
-    /// The gateway's name for them, where the commit says it (repo::USER).
-    pub user: Option<String>,
-    /// Seconds since 1970-01-01 UTC.
-    pub time: i64,
-}
-
-/// Git without the person's own settings, which may tell blame to pass
-/// over revisions or map authors to other names: what the commits record.
-fn bare() -> Vec<(&'static str, String)> {
-    vec![("GIT_CONFIG_GLOBAL", "/dev/null".into()), ("GIT_CONFIG_NOSYSTEM", "1".into())]
-}
+/// Who wrote a comment, and when, as its lines in the journal say.
+pub use crate::model::Writer as Written;
 
 mod last;
 pub use last::holds_up;
@@ -785,9 +771,10 @@ impl Store {
 
     /// `abo tidy`: rewrite what is committed as `render` writes it, as one
     /// commit. Changes not committed hold it up, as they hold every change:
-    /// they are not abo's to take in. The commit, if one was made, and the
-    /// files rewritten.
-    pub fn tidy(&mut self) -> Result<(Option<String>, Vec<String>)> {
+    /// they are not abo's to take in. The commit, if one was made, the
+    /// files rewritten, and the comments whose writer it wrote, from abo's
+    /// history (MODEL.md §2.10).
+    pub fn tidy(&mut self) -> Result<(Option<String>, Vec<String>, Vec<usize>)> {
         self.changeable()?;
         // An entry typed by hand is taken in as it is: one that breaks a
         // rule is mended where it was typed first, not written as abo's.
@@ -807,22 +794,30 @@ impl Store {
         if let Err(why) = self.taken_in()? {
             return Err(amiss(AmissKind::Problems, why));
         }
-        let differ = render_on_disk(&self.root, &self.books)?;
+        // Comments an older abo wrote without their writer: theirs written
+        // once, from abo's history.
+        let mut books = self.books.clone();
+        let signed = self.from_history(&model::unsigned(&text_files(&self.root)?))?;
+        for (id, w) in &signed {
+            if let Some(c) = books.comments.get_mut(id) {
+                c.by = Some(w.clone());
+            }
+        }
+        let differ = render_on_disk(&self.root, &books)?;
         if differ.is_empty() {
-            return Ok((None, vec![]));
+            return Ok((None, vec![], vec![]));
         }
         // Nor books abo cannot read (§8): a note written where abo reads a
         // tag, say.
         let mut written = text_files(&self.root)?;
         written.retain(|k, _| !differ.contains(k));
-        written.extend(model::render(&self.books));
+        written.extend(model::render(&books));
         if let Err(e) = model::parse(&written) {
             return Err(amiss(AmissKind::Problems, format!("`abo tidy` writes no books abo cannot read, and written as abo writes them, these could not be:\n  {}\nThis is a bug in abo; mend what the lines it names were written from by hand, and commit that", e.join("\n  "))));
         }
-        let books = self.books.clone();
         let commit = self.write(books, &[], &[], "Tidy the books", vec!["tidy".into()])?;
         *self = Store::open(&self.root)?;
-        Ok((commit, differ))
+        Ok((commit, differ, signed.into_keys().collect()))
     }
 
     fn write(&mut self, n: Books, also: &[(String, Vec<u8>)], removed: &[String], what: &str, argv: Vec<String>) -> Result<Option<String>> {
@@ -832,7 +827,18 @@ impl Store {
     /// `write`, committed as `subject`, with lines of the log before the
     /// change's own for operations made in the same commit.
     #[allow(clippy::too_many_arguments)]
-    fn write_lines(&mut self, n: Books, also: &[(String, Vec<u8>)], removed: &[String], subject: &str, before: Vec<(Vec<String>, String)>, what: &str, argv: Vec<String>) -> Result<Option<String>> {
+    fn write_lines(&mut self, mut n: Books, also: &[(String, Vec<u8>)], removed: &[String], subject: &str, before: Vec<(Vec<String>, String)>, what: &str, argv: Vec<String>) -> Result<Option<String>> {
+        // A comment added is signed with the commit's author and date
+        // (MODEL.md §2.10).
+        let stamp = Stamp::now(&self.root);
+        for (id, c) in n.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !self.books.comments.contains_key(id)) {
+            let stamp = stamp.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let w = Written { name: stamp.name.clone(), email: stamp.email.clone(), user: repo::USER.try_with(Clone::clone).ok(), time: stamp.time, tz: stamp.tz.clone() };
+            if let Some(t) = w.unwritable() {
+                bail!("comment {id} is signed {t:?}, as git names whoever writes it, and the journal cannot hold that as a tag: a comma ends one, and `<` and `>` end a name and an email; give git a name and email without them (git config user.name, git config user.email)");
+            }
+            c.by = Some(w);
+        }
         let (old, new) = (model::render(&self.books), model::render(&n));
         let on_disk = text_files(&self.root)?;
         let mut paths: Vec<String> = new.iter().filter(|(k, v)| on_disk.get(*k) != Some(v)).map(|(k, _)| k.clone()).collect();
@@ -864,7 +870,7 @@ impl Store {
         puts.extend(also.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
         let mut changes: Vec<(&[String], &str)> = before.iter().map(|(a, w)| (a.as_slice(), w.as_str())).collect();
         changes.push((&argv, what));
-        let commit = self.commit(&paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
+        let commit = self.commit_as(&stamp?, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
         self.books = n;
         Ok((!commit.is_empty()).then_some(commit))
     }
@@ -873,6 +879,11 @@ impl Store {
     /// removed as `removes` has it, committed with `msg`; empty where it
     /// changes nothing. Failed, the files are as they were, nothing staged.
     pub(crate) fn commit(&self, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
+        self.commit_as(&Stamp::now(&self.root)?, paths, puts, removes, exec, msg)
+    }
+
+    /// `commit`, signed with `stamp`.
+    fn commit_as(&self, stamp: &Stamp, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
         // No paths given to git is every path to git: the whole tree
         // added and committed, what it ignores too.
         anyhow::ensure!(!paths.is_empty(), "abo has nothing to commit; this is a bug in abo");
@@ -886,7 +897,6 @@ impl Store {
         // change at a time holds the lock, so none is another's.
         let _ = std::fs::remove_dir_all(&aside_dir);
         let mut aside: Vec<(std::path::PathBuf, std::path::PathBuf)> = vec![];
-        let stamp = Stamp::now(&self.root)?;
         let head = repo::git_in(&self.root, &["rev-parse", "HEAD"])?.trim().to_string();
         begin(&self.root, "aside", &head, paths, &[])?;
         let r = (|| -> Result<String> {
@@ -1115,29 +1125,38 @@ impl Store {
         self.books.documents.iter().any(|(h, d)| d.path(h) == path).then(|| std::fs::read(self.root.join(path)).ok()).flatten()
     }
 
-    /// Who wrote each comment and when (MODEL.md §2.10): the author of the
-    /// latest commit of abo's in `LAST`'s history, which abo alone moves,
-    /// that `comment` made giving its id, and their date, as the commit
-    /// holds them: no mailmap. Its id is read from its subject, `Comment
-    /// <id> on …`, or, the commit reworded, from the tag it wrote.
+    /// Who wrote each comment and when, as the journal says it (MODEL.md
+    /// §2.10): none for a comment it does not say it of.
     pub fn written(&self) -> Result<std::collections::BTreeMap<usize, Written>> {
+        Ok(self.books.comments.iter().filter_map(|(id, c)| Some((*id, c.by.clone()?))).collect())
+    }
+
+    /// Who wrote comments `ids`, which an abo before 2026-12-13 wrote
+    /// without saying so, as `tidy` writes it once (MODEL.md §2.10): the
+    /// author of the latest commit of abo's in `LAST`'s history that
+    /// `comment` made giving its id, and their date, as the commit holds
+    /// them, no mailmap. Its id is read from its subject, `Comment <id> on
+    /// …`, or, the commit reworded, from the tag it wrote.
+    fn from_history(&self, ids: &[usize]) -> Result<std::collections::BTreeMap<usize, Written>> {
         let mut out = std::collections::BTreeMap::new();
-        if self.books.comments.is_empty() {
+        if ids.is_empty() {
             return Ok(out);
         }
         let from = match repo::git_in(&self.root, &["rev-parse", "--verify", "-q", LAST]) {
             Ok(_) => LAST,
             Err(_) => "HEAD",
         };
-        // %an and %ae, not %aN: as the commit records them, whatever a mailmap says.
-        let log = repo::git_env(&self.root, &["log", "--format=%H%x1f%T%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1f%B%x1e", from], &bare())?;
+        // %an and %ae, not %aN: as the commit records them, whatever a
+        // mailmap says; and no setting of the person's that maps authors.
+        let bare = [("GIT_CONFIG_GLOBAL", "/dev/null".to_string()), ("GIT_CONFIG_NOSYSTEM", "1".to_string())];
+        let log = repo::git_env(&self.root, &["log", "--format=%H%x1f%T%x1f%P%x1f%an%x1f%ae%x1f%ai%x1f%(trailers:key=Gateway-User,valueonly,separator=%x01)%x1f%B%x1e", from], &bare)?;
         for c in log.split('\x1e') {
             let [h, t, p, n, e, at, user, b] = c.trim_start().splitn(8, '\x1f').collect::<Vec<_>>()[..] else { continue };
             if !abos(b, t, p.split_whitespace().next()) {
                 continue;
             }
             let subject = b.lines().next().unwrap_or_default();
-            let ids: Vec<usize> = match subject.strip_prefix("Comment ").and_then(|r| r.split_once(" on ")).and_then(|(id, _)| id.parse::<usize>().ok()) {
+            let given: Vec<usize> = match subject.strip_prefix("Comment ").and_then(|r| r.split_once(" on ")).and_then(|(id, _)| id.parse::<usize>().ok()) {
                 Some(id) => vec![id],
                 // Reworded: its id is the tag `comment` wrote.
                 None if b.lines().any(|l| l.starts_with("abo comment ")) => { // not said
@@ -1146,22 +1165,14 @@ impl Store {
                 }
                 None => continue,
             };
-            for id in ids {
-                if !self.books.comments.contains_key(&id) || out.contains_key(&id) {
-                    continue;
+            let user = user.split('\x01').map(str::trim).find(|u| !u.is_empty());
+            for id in given.into_iter().filter(|id| ids.contains(id)) {
+                if let (false, Some(w)) = (out.contains_key(&id), model::Writer::read(&format!("{n} <{e}>"), user, at)) {
+                    out.insert(id, w);
                 }
-                let user = user.split('\x01').map(str::trim).find(|u| !u.is_empty()).map(String::from);
-                let Ok(time) = at.parse() else { continue };
-                out.insert(id, Written { name: n.into(), email: e.into(), user, time });
             }
         }
         Ok(out)
-    }
-
-    /// Whether the books are a shallow clone: a comment's writing commit
-    /// may lie past its history's end (MODEL.md §2.10).
-    pub fn shallow(&self) -> bool {
-        repo::git_in(&self.root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|o| o.trim() == "true")
     }
 
     pub fn diff(&self, commit: &str) -> Result<String> {

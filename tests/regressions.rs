@@ -5533,7 +5533,7 @@ fn a_comments_text_edited_by_hand_is_put_back() {
     assert_eq!(read(&dir, "journal/2027.journal"), j);
     assert!(ok(&dir, &["check"]).contains("No problems"));
     // A comment taken out by hand: put back.
-    std::fs::write(dir.join("journal/2027.journal"), j.replace("    ; comment: 1\n    ;   Check the paper\n", "")).unwrap();
+    std::fs::write(dir.join("journal/2027.journal"), j.replace(&signed(&j, "    ; comment: 1\n    ;   Check the paper\n"), "")).unwrap();
     by_hand(&dir, "no comment");
     refused(&dir, &["tidy"], "entry 1, \"Paper\" on 2027-01-05, which abo's last commit holds, was changed by hand");
     ok(&dir, &["restore"]);
@@ -6823,8 +6823,23 @@ fn commented_bill(name: &str) -> (PathBuf, String) {
     ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "--partner", "sup", "Expenses:General 12", "Liabilities:Payable"]);
     ok(&dir, &["comment", "1", "Checked by T"]);
     let j = read(&dir, "journal/2027.journal");
-    assert!(j.contains("    ; partner: sup\n    ; comment: 1\n    ;   Checked by T\n"), "{j}");
+    assert!(j.contains(&signed(&j, "    ; partner: sup\n    ; comment: 1\n    ;   Checked by T\n")), "{j}");
     (dir, j)
+}
+
+/// Comment `id`'s tag in the journal `j`, with its writer's lines under
+/// it (MODEL §7.2).
+fn tagged(j: &str, id: usize) -> String {
+    let tag = format!("    ; comment: {id}\n");
+    let at = j.find(&tag).unwrap_or_else(|| panic!("no comment {id}: {j}"));
+    let n: usize = j[at + tag.len()..].split_inclusive('\n').take_while(|l| ["    ; by:", "    ; user:", "    ; at:"].iter().any(|p| l.starts_with(p))).map(str::len).sum();
+    j[at..at + tag.len() + n].to_string()
+}
+
+/// `p`, a text of the journal `j` written with each comment's tag alone,
+/// with its writer's lines under the tag, as `j` has them.
+fn signed(j: &str, p: &str) -> String {
+    (1..10).filter(|id| j.contains(&format!("    ; comment: {id}\n"))).fold(p.to_string(), |p, id| p.replace(&format!("    ; comment: {id}\n"), &tagged(j, id)))
 }
 
 /// A tag line moved by hand between `; comment: 1` and its text: restore
@@ -7049,7 +7064,7 @@ fn a_tag_line_among_a_comments_lines_is_the_entrys_tag() {
         ("r10-tag-in-comment", "    ; partner: sup\n    ; comment: 1\n", "    ; comment: 1\n    ; partner: sup\n"),
     ] {
         let (dir, j) = commented_bill(name);
-        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, from), &signed(&j, to), 1)).unwrap();
         by_hand(&dir, "a line moved");
         let said = checked(&dir);
         assert!(said.contains("not as abo writes it") && !said.contains("abo restore") && !said.contains("a note holds"), "{name}: {said}");
@@ -7081,9 +7096,8 @@ fn restore_writes_a_comments_text_as_abos_last_commit_holds_it() {
 }
 
 /// A comment taken out by hand and put back by `abo restore`: said as
-/// written by who ran restore. Restore's commits are passed over as
-/// tidy's: a line it wrote is as the latest commit before it that holds
-/// that line of that comment has it (MODEL §2.10).
+/// written by who ran restore. Its writer is written under it, and
+/// restore puts those lines back with it (MODEL §2.10).
 #[test]
 fn a_comment_restored_is_its_writers() {
     let dir = books("r10-restore-author", &["--vat", "none"]);
@@ -7100,7 +7114,7 @@ fn a_comment_restored_is_its_writers() {
     who("alice", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12", "Liabilities:Payable"]);
     who("alice", "2027-03-01T10:00:00", &[abo, "comment", "1", "Checked by alice"]);
     let j = read(&dir, "journal/2027.journal");
-    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; comment: 1\n    ;   Checked by alice\n", "", 1)).unwrap();
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, "    ; comment: 1\n    ;   Checked by alice\n"), "", 1)).unwrap();
     who("bob", "2027-03-05T10:00:00", &["git", "commit", "-qam", "oops"]);
     who("carol", "2027-03-09T10:00:00", &[abo, "restore"]);
     assert_eq!(read(&dir, "journal/2027.journal"), j);
@@ -7121,7 +7135,7 @@ fn a_comment_whose_text_says_nothing_is_restored() {
         ("r10-comment-text-one-space", "    ;   Checked by T\n", "    ; Checked by T\n"),
     ] {
         let (dir, j) = commented_bill(name);
-        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, from), &signed(&j, to), 1)).unwrap();
         by_hand(&dir, "a comment's line");
         let said = checked(&dir);
         assert!(said.contains("entry 1, \"Tool\" on 2027-02-05, which abo's last commit holds, was changed by hand") && said.contains("`abo restore`"), "{name}: {said}");
@@ -7175,7 +7189,7 @@ fn an_id_lines_indentation_is_form() {
 fn restore_takes_an_entrys_own_lines_as_its_own() {
     for (name, from, to) in [("r10-id-taken-out", "    ; id: 1\n", ""), ("r10-id-joined", "2027-02-05 Tool\n    ; id: 1\n", "2027-02-05 Tool    ; id: 1\n")] {
         let (dir, j) = commented_bill(name);
-        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, from), &signed(&j, to), 1)).unwrap();
         by_hand(&dir, "the id line");
         ok(&dir, &["restore"]);
         assert_eq!(read(&dir, "journal/2027.journal"), j, "{name}");
@@ -7313,9 +7327,8 @@ fn r11_writer(dir: &Path, id: usize) -> String {
 /// A comment taken out by hand and put back by restore was said as
 /// written by whoever last hand-edited another comment, or by the hand
 /// commit before restore: git blame, passing over restore's commit,
-/// guessed an older line. Since Redesign A a comment's writer is the
-/// commit of abo's that gave its id, whatever restore puts back after
-/// (MODEL §2.10).
+/// guessed an older line. A comment's writer is written under it, and
+/// restore puts it back as abo's last commit holds it (MODEL §2.10).
 #[test]
 fn a_restored_comment_is_its_writers_whoever_edited_another() {
     let abo = env!("CARGO_BIN_EXE_abo");
@@ -7328,7 +7341,7 @@ fn a_restored_comment_is_its_writers_whoever_edited_another() {
     let j = read(&dir, "journal/2027.journal");
     // Taken out whole; then the tag line joined to the tag above it.
     for (n, from, to) in [(0, "    ; comment: 2\n    ;   Cancelled\n", ""), (1, "    ; bill:\n    ; comment: 2\n", "    ; bill:    ; comment: 2\n")] {
-        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, from), &signed(&j, to), 1)).unwrap();
         r11_as(&dir, "dan", &format!("2027-03-0{}T10:00:00", 3 + 2 * n), &["git", "commit", "-qam", "a comment's line"]);
         r11_as(&dir, "carol", &format!("2027-03-0{}T10:00:00", 4 + 2 * n), &[abo, "restore"]);
         assert_eq!(read(&dir, "journal/2027.journal"), j, "{n}");
@@ -7432,7 +7445,7 @@ fn an_id_line_moved_into_another_block_goes_back() {
 #[test]
 fn a_comment_pasted_twice_is_the_comment_once() {
     let (dir, j) = commented_bill("r11-comment-twice");
-    let c = "    ; comment: 1\n    ;   Checked by T\n";
+    let c = &signed(&j, "    ; comment: 1\n    ;   Checked by T\n");
     std::fs::write(dir.join("journal/2027.journal"), j.replacen(c, &format!("{c}{c}"), 1)).unwrap();
     by_hand(&dir, "pasted twice");
     ok(&dir, &["restore"]);
@@ -7656,7 +7669,7 @@ fn a_garble_reverted_leaves_each_comment_its_writer() {
         r11_as(&dir, "anna", "2027-03-01T10:01:00", &[abo, "comment", "1", "Said by Anna"]);
         r11_as(&dir, "bob", "2027-03-01T10:02:00", &[abo, "comment", "2", "Said by Bob"]);
         let j = read(&dir, "journal/2027.journal");
-        let mut g = j.replacen(from, to, 1);
+        let mut g = j.replacen(&signed(&j, from), &signed(&j, to), 1);
         if n == 1 {
             g = g.replacen("    ; id: 2\n", "    ; id: 2\n    ; id: 1\n", 1);
         }
@@ -7687,7 +7700,7 @@ fn a_tag_line_is_read_as_hledger_reads_it() {
     r11_as(&dir, "bob", "2027-03-01T10:02:00", &[abo, "comment", "1", "Second by Bob"]);
     let j = read(&dir, "journal/2027.journal");
     for (n, (from, to)) in [("; comment: 2", "; comment:2"), ("    ; id: 1", "    ;id:1"), ("    ; bill:", "    ;  bill:")].into_iter().enumerate() {
-        std::fs::write(dir.join("journal/2027.journal"), j.replacen(from, to, 1)).unwrap();
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen(&signed(&j, from), &signed(&j, to), 1)).unwrap();
         r11_as(&dir, "dan", &format!("2027-03-0{}T10:00:00", 2 + n), &["git", "commit", "-qam", "a space dropped"]);
         let said = checked(&dir);
         assert!(said.contains(&format!("it says `{}`", j.lines().find(|l| l.contains(from.trim())).unwrap().replacen(from, to, 1))) && said.contains("`abo tidy`") && !said.contains("abo restore"), "{n}: {said}");
@@ -7887,10 +7900,10 @@ fn r13_commented(name: &str) -> PathBuf {
 /// Ink's tags, its text `text`; its tag kept or not.
 fn r13_moved(dir: &Path, text: &str, tag: bool) -> String {
     let j = read(dir, "journal/2027.journal");
-    let block = "    ; comment: 1\n    ;   Ask the accountant\n";
-    assert!(j.contains(block), "{j}");
-    let moved = format!("{}    ;   {text}\n", if tag { "    ; comment: 1\n" } else { "" });
-    let j = j.replacen(block, "", 1);
+    let block = signed(&j, "    ; comment: 1\n    ;   Ask the accountant\n");
+    assert!(j.contains(&block), "{j}");
+    let moved = format!("{}    ;   {text}\n", if tag { tagged(&j, 1) } else { String::new() });
+    let j = j.replacen(&block, "", 1);
     let at = j.find("    ; id: 2\n    ; bill:\n").unwrap() + "    ; id: 2\n    ; bill:\n".len();
     format!("{}{moved}{}", &j[..at], &j[at..])
 }
@@ -8276,8 +8289,8 @@ fn a_value_on_the_bill_tag_is_a_protected_difference() {
 }
 
 /// A comment taken out by `abo uncomment` and given again, the same text
-/// on the same entry: signed by the earlier writer. A commit of abo's that
-/// took a comment out ends the author's walk; one undone does not
+/// on the same entry: signed by the earlier writer. Its writer is the
+/// commit's that gave it, written under it, and undo and restore keep it
 /// (MODEL §2.10).
 #[test]
 fn a_comment_given_again_after_uncomment_is_its_new_writers() {
@@ -8291,7 +8304,8 @@ fn a_comment_given_again_after_uncomment_is_its_new_writers() {
     r11_as(&dir, "eve", "2027-03-07T11:00:00", &[abo, "undo"]);
     assert_eq!(r11_writer(&dir, 1), "dave");
     // Taken out by hand and put back by restore: still dave's.
-    let j = read(&dir, "journal/2027.journal").replacen("    ; comment: 1\n    ;   Ask the accountant\n", "", 1);
+    let j = read(&dir, "journal/2027.journal");
+    let j = j.replacen(&signed(&j, "    ; comment: 1\n    ;   Ask the accountant\n"), "", 1);
     std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
     r11_as(&dir, "mallory", "2027-03-08T10:00:00", &["git", "commit", "-qam", "mallory takes it out"]);
     r11_as(&dir, "carol", "2027-03-09T10:00:00", &[abo, "restore"]);
@@ -8421,7 +8435,7 @@ fn restore_puts_back_a_moved_comment_with_a_comma() {
     for text in ["Ask the accountant", "Ask the accountant!"] {
         let dir = r13_commented(&format!("r15-move-{}", text.len()));
         let was = read(&dir, "journal/2027.journal");
-        let j = was.replacen("    ; comment: 1\n    ;   Ask the accountant\n", "", 1);
+        let j = was.replacen(&signed(&was, "    ; comment: 1\n    ;   Ask the accountant\n"), "", 1);
         let at = j.find("2027-03-02 Ink").unwrap();
         let (head, tail) = j.split_at(at);
         let tail = tail.replacen("    ; bill:\n", &format!("    ; bill:\n    ; comment: 1, moved here by M\n    ;   {text}\n"), 1);
@@ -8652,12 +8666,12 @@ fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
 
 /// abo's `Comment 1 on …` commit reworded, amended or squashed by hand:
 /// the comment was signed by an earlier writer of id 1, read from HEAD's
-/// history. A comment's writer is read from the history of
-/// `refs/abo/last`, which abo alone moves; its id from the tag its change
-/// adds, where its subject was reworded. In a shallow clone that does not
-/// hold the commit, said so, not "not committed" (MODEL §2.10).
+/// history, and so it was again once abo's next commit took such a
+/// history in. A comment's writer is written under it in the journal by
+/// `abo comment`, and read from there alone: in a shallow clone too
+/// (MODEL §2.10).
 #[test]
-fn a_comments_writer_is_read_from_abos_last_commits_history() {
+fn a_comments_writer_is_read_from_the_journal() {
     let abo = env!("CARGO_BIN_EXE_abo");
     for how in ["reword", "amend", "squash"] {
         let dir = books(&format!("r17-writer-{how}"), &["--vat", "none"]);
@@ -8683,14 +8697,49 @@ fn a_comments_writer_is_read_from_abos_last_commits_history() {
             }
         }
         assert_eq!(r11_writer(&dir, 1), "carol", "{how}");
+        // abo's next commit, by another, takes that history in.
+        r11_as(&dir, "dave", "2027-03-05T10:00:00", &[abo, "comment", "1", "x"]);
+        assert_eq!((r11_writer(&dir, 1), r11_writer(&dir, 2)), ("carol".into(), "dave".into()), "{how}");
         if how == "reword" {
             let shallow = dir.with_extension("shallow");
             let _ = std::fs::remove_dir_all(&shallow);
             git(&dir, &["clone", "-q", "--depth", "1", &format!("file://{}", dir.display()), &shallow.display().to_string()]);
-            let said = ok(&shallow, &["comments"]);
-            assert!(said.contains("shallow clone") && !said.contains("not committed"), "{said}");
+            assert_eq!(r11_writer(&shallow, 1), "carol");
         }
     }
+}
+
+/// Comments an abo before 2026-12-13 wrote, without `; by:`: not as abo
+/// writes them, which holds every change up, and `abo tidy` writes who
+/// wrote each, once, from abo's history (MODEL §2.10).
+#[test]
+fn tidy_writes_an_older_comments_writer_from_history() {
+    let exe = env!("CARGO_BIN_EXE_abo");
+    let dir = books("writer-upgrade", &["--vat", "none"]);
+    r11_as(&dir, "admin", "2027-02-01T10:00:00", &[exe, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
+    r11_as(&dir, "carol", "2027-03-03T10:00:00", &[exe, "comment", "1", "Carol: do not pay"]);
+    // As an older abo wrote it: its lines taken out, in abo's commit.
+    let j = dir.join("journal/2027.journal");
+    let old: String = std::fs::read_to_string(&j).unwrap().lines().filter(|l| !l.starts_with("    ; by:") && !l.starts_with("    ; at:")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&j, old).unwrap();
+    git(&dir, &["add", "journal"]);
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
+    let tree = out(&["write-tree"]);
+    let msg = out(&["log", "-1", "--format=%B"]);
+    let (head, line) = msg.rsplit_once(": abo-tree ").unwrap();
+    let msg = format!("{head}: abo-tree {tree} {}", line.split_whitespace().nth(1).unwrap());
+    r11_as(&dir, "carol", "2027-03-03T10:00:00", &["git", "commit", "-q", "--amend", "-m", &msg]);
+    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
+    assert_eq!(r11_writer(&dir, 1), "");
+    let said = checked(&dir);
+    assert!(said.contains("does not say who wrote it") && said.contains("`abo tidy`"), "{said}");
+    let o = abo(&dir, &["comment", "1", "x"]);
+    assert!(!o.status.success(), "a change waits on tidy");
+    let said = ok(&dir, &["tidy"]);
+    assert!(said.contains("wrote who wrote comment 1, from abo's history"), "{said}");
+    assert_eq!(r11_writer(&dir, 1), "carol");
+    assert!(std::fs::read_to_string(&j).unwrap().contains("    ; by: carol <carol@example.invalid>\n    ; at: 2027-03-03 10:00:00 "));
+    assert_eq!(ok(&dir, &["check"]).trim(), "No problems.");
 }
 
 /// A note on a line of its own above an entry restore puts back, a blank

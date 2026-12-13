@@ -186,15 +186,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     None => return Err(input::not_found(format!("there is no entry {o}"))),
                 }
             }
-            let written = s.written()?;
-            let shallow = s.shallow();
             let all: Vec<_> = s.books.comments.iter().filter(|(_, c)| of.is_none_or(|o| c.of == o)).collect();
-            let at = |id: &usize| written.get(id).and_then(|w| jiff::Timestamp::from_second(w.time).ok());
+            let at = |c: &model::Comment| c.by.as_ref().and_then(|w| jiff::Timestamp::from_second(w.time).ok());
             let json: Vec<_> = all
                 .iter()
                 .map(|(id, c)| {
-                    let w = written.get(id);
-                    serde_json::json!({ "id": id, "of": c.of, "on": model::name(&s.books, c.of), "by": w.map(|w| &w.name), "email": w.map(|w| &w.email), "at": at(id).map(|t| t.to_string()), "text": c.text })
+                    let w = c.by.as_ref();
+                    serde_json::json!({ "id": id, "of": c.of, "on": model::name(&s.books, c.of), "by": w.map(|w| &w.name), "email": w.map(|w| &w.email), "at": at(c).map(|t| t.to_string()), "text": c.text })
                 })
                 .collect();
             emit(cli.json, &serde_json::json!({ "comments": json }), || {
@@ -202,10 +200,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     return "No comments.".to_string();
                 }
                 let block = |(id, c): &(&usize, &model::Comment)| {
-                    let when = at(id).map_or(if shallow { "written in a commit this shallow clone does not hold".into() } else { "not committed".into() }, |t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string());
-                    let by = written.get(id).map_or("", |w| w.name.as_str());
+                    let who = match (at(c), &c.by) {
+                        (Some(t), Some(w)) => format!("{}  {}", t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M"), w.name),
+                        _ => "who wrote it, the journal does not say,".into(),
+                    };
                     let text: String = c.text.lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("\n    {l}") }).collect();
-                    format!("{id}  {when}  {by} on {}{text}", model::name(&s.books, c.of))
+                    format!("{id}  {who} on {}{text}", model::name(&s.books, c.of))
                 };
                 all.iter().map(block).collect::<Vec<_>>().join("\n\n")
             })
@@ -963,14 +963,19 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Tidy => {
             let mut s = Store::open(&here)?;
-            let (commit, rewrote) = s.tidy()?;
+            let (commit, rewrote, signed) = s.tidy()?;
+            let signed = match &signed[..] {
+                [] => String::new(),
+                [one] => format!(", and wrote who wrote comment {one}, from abo's history"),
+                [more @ .., last] => format!(", and wrote who wrote comments {} and {last}, from abo's history", more.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")),
+            };
             let said = gated(&s.root, &s.problems.iter().cloned().chain((!s.problems.is_empty()).then(|| mending(&s))).collect::<Vec<_>>(), &[]);
             let left = match said.split_last() {
                 Some((mend, problems)) => format!("\nThe books still hold problems tidying does not mend:\n  {}\n{mend}", problems.join("\n  ")),
                 None => String::new(),
             };
             emit(cli.json, &serde_json::json!({ "commit": commit, "problems": said.iter().take(s.problems.len()).collect::<Vec<_>>() }), || match &commit {
-                Some(c) => format!("Rewrote {} as abo writes them. Committed {c}.{left}", rewrote.join(", ")),
+                Some(c) => format!("Rewrote {} as abo writes them{signed}. Committed {c}.{left}", rewrote.join(", ")),
                 None => format!("Nothing to tidy.{left}"),
             })
         }

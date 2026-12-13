@@ -773,8 +773,9 @@ A **comment** is a text a person wrote of one bill or one invoice:
 
 ```rust
 struct Comment {
-    of:   EntryId,     // a Bill or an Invoice entry
-    text: Lines,       // not empty; no U+A789 (§7.2)
+    of:   EntryId,         // a Bill or an Invoice entry
+    text: Lines,           // not empty; no U+A789 (§7.2)
+    by:   Option<Writer>,  // name, email, gateway user if any, date
 }
 ```
 
@@ -783,17 +784,15 @@ comment taken out is therefore given again. Nothing but `uncomment` names a
 comment.
 
 Only `comment` and `uncomment` change a comment (§8, P2); abo-web calls
-them. Who wrote a comment, and when, is not in the state: they are the
-author and the author's date of its *writing commit*, the latest commit of
-abo's in the history of `refs/abo/last`, which abo alone moves (§5.4),
-that `comment` made giving the comment's id, as the commit holds them,
-whatever a mailmap says. The id is read from the commit's subject,
-`Comment <id> on …`, or, the commit reworded, from the `; comment:` tag
-its change adds. So a commit of abo's amended, reworded or squashed by
-hand leaves the writer as it was. In a shallow clone a writing commit may
-lie past the history's end: the comment is then said to be written in a
-commit the clone does not hold, not to be not committed. Undo, redo, tidy and `abo restore` give no id, so a comment
-they leave or give back keeps its writer.
+them. Its *writer* is the author, author date and gateway user, if any, of
+the commit `comment` makes, written under it (§7.2), read from there alone,
+kept by undo, redo, tidy and restore; refused if it holds a comma, `<` or
+`>`, which end a tag's value, a name and an email.
+
+Comments an abo before 2026-12-13 wrote lack `; by:`, not as abo writes
+them (§8). `abo tidy` writes it once from the latest commit of abo's in
+`refs/abo/last`'s history that `comment` made giving the id, read from its
+subject or, reworded, its `; comment:` tag; else `; by:` alone (P1).
 
 A comment moves nothing and is not an entry, but it is written in the
 journal, as lines of the block of the entry it is on (§7.2). That entry's
@@ -1003,8 +1002,8 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
-| G-N2 | Who wrote a comment, and when, is the author and date of its writing commit: the latest commit of abo's in HEAD's history that `comment` made giving its id; so the commit that added it, through any undo, redo, tidy or restore since | §2.10, §5.4 | `comments_are_signed_by_their_commit` |
-| G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin; behind the gateway, whoever wrote it is known by their user name, which each commit made for them says | §5 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
+| G-N2 | Who wrote a comment, and when, is the author and date of the commit that added it, as the journal says under it, through any undo, redo, tidy or restore since | §2.10, §7.2 | `comments_are_signed_by_their_commit`, `a_comments_writer_reads_back_as_written` |
+| G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin: behind the gateway, by their user name, its `user:`; else by name and email both | §2.10 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
 | G-N4 | A comment hledger reads in a year's journal or in `accounts.journal` is written back where it was, through every operation and tidy; no rule reads it, and no operation is taken or refused for it | §2.11 | `comments_are_kept_and_read_by_nothing` |
 
 ### Corporate documents
@@ -1979,8 +1978,9 @@ The kind is written as tags, and read back from them:
 | `Reversal` | `reverses: <id>` |
 
 A bill's or an invoice's comments follow its tags, by id: each the tag
-`comment: <id>`, then a line for each line of its text, `    ;   <line>`,
-or `    ;` for a blank one:
+`comment: <id>`; its writer, `by: <name> <<email>>`, `user: <user>` where
+given and `at:` as git's `%ai`, or `by:` alone, abo's tags there alone;
+then a line for each line of its text, `    ;   <line>`, or `    ;` blank:
 
 ```
 2026-11-03 Kowalczyk Office Supplies, printer and office supplies
@@ -1988,6 +1988,8 @@ or `    ;` for a blank one:
     ; bill:
     ; number: 2026-0481
     ; comment: 1
+    ; by: Anna Nowak <anna@example.com>
+    ; at: 2026-11-04 09:12:05 +0100
     ;   Chair goes to equipment꞉ ask the accountant.
     Expenses:General                              897.80 EUR
     ...
@@ -2258,11 +2260,10 @@ or not, and what abo does with what they change otherwise:
   as HEAD holds it (`git rm --cached`, then `git checkout HEAD --`), as
   git's own restore, trusting its cache, writes nothing.
 - **P1. Trees, not histories.** abo compares the files at HEAD, and on
-  disk, with the files at `refs/abo/last`, and reads no other commit: no
-  history of a file, no reflog. How HEAD came to hold what it holds —
-  amended, rebased, reset, squashed — is not abo's to read; what it holds
-  is. One thing that is no comparison is read from HEAD's history: who
-  wrote a comment (§2.10).
+  disk, with the files at `refs/abo/last`, and reads no other commit, no
+  history of a file, no reflog, but once, for comments an older abo wrote
+  (§2.10). How HEAD came to hold what it holds — amended, rebased, reset,
+  squashed — is not abo's to read; what it holds is.
 - **P2. What abo writes, abo alone changes.** These are abo's: every entry
   with an id, and every entry and every price dated on or before
   `company.closed_through`; `abo.toml`; `partners.toml`, `contracts/`, and the indexes; an invoice's
