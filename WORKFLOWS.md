@@ -774,6 +774,7 @@ wrong and stuck findings, each verified before it is counted):
 | 16, 8876068 | 10 | 4 (40%) | 2 | 8 |
 | 17, ff26462 | 6 | 5 (83%) | 1 | 5 |
 | 18, d7f9d4b | 9 | 8 (89%) | 1 | 8 |
+| 19, c0b47d9 | 15 | 13 (87%) | 2 | 7 |
 
 **Families**, as of 2026-12-07:
 
@@ -915,6 +916,44 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 19, on the foundation (c0b47d9): found 2026-12-13
+
+The first round on books that are the replay of `abo.log`. A year of every
+operation replayed exactly (no cache, another day, a fresh clone, the log
+and documents alone), and real books upgraded with every report equal.
+Fifteen findings, each reproduced twice, all of the new foundation:
+
+1. In a copy without refs/abo/last (a clone), a committed hand edit of
+   abo.log: an edit of the last line is the books (a receivable of 1 000
+   against an invoice of 100); an edit above it makes restore cut every
+   later line and issue an invoice number again; a cut-short last line
+   replays into a broken invoice, every change refused; two copies merged
+   take out each other's line forever. A missing abo.toml or abo.log stops
+   every command, restore too.
+2. After a reset to before `abo upgrade`, restore commits books without
+   opening.json and cannot put it back.
+3. The old abo, run on upgraded books, issues an invoice the new abo issues
+   again.
+4. `abo undo` right after a restore undoes the restore, a filed scan with it.
+5. The inbox offers commands that are refused: two alike entries, an entry
+   on the payable or receivable (`abo pay`, `abo book-invoice` named
+   nowhere), an undeclared account.
+6. `abo upgrade` drops notes above a typed entry, and in main.journal,
+   abo.toml and partners.toml.
+7. abo-web reads the books while a terminal change runs: the change fails
+   on git's index.lock, the page says the books were changed outside abo.
+
+**To mend**, by mechanism (the user's decision for 1: the commits guard
+the log):
+- The last commit that changed abo.log is abo's: its message holds the
+  log's last line. Else the log is a hand change in every copy, and restore
+  takes abo.log, and the opening and documents, from the last commit of
+  abo's that changed it; it never cuts committed lines (1, 2, 4).
+- Upgraded books are refused by the old reader (3).
+- An offered command is the operation tried on the books (5).
+- Every note is carried, wherever it stood (6).
+- A read takes no lock of git's (7).
 
 ## Swarm round 18, on d7f9d4b: found 2026-12-13
 
