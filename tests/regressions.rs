@@ -218,6 +218,19 @@ fn from_before(dir: &Path) {
     git(dir, &["update-ref", "refs/abo/last", "HEAD"]);
 }
 
+/// No commit of the books' history holds abo.log, as none of an abo before
+/// the log did: taken out of each, and of the files on disk.
+fn logless(dir: &Path) {
+    let o = Command::new("git")
+        .args(["filter-branch", "-f", "--index-filter", "git rm -q --cached --ignore-unmatch abo.log", "HEAD"])
+        .env("FILTER_BRANCH_SQUELCH_WARNING", "1")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let _ = std::fs::remove_file(dir.join("abo.log"));
+}
+
 /// The books as `abo upgrade` would leave them had the abo before the log
 /// kept them with abo's files as `edit` changes them: their opening those
 /// files, their log its one line (MODEL §9). How books come to hold a
@@ -6204,10 +6217,10 @@ fn upgrade_writes_an_older_comments_writer_from_history() {
     r11_as(&dir, "admin", "2027-02-01T10:00:00", &[exe, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
     r11_as(&dir, "carol", "2027-03-03T10:00:00", &[exe, "comment", "1", "Carol: do not pay"]);
     // As an older abo wrote it: no writer's lines, and no log.
+    logless(&dir);
     let j = dir.join("journal/2027.journal");
     let old: String = std::fs::read_to_string(&j).unwrap().lines().filter(|l| !l.starts_with("    ; by:") && !l.starts_with("    ; at:")).map(|l| format!("{l}\n")).collect();
     std::fs::write(&j, old).unwrap();
-    git(&dir, &["rm", "-q", "abo.log"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
     git(&dir, &["add", "journal", "abo.toml"]);
@@ -6550,7 +6563,7 @@ fn upgrade_carries_every_note_to_the_hand_journal() {
     ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
     ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
     // As an abo before the log kept them: no log, its last commit named by its tree.
-    git(&dir, &["rm", "-q", "abo.log"]);
+    logless(&dir);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
     git(&dir, &["add", "abo.toml"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
@@ -6582,7 +6595,7 @@ fn upgrade_carries_every_note_to_the_hand_journal() {
 #[test]
 fn upgrade_of_notes_alone_says_so() {
     let dir = books("r19-upgrade-notes-alone", &["--vat", "none"]);
-    git(&dir, &["rm", "-q", "abo.log"]);
+    logless(&dir);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
     git(&dir, &["add", "abo.toml"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
@@ -6594,4 +6607,164 @@ fn upgrade_of_notes_alone_says_so() {
     by_hand(&dir, "a note");
     let said = ok(&dir, &["upgrade"]);
     assert!(said.contains("journal/hand.journal: 1 note, written there; kept there for you") && !said.contains("typed by hand"), "{said}");
+}
+
+// ---- round 20: the upgrade ----
+
+/// The books as an abo before the log kept them, from books the new abo
+/// made, `abo.toml` as `config` changes it: no commit holding a log, the
+/// last commit named as that abo named its own, by its tree.
+fn before_log(dir: &Path, config: impl Fn(String) -> String) {
+    logless(dir);
+    std::fs::write(dir.join("abo.toml"), config(read(dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1))).unwrap();
+    git(dir, &["add", "abo.toml"]);
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(dir).output().unwrap().stdout).unwrap().trim().to_string();
+    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
+    git(dir, &["commit", "-q", "--amend", "-m", &msg]);
+    git(dir, &["update-ref", "refs/abo/last", "HEAD"]);
+}
+
+/// Notes inside an entry abo wrote, on its description, under its tags and
+/// on a posting: the upgrade refused them and named the old abo's restore,
+/// which deletes them. Carried to the hand journal (MODEL §9).
+#[test]
+fn upgrade_carries_the_notes_inside_abos_entries() {
+    let dir = books("r20-entry-notes", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-06-30", "--desc", "Bank fees", "Expenses:General 35", "Assets:Bank"]);
+    before_log(&dir, |t| t);
+    let j = read(&dir, "journal/2027.journal");
+    let j = j.replacen("2027-06-30 Bank fees\n", "2027-06-30 Bank fees  ; NOTE-G: refund promised\n", 1);
+    let j = j.replacen("    ; id: 1\n", "    ; id: 1\n    ; NOTE-A: disputed\n", 1);
+    let at = j.find("    Assets:Bank").unwrap();
+    let end = at + j[at..].find('\n').unwrap();
+    let j = format!("{}  ; NOTE-P: the bank's side{}", &j[..end], &j[end..]);
+    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
+    by_hand(&dir, "notes on the bank fees");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("1 note, written there"), "{said}");
+    let hand = read(&dir, "journal/hand.journal");
+    assert!(hand.contains("; in entry 1:\n;   NOTE-G: refund promised\n;   NOTE-A: disputed\n;   NOTE-P: the bank's side\n"), "{hand}");
+    assert!(checked(&dir).contains("No problems"));
+}
+
+/// A note in an agreement's TOML file was dropped by the upgrade, said
+/// nowhere. Carried, by its file and line.
+#[test]
+fn upgrade_carries_the_notes_in_an_agreements_file() {
+    let dir = books("r20-contract-notes", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    ok(&dir, &["agreement", "add", "support", "--partner", "acme", "--from", "2027-01-01"]);
+    before_log(&dir, |t| t);
+    let c = read(&dir, "contracts/support.toml");
+    let c = format!("# NOTE-J: renewal in March\n{}", c.replacen("status = \"active\"", "status = \"active\"  # NOTE-K: Bruno signed", 1));
+    assert!(c.contains("NOTE-K"), "{c}");
+    std::fs::write(dir.join("contracts/support.toml"), c).unwrap();
+    by_hand(&dir, "notes in the agreement");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("2 notes, written there"), "{said}");
+    let hand = read(&dir, "journal/hand.journal");
+    assert!(hand.contains("; in contracts/support.toml, at line 1:\n;   NOTE-J: renewal in March\n"), "{hand}");
+    assert!(hand.contains(";   NOTE-K: Bruno signed\n"), "{hand}");
+    assert!(!read(&dir, "contracts/support.toml").contains("NOTE-"));
+}
+
+/// An entry typed by hand into the closed period: the upgrade refused it
+/// and named the old abo's restore, which deletes it. Carried to the hand
+/// journal with the note above it.
+#[test]
+fn upgrade_carries_an_entry_typed_into_the_closed_period() {
+    let dir = books("r20-closed-typed", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t.replacen("[company]\n", "[company]\nclosed_through = \"2027-12-31\"\n", 1));
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n; NOTE-Q: forgot this in June\n2027-06-20 Train\n    Expenses:General   33.00 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "late hand entry");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("1 entry typed by hand and 1 note"), "{said}");
+    let hand = read(&dir, "journal/hand.journal");
+    assert!(hand.contains("with the note above it:\n; NOTE-Q: forgot this in June\n2027-06-20 Train\n"), "{hand}");
+    assert!(!read(&dir, "journal/2027.journal").contains("Train"));
+}
+
+/// Upgraded, an invoice issued, then both commits reverted by hand: a
+/// second upgrade gave the books a new log, and the invoice's number again.
+/// Refused wherever a log is: in abo's last commit, or in HEAD's history.
+#[test]
+fn upgrade_refuses_where_a_log_was() {
+    let dir = books("r20-log-was", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    before_log(&dir, |t| t);
+    ok(&dir, &["upgrade"]);
+    ok(&dir, &["invoice", "--to", "acme", "--date", "2027-01-20", "--item", "1|200|Work"]);
+    git(&dir, &["revert", "--no-edit", "HEAD~2..HEAD"]);
+    assert!(!dir.join("abo.log").exists());
+    refused(&dir, &["upgrade"], "`abo restore`");
+    // In a clone, no refs/abo/last: HEAD's history holds it still.
+    git(&dir, &["update-ref", "-d", "refs/abo/last"]);
+    refused(&dir, &["upgrade"], "in the history of HEAD");
+}
+
+/// In a shallow clone the upgrade signed no comment, said nowhere: refused,
+/// naming the command that fetches the history.
+#[test]
+fn upgrade_refuses_a_shallow_clone() {
+    let dir = books("r20-shallow", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t);
+    let copy = dir.parent().unwrap().join("shallow");
+    let o = Command::new("git").args(["clone", "-q", "--depth", "1"]).arg(format!("file://{}", dir.display())).arg(&copy).output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    git(&copy, &["config", "user.name", "t"]);
+    git(&copy, &["config", "user.email", "t@example.invalid"]);
+    refused(&copy, &["upgrade"], "`git fetch --unshallow`");
+    assert!(!copy.join("abo.log").exists());
+}
+
+/// Ctrl-C just after the upgrade's commit lost the entries typed by hand:
+/// the hand journal was written after it. Now the commit holds it, and the
+/// refs move at once: stopped before, the books are as they were; Ctrl-C
+/// is ignored while they move and the files are written; killed after,
+/// HEAD holds the whole upgrade.
+#[test]
+fn upgrade_stopped_leaves_the_old_books_or_the_whole_upgrade() {
+    let hook = |dir: &Path, body: &str| {
+        let p = dir.join(".git/hooks/reference-transaction");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\nexit 0\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let typed = |name: &str| {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
+        before_log(&dir, |t| t);
+        std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n; NOTE: the red folder\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n").unwrap();
+        by_hand(&dir, "taxi, by hand");
+        dir
+    };
+    // Stopped before the refs move: the books as they were.
+    let dir = typed("r20-stop-before");
+    let head = git_out(&dir, &["rev-parse", "HEAD"]);
+    hook(&dir, "[ \"$1\" = prepared ] && exit 1");
+    assert!(!abo(&dir, &["upgrade"]).status.success());
+    assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
+    assert!(!dir.join("journal/hand.journal").exists() && !dir.join("abo.log").exists());
+    std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
+    ok(&dir, &["upgrade"]);
+    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
+    // Ctrl-C while they move: the whole upgrade, on disk too.
+    let dir = typed("r20-stop-int");
+    hook(&dir, "[ \"$1\" = prepared ] && kill -INT $(ps -o ppid= -p $PPID)");
+    ok(&dir, &["upgrade"]);
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
+    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
+    // Killed once they moved: HEAD holds the whole upgrade, the hand
+    // journal with it, and a second upgrade is refused.
+    let dir = typed("r20-stop-kill");
+    hook(&dir, "[ \"$1\" = committed ] && kill -KILL $(ps -o ppid= -p $PPID)");
+    assert!(!abo(&dir, &["upgrade"]).status.success());
+    std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
+    assert!(git_out(&dir, &["show", "HEAD:journal/hand.journal"]).contains("; NOTE: the red folder\n2027-03-01 Taxi\n"));
+    assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("abo init --from=opening.json"));
+    refused(&dir, &["upgrade"], "in HEAD");
 }

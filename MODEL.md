@@ -800,7 +800,8 @@ then.
 
 **The hand journal** is the file `journal/hand.journal`, the person's own:
 entries they have typed and abo has not yet booked. abo never writes it,
-commits it or takes it out, and the state holds nothing of it. No journal
+commits it or takes it out, but `abo upgrade`, whose one commit writes it
+new (§9); the state holds nothing of it. No journal
 includes it and no report reads it: its entries count in nothing until abo
 books them.
 
@@ -903,7 +904,7 @@ not in the books.
 | G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already, one entry of abo's for each typed | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, but the upgrade's commit, which writes it new (§9), and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already, one entry of abo's for each typed | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
@@ -1958,7 +1959,8 @@ the state holds the hash of each, so abo can tell one that is missing or
 changed.
 
 Every file above but the hand journal is committed with the change that
-writes it, by abo; the hand journal, by whoever keeps it.
+writes it, by abo; the hand journal, by whoever keeps it, once `abo
+upgrade` has committed it new (§9).
 
 ### 7.2 An entry
 
@@ -2309,25 +2311,35 @@ and comparisons with git's history.
 
 ## 9. Books from before
 
-Books kept before the log have no `abo.log`: none on disk, in HEAD, or
-in abo's last commit (§5.4). Every command but `abo upgrade`
-refuses them, naming it. `abo upgrade` gives them a log, in one commit:
+Books kept before the log have no `abo.log`: none on disk, in HEAD, in
+abo's last commit (§5.4), or in any commit of HEAD's history. Every command
+but `abo upgrade` refuses them, naming it. `abo upgrade` refuses books
+where a log is in any of those four places, naming `abo restore`: such books
+are the replay of that log, and a second log would give its ids and numbers
+again. It refuses a shallow clone, naming `git fetch --unshallow`: its
+history is too short to sign comments by (3). Otherwise it gives the books a
+log, in one commit:
 
 1. It reads them as the abo before the log did, and refuses where that abo
    would refuse a change, but for text not as it writes it, notes, and
-   entries typed by hand: a difference from its last commit, two lines of
-   history, a rule broken, a change not committed. Those are mended first,
-   with that abo.
+   entries typed by hand, wherever they stand, in the closed period too: a
+   difference from its last commit, two lines of history, a rule broken, a
+   change not committed. Those are mended first, with that abo.
 2. It writes the hand journal, new: each entry typed by hand, its lines as
    typed, for the person to book (§2.11), then each note, as an hledger
-   comment that says where it stood (`; above entry 412:`, `; on account
-   Assets:Bank:`). A **note** here is a line of a journal, `abo.toml` or
-   `partners.toml` that holds what hledger or TOML reads as a comment, and
-   that the abo before would not write back from the state it read with
-   its notes; consecutive such lines are one note, said by its file and
-   first line (`; in journal/main.journal, at line 1:`). A note on the
-   lines just above an entry typed by hand is written above that entry, as
-   typed. What it says counts each, the entries typed and the notes.
+   comment that says where it stood. A **note** here is a line of a file
+   abo wrote that holds what hledger or TOML reads as a comment, and that
+   the abo before would not write back from the state it read. The files abo wrote that hold comments are the journals,
+   `abo.toml`, `partners.toml` and each agreement's `contracts/<id>.toml`;
+   its indexes and an invoice's JSON hold none. A note inside an entry of
+   abo's, on its description, under its tags or on a posting, is said by
+   that entry (`; in entry 412:`); one on the lines just above it, by the
+   same (`; above entry 412:`); one on a declaration, by what it declares
+   (`; on account Assets:Bank:`). Every other is said by its file and first
+   line (`; in contracts/acme.toml, at line 1:`), consecutive lines one
+   note. A note on the lines just above an entry typed by hand is written
+   above that entry, as typed. What it says counts each, the entries typed
+   and the notes.
 3. It signs a comment an abo before 2026-12-13 wrote without its writer
    from abo's history, as that abo's `abo tidy` did; one that history cannot
    sign keeps none.
@@ -2338,6 +2350,13 @@ refuses them, naming it. `abo upgrade` gives them a log, in one commit:
    hash its file field (§5.4), and writes abo's files from the log:
    `abo.toml` among them, whose first line an abo before the log refuses
    (§7.5).
+
+The commit holds every file of 2 to 5, the hand journal among them. It is
+made in git's store alone; then HEAD and abo's last commit are set to it in
+one transaction of git's, and the files on disk are written from it. Ctrl-C
+is ignored from that transaction until the files are written. The books are
+therefore, at any point the upgrade stops, either as they were or with HEAD
+holding the whole upgrade.
 
 Replay reads the opening with `parse`, which reads a comment's writer
 written under its tag, `; by: <name> <<email>>`, `; user: <user>` and `;
