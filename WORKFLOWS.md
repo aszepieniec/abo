@@ -960,6 +960,16 @@ the author walk, import and the reports held.
   (6); a payment is a write-off by abo's one test, the exchange accounts
   aside, in abo and abo-web alike (2).
 
+**Mended** so: every `abo` command any advice names, in check's lines
+and in refusals, tried on a copy before it is named, else named with what
+it runs after or not at all (`src/cli/offers.rs`); restore moving HEAD
+forward over abo's own change staged; `company.currency` refused while a
+period is closed (f8db9e9); a thing held valued at one price for its line
+and its difference; `Books::writes_off`, one test of a write-off (5fa7e6c).
+Not mended, by the user's decision of 2026-12-13 (Redesign A): 1 and 10,
+moot once every line inside an entry abo wrote is abo's. Rough, left:
+check over a protected difference takes about 1 s more, the offers tried.
+
 ## Swarm round 15, on 07a0eea: found 2026-12-12
 
 Three findings wrong, none stuck, each reproduced twice; two brought by
