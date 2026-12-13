@@ -21,8 +21,9 @@ pub mod tests;
 pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
+pub(crate) use explain::shown;
 pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
-pub use text::{comment_text, unsigned, tag_end, TIDY_BACK, formed, roles, Role, hand_ids, posted, parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
+pub use text::{parse, render, render_signed, Files, TAGS};
 
 pub use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -67,87 +68,6 @@ pub struct Books {
     /// Accounts moved, still declared where entries name them, each with
     /// the one it was moved to: nothing new is booked to them (N15).
     pub moved: BTreeMap<Account, Account>,
-    /// What hledger reads as a comment in a journal, kept where it was
-    /// written, and read by nothing abo does (§2.11).
-    pub notes: Notes,
-}
-
-/// The journals' comments, which abo keeps and reads nothing of (MODEL.md
-/// §2.11). Each line is held as written after its `;`, but those of a line
-/// of its own between entries or declarations, held whole.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Notes {
-    /// An entry's, by its id.
-    pub entries: BTreeMap<EntryId, EntryNotes>,
-    /// The lines of their own after the last entry of a year's journal.
-    pub ends: BTreeMap<i16, Vec<String>>,
-    /// A declaration's, in journal/accounts.journal.
-    pub decls: BTreeMap<Decl, DeclNotes>,
-    /// The lines of their own after the last declaration.
-    pub decls_end: Vec<String>,
-}
-
-/// An entry's comments: the lines of their own above it, its own comment,
-/// and its postings', by their place in it from 0.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct EntryNotes {
-    pub before: Vec<String>,
-    pub on: Said,
-    pub postings: BTreeMap<usize, Said>,
-}
-
-/// A comment as hledger reads one of an entry or a posting: on its line,
-/// then on the indented lines under it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Said {
-    pub inline: Option<String>,
-    pub lines: Vec<String>,
-}
-
-impl Said {
-    pub fn is_empty(&self) -> bool {
-        self.inline.is_none() && self.lines.is_empty()
-    }
-}
-
-impl EntryNotes {
-    pub fn is_empty(&self) -> bool {
-        self.before.is_empty() && self.on.is_empty() && self.postings.values().all(Said::is_empty)
-    }
-}
-
-/// A declaration in journal/accounts.journal.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Decl {
-    Account(Account),
-    Commodity(Commodity),
-    Price(Commodity, Date),
-}
-
-/// A declaration's comments: the lines of their own above it, and its own.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclNotes {
-    pub before: Vec<String>,
-    pub inline: Option<String>,
-}
-
-impl Notes {
-    /// Those of a declaration the books no longer hold, taken out with it:
-    /// its lines of their own go to the end of the file, so that none is
-    /// lost. An entry is never taken out but by undo, which gives back the
-    /// books before it, its comments with them.
-    pub fn prune(&mut self, m: &Books) {
-        let held = |d: &Decl| match d {
-            Decl::Account(a) => m.accounts.contains(a),
-            Decl::Commodity(c) => m.commodities.contains_key(c),
-            Decl::Price(c, d) => m.prices.contains_key(&(c.clone(), *d)),
-        };
-        let gone: Vec<Decl> = self.decls.keys().filter(|d| !held(d)).cloned().collect();
-        for d in gone {
-            let n = self.decls.remove(&d).unwrap_or_default();
-            self.decls_end.extend(n.before);
-        }
-    }
 }
 
 /// What someone said of a bill or an invoice: written under its entry,
@@ -196,11 +116,10 @@ impl Writer {
         (w.at() == at && w.by() == by && w.unwritable().is_none()).then_some(w)
     }
 
-    /// What of theirs the journal cannot hold as a tag's value, if
-    /// anything: a comma, which ends one, `<` or `>`, which end a name and
-    /// an email, or a character that does not show.
+    /// What of theirs no line of the log can hold, if anything: a tab,
+    /// which ends a field, or a newline, which ends the line (MODEL §5.4).
     pub fn unwritable(&self) -> Option<&str> {
-        let bad = |t: &str| t.chars().any(|c| matches!(c, ',' | '<' | '>') || c.is_control());
+        let bad = |t: &str| t.contains(['\t', '\n', '\r']);
         [&self.name, &self.email].into_iter().chain(&self.user).map(String::as_str).find(|t| bad(t))
     }
 
@@ -1020,7 +939,6 @@ impl Books {
             agreements: BTreeMap::new(),
             comments: BTreeMap::new(),
             moved: BTreeMap::new(),
-            notes: Notes::default(),
         }
     }
 

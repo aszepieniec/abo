@@ -332,9 +332,8 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
     let log = store::lines(&books);
     prop_assert_eq!(log.len(), changes);
     let history = crate::repo::git_in(&books, &["log", "--format=%h"]).unwrap();
-    for l in &log {
-        let c = l["commit"].as_str().unwrap_or_default();
-        prop_assert!(!c.is_empty() && history.lines().any(|h| h.starts_with(c) || c.starts_with(h)), "the log names {} and git has no such commit", c);
+    for c in store::Store::open(&books).unwrap().commits(1, log.len()) {
+        prop_assert!(!c.is_empty() && history.lines().any(|h| h.starts_with(c.as_str()) || c.starts_with(h)), "the log names {} and git has no such commit", c);
     }
 }
 
@@ -884,66 +883,72 @@ fn reports_read_the_books_as_the_model_does(#[strategy(plan())] plan: Vec<Step>)
     }
 }
 
-/// §8 through the commands: after a hand edit, `abo check` fails exactly
-/// when the books hold a problem, and a change made on top of it brings no
-/// problem of its own; `abo tidy` mends what is only not as abo writes it.
+/// §8 through the commands: a hand edit, committed by hand, changes
+/// nothing in the books, which are the log's; `abo check` fails for it; `abo restore` writes the files again
+/// with no line of the log, and after it nothing is wrong.
 #[proptest(cases(24))]
-fn hand_edits_are_checked_and_tidied(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
+fn hand_edits_are_checked_and_restored(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
     let (_parent, books, today) = after(&plan);
     let m = store::Store::open(&books).unwrap().books;
+    let lines = store::lines(&books).len();
     let f = mt::edited(&m, &file, &edit);
     for (rel, text) in &f {
         std::fs::write(books.join(rel), text).unwrap();
     }
     crate::repo::git_in(&books, &["commit", "-qam", "A hand edit"]).unwrap();
-    let (state, problems) = model::read(&f);
+    let s = store::Store::open(&books).unwrap();
+    prop_assert_eq!(&s.books, &m, "a hand edit changed the books");
+    prop_assert!(!s.problems.is_empty(), "a hand edit is no problem");
     let check = abo(&books, today, &args(&["check"]));
-    let opens = store::Store::open(&books);
-    match &opens {
-        Err(_) => prop_assert!(!check.ok),
-        Ok(s) => prop_assert_eq!(check.ok, s.problems.is_empty(), "{:?}", s.problems),
+    prop_assert!(!check.ok);
+    let restore = abo(&books, today, &args(&["restore"]));
+    prop_assert!(restore.ok, "{:?} {}", restore.json, restore.stderr);
+    let s = store::Store::open(&books).unwrap();
+    prop_assert_eq!(&s.books, &m);
+    prop_assert_eq!(s.problems, Vec::<String>::new());
+    prop_assert_eq!(store::lines(&books).len(), lines, "restore added a line");
+    prop_assert!(abo(&books, today, &args(&["check"])).ok);
+}
+
+/// M-1: each problem abo reports after a hand edit names a file that is
+/// there, and a line of it that is there where it names one.
+#[proptest(cases(24))]
+fn problems_name_lines_that_are_there(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
+    let (_parent, books, _) = after(&plan);
+    let m = store::Store::open(&books).unwrap().books;
+    let f = mt::edited(&m, &file, &edit);
+    for (rel, text) in &f {
+        std::fs::write(books.join(rel), text).unwrap();
     }
-    if problems.is_empty() {
-        return Ok(());
+    let s = store::Store::open(&books).unwrap();
+    for p in &s.problems {
+        let Some((name, rest)) = p.split_once(':') else { continue };
+        if !name.contains('/') && !name.contains('.') {
+            continue;
+        }
+        prop_assert!(books.join(name).exists() || p.contains("missing"), "{} names no file that is there", p);
+        let Some(line) = rest.split(':').next().and_then(|l| l.parse::<usize>().ok()) else { continue };
+        let n = f.get(name).map_or(0, |t| t.lines().count());
+        prop_assert!((1..=n.max(1)).contains(&line), "{} names line {} of {} lines", p, line, n);
     }
-    let post = abo(&books, today, &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
-    // An entry mends nothing: on books that break a rule, it is refused.
-    let held = state.as_ref().map(model::check).unwrap_or_default();
-    prop_assert!(held.is_empty() || !post.ok, "a change that mends nothing was made on top of {:?}", problems);
-    if post.ok {
-        let now = model::check(&store::Store::open(&books).unwrap().books);
-        prop_assert!(now.is_empty(), "a change on top of {:?} brought {:?}", problems, now);
-        // Taken back as the test made it.
-        crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+}
+
+/// §8: `abo restore` is idempotent: run on books it wrote, it writes
+/// nothing, and commits nothing.
+#[proptest(cases(12))]
+fn restoring_is_idempotent(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
+    let (_parent, books, today) = after(&plan);
+    let m = store::Store::open(&books).unwrap().books;
+    for (rel, text) in &mt::edited(&m, &file, &edit) {
+        std::fs::write(books.join(rel), text).unwrap();
     }
-    let tidy = abo(&books, today, &args(&["tidy"]));
-    // What differs from abo's last commit in what abo alone writes: tidy
-    // waits on it, and `abo restore` puts it back (§8, P3).
-    if opens.as_ref().is_ok_and(|s| s.problems.iter().any(|p| store::holds_up(p))) {
-        let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
-        prop_assert!(!tidy.ok && said.contains("`abo restore`"), "{:?} {}", tidy.json, tidy.stderr);
-        let restore = abo(&books, today, &args(&["restore"]));
-        prop_assert!(restore.ok, "{:?} {}", restore.json, restore.stderr);
-        let left = store::Store::open(&books).map(|s| s.problems).unwrap_or_default();
-        prop_assert!(!left.iter().any(|p| store::holds_up(p)), "{:?}", left);
-        return Ok(());
-    }
-    // A line hledger reads as a comment, say a `; next id:` edited, abo
-    // keeps nowhere: tidy refuses to drop what it says, and names it.
-    // Or one the store finds from git: an invoice taken out by hand, say.
-    let note = problems.iter().any(|p| store::waits(p)) || opens.as_ref().is_ok_and(|s| s.problems.iter().any(|p| store::waits(p)));
-    let only_layout = state.as_ref().is_some_and(|s| model::check(s).is_empty()) && !note;
-    if note && opens.is_ok() {
-        let said = tidy.json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
-        prop_assert!(!tidy.ok && said.contains("would drop what these lines say"), "{:?} {}", tidy.json, tidy.stderr);
-    }
-    if only_layout && opens.is_ok() {
-        prop_assert!(tidy.ok, "{:?} {} {:?}", tidy.json, tidy.stderr, problems);
-        let after = abo(&books, today, &args(&["check"]));
-        let left = store::Store::open(&books).unwrap().problems;
-        prop_assert_eq!(after.ok, left.is_empty(), "{:?}", left);
-        prop_assert!(left.iter().all(|p| !p.contains("not as abo writes it")), "{:?}", left);
-    }
+    prop_assert!(abo(&books, today, &args(&["restore"])).ok);
+    let head = crate::repo::git_in(&books, &["rev-parse", "HEAD"]).unwrap();
+    let files = store::text_files(&books).unwrap();
+    prop_assert_eq!(&files, &model::render(&m));
+    prop_assert!(!abo(&books, today, &args(&["restore"])).ok, "nothing to write again");
+    prop_assert_eq!(crate::repo::git_in(&books, &["rev-parse", "HEAD"]).unwrap(), head);
+    prop_assert_eq!(store::text_files(&books).unwrap(), files);
 }
 
 /// §8: what `abo check` offers to mend a hand edit with, each command at
@@ -968,7 +973,7 @@ fn every_command_check_offers_runs(#[strategy(plan())] plan: Vec<Step>, file: pr
         }
         let copy = books.with_extension("try");
         let _ = std::fs::remove_dir_all(&copy);
-        prop_assert!(crate::cli::copy_books(&books, &copy).is_ok());
+        prop_assert!(copy_books(&books, &copy).is_ok());
         let r = run(&copy, &argv);
         let _ = std::fs::remove_dir_all(&copy);
         prop_assert!(r.status.success(), "check offered `{}`, which is refused: {}\n{}", cmd, String::from_utf8_lossy(&r.stderr), said);
@@ -1226,34 +1231,6 @@ fn each_commit_holds_its_line(#[strategy(plan())] plan: Vec<Step>) {
     prop_assert_eq!(seen, crate::repo::git_in(&books, &["rev-list", "--count", "HEAD"]).unwrap().trim().parse::<usize>().unwrap());
 }
 
-/// A newline in a command's word is written `\n`, the command one line of
-/// its commit. Commits made before held the newline itself, the command
-/// over two lines: the log reads those back whole, and undo takes them back.
-#[test]
-fn a_command_over_two_lines_is_read_whole() {
-    let (_parent, books) = opened();
-    // A field of one line, given only a newline, which is trimmed to
-    // nothing: a field of several lines is a flag a line already, and a
-    // hidden character inside a field is refused (I-C1).
-    let country = "\n";
-    assert!(abo(&books, start(), &args(&["company", "--country=Exampleland"])).ok);
-    let o = abo(&books, start(), &args(&["company", &format!("--country={country}")]));
-    assert!(o.ok, "{}", o.stderr);
-    let body = crate::repo::git_in(&books, &["log", "-1", "--format=%B"]).unwrap();
-    assert!(body.contains("abo company $'--country=\\n'"), "{body}");
-    let tree = crate::repo::git_in(&books, &["rev-parse", "HEAD^{tree}"]).unwrap();
-    let old = format!("Change the company's details\n\nabo company '--country=\n'\n: abo-tree {}\n", tree.trim());
-    // Dated as abo dated it, as a commit made before was: not remade.
-    let at = crate::repo::git_in(&books, &["log", "-1", "--format=%aI"]).unwrap().trim().to_string();
-    crate::repo::git_env(&books, &["commit", "-q", "--amend", "-m", &old], &[("GIT_COMMITTER_DATE", at)]).unwrap();
-    // Books from before, which kept no refs/abo/last.
-    crate::repo::git_in(&books, &["update-ref", "-d", store::LAST]).unwrap();
-    let last = store::lines(&books).pop().unwrap();
-    assert_eq!(last["argv"], serde_json::json!(["company", format!("--country={country}")]));
-    assert_eq!(last["what"], "Change the company's details");
-    assert_eq!(store::Store::open(&books).unwrap().undo_refused().unwrap(), None);
-}
-
 /// The balance sheet comes out nil, whatever the books hold: exchanges at a
 /// cost, VAT, payments in another commodity.
 #[proptest(cases(12))]
@@ -1381,11 +1358,12 @@ fn an_unreadable_date_exits_2(#[strategy("[a-z0-9 -]{0,10}")] junk: String, #[st
     prop_assert_eq!(o.code, Some(2), "{:?}: {}", argv, o.stderr);
 }
 
-/// G-N2: who wrote a comment, and when, is the author and date of the commit
-/// that added it, as written under it — whoever comments after, and whatever
-/// is taken out around it.
+/// G-N2: who wrote a comment, and when, is the writer and date of the log
+/// line that added it — whoever comments after, through any undo, redo or
+/// restore, and read again from the log alone, the state kept in `.abo/`
+/// taken out.
 #[test]
-fn comments_are_signed_by_their_commit() {
+fn comments_are_signed_by_their_line() {
     let (_parent, books) = opened();
     let o = abo(&books, start(), &args(&["bill", "--desc", "Pens", "--", "Expenses:Hosting=12.00", "Liabilities:Payable=-12.00"]));
     assert!(o.ok, "{}", o.stderr);
@@ -1412,6 +1390,9 @@ fn comments_are_signed_by_their_commit() {
     comment("Eve", "1764608400 +0100", &["undo"]);
     comment("Fay", "1764612000 +0100", &["undo"]);
     comment("Gil", "1764615600 +0100", &["undo"]);
+    std::fs::write(books.join("journal/2025.journal"), "").unwrap();
+    comment("Hal", "1764619200 +0100", &["restore"]);
+    std::fs::remove_dir_all(books.join(".abo")).unwrap();
     let o = abo(&books, start(), &args(&["comments"]));
     let got: Vec<(u64, String, String, String)> = o.json.unwrap()["comments"]
         .as_array()
@@ -1441,7 +1422,7 @@ fn every_command_abo_suggests_reads() {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") && !["tests.rs", "cli_tests.rs"].contains(&p.file_name().unwrap().to_str().unwrap()) {
+            } else if p.extension().is_some_and(|x| x == "rs") && !["tests.rs", "cli_tests.rs"].contains(&p.file_name().unwrap().to_str().unwrap()) && !p.to_string_lossy().contains("/upgrade/") {
                 files.push(p);
             }
         }
@@ -1856,4 +1837,189 @@ fn the_books_do_not_read_corporate() {
     let inside = store::Store::open(&books.join("corporate/x")).unwrap();
     assert_eq!(inside.root, books.canonicalize().unwrap());
     assert!(abo(&books.join("corporate/x"), start(), &args(&["check"])).ok);
+}
+
+/// What `from` holds, copied into `to`, which is there, over what it holds;
+/// the names in `skip` left out at the top. A file or directory that cannot
+/// be read is made, empty, with its permissions, as abo would find it; a
+/// fifo or a socket is left out, as nothing abo reads.
+fn copy_into(from: &std::path::Path, to: &std::path::Path, skip: &[&str]) -> std::io::Result<()> {
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if skip.iter().any(|s| e.file_name() == *s) {
+            continue;
+        }
+        let (kind, target) = (e.file_type()?, to.join(e.file_name()));
+        if kind.is_dir() {
+            if !target.is_dir() {
+                std::fs::create_dir(&target)?;
+            }
+            if let Err(err) = copy_into(&e.path(), &target, &[]) {
+                if err.kind() != std::io::ErrorKind::PermissionDenied {
+                    return Err(err);
+                }
+            }
+            std::fs::set_permissions(&target, e.metadata()?.permissions())?;
+        } else if kind.is_file() {
+            if std::fs::copy(e.path(), &target).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
+                std::fs::File::create(&target)?;
+                std::fs::set_permissions(&target, e.metadata()?.permissions())?;
+            }
+        } else if kind.is_symlink() {
+            return Err(std::io::Error::other(format!("{} is a link", e.path().display())));
+        }
+    }
+    Ok(())
+}
+
+/// The books at `root` copied to `to`, made new and private, with a git
+/// repository of their own: where `.git` names one elsewhere, as a
+/// worktree's does, that one is copied, so that nothing done to the copy
+/// reaches the books' history. Its objects are the books' own, read where
+/// they are (git's alternates), never written: what the copy writes is its
+/// own, and a copy is made in the time its files take, not its history's.
+pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(to)?;
+    copy_into(root, to, &[".git"])?;
+    let at = |flag: &str| crate::repo::git_in(root, &["rev-parse", "--path-format=absolute", flag]).map(|p| std::path::PathBuf::from(p.trim())).map_err(std::io::Error::other);
+    let (own, common) = (at("--git-dir")?, at("--git-common-dir")?);
+    let git = to.join(".git");
+    std::fs::create_dir(&git)?;
+    // The other worktrees are none of the copy's.
+    copy_into(&common, &git, &["worktrees", "objects"])?;
+    std::fs::create_dir_all(git.join("objects").join("info"))?;
+    std::fs::write(git.join("objects").join("info").join("alternates"), format!("{}\n", common.join("objects").display()))?;
+    if own != common {
+        copy_into(&own, &git, &["commondir", "gitdir"])?;
+    }
+    // A submodule's names its work tree elsewhere: the copy is its own.
+    let _ = std::process::Command::new("git").args(["config", "--file"]).arg(git.join("config")).args(["--unset", "core.worktree"]).status();
+    Ok(())
+}
+
+
+/// G-F3: a log out of its hash chain, or that does not extend abo's last
+/// commit's, is said, and abo makes no change but `abo restore`, which
+/// writes it back; the books are as they were all along.
+#[test]
+fn a_broken_log_is_written_back() {
+    let (_parent, books) = opened();
+    let m = store::Store::open(&books).unwrap().books;
+    let log = std::fs::read_to_string(books.join("abo.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    let changed: String = lines.iter().enumerate().map(|(i, l)| if i == 1 { l.replacen("account add", "account  add", 1) } else { l.to_string() } + "\n").collect();
+    let short: String = lines[..lines.len() - 1].iter().map(|l| format!("{l}\n")).collect();
+    for broken in [changed, short, format!("{log}junk\n"), String::new()] {
+        std::fs::write(books.join("abo.log"), &broken).unwrap();
+        let s = store::Store::open(&books).unwrap();
+        assert_eq!(s.books, m, "{broken:?}");
+        assert!(s.problems.iter().any(|p| p.starts_with("abo.log")), "{:?}", s.problems);
+        let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
+        let said = post.json.as_ref().map(|j| j["error"].to_string()).unwrap_or_default();
+        assert!(!post.ok && said.contains("abo restore"), "{said}");
+        let r = abo(&books, start(), &args(&["restore"]));
+        assert!(r.ok, "{}", r.stderr);
+        assert_eq!(std::fs::read_to_string(books.join("abo.log")).unwrap(), log);
+        let s = store::Store::open(&books).unwrap();
+        assert_eq!((s.books, s.problems), (m.clone(), vec![]));
+    }
+    // HEAD reset by hand past abo's last commit: its log is written back.
+    let o = abo(&books, start(), &args(&["post", "--desc", "Later", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
+    assert!(o.ok, "{}", o.stderr);
+    let n = store::Store::open(&books).unwrap().books;
+    crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+    assert_eq!(store::Store::open(&books).unwrap().books, n);
+    assert!(abo(&books, start(), &args(&["restore"])).ok);
+    let s = store::Store::open(&books).unwrap();
+    assert_eq!((s.books, s.problems), (n, vec![]));
+}
+
+/// G-F6: a log an older abo wrote replays to the state it made, as the
+/// files it wrote then say it; a line a newer abo wrote is said so, and
+/// nothing is changed.
+#[test]
+fn old_logs_replay_as_made() {
+    let log = include_str!("model/format/old.log");
+    let files: model::Files = serde_json::from_str(include_str!("model/format/old.json")).unwrap();
+    let (m, violations) = crate::log::replay(log).unwrap();
+    assert_eq!(violations, vec![]);
+    assert_eq!(model::render(&m), files);
+    let (_parent, books) = opened();
+    let text = std::fs::read_to_string(books.join("abo.log")).unwrap();
+    let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, None, &args(&["frobnicate", "--all"])).unwrap();
+    std::fs::write(books.join("abo.log"), &newer).unwrap();
+    let s = store::Store::open(&books).unwrap();
+    assert!(s.problems.iter().any(|p| p.contains("a newer abo may have written it")), "{:?}", s.problems);
+    let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
+    assert!(!post.ok);
+    newer.clear();
+}
+
+/// The hand journal's text, typed by hand: a bill paid at once, and an
+/// entry that books as `abo post`.
+const TYPED: &str = "2025-12-01 Pens\n    Expenses:Hosting   12.00 EUR\n    Assets:Bank\n\n2025-12-01 Moved\n    Expenses:Other  3.00 EUR\n    Expenses:Hosting\n";
+
+/// G-F8: for each entry of the hand journal abo says the command that
+/// books it, which, run, books it as typed; then that abo's books hold it.
+#[test]
+fn hand_entries_are_offered_their_command() {
+    let (_parent, books) = opened();
+    std::fs::write(books.join(store::HAND), TYPED).unwrap();
+    let s = store::Store::open(&books).unwrap();
+    let hand = s.hand().unwrap();
+    assert_eq!(hand.len(), 2, "{hand:?}");
+    assert_eq!(hand[0].command.as_ref().unwrap()[0], "bill", "{hand:?}");
+    assert_eq!(hand[1].command.as_ref().unwrap()[0], "post", "{hand:?}");
+    let check = abo(&books, start(), &args(&["check"]));
+    assert!(check.ok, "{}", check.stderr);
+    let said = check.json.unwrap().to_string();
+    assert!(hand.iter().all(|e| said.contains(&e.said.replace('"', "\\\""))), "{said}");
+    for e in &hand {
+        let before = store::Store::open(&books).unwrap().books;
+        let o = abo(&books, start(), e.command.as_ref().unwrap());
+        assert!(o.ok, "{:?}: {}", e.command, o.stderr);
+        let after = store::Store::open(&books).unwrap().books;
+        // What it moves, as typed.
+        let moved = |m: &model::Books| {
+            let mut v: std::collections::BTreeMap<String, Decimal> = Default::default();
+            for (_, _, p) in m.all_postings() {
+                *v.entry(p.account.clone()).or_default() += p.amount.quantity;
+            }
+            v
+        };
+        let (a, b) = (moved(&before), moved(&after));
+        let delta: std::collections::BTreeMap<&String, Decimal> = b.iter().map(|(k, q)| (k, *q - a.get(k).copied().unwrap_or_default())).filter(|(_, q)| !q.is_zero()).collect();
+        let want: std::collections::BTreeMap<&str, Decimal> = match e.command.as_ref().unwrap()[0].as_str() {
+            "bill" => [("Expenses:Hosting", Decimal::new(12, 0)), ("Assets:Bank", Decimal::new(-12, 0))].into(),
+            _ => [("Expenses:Other", Decimal::new(3, 0)), ("Expenses:Hosting", Decimal::new(-3, 0))].into(),
+        };
+        let delta: std::collections::BTreeMap<&str, Decimal> = delta.into_iter().map(|(k, q)| (k.as_str(), q.normalize())).collect();
+        assert_eq!(delta, want, "{:?}", e.command);
+    }
+    let hand = store::Store::open(&books).unwrap().hand().unwrap();
+    assert!(hand.iter().all(|e| e.command.is_none() && e.booked.is_some()), "{hand:?}");
+}
+
+/// G-F8: the hand journal is the person's: no change of abo's, undo or
+/// restore writes, commits or takes it out, and no report reads it.
+#[test]
+fn the_hand_journal_is_the_persons() {
+    let (_parent, books) = opened();
+    let bs = |b: &Path| abo(b, start(), &args(&["bs"])).json.unwrap()["bottom"].clone();
+    let before = bs(&books);
+    std::fs::write(books.join(store::HAND), TYPED).unwrap();
+    assert_eq!(bs(&books), before);
+    for a in [&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"][..], &["undo"], &["undo"]] {
+        let o = abo(&books, start(), &args(a));
+        assert!(o.ok, "{a:?}: {}", o.stderr);
+    }
+    std::fs::write(books.join("journal/main.journal"), "").unwrap();
+    assert!(abo(&books, start(), &args(&["restore"])).ok);
+    assert_eq!(std::fs::read_to_string(books.join(store::HAND)).unwrap(), TYPED);
+    assert!(crate::repo::git_in(&books, &["ls-files", "--", store::HAND]).unwrap().is_empty());
+    assert!(!std::fs::read_to_string(books.join("journal/main.journal")).unwrap().contains("hand"));
+    assert!(abo(&books, start(), &args(&["check"])).ok);
 }

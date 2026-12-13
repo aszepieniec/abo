@@ -2,8 +2,10 @@
 //! disk and at HEAD compared with those at abo's last commit, `LAST`, in
 //! what abo alone writes, and put back as it holds them by `abo restore`.
 
-use anyhow::Context as _;
-use super::{files_at, read_files, repo, text_files, LAST};
+
+use super::store::{files_at, read_files, LAST};
+use super::text::{formed, hand_ids, posted, roles, tag_end, Noted};
+use crate::repo;
 use crate::model::{self, Books, Files};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -11,20 +13,11 @@ use std::path::Path;
 /// What every protected difference ends with: its one mend (P3).
 pub(super) const RESTORE: &str = "what abo writes, abo alone changes: `abo restore` puts back what abo's last commit holds";
 
-/// The same, where `abo restore` would not run: without its offer.
-pub(super) const HELD: &str = "what abo writes, abo alone changes";
-
 /// What two lines of history, HEAD's and abo's last commit's, say (P4).
 pub(super) const LINES: &str = "the books are on two lines of history";
 
 /// What HEAD moved back on abo's last commit's line says (P4).
 pub(super) const BEHIND: &str = "is behind abo's last commit";
-
-/// Whether problem `p` holds every change up, `abo tidy` included, until
-/// `abo restore`, or the books put back to one line, mends it (P3, P4).
-pub fn holds_up(p: &str) -> bool {
-    p.contains(HELD) || p.contains(LINES) || p.contains(BEHIND)
-}
 
 /// A part of the books that differs from abo's last commit in what abo
 /// alone writes (P2): what `abo restore` writes as the commit holds it.
@@ -86,7 +79,7 @@ fn abo_commits(root: &Path, range: &str) -> Vec<String> {
     out.split('\x1e')
         .filter_map(|c| {
             let [h, t, p, b] = c.trim_start().splitn(4, '\x1f').collect::<Vec<_>>()[..] else { return None };
-            super::abos(b, t, p.split_whitespace().next()).then(|| h.to_string())
+            super::store::abos(b, t, p.split_whitespace().next()).then(|| h.to_string())
         })
         .collect()
 }
@@ -156,26 +149,6 @@ pub(super) fn apart(root: &Path, rev: &str) -> bool {
     abo_commits(root, &format!("{last}..{rev}")).iter().any(|c| !below(root, last, c))
 }
 
-/// HEAD, a commit `abo restore` just made from abo's last commit, `last`,
-/// made again with two parents, HEAD's and `last`, where HEAD's parent's
-/// history does not hold `last`: its tree and message as they are, so the
-/// line it was made on, met later, is not a second line (§8). The commit
-/// made, if one was.
-pub(super) fn descend(root: &Path, last: &str) -> anyhow::Result<Option<String>> {
-    let parent = repo::git_in(root, &["rev-parse", "HEAD^"])?.trim().to_string();
-    if below(root, last, &parent) {
-        return Ok(None);
-    }
-    let meta = repo::git_in(root, &["log", "-1", "--date=raw", "--format=%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B", "HEAD"])?;
-    let [tree, an, ae, ad, cn, ce, cd, body] = meta.splitn(8, '\0').collect::<Vec<_>>()[..] else { anyhow::bail!("HEAD's commit cannot be read") };
-    let env = [("GIT_AUTHOR_NAME", an), ("GIT_AUTHOR_EMAIL", ae), ("GIT_AUTHOR_DATE", ad), ("GIT_COMMITTER_NAME", cn), ("GIT_COMMITTER_EMAIL", ce), ("GIT_COMMITTER_DATE", cd)].map(|(k, v)| (k, v.to_string()));
-    let body = body.trim_end().to_string() + "\n";
-    let made = repo::git_env(root, &["commit-tree", tree, "-p", &parent, "-p", last, "-m", &body], &env)?.trim().to_string();
-    repo::git_in(root, &["update-ref", "-m", "restore", "HEAD", &made])?;
-    repo::git_in(root, &["update-ref", LAST, &made])?;
-    Ok(Some(short(root, &made)))
-}
-
 /// What `abo restore` does where HEAD moved back (P4).
 pub(super) const RESTORE_FORWARD: &str = "`abo restore` moves it forward to abo's last commit, as git merge --ff-only does, and loses nothing";
 
@@ -227,9 +200,9 @@ pub(super) fn given(f: &Files) -> usize {
 
 /// `f` with each year's journal in its form as hledger reads it, as abo
 /// writes it: its indentation and space at a line's end are form (§8).
-pub(super) fn formed(mut f: Files) -> Files {
+pub(super) fn formed_all(mut f: Files) -> Files {
     for (_, t) in f.iter_mut().filter(|(k, _)| year(k)) {
-        *t = model::formed(t);
+        *t = formed(t);
     }
     f
 }
@@ -290,7 +263,7 @@ fn key(block: &[&str]) -> Option<Key> {
     if let Some(&id) = ids(block).first() {
         return Some(Key::Id(id));
     }
-    let balance = tagged(block).find_map(|l| model::tag_end(l).0.strip_prefix("    ; statement: "))?;
+    let balance = tagged(block).find_map(|l| tag_end(l).0.strip_prefix("    ; statement: "))?;
     let head = date_line(block)?;
     let (date, rest) = head.split_once(' ')?;
     Some(Key::Statement(rest.strip_prefix("Statement of ")?.trim().to_string(), balance.split_whitespace().last()?.to_string(), date.parse().ok()?))
@@ -299,43 +272,13 @@ fn key(block: &[&str]) -> Option<Key> {
 /// The lines of a block that may hold its entry's tags: those before its
 /// first posting (§2.11).
 fn tagged<'a>(block: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
-    block.iter().copied().take_while(|l| !model::posted(l))
+    block.iter().copied().take_while(|l| !posted(l))
 }
 
 /// Each id a block's `; id:` lines give, in their order: those between its
 /// date line and its first posting; one under a posting is a note.
 fn ids(block: &[&str]) -> Vec<model::EntryId> {
-    tagged(block).filter_map(|l| model::tag_end(l.strip_prefix("    ; id: ")?).0.trim().parse().ok()).collect()
-}
-
-/// Whether `block` is of `key`: an entry's, of each id its `; id:` lines
-/// give (§8).
-fn of(block: &[&str], key: &Key) -> bool {
-    match key {
-        Key::Id(id) => ids(block).contains(id),
-        k => self::key(block).as_ref() == Some(k),
-    }
-}
-
-/// The blocks abo writes in the year's journals of `f`, by each key they
-/// are of: one with two ids under each. Each one's file and text.
-fn claims(f: &Files) -> BTreeMap<Key, Vec<(String, String)>> {
-    let mut out: BTreeMap<Key, Vec<(String, String)>> = BTreeMap::new();
-    for (k, text) in f.iter().filter(|(k, _)| year(k)) {
-        let lines: Vec<&str> = text.lines().collect();
-        for s in spans(&lines) {
-            let block = &lines[s];
-            let mut keys: Vec<Key> = ids(block).into_iter().map(Key::Id).collect();
-            keys.dedup();
-            if keys.is_empty() {
-                keys.extend(key(block));
-            }
-            for key in keys {
-                out.entry(key).or_default().push((k.clone(), block.join("\n")));
-            }
-        }
-    }
-    out
+    tagged(block).filter_map(|l| tag_end(l.strip_prefix("    ; id: ")?).0.trim().parse().ok()).collect()
 }
 
 /// The blocks abo writes in the year's journals of `f`, by their key: each
@@ -360,39 +303,29 @@ fn bare(text: &str) -> String {
     text.lines().map(|l| l.split(';').next().unwrap_or_default().split_whitespace().map(word).collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// What a block says from its date line, as read: `bare`, and each of its
-/// comments, `꞉` read as `:`. A block of abo's changed in any line but in
-/// its form differs (§8, P3).
-fn told(text: &str) -> String {
-    let rest = dated_on(text);
-    let comments = rest.lines().filter_map(|l| l.split_once(';')).map(|(_, c)| c.trim_end().replace(model::COLON, ":"));
-    std::iter::once(bare(&rest)).chain(comments).collect::<Vec<_>>().join("\n")
-}
-
 /// A tag of abo's own that abo writes with no value, `; bill:`, given one
 /// in `text`, a block: the tag so written, its value cut at the comma that
 /// ends it (§7.2).
 fn valued(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    lines.iter().zip(model::roles(&lines)).filter(|(_, r)| *r == model::Role::Tag).map(|(l, _)| model::tag_end(l).0).find(|t| t.strip_prefix("    ; bill:").is_some_and(|v| !v.trim().is_empty())).map(|t| t.trim().to_string())
+    lines.iter().zip(roles(&lines)).filter(|(_, r)| *r == super::text::Role::Tag).map(|(l, _)| tag_end(l).0).find(|t| t.strip_prefix("    ; bill:").is_some_and(|v| !v.trim().is_empty())).map(|t| t.trim().to_string())
 }
 
 /// abo's last commit's files and books: the files that differ from them
 /// are compared as read.
 pub(super) struct Held {
-    pub rev: String,
     pub files: Files,
-    pub books: Books,
+    pub books: Noted,
     /// Of `books.entries`, those abo wrote: the rest are typed by hand.
     pub abos: usize,
 }
 
 pub(super) fn held(root: &Path, rev: &str) -> Option<Held> {
-    let files = formed(files_at(root, rev).ok()?);
+    let files = formed_all(files_at(root, rev).ok()?);
     let (books, problems) = read_files(root, &files, None);
     let typed = problems.iter().filter(|p| p.contains("is an entry abo did not write")).count();
     let books = books?;
-    Some(Held { rev: rev.to_string(), abos: books.entries.len().saturating_sub(typed), files, books })
+    Some(Held { abos: books.entries.len().saturating_sub(typed), files, books })
 }
 
 /// Whether `path`, under `bills/`, `contracts/` or `invoices/`, is one of
@@ -420,7 +353,7 @@ fn documents_at(root: &Path, rev: &str) -> BTreeMap<String, String> {
 /// The books as read, `books` from `files`, the first `abos` of its entries
 /// abo's, against abo's last commit, `last`: each protected difference
 /// (P2, P3). `disk`, the files on disk, else HEAD's.
-pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, disk: bool) -> Vec<Difference> {
+pub(super) fn differences(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, disk: bool) -> Vec<Difference> {
     let mut out = found(root, last, files, books, abos, disk);
     // Each said with the commits by hand since abo's last commit that
     // changed its file (P3).
@@ -443,7 +376,7 @@ pub(super) fn hand_commits(root: &Path, last: &str, paths: &[&str]) -> Vec<Strin
     repo::git_in(root, &args).unwrap_or_default().lines().map(str::to_string).collect()
 }
 
-fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, disk: bool) -> Vec<Difference> {
+fn found(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, disk: bool) -> Vec<Difference> {
     let mut out = vec![];
     // Nothing differs from abo's last commit where git says so: no file
     // need be read.
@@ -451,7 +384,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
     // On disk, the bytes, compared by abo: not through git's stat cache nor
     // its line-ending conversion (§8).
     let same = match disk {
-        true => super::unlike(root, last, &paths).is_empty(),
+        true => super::store::unlike(root, last, &paths).is_empty(),
         false => {
             let mut diff = vec!["diff", "--quiet", "--no-ext-diff", last, "HEAD", "--"];
             diff.extend(paths);
@@ -464,7 +397,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
         return documents(root, last);
     }
     let Some(h) = held(root, last) else { return out };
-    let files = &formed(files.clone());
+    let files = &formed_all(files.clone());
     let mut add = |said: String, part: Part| out.push(Difference { said, part });
     let (then, now) = (blocks(&h.files), blocks(files));
     let closed = h.books.config.company.closed_through;
@@ -488,7 +421,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
         let valued = now.get(&key).and_then(|(_, t)| valued(t));
         // The comments on it and the notes in its block, abo's as every
         // line of it is (P2); the lines of their own above it apart.
-        let inner = |m: &Books| {
+        let inner = |m: &Noted| {
             let n = m.notes.entries.get(&id).map(|n| (n.on.clone(), n.postings.clone())).unwrap_or_default();
             (m.comments.iter().filter(|(_, c)| c.of == id).map(|(k, c)| (*k, c.clone())).collect::<Vec<_>>(), n)
         };
@@ -533,7 +466,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
     }
     // An entry typed by hand whose comments give it an id, as hledger
     // reads them: one abo's last commit does not hold, taken out (§8).
-    for (k, at, block) in model::hand_ids(files) {
+    for (k, at, block) in hand_ids(files) {
         let head = block.lines().next().unwrap_or_default();
         add(format!("{k}:{at}: {:?}, an entry typed by hand with an `id:` tag, which abo's last commit holds no entry of there, added by hand; {RESTORE}", head.split(';').next().unwrap_or_default().trim_end()), Part::Typed(k.clone(), block));
     }
@@ -742,442 +675,3 @@ fn documents(root: &Path, last: &str) -> Vec<Difference> {
     out
 }
 
-/// `text`, a year's journal, with the blocks `out` says taken out, or the
-/// first of them alone; and each taken out, whole. `whole`, with the lines
-/// of their own above its date line, and from its date line where a line
-/// at column 0 cut it; else those are left where they are. `mark`, a line
-/// left where the first was, its place.
-fn takings(text: &str, out: impl Fn(&[&str]) -> bool, first: bool, whole: bool, mark: Option<&str>) -> (String, Vec<String>) {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut drop = vec![false; lines.len()];
-    let mut found = vec![];
-    let mut at = None;
-    let all = spans(&lines);
-    for (n, s) in all.iter().enumerate().filter(|(_, s)| out(&lines[(*s).clone()])) {
-        if first && !found.is_empty() {
-            break;
-        }
-        // Cut from its date line by a line at column 0: the spans before
-        // it back to its date line, which hold no entry of abo's, with it.
-        let mut s = s.clone();
-        let mut m = n;
-        while whole && date_line(&lines[s.clone()]).is_none() && m > 0 && all[m - 1].end == s.start && key(&lines[all[m - 1].clone()]).is_none() {
-            m -= 1;
-            s.start = all[m].start;
-        }
-        let block = lines[s.clone()].join("\n");
-        let start = if whole { s.start } else { s.start + dated(&block) };
-        found.push(block);
-        // With the blank line after it, or, last, the one before; where it
-        // is marked, the mark in its place, the blank line kept.
-        let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
-        let (from, to) = match s.end < lines.len() {
-            _ if mark.is_some() && at.is_none() => {
-                at = Some(start);
-                (start, s.end)
-            }
-            true => (start, s.end + usize::from(blank(s.end))),
-            false if start == s.start => (start - usize::from(start > 0 && blank(start - 1)), s.end),
-            false => (start, s.end),
-        };
-        drop[from..to].iter_mut().for_each(|d| *d = true);
-    }
-    let mut kept = vec![];
-    for (i, (l, d)) in lines.iter().zip(drop).enumerate() {
-        if Some(i) == at {
-            kept.push(mark.unwrap_or_default());
-        }
-        if !d {
-            kept.push(*l);
-        }
-    }
-    (joined(kept), found)
-}
-
-/// Of the years' journals, every block `out` says taken out, whole; the
-/// first, where no year holds `mark` yet, marked by it.
-fn take(years: &mut BTreeMap<String, String>, out: impl Fn(&[&str]) -> bool, mark: &str) -> Vec<String> {
-    let mut found = vec![];
-    let mut free = !years.values().any(|t| t.lines().any(|l| l == mark));
-    for text in years.values_mut() {
-        let (t, f) = takings(text, &out, false, true, free.then_some(mark));
-        free &= f.is_empty();
-        *text = t;
-        found.extend(f);
-    }
-    found
-}
-
-/// `text` with `block` where the line `mark` is, if it is there and
-/// `block`'s date and id place it there: the place its block held.
-fn placed(text: &str, mark: &str, block: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let i = lines.iter().position(|l| *l == mark)?;
-    let at = order(&block.lines().collect::<Vec<_>>());
-    let fits = spans(&lines).into_iter().filter_map(|s| Some((s.start, order(&lines[s.clone()])?))).all(|(start, o)| (start < i) == (Some(o) < at));
-    fits.then(|| joined(lines[..i].iter().copied().chain(block.lines()).chain(lines[i + 1..].iter().copied()).collect()))
-}
-
-/// `text` with each line `mark` says taken out, and a blank line by it.
-fn unmarked(text: &str, mark: impl Fn(&str) -> bool) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut drop = vec![false; lines.len()];
-    let blank = |j: usize| lines.get(j).is_some_and(|l| l.trim().is_empty());
-    for i in (0..lines.len()).filter(|&i| mark(lines[i])) {
-        drop[i] = true;
-        if blank(i + 1) {
-            drop[i + 1] = true;
-        } else if i > 0 && blank(i - 1) {
-            drop[i - 1] = true;
-        }
-    }
-    joined(lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect())
-}
-
-/// The number of lines of their own above `block`'s date line.
-fn dated(block: &str) -> usize {
-    block.lines().position(|l| !l.starts_with([' ', '\t', ';', '#', '*'])).unwrap_or(0)
-}
-
-/// `block` from its date line: what is abo's of an entry's block (P2).
-fn dated_on(block: &str) -> String {
-    block.lines().skip(dated(block)).collect::<Vec<_>>().join("\n")
-}
-
-/// Of `l`, in a block with no `; id:` line, its id line garbled: the word
-/// after it, if any. An indented line whose comment is `id` and one word at
-/// most after it, as `; id 2` or `; id=2`, or with a posting typed before
-/// its `;`, as ` 7  ; id: 3` (§8).
-fn id_word(l: &str) -> Option<&str> {
-    let rest = l.strip_prefix([' ', '\t'])?.split_once(';')?.1.trim_start().strip_prefix("id")?;
-    if rest.starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_') {
-        return None;
-    }
-    let words: Vec<&str> = rest.trim_start_matches([':', '=', ' ', '\t']).split_whitespace().collect();
-    (words.len() <= 1).then(|| words.first().copied().unwrap_or(""))
-}
-
-/// The id a block's id line, garbled, gives: where it has no `; id:` line,
-/// and its first garbled one names a number (§8).
-fn garbled(block: &[&str]) -> Option<model::EntryId> {
-    // One that gives no id, `; id: 7` with a posting run into it, gives
-    // its first word.
-    if let Some(l) = tagged(block).find_map(|l| l.strip_prefix("    ; id: ")) {
-        return ids(block).is_empty().then(|| l.split_whitespace().next()?.parse().ok()).flatten();
-    }
-    let date = block.iter().position(|l| !l.starts_with([' ', '\t', ';', '#', '*']))?;
-    for l in &block[date + 1..] {
-        if let Some(w) = id_word(l) {
-            return w.parse().ok();
-        }
-        if model::posted(l) {
-            return None;
-        }
-    }
-    None
-}
-
-fn joined(lines: Vec<&str>) -> String {
-    if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" }
-}
-
-/// Where a block stands among a journal's: by its date, an entry before a
-/// statement, an entry by its id; one of neither after both.
-fn order(block: &[&str]) -> Option<(model::Date, u8, usize)> {
-    let date = date_line(block)?.split_whitespace().next()?.parse().ok()?;
-    Some(match key(block) {
-        Some(Key::Id(id)) => (date, 0, id),
-        Some(Key::Statement(..)) => (date, 1, 0),
-        None => (date, 2, 0),
-    })
-}
-
-/// `text`, a year's journal, with `block` put in where its date and id
-/// place it: before the first block after it, the comments above that one
-/// with it.
-fn with(text: &str, block: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mine: Vec<&str> = block.lines().collect();
-    let at = order(&mine);
-    let spans = spans(&lines);
-    // A block of comments alone stands where the one after it does.
-    let orders: Vec<Option<(model::Date, u8, usize)>> = spans.iter().map(|s| order(&lines[s.clone()])).collect();
-    let place = (0..spans.len()).find(|&i| {
-        let next = orders[i..].iter().find_map(|o| *o);
-        next.is_some_and(|n| at.is_some_and(|a| n > a))
-    });
-    let mut out: Vec<&str> = vec![];
-    match place {
-        Some(i) => {
-            out.extend(&lines[..spans[i].start]);
-            if out.last().is_some_and(|l| !l.trim().is_empty()) {
-                out.push("");
-            }
-            out.extend(&mine);
-            out.push("");
-            out.extend(&lines[spans[i].start..]);
-        }
-        // After the last entry: above the lines of the year's end, the
-        // blocks of no entry after it, which stay last (§2.11).
-        None => {
-            let end = (0..spans.len()).rev().take_while(|&i| orders[i].is_none()).last().map_or(lines.len(), |i| spans[i].start);
-            out.extend(&lines[..end]);
-            if out.last().is_some_and(|l| !l.trim().is_empty()) {
-                out.push("");
-            }
-            out.extend(&mine);
-            out.push("");
-            out.extend(&lines[end..]);
-        }
-    }
-    joined(out)
-}
-
-/// `text` with the lines of `block` taken out where they first stand
-/// together, and a blank line by them; and whether they were.
-fn cut(text: &str, block: &str) -> (String, bool) {
-    let mut lines: Vec<&str> = text.lines().collect();
-    let mine: Vec<&str> = block.lines().collect();
-    let Some(i) = (0..lines.len()).find(|&i| !mine.is_empty() && lines[i..].starts_with(&mine)) else { return (text.to_string(), false) };
-    lines.drain(i..i + mine.len());
-    let blank = |j: usize| lines.get(j).is_none_or(|l| l.trim().is_empty());
-    if i > 0 && blank(i - 1) && blank(i) {
-        lines.remove(i - 1);
-    }
-    (joined(lines), true)
-}
-
-/// main.journal's `text`, including `name`, a year's journal, where it
-/// does not: among the years in their order.
-fn including(text: &str, name: &str) -> String {
-    let line = format!("include {name}");
-    // A line that says it only once trimmed, ` include 2025.journal`, hledger
-    // reads otherwise: it is written again as abo writes it.
-    let lines: Vec<&str> = text.lines().filter(|l| *l == line || l.trim() != line).collect();
-    if lines.iter().any(|l| *l == line) {
-        return joined(lines);
-    }
-    let later = lines.iter().position(|l| l.strip_prefix("include ").is_some_and(|n| year(&format!("journal/{}", n.trim())) && n.trim() > name));
-    let at = later.unwrap_or_else(|| lines.iter().rposition(|l| l.starts_with("include ")).map_or(0, |i| i + 1));
-    let mut out = lines.clone();
-    out.insert(at, &line);
-    joined(out)
-}
-
-/// The files `abo restore` writes, with their bytes, and those it takes out.
-pub(super) type Restored = (Vec<(String, Vec<u8>)>, Vec<String>);
-
-/// What `abo restore` writes: each part of `parts` as abo's last commit,
-/// `h`, holds it, into the books at `root` read as `books`. Each path
-/// written, with its bytes, and each taken out.
-pub(super) fn restored(root: &Path, h: &Held, books: Option<&Books>, parts: &[Part]) -> anyhow::Result<Restored> {
-    let disk = formed(text_files(root)?);
-    let mut puts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut gone: Vec<String> = vec![];
-    // The years' journals: each block taken out where it is, and put where
-    // the last commit's date and id place it.
-    let then = blocks(&h.files);
-    let mut years: BTreeMap<String, String> = disk.iter().filter(|(k, _)| year(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut main = disk.get("journal/main.journal").cloned().unwrap_or_default();
-    // Each entry put back whole, as abo's last commit holds it from its
-    // date line: every block of its key taken out, the lines of their own
-    // above them kept above it.
-    // An entry whose block was taken out with it is put back too.
-    let mut todo: Vec<Key> = parts.iter().filter_map(|p| if let Part::Block(k) = p { Some(k.clone()) } else { None }).collect();
-    let mut done: BTreeMap<Key, Vec<String>> = BTreeMap::new();
-    while let Some(key) = todo.pop() {
-        if done.contains_key(&key) {
-            continue;
-        }
-        // Its place marked where its block stands (§8).
-        let mark = format!("\u{1}{key:?}");
-        let mut found = take(&mut years, |b| of(b, &key), &mark);
-        // None of its key that says what it says: a block of no id, of one
-        // abo's last commit does not hold or of another entry's that says
-        // otherwise, or of its id line garbled, that does, is it.
-        let was = then.get(&key).map(|(_, t)| bare(&dated_on(t)));
-        let says = |b: &str| Some(bare(&dated_on(b))) == was;
-        if let (false, Some(was), Key::Id(id)) = (found.iter().any(|b| says(b)), &was, &key) {
-            found.extend(take(&mut years, |b| {
-                let text = bare(&dated_on(&b.join("\n")));
-                self::key(b).is_none_or(|k| then.get(&k).is_none_or(|(_, t)| bare(&dated_on(t)) != text)) && (text == *was || garbled(b) == Some(*id))
-            }, &mark));
-        }
-        for b in &found {
-            todo.extend(ids(&b.lines().collect::<Vec<_>>()).into_iter().map(Key::Id).filter(|k| then.contains_key(k)));
-        }
-        // The lines of their own above each, kept above it.
-        let above = found.iter().flat_map(|b| b.lines().take(dated(b)).map(str::to_string)).collect();
-        done.insert(key, above);
-    }
-    // Each block taken out as typed, its lines of their own above it left
-    // where they are (§2.11).
-    for p in parts {
-        // As read, an id typed by hand set aside (§8): no id abo's last
-        // commit holds.
-        if let Part::Typed(file, block) = p {
-            if file == "journal/main.journal" {
-                main = cut(&main, block).0;
-            } else if let Some(text) = years.get_mut(file) {
-                let was = bare(&dated_on(block));
-                let (t, found) = takings(text, |b| self::key(b).is_none_or(|k| !then.contains_key(&k)) && bare(&dated_on(&b.join("\n"))) == was, true, false, None);
-                *text = if found.is_empty() { cut(text, block).0 } else { t };
-            }
-        }
-    }
-    let into: BTreeSet<String> = done.keys().filter_map(|k| then.get(k)).map(|(f, _)| f.clone()).collect();
-    for (key, above) in done {
-        if let Some((file, block)) = then.get(&key) {
-            let block = above.into_iter().chain(dated_on(block).lines().map(str::to_string)).collect::<Vec<_>>().join("\n");
-            let text = years.entry(file.clone()).or_default();
-            // Where its block stood, if its date and id place it there.
-            *text = placed(text, &format!("\u{1}{key:?}"), &block).unwrap_or_else(|| with(text, &block));
-        }
-    }
-    for text in years.values_mut() {
-        *text = unmarked(text, |l| l.starts_with('\u{1}'));
-    }
-    // Each year an entry is put back in, included, as hledger reads none
-    // other.
-    for f in &into {
-        main = including(&main, f.strip_prefix("journal/").unwrap_or(f));
-    }
-    for (k, v) in years {
-        if disk.get(&k) != Some(&v) {
-            puts.insert(k, v.into_bytes());
-        }
-    }
-    if disk.get("journal/main.journal") != Some(&main) {
-        puts.insert("journal/main.journal".into(), main.into_bytes());
-    }
-    for p in parts {
-        match p {
-            // A document no line of its index names is taken out, whatever
-            // abo's last commit holds at its path (§8).
-            Part::File(f) => match h.files.get(f).filter(|_| whole(f)) {
-                Some(t) => drop(puts.insert(f.clone(), t.clone().into_bytes())),
-                None => gone.push(f.clone()),
-            },
-            Part::Document(f) => match repo::git_bytes(root, &format!("{}:{f}", h.rev)) {
-                Ok(b) => drop(puts.insert(f.clone(), b)),
-                Err(_) => gone.push(f.clone()),
-            },
-            Part::Declarations => {
-                let mut n = books.context("the books cannot be read: their declarations are not put back")?.clone();
-                let was = &h.books;
-                n.accounts.extend(was.accounts.iter().cloned());
-                n.moved.extend(was.moved.iter().map(|(a, t)| (a.clone(), t.clone())));
-                n.commodities.extend(was.commodities.iter().map(|(c, p)| (c.clone(), *p)));
-                n.prices.extend(was.prices.iter().map(|(k, v)| (k.clone(), v.clone())));
-                // One added in the period closed taken out, its notes with it.
-                if let Some(c) = was.config.company.closed_through {
-                    n.prices.retain(|k, _| k.1 > c || was.prices.contains_key(k));
-                    let mut notes = std::mem::take(&mut n.notes);
-                    notes.prune(&n);
-                    n.notes = notes;
-                }
-                for (d, notes) in &was.notes.decls {
-                    n.notes.decls.entry(d.clone()).or_insert_with(|| notes.clone());
-                }
-                let a = "journal/accounts.journal";
-                puts.insert(a.into(), model::render(&n)[a].clone().into_bytes());
-            }
-            Part::Block(_) | Part::Typed(..) | Part::Behind | Part::Lines => {}
-        }
-    }
-    gone.retain(|f| !puts.contains_key(f));
-    Ok((puts.into_iter().collect(), gone))
-}
-
-/// Whether `k` is a file abo alone writes whole (P2): the settings, the
-/// partners, an agreement, an index, an invoice's `.json`.
-fn whole(k: &str) -> bool {
-    ["abo.toml", "partners.toml"].contains(&k) || own(k)
-}
-
-/// What `abo restore` writes where the books cannot be read, read from no
-/// books but abo's last commit, `h`: each file abo alone writes whole, and
-/// each block of abo's, whose text differs from what it holds, put back as
-/// it holds them. What it writes, what it says of each, and the files then.
-pub(super) fn rescued(root: &Path, h: &Held) -> anyhow::Result<(Restored, Vec<String>, Files, Vec<Part>)> {
-    let disk = formed(text_files(root)?);
-    let mut parts = vec![];
-    let mut said = vec![];
-    for (k, t) in h.files.iter().filter(|(k, _)| whole(k)) {
-        if disk.get(k) != Some(t) {
-            parts.push(Part::File(k.clone()));
-            said.push(format!("{k}, which abo alone writes, put back whole"));
-        }
-    }
-    // One abo's last commit does not hold, as a commit of another copy's
-    // brings: taken out, as on books read.
-    for k in disk.keys().filter(|k| whole(k) && !h.files.contains_key(*k)) {
-        parts.push(Part::File(k.clone()));
-        said.push(format!("{k}, which abo alone writes and abo's last commit does not hold, taken out"));
-    }
-    // Each document, as git holds it: put back, or taken out.
-    for d in documents(root, &h.rev) {
-        said.push(d.said.split(&format!("; {HELD}")).next().unwrap_or_default().to_string());
-        parts.push(d.part);
-    }
-    // A block of abo's by its key, whatever its tags say: its date,
-    // description, postings and tags compared.
-    // More than one block of one id, or one with two ids, differs too.
-    let (then, now) = (blocks(&h.files), claims(&disk));
-    for k in then.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        let is = now.get(k).map_or(&[][..], Vec::as_slice);
-        let same = match (then.get(k), is) {
-            (Some((_, w)), [(_, t)]) => told(w) == told(t) && ids(&t.lines().collect::<Vec<_>>()).len() <= 1,
-            _ => false,
-        };
-        if same {
-            continue;
-        }
-        let what = match k {
-            Key::Id(id) => format!("entry {id}"),
-            Key::Statement(a, c, d) => format!("the statement of {a} in {c} on {d}"),
-        };
-        let file = then.get(k).or(is.first()).map_or("journal/", |(f, _)| f.as_str());
-        let others = match is.len() {
-            0 | 1 => String::new(),
-            2 => ", and the other block with its id taken out".to_string(),
-            n => format!(", and the {} other blocks with its id taken out", n - 1),
-        };
-        match then.contains_key(k) {
-            true => said.push(format!("{file}: {what}, put back as abo's last commit holds it{others}")),
-            false => said.push(format!("{file}: {what}, which abo's last commit does not hold, taken out")),
-        }
-        parts.push(Part::Block(k.clone()));
-    }
-    // A block whose `; id:` lines give no id, `abc` or `-1`: an id abo's
-    // last commit does not hold, taken out (§8).
-    for (k, text) in disk.iter().filter(|(k, _)| year(k)) {
-        let lines: Vec<&str> = text.lines().collect();
-        for s in spans(&lines) {
-            let block = &lines[s];
-            if ids(block).is_empty() && tagged(block).any(|l| l.starts_with("    ; id: ")) {
-                let head = date_line(block).unwrap_or_default();
-                said.push(format!("{k}: {:?}, an entry whose `; id:` gives no id, taken out", head.split(';').next().unwrap_or_default().trim_end()));
-                parts.push(Part::Typed(k.clone(), block.join("\n")));
-            }
-        }
-    }
-    let (puts, gone) = restored(root, h, None, &parts)?;
-    let files = applied(disk, &(puts.clone(), gone.clone()));
-    Ok(((puts, gone), said, files, parts))
-}
-
-/// The text files `disk` with what `abo restore` writes, `r`, written:
-/// the books it would leave, to be read before anything is written.
-pub(super) fn applied(mut disk: Files, r: &Restored) -> Files {
-    let (puts, gone) = r;
-    for (k, b) in puts {
-        if disk.contains_key(k) || k.starts_with("journal/") || whole(k) {
-            disk.insert(k.clone(), String::from_utf8_lossy(b).into_owned());
-        }
-    }
-    for k in gone {
-        disk.remove(k);
-    }
-    disk
-}

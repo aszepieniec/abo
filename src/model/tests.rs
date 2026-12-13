@@ -665,15 +665,18 @@ fn last(plan: &[Step]) -> Books {
     end(plan).0
 }
 
-/// T1: for every state reached, the files say it — `parse(render(m)) = m` —
-/// and read back, they are canonical and break no invariant. Since `parse`
-/// is a function, `render` is then injective.
+/// T1: for every state reached, the files say it — `parse(render(m)) = m`,
+/// and with each comment's writer, `parse(render_signed(m)) = m`. Since
+/// `parse` is a function, `render` is then injective.
 #[proptest]
 fn files_say_the_state(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
-        let f = render(n);
-        prop_assert_eq!(parse(&f), Ok(n.clone()));
-        prop_assert_eq!(read(&f).1, Vec::<String>::new());
+        prop_assert_eq!(parse(&render(n)), Ok(n.clone()));
+        let mut signed = n.clone();
+        for c in signed.comments.values_mut() {
+            c.by = Some(Writer { name: "Anna Nowak".into(), email: "anna@example.com".into(), user: Some("anna".into()), time: 1764590400, tz: "-0130".into() });
+        }
+        prop_assert_eq!(parse(&render_signed(&signed)), Ok(signed));
         Ok(())
     })?;
 }
@@ -759,15 +762,15 @@ pub enum Edit {
     Replace(#[strategy(arb::<String>())] String),
 }
 
-/// §8: an edit to canonical files is noticed — they read as another state,
-/// or with a problem — and reading never panics, whatever the edit.
+/// §8: an edit to canonical files is noticed — they are not `render(m)`,
+/// which the store compares them with — and reading them never panics,
+/// whatever the edit.
 #[proptest]
 fn edits_are_noticed(#[strategy(plan())] plan: Vec<Step>, file: Index, edit: Edit) {
     let m = last(&plan);
     let f = edited(&m, &file, &edit);
     prop_assert_ne!(&f, &render(&m), "an edit changes the files");
-    let (back, problems) = read(&f);
-    prop_assert!(!problems.is_empty() || back.as_ref() != Some(&m), "edited, and read as the same state with no problem");
+    let _ = parse(&f);
 }
 
 /// Refusing everything would pass the rest: of the steps 100 plans draw, at
@@ -1130,14 +1133,7 @@ fn every_guarantee_is_tested() {
         tests.insert(name);
     }
     assert!(named.len() > 40, "{named:?}");
-    // Named for what FOUNDATION.md's phase 2 builds: the log the state,
-    // abo's files restored from it, the hand journal an inbox.
-    const LATER: [&str; 7] = ["a_broken_log_is_written_back", "comments_are_signed_by_their_line", "hand_edits_are_checked_and_restored", "hand_entries_are_offered_their_command", "old_logs_replay_as_made", "restoring_is_idempotent", "the_hand_journal_is_the_persons"];
-    let named: BTreeSet<&str> = named.into_iter().filter(|n| !LATER.contains(n) || tests.contains(n)).collect();
     assert_eq!(named.difference(&tests).collect::<Vec<_>>(), Vec::<&&str>::new(), "named in §3, and no such property");
-    // And for what it takes out or renames.
-    const GOING: [&str; 7] = ["a_command_over_two_lines_is_read_whole", "a_comments_writer_reads_back_as_written", "abo_toml_reads_across_versions", "comments_are_kept_and_read_by_nothing", "comments_are_signed_by_their_commit", "hand_edits_are_checked_and_tidied", "tidying_is_idempotent"];
-    let tests: BTreeSet<&str> = tests.into_iter().filter(|t| !GOING.contains(t) || named.contains(t)).collect();
     assert_eq!(tests.difference(&named).collect::<Vec<_>>(), Vec::<&&str>::new(), "a property no guarantee names");
 }
 
@@ -1498,11 +1494,9 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
         Kind::Gone => {}
     }
     for (cid, c) in m.comments.iter().filter(|(_, c)| c.of == id) {
+        // Its writer is the log's, written in no journal (§2.10).
+        let _ = c;
         t.push(("comment", cid.to_string()));
-        match &c.by {
-            Some(w) => t.extend([("by", w.by()), ("at", w.at())].into_iter().chain(w.user.clone().map(|u| ("user", u)))),
-            None => t.push(("by", String::new())),
-        }
     }
     t.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
@@ -2087,40 +2081,6 @@ fn names_mean_nothing(
     }
 }
 
-/// §2.11: a comment, wherever hledger reads one in a journal, is written
-/// back where it was, and changes nothing: the books with one on every
-/// entry, posting and declaration, and lines of their own about them, break
-/// the same rules and take or refuse each operation alike, the comments
-/// carried through.
-#[proptest]
-fn comments_are_kept_and_read_by_nothing(#[strategy(plan())] plan: Vec<Step>, next: Draw, #[strategy("[ -~]{0,12}")] text: String) {
-    let (m, today) = end(&plan);
-    let t = |w: &str| format!(" {w} {text}").trim_end().to_string();
-    let mut c = m.clone();
-    for id in (1..=m.entries.len()).filter(|&id| m.entry(id).is_some()) {
-        let postings = (0..m.postings(id).len()).map(|i| (i, Said { inline: Some(t("posting")), lines: vec![t("below")] })).collect();
-        c.notes.entries.insert(id, EntryNotes { before: vec![format!(";{}", t("above"))], on: Said { inline: Some(t("on")), lines: vec![t("under")] }, postings });
-        c.notes.ends.insert(m.entries[id - 1].date.year(), vec!["# the year's end".into()]);
-    }
-    let decls = m.accounts.iter().map(|a| Decl::Account(a.clone())).chain(m.commodities.keys().map(|k| Decl::Commodity(k.clone()))).chain(m.prices.keys().map(|(k, d)| Decl::Price(k.clone(), *d)));
-    for d in decls {
-        c.notes.decls.insert(d, DeclNotes { before: vec![format!(";{}", t("decl"))], inline: Some(t("its own")) });
-    }
-    c.notes.decls_end = vec!["; the end".into()];
-    let files = render(&c);
-    let back = parse(&files);
-    prop_assert_eq!(back.as_ref(), Ok(&c));
-    prop_assert_eq!(check(&c), check(&m));
-    let Some(op) = op(&next, &m, today) else { return Ok(()) };
-    let (ours, theirs) = (apply(&m, &op, today), apply(&c, &op, today));
-    prop_assert_eq!(codes(&ours), codes(&theirs), "{:?}", op);
-    if let (Ok(n), Ok(mut nc)) = (ours, theirs) {
-        prop_assert_eq!(&nc.notes.entries, &c.notes.entries);
-        nc.notes = n.notes.clone();
-        prop_assert_eq!(nc, n);
-    }
-}
-
 /// §2.7 and I-I7: within each year no number is given twice, by abo or
 /// claimed by an external invoice or its credit note; abo's own each take
 /// the lowest number above nought no earlier entry took; and booking an
@@ -2198,43 +2158,6 @@ fn standing_and_paid_by_their_definitions(#[strategy(plan())] plan: Vec<Step>) {
         }
         Ok(())
     })?;
-}
-
-/// §8, `abo tidy` is `render(parse(f))`: whatever files it reads, the text it
-/// writes reads back as the same state, and tidied again, is unchanged; what
-/// is left to report is what breaks a rule, never what is not canonical.
-#[proptest]
-fn tidying_is_idempotent(#[strategy(plan())] plan: Vec<Step>, file: Index, edit: Edit) {
-    let f = edited(&last(&plan), &file, &edit);
-    let Ok(m) = parse(&f) else { return Ok(()) };
-    // A number or date out of range is reported, and nothing is rendered.
-    if check(&m).iter().any(|v| matches!(v.code, "I-K3" | "I-D1")) {
-        let (_, problems) = read(&f);
-        prop_assert!(problems.iter().any(|p| p.starts_with("I-K3") || p.starts_with("I-D1")), "{:?}", problems);
-        return Ok(());
-    }
-    let tidy = render(&m);
-    let again = parse(&tidy);
-    prop_assert_eq!(again.as_ref(), Ok(&m));
-    prop_assert_eq!(render(&again.unwrap()), tidy.clone());
-    let (_, problems) = read(&tidy);
-    // Text abo would not write, by its own words: not a comment's rule,
-    // I-N1, whose words "says nothing" are of a comment left blank.
-    prop_assert!(problems.iter().all(|p| !p.contains("not as abo writes it") && !p.contains("missing") && !p.contains("says nothing abo would write")), "{:?}", problems);
-}
-
-/// §8: each problem names a file, and a line of it that is there.
-#[proptest]
-fn problems_name_lines_that_are_there(#[strategy(plan())] plan: Vec<Step>, file: Index, edit: Edit) {
-    let f = edited(&last(&plan), &file, &edit);
-    for (n, t) in &f { for l in t.lines().filter(|l| l.contains('\u{60619}')) { eprintln!("DBG {n}: {l:?}"); } }
-    let (_, problems) = read(&f);
-    for p in problems.iter().filter(|p| p.contains(".journal:") || p.contains(".json:") || p.contains("bills/index:") || p.contains(".toml:")) {
-        let (name, rest) = p.split_once(':').unwrap();
-        let Some(line) = rest.split(':').next().and_then(|l| l.parse::<usize>().ok()) else { continue };
-        let lines = f.get(name).map_or(0, |t| t.lines().count());
-        prop_assert!((1..=lines.max(1)).contains(&line), "{} names line {} of {} lines", p, line, lines);
-    }
 }
 
 /// The files of `m` with one edit made to one of them.
@@ -3110,59 +3033,6 @@ fn exchanges_realise_by_the_cost_method() {
 #[test]
 fn abo_toml_keeps_its_format() {
     assert_eq!(render(&fresh())["abo.toml"], include_str!("format/abo.toml"));
-}
-
-/// MODEL.md §7.5, both ways. A key written out at its default, as an abo
-/// from before it was left out wrote it, is canonical too. One not at its
-/// default is written. An unknown key or value is refused as a newer abo's.
-#[test]
-fn abo_toml_reads_across_versions() {
-    let m = fresh();
-    let mut f = render(&m);
-    let text = f["abo.toml"].clone();
-    // As written between cost_method's coming and its being left out at fifo.
-    f.insert("abo.toml".into(), text.replace("country = \"\"\n", "country = \"\"\ncost_method = \"fifo\"\n"));
-    let (back, problems) = read(&f);
-    assert!(problems.is_empty() && back.as_ref() == Some(&m), "{problems:?}");
-    // Average is written, and read back.
-    let mut avg = m.clone();
-    avg.config.company.cost_method = CostMethod::Average;
-    assert!(render(&avg)["abo.toml"].contains("cost_method = \"average\""));
-    assert_eq!(read(&render(&avg)), (Some(avg), vec![]));
-    // A key or value this abo does not know.
-    for (from, to) in [("country = \"\"\n", "country = \"\"\nfiscal_year = \"april\"\n"), ("method = \"effective\"", "method = \"reverse\"")] {
-        f.insert("abo.toml".into(), text.replacen(from, to, 1));
-        let (_, problems) = read(&f);
-        assert!(problems.len() == 1 && problems[0].contains("if a newer abo wrote these books, update abo"), "{problems:?}");
-    }
-    // A key at its default changed by hand is still a change by hand.
-    f.insert("abo.toml".into(), text.replace("tax_id = \"\"", "tax_id  = ''"));
-    assert!(read(&f).1.iter().any(|p| p.starts_with("abo.toml:5: not as abo writes it")), "{:?}", read(&f).1);
-}
-
-/// MODEL.md §2.10, §7.2: a comment's writer is written under its tag and
-/// read back as written, its gateway user too; one the journal cannot hold
-/// as a tag is none; and one an older abo left out is not as abo writes it.
-#[test]
-fn a_comments_writer_reads_back_as_written() {
-    let w = Writer { name: "Anna Nowak".into(), email: "anna@example.com".into(), user: Some("anna".into()), time: 1764590400, tz: "-0130".into() };
-    assert_eq!((w.by(), w.at()), ("Anna Nowak <anna@example.com>".into(), "2025-12-01 10:30:00 -0130".into()));
-    let postings = vec![Posting::new("Expenses:Hosting", Decimal::new(1000, 2), "EUR"), Posting::new(PAYABLE, Decimal::new(-1000, 2), "EUR")];
-    let bill = Op::Bill { date: day("2025-12-01"), description: "Paper".into(), postings, document: None, again: false, more: BillMore::default() };
-    let mut m = apply(&apply(&fresh(), &bill, day("2025-12-01")).unwrap(), &Op::Comment { of: 1, text: "Note: ask".into() }, day("2025-12-01")).unwrap();
-    for by in [Some(w.clone()), Some(Writer { user: None, tz: "+0000".into(), ..w.clone() }), None] {
-        m.comments.get_mut(&1).unwrap().by = by;
-        assert_eq!(read(&render(&m)), (Some(m.clone()), vec![]));
-    }
-    for name in ["Nowak, Anna", "Anna <x>", "Anna\tNowak"] {
-        let bad = Writer { name: name.into(), ..w.clone() };
-        assert!(bad.unwritable().is_some() && Writer::read(&bad.by(), None, &bad.at()).is_none(), "{name:?}");
-    }
-    let mut f = render(&m);
-    let j = f["journal/2025.journal"].replace("    ; by:\n", "");
-    f.insert("journal/2025.journal".into(), j);
-    assert!(read(&f).1.iter().any(|p| p.contains("does not say who wrote it; `abo tidy` writes that")), "{:?}", read(&f).1);
-    assert_eq!(unsigned(&f), vec![1]);
 }
 
 /// G-O8: each operation, written as its command and read back with the

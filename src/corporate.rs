@@ -504,6 +504,22 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
     Ok(commit)
 }
 
+/// What a corporate command did, from its words as the log holds them
+/// (MODEL.md §5.4), as its commit's subject said it.
+pub fn subject(argv: &[String]) -> String {
+    let words: Vec<String> = argv.iter().skip(2).filter(|w| *w != "--").cloned().collect();
+    let Some((last, rest)) = words.split_last() else { return crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()) };
+    match argv.get(1).map(String::as_str) {
+        Some("add") if rest.len() == 1 => format!("Add {}", rest[0]),
+        Some("add") => format!("Add {} corporate documents to {last}", rest.len()),
+        Some("mkdir") => format!("Make the directory {last}"),
+        Some("mv") if rest.len() == 1 => format!("Move {} to {last}", rest[0]),
+        Some("mv") => format!("Move {} into {}", said(rest), last.trim_end_matches('/')),
+        Some("rm") => format!("Remove {}", said(&words)),
+        _ => crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+    }
+}
+
 /// `abo corporate add`: each file, by its name and bytes, into `dir`.
 pub fn add(s: &mut Store, given: &[(String, Vec<u8>)], dir: &str) -> Result<String> {
     let t = Tree::read(&s.root)?;

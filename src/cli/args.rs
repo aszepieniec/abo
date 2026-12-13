@@ -898,10 +898,12 @@ pub(crate) enum Cmd {
     /// Take back abo's last change, while nothing has happened since; again,
     /// and it is made again.
     Undo,
-    /// Put back what abo's last commit holds, where it was changed by hand
-    /// since: an entry abo wrote, a setting, a declaration, a document.
-    /// While one differs, abo makes no other change (MODEL.md §8).
+    /// Write abo's files again from the log, and put back each document as
+    /// abo's commits hold it, where they differ from it on disk. It adds no
+    /// line to the log (MODEL.md §8).
     Restore,
+    /// Give books an abo before the log kept their log, once (MODEL.md §9).
+    Upgrade,
     /// List where invoices ask to be paid; add, change or remove an option.
     PaymentOptions {
         #[command(subcommand)]
@@ -1047,8 +1049,6 @@ pub(crate) enum Cmd {
     /// first: while it is there abo changes nothing, so it is taken out or
     /// committed by hand before any abo command mends the rest.
     Check,
-    /// Rewrite the books as abo writes them, where they are not.
-    Tidy,
     /// hledger register, of these books: `abo register Expenses:Hosting --period 2026`.
     /// `abo entries` finds an entry's id.
     #[command(alias = "reg", after_help = PASSED_HELP)]

@@ -7,6 +7,7 @@ pub mod corporate;
 pub mod input;
 pub mod invoice;
 pub mod links;
+pub mod hand;
 pub mod log;
 pub mod model;
 pub mod pdf;
@@ -15,6 +16,7 @@ pub mod report;
 pub mod repo;
 pub mod store;
 pub mod statement;
+pub mod upgrade;
 pub mod views;
 #[cfg(any(test, feature = "testkit"))]
 pub mod cli_tests;
@@ -133,72 +135,22 @@ pub fn cli_main() -> std::process::ExitCode {
             let code = if e.downcast_ref::<input::Unreadable>().is_some() { 2 } else { 1 };
             // Under --json a refusal is part of the API too, so it is JSON on
             // stdout like everything else; otherwise anyhow's usual report.
-            // Each offer in what is said tried first, on a copy (MODEL §8).
-            let books = dir.as_deref().and_then(|d| repo::books_root(d).ok().flatten());
-            // The command run, as a try takes it: what its message says of
-            // it is no offer.
-            let mut own: Vec<String> = vec![];
-            let mut args = std::env::args().skip(1);
-            while let Some(a) = args.next() {
-                match a.as_str() {
-                    "--dir" => drop(args.next()),
-                    "--json" | "--ni" => {}
-                    _ if a.starts_with("--dir=") => {}
-                    _ => own.push(a),
-                }
-            }
-            let said = |text: String| match &books {
-                Some(root) => cli::gate(root, &text, &own),
-                None => text,
-            };
             if json {
                 let rules: Vec<&str> = e.downcast_ref::<store::Refused>().map(|r| r.0.iter().map(|v| v.code).collect()).unwrap_or_default();
-                println!("{}", serde_json::json!({ "error": said(format!("{e:#}")), "rules": rules }));
+                println!("{}", serde_json::json!({ "error": format!("{e:#}"), "rules": rules }));
             } else {
                 // A refusal says so itself; anything else, its causes on one line.
                 match e.downcast_ref::<store::Refused>() {
                     Some(r) => {
-                        eprintln!("{}", model::answer::printed(&said(r.to_string())));
+                        eprintln!("{}", model::answer::printed(&r.to_string()));
                         // The books as they stand, to offer no command they would refuse.
                         let books = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.books);
-                        let mut try_ = cli::hints(r, books.as_ref());
-                        // Each tried first, on a copy: none offered that is refused.
-                        if let Some(root) = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.root) {
-                            try_.retain(|h| cli::runs(&root, h));
-                            // `X in place of Y`: what was typed, so, tried too.
-                            let typed: Vec<String> = std::env::args().skip(1).collect();
-                            // `else `abo account add Y``: that, then what was typed, tried too;
-                            // each side kept only if it runs.
-                            try_ = try_
-                                .into_iter()
-                                .filter_map(|h| {
-                                    // `A`, then `B`: each, in turn, on one copy.
-                                    if h.contains("`, then `") {
-                                        let argvs: Option<Vec<Vec<String>>> = h.split(", then ").map(|c| crate::command::unshell(c.strip_prefix('`')?.strip_suffix('`')?)).collect();
-                                        return argvs.is_some_and(|a| cli::tried_all(&root, &a)).then_some(h);
-                                    }
-                                    let Some((x, rest)) = h.split_once(" in place of ") else { return Some(h) };
-                                    let (y, add) = rest.split_once(", if that is what was meant; else ").map_or((rest, None), |(y, a)| (y, Some(a)));
-                                    if x.contains(' ') || y.contains(' ') {
-                                        return Some(h);
-                                    }
-                                    let x_runs = cli::tried(&root, &typed.iter().map(|a| swapped(a, y, x)).collect::<Vec<_>>());
-                                    let add_argv = add.and_then(|a| a.strip_prefix('`')?.strip_suffix('`')).and_then(crate::command::unshell);
-                                    let add_runs = add_argv.is_some_and(|a| cli::tried_all(&root, &[a, typed.clone()]));
-                                    match (x_runs, add_runs) {
-                                        (true, true) => Some(h.clone()),
-                                        (true, false) => Some(format!("{x} in place of {y}")),
-                                        (false, true) => add.map(String::from),
-                                        (false, false) => None,
-                                    }
-                                })
-                                .collect();
-                        }
+                        let try_ = cli::hints(r, books.as_ref());
                         if !try_.is_empty() {
                             eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));
                         }
                     }
-                    None => eprintln!("Error: {}", model::answer::printed(&said(format!("{e:#}")))),
+                    None => eprintln!("Error: {}", model::answer::printed(&format!("{e:#}"))),
                 }
             }
             std::process::ExitCode::from(code)
@@ -206,30 +158,8 @@ pub fn cli_main() -> std::process::ExitCode {
     }
 }
 
-/// `arg` with the account `y` in it, as a whole name, `x`: not where `y`
-/// is part of another's, `Assets:Saving` of `Assets:Savings`.
-fn swapped(arg: &str, y: &str, x: &str) -> String {
-    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == '=');
-    let mut out = String::new();
-    let mut rest = arg;
-    while let Some(i) = rest.find(y) {
-        let whole = edge(rest[..i].chars().next_back()) && edge(rest[i + y.len()..].chars().next());
-        out.push_str(&rest[..i]);
-        out.push_str(if whole { x } else { y });
-        rest = &rest[i + y.len()..];
-    }
-    out + rest
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn an_account_is_swapped_as_a_whole_name() {
-        assert_eq!(super::swapped("Assets:Savings 5", "Assets:Saving", "Assets:Savingz"), "Assets:Savings 5");
-        assert_eq!(super::swapped("Assets:Saving 5", "Assets:Saving", "Assets:Savings"), "Assets:Savings 5");
-        assert_eq!(super::swapped("Assets:Saving", "Assets:Saving", "Assets:Savings"), "Assets:Savings");
-    }
-
     #[test]
     fn dependency_probe() {
         // the two that must be there for the test suite itself to pass

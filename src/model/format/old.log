@@ -1,0 +1,12 @@
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		-		abo init 'Old Books' --currency EUR --vat none --git-name 'Ann Writer' --git-email ann@example.com
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		0aad827dd7e4fecb		abo account add -- Expenses:Hosting
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		fdd3b283e7c5b419		abo commodity add -- USD 2
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		857be582a366a902		abo price add -- 2025-12-01 USD 0.90 EUR
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		5a73b980efb4fccd		abo bill --date=2025-12-01 --desc=Pens --number=P-1 -- 'Expenses:Hosting  12.00 EUR' 'Liabilities:Payable  -12.00 EUR'
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		e5b545b3c68763c4		abo pay --amount=12.00 --from=Assets:Bank --date=2025-12-01 -- 1
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		c4f0c4386acd8e3a		abo post --date=2025-12-01 --desc=Lunch -- 'Expenses:Hosting  5 USD' 'Assets:Bank  -5 USD'
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		b3cf2c45ad2837d4		abo comment -- 1 'Note: ask Bea'
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		3537096824c4e13d		abo revert --date=2025-12-01 -- 3
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		ba75df905170840e		abo undo
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		649a360469f51205		abo undo
+2026-12-13T18:02:18+01:00	Ann Writer	ann@example.com		91634d3b840b87e3		abo config set -- company.closed_through 2025-11-30

@@ -68,18 +68,31 @@ pub fn date(time: i64, tz: &str) -> String {
 /// a line not the log's, or one that does not hold the hash of the line
 /// above, is said with its number.
 pub fn lines(text: &str) -> Result<Vec<Line>, String> {
+    let (lines, stopped) = read(text);
+    match stopped {
+        Some(e) => Err(e),
+        None => Ok(lines),
+    }
+}
+
+/// The lines of the log that read, oldest first, up to the first that does
+/// not: one not seven fields, or out of the hash chain; and what is said of
+/// that one, at its number (MODEL.md §8).
+pub fn read(text: &str) -> (Vec<Line>, Option<String>) {
     let mut out: Vec<Line> = vec![];
     let mut above: Option<&str> = None;
     for (i, raw) in text.lines().enumerate() {
-        let l = Line::read(raw).ok_or_else(|| format!("{PATH}:{}: not a line of the log: seven fields, separated by tabs", i + 1))?;
+        let Some(l) = Line::read(raw) else {
+            return (out, Some(format!("{PATH}:{}: not a line of the log: seven fields, separated by tabs", i + 1)));
+        };
         let want = above.map_or_else(|| "-".to_string(), hash);
         if l.before != want {
-            return Err(format!("{PATH}:{}: does not follow the line above it: it holds {}, where that line's hash is {want}", i + 1, l.before));
+            return (out, Some(format!("{PATH}:{}: does not follow the line above it: it holds {}, where that line's hash is {want}", i + 1, l.before)));
         }
         above = Some(raw);
         out.push(l);
     }
-    Ok(out)
+    (out, None)
 }
 
 /// The log `text` with a line appended: `command` made by `stamp`, through
@@ -125,47 +138,151 @@ pub fn file_of(ops: &[&model::Op]) -> Option<String> {
 /// The books the log `text` makes: each line applied in turn to empty
 /// books, unchecked, as each was checked when it was made (MODEL.md §5.4),
 /// and the invariants checked once, on the state it ends with: what that
-/// says is beside the books.
+/// says is beside the books. An opening is read by `opening`, from its hash.
 pub fn replay(text: &str) -> Result<(Books, Vec<Violation>), String> {
-    let lines = lines(text)?;
-    let mut it = lines.iter().enumerate().peekable();
-    let Some((_, first)) = it.next() else { return Err(format!("{PATH} is empty: its first line opens the books")) };
-    let argv = first.argv().ok_or_else(|| format!("{PATH}:1: not a command"))?;
-    let mut m = opened(&argv).map_err(|e| format!("{PATH}:1: {e}"))?;
-    // The state before the line above: what an undo goes back to.
-    let mut before: Option<Books> = None;
-    while let Some((i, l)) = it.next() {
-        let at = |e: String| format!("{PATH}:{}: {e}", i + 1);
-        let argv = l.argv().ok_or_else(|| at("not a command".into()))?;
-        // Kept only where the next line takes this one back.
-        let undone = it.peek().is_some_and(|(_, n)| n.argv().is_some_and(|a| a == ["undo"]));
-        if argv == ["undo"] {
-            let back = before.take().ok_or_else(|| at("an undo with no change above it to take back".into()))?;
-            let n = model::undo(&m, &back).map_err(at)?;
-            // Undo of this undo: the state it took back.
-            before = undone.then_some(m);
-            m = n;
-            continue;
+    let r = Replayed::of(text, &|_| None)?;
+    if let Some(e) = r.stopped {
+        return Err(e);
+    }
+    let v = model::check(&r.books);
+    Ok((r.books, v))
+}
+
+/// The opening `abo upgrade` wrote, by its hash: its bytes, where abo has
+/// them (MODEL.md §9).
+pub type Opening<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+
+/// What replaying a log gives: the state, the one before its last line,
+/// what each line did, and where it stopped, if it did.
+#[derive(Clone, Debug)]
+pub struct Replayed {
+    pub books: Books,
+    /// The state before the last line read: what `abo undo` goes back to.
+    pub before: Option<Books>,
+    /// What each line read did, as `command::subject` says it.
+    pub whats: Vec<String>,
+    /// The lines read.
+    pub read: usize,
+    /// The first line that does not read, or that abo cannot apply, said
+    /// at its number: the state is the replay of the lines above it.
+    pub stopped: Option<String>,
+}
+
+impl Replayed {
+    /// The log `text` replayed from its first line.
+    pub fn of(text: &str, opening: Opening) -> Result<Replayed, String> {
+        let (lines, stopped) = read(text);
+        let Some(first) = lines.first() else {
+            return Err(stopped.unwrap_or_else(|| format!("{PATH} is empty: its first line opens the books")));
+        };
+        let argv = first.argv().ok_or_else(|| format!("{PATH}:1: not a command"))?;
+        let books = opened(&argv, &first.file, opening).map_err(|e| format!("{PATH}:1: {e}"))?;
+        let what = match argv.iter().any(|a| a.starts_with("--from=")) {
+            true => "Open the books from what an abo before the log kept".to_string(),
+            false => format!("Open the books for {}", books.config.company.name),
+        };
+        let mut r = Replayed { books, before: None, whats: vec![what], read: 1, stopped: None };
+        r.on(&lines[1..], 1);
+        if r.stopped.is_none() {
+            r.stopped = stopped;
         }
-        let ops = crate::command::ops(&argv, &m, (!l.file.is_empty()).then_some(l.file.as_str())).map_err(at)?;
-        before = undone.then(|| m.clone());
-        let writer = l.writer();
-        for op in &ops {
-            let had: std::collections::BTreeSet<usize> = m.comments.keys().copied().collect();
-            model::apply_in_place(&mut m, op).map_err(at)?;
-            // A comment is signed by its line (MODEL.md §2.10).
-            for (_, c) in m.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !had.contains(id)) {
-                c.by = writer.clone();
+        Ok(r)
+    }
+
+    /// `lines`, the log's from its line `from` (from 0), applied in turn,
+    /// up to the first that cannot be.
+    pub fn on(&mut self, lines: &[Line], from: usize) {
+        for (k, l) in lines.iter().enumerate() {
+            let i = from + k;
+            let at = |e: String| format!("{PATH}:{}: {e}", i + 1);
+            // The state before this line is kept where the next line takes
+            // it back, and for the last: what an undo of it goes back to.
+            let keep = lines.get(k + 1).is_none_or(|n| n.argv().is_some_and(|a| a == ["undo"]));
+            match self.step(l, keep) {
+                Ok(()) => self.read = i + 1,
+                Err(e) => {
+                    self.stopped = Some(at(e));
+                    return;
+                }
             }
         }
     }
-    let v = model::check(&m);
-    Ok((m, v))
+
+    /// Line `l` applied: its operations, or, an undo, `undo(after, before)`.
+    fn step(&mut self, l: &Line, keep: bool) -> Result<(), String> {
+        let argv = l.argv().ok_or("not a command")?;
+        if argv == ["undo"] {
+            let back = self.before.take().ok_or("an undo with no change above it to take back")?;
+            let n = model::undo(&self.books, &back)?;
+            // Undo of this undo: the state it took back.
+            let was = std::mem::replace(&mut self.books, n);
+            self.before = keep.then_some(was);
+            let last = self.whats.last().cloned().unwrap_or_default();
+            self.whats.push(undone(&last));
+            return Ok(());
+        }
+        let ops = crate::command::ops(&argv, &self.books, (!l.file.is_empty()).then_some(l.file.as_str()))?;
+        let was = keep.then(|| self.books.clone());
+        let writer = l.writer();
+        let mut whats = vec![];
+        for op in &ops {
+            let had: std::collections::BTreeSet<usize> = self.books.comments.keys().copied().collect();
+            // What it did, of the books before it where it takes something
+            // out; else of those after, as invoice numbers are.
+            let gone = matches!(op, model::Op::Unfile { .. } | model::Op::Uncomment { .. } | model::Op::Unrecord { .. });
+            if gone {
+                whats.push(crate::command::subject(op, &self.books, &self.books));
+            }
+            model::apply_in_place(&mut self.books, op)?;
+            if !gone {
+                whats.push(crate::command::subject(op, &self.books, &self.books));
+            }
+            // A comment is signed by its line (MODEL.md §2.10).
+            for (_, c) in self.books.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !had.contains(id)) {
+                c.by = writer.clone();
+            }
+        }
+        self.before = was;
+        self.whats.push(match whats.is_empty() {
+            // Outside the state: a corporate command, said as its words.
+            true => corporate_what(&argv),
+            false => joined(&whats),
+        });
+        Ok(())
+    }
 }
 
-/// The books `abo init` opens with the words `argv`.
-pub fn opened(argv: &[String]) -> Result<Books, String> {
+/// What an undo of a line that did `last` does: takes it back, or, of an
+/// undo, makes again what that took back.
+pub fn undone(last: &str) -> String {
+    match (last.strip_prefix("Take back: "), last.strip_prefix("Make again: ")) {
+        (Some(w), _) => format!("Make again: {w}"),
+        (_, Some(w)) => format!("Take back: {w}"),
+        _ => format!("Take back: {last}"),
+    }
+}
+
+/// What several operations made as one change did, as its commit's subject
+/// says it: each after the first begun in small letters.
+pub fn joined(whats: &[String]) -> String {
+    let lower = |w: &str| w.chars().next().map_or(String::new(), |c| c.to_lowercase().collect::<String>() + &w[c.len_utf8()..]);
+    whats.iter().enumerate().map(|(i, w)| if i == 0 { w.clone() } else { lower(w) }).collect::<Vec<_>>().join("; ")
+}
+
+/// What a corporate command did, as `corporate` says it.
+fn corporate_what(argv: &[String]) -> String {
+    crate::corporate::subject(argv)
+}
+
+/// The books the first line, `abo init` with the words `argv`, opens: its
+/// configuration, or, `--from`, the opening whose hash is `file`.
+pub fn opened(argv: &[String], file: &str, opening: Opening) -> Result<Books, String> {
     match argv.first().map(String::as_str) {
+        Some("init") if argv.iter().any(|a| a.starts_with("--from=")) => {
+            let bytes = opening(file).ok_or_else(|| "its opening is in none of the books' files and commits: put opening.json back by hand".to_string())?;
+            let files: model::Files = serde_json::from_slice(&bytes).map_err(|e| format!("its opening is not an object of each file's path and its text: {e}"))?;
+            model::parse(&files).map_err(|e| format!("its opening cannot be read: {}", e.join("; ")))
+        }
         Some("init") => Ok(crate::store::opening(crate::cli::init_config(argv)?)),
         _ => Err("the first line is no `abo init`".into()),
     }

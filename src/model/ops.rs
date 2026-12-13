@@ -95,10 +95,7 @@ pub struct InvoiceMore {
 }
 
 pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
-    let mut n = build(m, op).map_err(|what| vec![Violation::new("OP", what)])?;
-    let mut notes = std::mem::take(&mut n.notes);
-    notes.prune(&n);
-    n.notes = notes;
+    let n = build(m, op).map_err(|what| vec![Violation::new("OP", what)])?;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
     let before = check(m);
@@ -125,11 +122,7 @@ pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
 /// `op` made on `m`, unchecked: replay's, which applies what was checked
 /// when it was made, and checks the state it ends with once (MODEL.md §5.4).
 pub fn apply_in_place(m: &mut Books, op: &Op) -> Result<(), String> {
-    let mut n = build(m, op)?;
-    let mut notes = std::mem::take(&mut n.notes);
-    notes.prune(&n);
-    n.notes = notes;
-    *m = n;
+    *m = build(m, op)?;
     Ok(())
 }
 

@@ -2,7 +2,6 @@
 //! what it did, as text or, with --json, as the API.
 
 use super::args::*;
-use super::offers::{gate, gated, runs};
 use super::prompt::*;
 use crate::model::{self, Op};
 use crate::store::{self, Store};
@@ -619,21 +618,22 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Log { last, since, until } => {
             let s = Store::open(&here)?;
-            let all = store::lines(&s.root);
+            let mut all = s.lines();
             let day = |d: Option<String>| d.map(|d| input::day(Some(&d))).transpose().map(|d| d.map(|d| d.to_string()));
             let (since, until) = (day(since)?, day(until)?);
             let skip = if since.is_some() || until.is_some() { 0 } else { all.len().saturating_sub(last) };
+            // Each line's commit, of those shown, as `git blame` finds it.
+            let from = skip + 1;
+            for (l, c) in all.iter_mut().skip(skip).zip(s.commits(from, s.lines().len())) {
+                l["commit"] = c.into();
+            }
             let on = |l: &serde_json::Value| l["at"].as_str().unwrap_or_default().get(..10).unwrap_or_default().to_string();
             let rows: Vec<serde_json::Value> = all
                 .iter()
                 .enumerate()
                 .skip(skip)
                 .filter(|(_, l)| since.as_ref().is_none_or(|d| on(l) >= *d) && until.as_ref().is_none_or(|d| on(l) <= *d))
-                .map(|(i, l)| {
-                    let mut l = l.clone();
-                    l["line"] = (i + 1).into();
-                    l
-                })
+                .map(|(_, l)| l.clone())
                 .collect();
             emit(cli.json, &rows, || {
                 rows.iter()
@@ -641,14 +641,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                         let argv: Vec<&str> = l["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
                         // Who made it, as the commit names them: the question a log is asked first.
                         format!(
-                            "{:>4}  {}  {:<9} {}\n      by {}: {}{}",
+                            "{:>4}  {}  {:<9} {}\n      by {}: {}",
                             l["line"].as_u64().unwrap_or_default(),
                             l["at"].as_str().unwrap_or_default().get(..16).unwrap_or_default().replace('T', " "),
                             l["commit"].as_str().unwrap_or_default(),
                             l["what"].as_str().unwrap_or_default(),
                             l["who"].as_str().filter(|w| !w.is_empty()).unwrap_or("someone unnamed"),
                             crate::command::shell(&argv),
-                            if l["changed_by_hand"] == true { "\n      and its commit changed by hand since: it holds more than this made" } else { "" },
                         )
                     })
                     .collect::<Vec<_>>()
@@ -657,33 +656,17 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Undo => {
             let mut s = Store::open(&here)?;
-            // What it takes back, as the log says it: an undo's own line names
-            // the commit it took back, whose change it makes again.
-            let lines = store::lines(&s.root);
-            let what = |l: &serde_json::Value| l["what"].as_str().unwrap_or_default().to_string();
-            // A change is every line of its commit: a bill and its payment,
-            // say. Undo of an undo makes its change again; of that, takes it back.
-            let of = |c: Option<&str>| lines.iter().filter(|l| c.is_some() && l["commit"].as_str() == c).map(what).collect::<Vec<_>>();
-            let (mut last, mut back) = (lines.last().map(|l| of(l["commit"].as_str())).unwrap_or_default(), true);
-            // A line from before commits held their lines: it alone.
-            if last.is_empty() {
-                last = lines.last().map(what).into_iter().collect();
-            }
-            while let [one] = &last[..] {
-                let Some(c) = one.strip_prefix("Undo ") else { break };
-                let earlier = of(Some(c));
-                if earlier.is_empty() {
-                    break;
-                }
-                (last, back) = (earlier, !back);
-            }
-            let said = format!("{}: {}", if back { "Took back" } else { "Made again" }, last.join("; "));
             let commit = s.undo()?;
+            // As the log says it now: its last line's.
+            let said = s.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
         }
         Cmd::Restore => {
             let (commit, said) = Store::restore_at(&here)?;
-            emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || format!("Put back as abo's last commit holds them:\n  {}\nCommitted {commit}.", said.join("\n  ")))
+            emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || match commit.is_empty() {
+                true => format!("Wrote abo's files again, from the log, as the last commit holds them:\n  {}", said.join("\n  ")),
+                false => format!("Wrote abo's files again, from the log:\n  {}\nCommitted {commit}.", said.join("\n  ")),
+            })
         }
         Cmd::Company { name, address, country, tax_id } => {
             let mut s = Store::open(&here)?;
@@ -773,7 +756,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     out += "No payment options; invoices say only when to pay.\n";
                 }
                 match (what, &commit) {
-                    (true, Some(c)) => out += &format!("{}. Committed {c}.", past(store::lines(&s.root).last().and_then(|l| l["what"].as_str()).unwrap_or_default())),
+                    (true, Some(c)) => out += &format!("{}. Committed {c}.", past(s.whats().last().map(String::as_str).unwrap_or_default())),
                     (true, None) => out += "Nothing to change: the options are as given.",
                     _ => {}
                 }
@@ -859,7 +842,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 Some(CorporateCmd::Mv { from, to }) => crate::corporate::mv(&mut s, &from, &to)?,
                 Some(CorporateCmd::Rm { paths }) => crate::corporate::rm(&mut s, &paths)?,
             };
-            let what = store::lines(&s.root).last().and_then(|l| l["what"].as_str().map(String::from)).unwrap_or_default();
+            let what = s.whats().last().cloned().unwrap_or_default();
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": what }), || format!("{}. Committed {commit}.", past(&what)))
         }
         Cmd::Account { change } => {
@@ -933,7 +916,6 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.
             if let (true, Some(why)) = (s.problems.is_empty(), s.hand_edit()?) {
-                let why = gate(&s.root, &why, &[]);
                 emit(cli.json, &[&why], || why.clone())?;
                 // Under --json the array is the answer, one document: the
                 // exit status says it is a problem.
@@ -944,10 +926,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
             // What holds undo up is said here too: check and undo agree.
             let undo = s.git_holds_undo_up()?.into_iter().chain(exchange_notes(&s.books)).reduce(|a, b| format!("{a}\n{b}"));
-            // Each offer in what is said tried first, as one gate over all (§8).
-            let said: Vec<String> = s.problems.iter().chain(&undo).cloned().chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).collect();
-            let said = gated(&s.root, &said, &[]);
-            // What holds undo up is in `said`, gated: said once.
+            // The hand journal's entries, each with its command: no problem.
+            let hand: Vec<String> = match s.hand() {
+                Ok(es) => es.into_iter().map(|e| e.said).collect(),
+                Err(e) => vec![e],
+            };
+            let said: Vec<String> = s.problems.iter().chain(&undo).cloned().chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).chain(hand).collect();
             emit(cli.json, &said, || match (s.problems.is_empty(), said.is_empty()) {
                 (true, true) => "No problems.".to_string(),
                 (true, false) => format!("{}\nThe books hold no problem.", said.join("\n")),
@@ -961,22 +945,11 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Tidy => {
-            let mut s = Store::open(&here)?;
-            let (commit, rewrote, signed) = s.tidy()?;
-            let signed = match &signed[..] {
-                [] => String::new(),
-                [one] => format!(", and wrote who wrote comment {one}, from abo's history"),
-                [more @ .., last] => format!(", and wrote who wrote comments {} and {last}, from abo's history", more.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")),
-            };
-            let said = gated(&s.root, &s.problems.iter().cloned().chain((!s.problems.is_empty()).then(|| mending(&s))).collect::<Vec<_>>(), &[]);
-            let left = match said.split_last() {
-                Some((mend, problems)) => format!("\nThe books still hold problems tidying does not mend:\n  {}\n{mend}", problems.join("\n  ")),
-                None => String::new(),
-            };
-            emit(cli.json, &serde_json::json!({ "commit": commit, "problems": said.iter().take(s.problems.len()).collect::<Vec<_>>() }), || match &commit {
-                Some(c) => format!("Rewrote {} as abo writes them{signed}. Committed {c}.{left}", rewrote.join(", ")),
-                None => format!("Nothing to tidy.{left}"),
+        Cmd::Upgrade => {
+            let (commit, said) = crate::upgrade::upgrade(&here)?;
+            emit(cli.json, &serde_json::json!({ "commit": commit, "said": said }), || {
+                let more: String = said.iter().map(|l| format!("\n{l}")).collect();
+                format!("Gave the books a log, abo.log, from what the abo before it kept. Committed {commit}.{more}")
             })
         }
         Cmd::Balance { args } => passthrough(&here, "balance", &args, cli.json),
@@ -1189,7 +1162,7 @@ pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: 
     let before = s.books.entries.len();
     let commit = s.change(op, also)?;
     // As the log has it, which is the commit's subject.
-    let what = store::lines(&s.root).last().and_then(|l| l["what"].as_str().map(String::from)).unwrap_or_default();
+    let what = s.whats().last().cloned().unwrap_or_default();
     let what = what.as_str();
     let entry = (s.books.entries.len() > before).then_some(s.books.entries.len());
     let description = entry.map(|id| s.books.entries[id - 1].description.clone());
@@ -1353,7 +1326,7 @@ fn setting_meant(s: &Store, a: &str) -> Option<String> {
     let key = key(&toml::Value::try_from(&s.books.config).ok()?, a, String::new())?;
     let to = model::near(&s.books, a)?;
     let line = format!("`abo config set {key} {to}`");
-    runs(&s.root, &line).then_some(line)
+    Some(line)
 }
 
 /// `abo config set company.currency` of the code the currency set by
@@ -1379,22 +1352,7 @@ fn mending(s: &Store) -> String {
     }
     let mut how: Vec<String> = vec![];
     let broken = model::check(&s.books);
-    // Mended by a command: what lacks a declaration, what is only not as
-    // abo writes it; by hand, the rest.
-    let note = |p: &String| store::waits(p);
-    let mut by_hand = s.problems.iter().filter(|p| !p.contains(": not as abo writes it") || note(p)).count();
-    // A line tidy waits on holds every change up: mended by hand, and what
-    // the books break with it.
-    if s.problems.iter().any(note) {
-        let rest = if broken.is_empty() { String::new() } else { format!("\n  {}", store::by_hand_first(&s.books, &broken)) };
-        return format!("To mend them:\n  by hand, at the line named, as each says, then committed yourself; abo changes nothing until then{rest}");
-    }
-    // abo changes nothing while text is not as abo writes it, an entry
-    // typed by hand among it, and tidy writes no books that break a rule:
-    // what they break is mended by hand.
-    if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !broken.is_empty() {
-        return format!("To mend them:\n  {}", store::by_hand_first(&s.books, &broken));
-    }
+    let mut by_hand = s.problems.len();
     // The receivable or payable a VAT account, as a setting says: set to
     // another, of its kind and no VAT account, where that runs; what it
     // breaks besides, an invoice's postings to both, is mended with it.
@@ -1412,7 +1370,7 @@ fn mending(s: &Store) -> String {
         let to = s.books.accounts.iter().find(|a| model::class(a) == class && a.to_lowercase().contains(word) && s.books.base_of(a) == a.as_str() && !near(a))?;
         Some(format!("`abo config set {key} {to}`"))
     };
-    let reset: Vec<String> = broken.iter().filter_map(resettable).filter(|l| runs(&s.root, l)).collect();
+    let reset: Vec<String> = broken.iter().filter_map(resettable).collect();
     for v in &broken {
         let line = match (&v.of, v.code) {
             (_, "I-C3") if resettable(v).is_some_and(|l| reset.contains(&l)) => resettable(v).unwrap_or_default(),
@@ -1437,7 +1395,7 @@ fn mending(s: &Store) -> String {
                 // as a statement shows it, its posting moved by hand to an
                 // account of its own.
                 let revert = format!("`abo revert {id}`, and what is owed booked as a bill or an invoice");
-                if runs(&s.root, &revert) {
+                if store::today().is_ok_and(|t| model::apply(&s.books, &Op::Revert { entry: *id, date: t, number: None, document: None }, t).is_ok()) {
                     revert
                 } else {
                     // Refused, as a statement shows it or a closed period
@@ -1464,21 +1422,7 @@ fn mending(s: &Store) -> String {
             how.push(line);
         }
     }
-    // abo tidy takes in no entry typed by hand while a rule is broken, nor
-    // one abo would not book: that is mended by hand, as tidy would say.
-    let typed = s.problems.iter().any(|p| p.contains("is an entry abo did not write"));
-    if typed && broken.is_empty() {
-        if let Ok(Err(why)) = s.taken_in() {
-            return format!("To mend them:\n  {}", why.replace('\n', "\n  "));
-        }
-    }
-    if s.problems.iter().any(|p| p.contains(": not as abo writes it") && !note(p)) && !(typed && !broken.is_empty()) && !s.problems.iter().any(note) {
-        how.push("`abo tidy`, for what is only not as abo writes it".into());
-    }
-    // Each command offered, tried first: one refused is not offered.
-    let offered = how.len();
-    how.retain(|h| runs(&s.root, h));
-    if by_hand > 0 || how.len() < offered {
+    if by_hand > 0 {
         let rest = if how.is_empty() { "" } else { ", for the rest" };
         how.push(format!("by hand, at the line named{rest}, then committed yourself; git log -p shows what changed there"));
     }
