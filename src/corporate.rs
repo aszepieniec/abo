@@ -486,8 +486,7 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
     paths.sort();
     paths.dedup();
     let puts: Vec<(&str, &[u8])> = c.puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
-    let msg = store::message(subject, &[(&argv, subject)]);
-    let commit = s.commit(&paths, &puts, &c.removes, &c.exec, &msg)?;
+    let commit = s.commit_logged(&paths, &puts, &c.removes, &c.exec, subject, &argv)?;
     if commit.is_empty() {
         anyhow::bail!("git committed nothing of it: is a directory on the way a git repository of its own?");
     }

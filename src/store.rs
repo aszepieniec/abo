@@ -259,7 +259,7 @@ impl Store {
             ));
         }
         if given > books.entries.len() {
-            books.entries.resize_with(given, model::Entry::gone);
+            books.entries.resize_with(given, || model::Entry::gone().into());
         }
         // What differs from abo's last commit in what abo alone writes.
         problems.extend(differences.iter().map(|d| d.said.clone()));
@@ -346,28 +346,14 @@ impl Store {
             // booked again with its date or number put right: moved.
             _ => self.books.documents.iter().filter(|(h, d)| n.documents.get(*h).is_some_and(|e| e.path(h) != d.path(h))).map(|(h, d)| d.path(h)).collect(),
         };
-        self.write(n, also, &removed, what, argv)
-    }
-
-    /// Operations as one change, one commit, a line of the log each, as
-    /// the command of its part:
-    /// a document filed and its bill booked, from one form; an agreement
-    /// added, its signed copy filed, and the one it replaces ended. Undo
-    /// takes back all, as it takes back the commit; none is made if one is
-    /// refused.
-    pub fn change_all(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
-        self.change_logged(ops, also, None).map(|(c, _)| c)
+        self.write(n, also, &removed, what, argv, Some(crate::log::file_of(&[op])))
     }
 
     /// Operations as one change, logged as the one command `argv` that makes
     /// them all, so that the log, run again, makes it as one change, which
     /// one undo takes back (G-O8): a bill paid when it came, a bill filed
     /// with its scan. With what each operation did, in turn.
-    pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], argv: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
-        self.change_logged(ops, also, Some(argv))
-    }
-
-    fn change_logged(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Option<Vec<String>>) -> Result<(Option<String>, Vec<String>)> {
+    pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
         self.changeable()?;
         let mut n = self.books.clone();
         let mut lines: Vec<(Vec<String>, String)> = vec![];
@@ -378,14 +364,13 @@ impl Store {
             n = next;
         }
         let whats: Vec<String> = lines.iter().map(|(_, w)| w.clone()).collect();
-        let Some((argv, what)) = lines.pop() else { return Ok((None, whats)) };
-        // The commit's subject says all; each line of the log, its own.
+        if lines.is_empty() {
+            return Ok((None, whats));
+        }
+        // The commit's subject says all.
         let lower = |w: &str| w.chars().next().map_or(String::new(), |c| c.to_lowercase().collect::<String>() + &w[c.len_utf8()..]);
-        let subject = lines.iter().map(|(_, w)| w.as_str()).chain([what.as_str()]).enumerate().map(|(i, w)| if i == 0 { w.to_string() } else { lower(w) }).collect::<Vec<_>>().join("; ");
-        let commit = match one {
-            None => self.write_lines(n, also, &[], &subject, lines, what.as_str(), argv)?,
-            Some(one) => self.write_lines(n, also, &[], &subject, vec![], &subject, one)?,
-        };
+        let subject = lines.iter().map(|(_, w)| w.as_str()).enumerate().map(|(i, w)| if i == 0 { w.to_string() } else { lower(w) }).collect::<Vec<_>>().join("; ");
+        let commit = self.write_lines(n, also, &[], &subject, vec![], &subject, one, Some(crate::log::file_of(ops)))?;
         Ok((commit, whats))
     }
 
@@ -738,7 +723,7 @@ impl Store {
         let mut was = self.books.clone();
         let hand = was.entries.split_off(was.entries.len() - typed.min(was.entries.len()));
         for (k, e) in hand.into_iter().enumerate() {
-            let model::Kind::Plain(postings, link) = e.kind else { continue };
+            let model::Kind::Plain(postings, link) = e.kind.clone() else { continue };
             let id = self.books.entries.len() - typed + k + 1;
             let op = model::Op::Post { date: e.date, description: e.description.clone(), postings: postings.clone(), link, document: None };
             match model::apply(&was, &op, today()?) {
@@ -815,19 +800,22 @@ impl Store {
         if let Err(e) = model::parse(&written) {
             return Err(amiss(AmissKind::Problems, format!("`abo tidy` writes no books abo cannot read, and written as abo writes them, these could not be:\n  {}\nThis is a bug in abo; mend what the lines it names were written from by hand, and commit that", e.join("\n  "))));
         }
-        let commit = self.write(books, &[], &[], "Tidy the books", vec!["tidy".into()])?;
+        // No line of the log: the state is as it was (FOUNDATION.md).
+        let commit = self.write(books, &[], &[], "Tidy the books", vec!["tidy".into()], None)?;
         *self = Store::open(&self.root)?;
         Ok((commit, differ, signed.into_keys().collect()))
     }
 
-    fn write(&mut self, n: Books, also: &[(String, Vec<u8>)], removed: &[String], what: &str, argv: Vec<String>) -> Result<Option<String>> {
-        self.write_lines(n, also, removed, what, vec![], what, argv)
+    /// `n` written and committed; with a line of the log, `log`, holding
+    /// the file it gives, unless none.
+    fn write(&mut self, n: Books, also: &[(String, Vec<u8>)], removed: &[String], what: &str, argv: Vec<String>, log: Option<Option<String>>) -> Result<Option<String>> {
+        self.write_lines(n, also, removed, what, vec![], what, argv, log)
     }
 
-    /// `write`, committed as `subject`, with lines of the log before the
-    /// change's own for operations made in the same commit.
+    /// `write`, committed as `subject`, with lines of the message before the
+    /// change's own.
     #[allow(clippy::too_many_arguments)]
-    fn write_lines(&mut self, mut n: Books, also: &[(String, Vec<u8>)], removed: &[String], subject: &str, before: Vec<(Vec<String>, String)>, what: &str, argv: Vec<String>) -> Result<Option<String>> {
+    fn write_lines(&mut self, mut n: Books, also: &[(String, Vec<u8>)], removed: &[String], subject: &str, before: Vec<(Vec<String>, String)>, what: &str, argv: Vec<String>, log: Option<Option<String>>) -> Result<Option<String>> {
         // A comment added is signed with the commit's author and date
         // (MODEL.md §2.10).
         let stamp = Stamp::now(&self.root);
@@ -866,11 +854,22 @@ impl Store {
         if paths.is_empty() {
             return Ok(None);
         }
+        let stamp = stamp?;
+        // Its line of the log, from the command its message holds: the one
+        // value both are written from (MODEL.md §5.4).
+        let logged = match log {
+            Some(file) => Some(self.log_line(&stamp, file.as_deref(), &argv)?),
+            None => None,
+        };
         let mut puts: Vec<(&str, &[u8])> = new.iter().filter(|(k, _)| paths.contains(k)).map(|(k, v)| (k.as_str(), v.as_bytes())).collect();
         puts.extend(also.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
+        if let Some(l) = &logged {
+            puts.push((crate::log::PATH, l.as_bytes()));
+            paths.push(crate::log::PATH.into());
+        }
         let mut changes: Vec<(&[String], &str)> = before.iter().map(|(a, w)| (a.as_slice(), w.as_str())).collect();
         changes.push((&argv, what));
-        let commit = self.commit_as(&stamp?, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
+        let commit = self.commit_as(&stamp, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
         self.books = n;
         Ok((!commit.is_empty()).then_some(commit))
     }
@@ -880,6 +879,25 @@ impl Store {
     /// changes nothing. Failed, the files are as they were, nothing staged.
     pub(crate) fn commit(&self, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
         self.commit_as(&Stamp::now(&self.root)?, paths, puts, removes, exec, msg)
+    }
+
+    /// The log on disk with the line of `argv` appended, made by `stamp`,
+    /// writing `file` beside the state.
+    fn log_line(&self, stamp: &Stamp, file: Option<&str>, argv: &[String]) -> Result<String> {
+        let text = std::fs::read_to_string(self.root.join(crate::log::PATH)).unwrap_or_default();
+        crate::log::appended(&text, stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), file, argv).map_err(anyhow::Error::msg)
+    }
+
+    /// `commit` of a change outside the state, under `corporate/`, with its
+    /// line of the log, `argv`, which its message holds too after `subject`.
+    pub(crate) fn commit_logged(&self, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], subject: &str, argv: &[String]) -> Result<String> {
+        let stamp = Stamp::now(&self.root)?;
+        let log = self.log_line(&stamp, None, argv)?;
+        let mut paths = paths.to_vec();
+        paths.push(crate::log::PATH.into());
+        let mut puts = puts.to_vec();
+        puts.push((crate::log::PATH, log.as_bytes()));
+        self.commit_as(&stamp, &paths, &puts, removes, exec, &message(subject, &[(argv, subject)]))
     }
 
     /// `commit`, signed with `stamp`.
@@ -955,9 +973,17 @@ impl Store {
             repo::git_in(&self.root, &add)?;
             // Written back as the last commit has it — a hand edit tidied
             // away — there is nothing to commit.
+            // Its line of the log alone is no change.
             let mut staged = vec!["--literal-pathspecs", "diff", "--cached", "--quiet", "--"];
-            staged.extend(paths.iter().map(String::as_str));
+            staged.extend(paths.iter().map(String::as_str).filter(|p| *p != crate::log::PATH));
             if repo::git_in(&self.root, &staged).is_ok() {
+                if paths.iter().any(|p| p == crate::log::PATH) {
+                    repo::git_in(&self.root, &["reset", "-q", "--", crate::log::PATH])?;
+                    match repo::git_bytes(&self.root, &format!("HEAD:{}", crate::log::PATH)) {
+                        Ok(b) => put(&self.root, crate::log::PATH, &b)?,
+                        Err(_) => std::fs::remove_file(self.root.join(crate::log::PATH))?,
+                    }
+                }
                 return Ok(String::new());
             }
             let msg = treed(msg, &paths_tree(&self.root, paths)?, Some(&head));
@@ -1207,6 +1233,11 @@ impl Store {
         let touched: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
         let mut recorded = touched.clone();
         recorded.push("journal/main.journal".into());
+        // The log, reverted, and its line appended: `abo undo` (§5.3).
+        let log = self.log_line(&stamp, None, &argv)?;
+        if !recorded.iter().any(|p| p == crate::log::PATH) {
+            recorded.push(crate::log::PATH.into());
+        }
         let head_full = repo::git_in(&self.root, &["rev-parse", "HEAD"])?.trim().to_string();
         // Each file's mode, which git keeps only whether it is executable,
         // put back as it was if the undo is taken back.
@@ -1226,9 +1257,11 @@ impl Store {
                 repo::git_in(&self.root, &["add", "--", main])?;
             }
             // All it changed stays: the next id, as an id given stays given.
-            if repo::git_in(&self.root, &["diff", "--cached", "--quiet", "HEAD"]).is_ok() {
+            if repo::git_in(&self.root, &["diff", "--cached", "--quiet", "HEAD", "--", ".", &format!(":(exclude){}", crate::log::PATH)]).is_ok() {
                 bail!("the last change, {head}, wrote only what stays, the next id, as an id given is not given again (G-O12): there is nothing to take back");
             }
+            put(&self.root, crate::log::PATH, log.as_bytes())?;
+            repo::git_in(&self.root, &["add", "--force", "--", crate::log::PATH])?;
             let parent = repo::git_in(&self.root, &["rev-parse", "HEAD"])?;
             repo::git_env(&self.root, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(&self.root, &["write-tree"])?, Some(&parent))], &stamp.env())?;
             mark(&self.root)?;
@@ -2095,19 +2128,25 @@ pub fn lines_at(root: &Path, rev: &str) -> Vec<serde_json::Value> {
     all
 }
 
-/// Open new books in `dir`: the configuration, the accounts it names and a
+/// The books `init` opens: the configuration, the accounts it names and a
 /// few to start with, its currency of 2 places.
+pub fn opening(config: model::Config) -> Books {
+    let mut b = Books::new(config);
+    b.commodities.insert(b.config.company.currency.clone(), 2);
+    let start = ["Assets:Bank", "Assets:Cash", "Assets:Receivable", "Expenses:General", "Income:Sales", "Liabilities:Payable", "Equity:Opening"];
+    b.accounts.extend(start.iter().map(|a| a.to_string()));
+    b.accounts.extend(b.config_accounts());
+    b
+}
+
+/// Open new books in `dir`, as `opening`, logged as `argv`.
 pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>, argv: Vec<String>) -> Result<String> {
     // In an empty directory, as the web's opening form opens them; else in a new one.
     let made = !dir.exists();
     if !made && std::fs::read_dir(dir)?.next().is_some() {
         bail!("{} already exists; choose another name, or move it out of the way", dir.display());
     }
-    let mut b = Books::new(config);
-    b.commodities.insert(b.config.company.currency.clone(), 2);
-    let start = ["Assets:Bank", "Assets:Cash", "Assets:Receivable", "Expenses:General", "Income:Sales", "Liabilities:Payable", "Equity:Opening"];
-    b.accounts.extend(start.iter().map(|a| a.to_string()));
-    b.accounts.extend(b.config_accounts());
+    let b = opening(config);
     let v = model::check(&b);
     if !v.is_empty() {
         return Err(Refused(v).into());
@@ -2129,7 +2168,12 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
             }
         }
         let stamp = Stamp::now(dir).map_err(|_| NoIdentity)?;
+        // The log's first line, which opens the books (MODEL.md §5.4).
+        let log = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), None, &argv).map_err(anyhow::Error::msg)?;
+        put(dir, crate::log::PATH, log.as_bytes())?;
         repo::git_in(dir, &["add", "-A"])?;
+        // Added though a .gitignore names `*.log`.
+        repo::git_in(dir, &["add", "--force", "--", crate::log::PATH])?;
         let what = format!("Open the books for {}", b.config.company.name);
         repo::git_env(dir, &["commit", "-q", "-m", &treed(&message(&what, &[(&argv, &what)]), &repo::git_in(dir, &["write-tree"])?, None)], &stamp.env())?;
         mark(dir)?;

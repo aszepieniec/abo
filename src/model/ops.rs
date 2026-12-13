@@ -122,6 +122,17 @@ pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
     }
 }
 
+/// `op` made on `m`, unchecked: replay's, which applies what was checked
+/// when it was made, and checks the state it ends with once (MODEL.md §5.4).
+pub fn apply_in_place(m: &mut Books, op: &Op) -> Result<(), String> {
+    let mut n = build(m, op)?;
+    let mut notes = std::mem::take(&mut n.notes);
+    notes.prune(&n);
+    n.notes = notes;
+    *m = n;
+    Ok(())
+}
+
 /// Document `h` named by the entry just added to `n`, a `what`: one filed
 /// and booked by none standing, dated as the entry.
 fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Result<(), String> {
@@ -171,7 +182,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if let (None, Some([p])) = (&link.partner, link.agreement.as_ref().and_then(|a| m.agreements.get(a)).map(|a| &a.parties[..])) {
                 link.partner = Some(p.clone());
             }
-            n.entries.push(entry(date, description, Kind::Plain(routed(m, postings, date), link)));
+            n.entries.push(entry(date, description, Kind::Plain(routed(m, postings, date), link)).into());
             if let Some(h) = document {
                 booked_with(m, &mut n, &h, date, "entry")?;
             }
@@ -228,7 +239,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 }
             }
             at_price(m, &mut postings, &owed, date);
-            n.entries.push(entry(date, description, Kind::Bill(postings, more)));
+            n.entries.push(entry(date, description, Kind::Bill(postings, more)).into());
             if let Some(h) = document {
                 booked_with(m, &mut n, &h, date, "bill")?;
             }
@@ -293,16 +304,16 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
             let content = Content { to: more.to, agreement: more.agreement, period: more.period, customer, customer_tax_id: more.customer_tax_id, commodity, home, lines, vat, due, pay_to, reference, note, accounts };
-            n.entries.push(entry(date, String::new(), Kind::Invoice { content: Box::new(content), pdf }));
+            n.entries.push(entry(date, String::new(), Kind::Invoice { content: Box::new(content), pdf }).into());
             // The number first: a name may begin with what the date line
             // reads as a status or a code, `*` or `(`; and `;` would begin a
             // comment. The name itself is kept as given, in the content.
-            n.entries[next - 1].description = format!("Invoice {} | {}", n.number_text(next).unwrap(), first.replace(';', ","));
+            std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Invoice {} | {}", n.number_text(next).unwrap(), first.replace(';', ","));
         }
         Op::Credit { invoice, date, note, pdf } => {
             let of = about(invoice)?;
-            n.entries.push(entry(date, String::new(), Kind::CreditNote { of: invoice, note, pdf }));
-            n.entries[next - 1].description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
+            n.entries.push(entry(date, String::new(), Kind::CreditNote { of: invoice, note, pdf }).into());
+            std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
             // Each posting where the credit note books it (§2.4): an
             // account's account in a commodity, declared with it.
             for p in n.postings(next) {
@@ -311,7 +322,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 }
             }
         }
-        Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?),
+        Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?.into()),
         Op::External { date, description, mut postings, mut more, document } => {
             more.number = more.number.trim().to_string();
             if let (None, Some([p])) = (&more.partner, more.agreement.as_ref().and_then(|a| m.agreements.get(a)).map(|a| &a.parties[..])) {
@@ -331,7 +342,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 };
             }
             at_price(m, &mut postings, &owed, date);
-            n.entries.push(entry(date, description, Kind::External(postings, more)));
+            n.entries.push(entry(date, description, Kind::External(postings, more)).into());
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
         Op::WriteOff { debt, date, to, amount, credit, document } => {
@@ -352,7 +363,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if credit {
                 credited(m, debt, amount, &mut e)?;
             }
-            n.entries.push(e);
+            n.entries.push(e.into());
             match document {
                 Some(_) if !credit => return Err("a write-off takes a document as a credit alone, its credit note: --credit".into()),
                 Some(h) => booked_with(m, &mut n, &h, date, "credit")?,
@@ -360,7 +371,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
         }
         Op::Revert { entry: id, date, number, document } => {
-            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }));
+            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()) }).into());
             filed_with(m, &mut n, document, date, Of::Reversal(next))?;
         }
         Op::Record { account, commodity, date, balance, clears } => {
@@ -553,7 +564,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 })
                 .collect();
             if !postings.is_empty() {
-                n.entries.push(entry(date, format!("Move {from} to {to}"), Kind::Plain(postings, Link::default())));
+                n.entries.push(entry(date, format!("Move {from} to {to}"), Kind::Plain(postings, Link::default())).into());
             }
             let c = &mut n.config;
             let mut named: Vec<&mut Account> = vec![&mut c.invoice.receivable, &mut c.invoice.income];
@@ -698,7 +709,7 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
     }
     let mut n = before.clone();
     if n.entries.len() < after.entries.len() {
-        n.entries.resize_with(after.entries.len(), Entry::gone);
+        n.entries.resize_with(after.entries.len(), || Entry::gone().into());
     }
     Ok(n)
 }

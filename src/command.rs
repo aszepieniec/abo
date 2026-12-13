@@ -256,6 +256,16 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
     a
 }
 
+/// The operations the command `argv`, `abo` left off, makes on `m`, as its
+/// line of the log holds it: the inverse of `argv`, which reads what that
+/// writes back into the operation it was written from (MODEL.md §5.4).
+/// `file` is the line's file, the hash of a document, a PDF or an opening
+/// it writes. None for a command outside the state, under `corporate/`;
+/// `init` and `undo` are no operations, and replay makes them.
+pub fn ops(argv: &[String], m: &Books, file: Option<&str>) -> Result<Vec<Op>, String> {
+    crate::cli::ops::ops(argv, m, file).map_err(|e| format!("{} could not be read back: {e:#}", shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())))
+}
+
 /// `2026-01-01..2026-01-31`, as abo reads a period: the end in it.
 fn period(p: &model::Period) -> String {
     format!("{}..{}", p.from, p.to)

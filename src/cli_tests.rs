@@ -263,6 +263,7 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                 }
             }
             prop_assert_eq!(store::text_files(&books).unwrap(), model::render(&now), "after undo");
+            replays(&books).map_err(TestCaseError::fail)?;
             continue;
         };
         let (argv, model_op) = command(&op, &m, &src.0);
@@ -299,6 +300,7 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                 // to take back.
                 if n != m {
                     prop_assert!(head(&books) != before.0, "{:?} changed the books and made no commit", argv);
+                    replays(&books).map_err(|e| TestCaseError::fail(format!("{argv:?}: {e}")))?;
                     previous = Some(std::mem::replace(&mut now, n));
                     changes += 1;
                 } else {
@@ -1077,21 +1079,62 @@ fn refusals_in_words_name_their_rules(#[strategy(plan())] plan: Vec<Step>, next:
 /// the moment it was made.
 pub fn without_pdfs(mut m: Books) -> Books {
     for e in &mut m.entries {
-        if let model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. } = &mut e.kind {
+        if let model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. } = &mut std::sync::Arc::make_mut(e).kind {
             pdf.clear();
         }
     }
     m
 }
 
-/// G-O8: every command in the commits of `books`, `abo init` first, run in
-/// order in an empty directory on `day`, each document read where the books
-/// file it. The books it makes, or the command that did not run.
+/// The log of `books`, replayed, gives the books as read from their files
+/// (`the_log_replays_to_the_books`); and the commit that appended its last
+/// line holds its command (`each_commit_holds_its_line`).
+pub fn replays(books: &Path) -> Result<(), String> {
+    let log = std::fs::read_to_string(books.join(crate::log::PATH)).map_err(|e| format!("{}: {e}", crate::log::PATH))?;
+    let (replayed, _) = crate::log::replay(&log)?;
+    let read = store::Store::open(books).map_err(|e| format!("{e:#}"))?.books;
+    if replayed != read {
+        let (ours, theirs) = (model::render(&replayed), model::render(&read));
+        let differs: Vec<String> = theirs
+            .iter()
+            .filter(|(k, v)| ours.get(*k) != Some(v))
+            .map(|(k, v)| {
+                let o = ours.get(k).map(String::as_str).unwrap_or_default();
+                let at = v.lines().zip(o.lines()).position(|(a, b)| a != b).unwrap_or(v.lines().count().min(o.lines().count()));
+                format!("{k}:{}: the books {:?}, replayed {:?}", at + 1, v.lines().nth(at), o.lines().nth(at))
+            })
+            .collect();
+        return Err(format!("the log, replayed, is not the books:
+{}
+{log}{}", differs.join("
+"), if differs.is_empty() { format!("
+the books {read:?}
+replayed {replayed:?}") } else { String::new() }));
+    }
+    let last = crate::log::lines(&log)?.pop().ok_or("an empty log")?;
+    let body = crate::repo::git_in(books, &["log", "-1", "--format=%B"]).map_err(|e| e.to_string())?;
+    if !body.lines().any(|l| l == last.command) {
+        return Err(format!("the last commit does not hold its line's command {:?}:
+{body}", last.command));
+    }
+    Ok(())
+}
+
+/// G-O8: every command of the log of `books`, `abo init` first, run in
+/// order in an empty directory on `day`, each document read from the
+/// commit that appended its line. The books it makes, or the command that
+/// did not run.
 pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
     let parent = Dir::new();
     let again = parent.0.join("again");
     std::fs::create_dir_all(&again).unwrap();
-    for l in store::lines(books) {
+    // Each line, with the commit that appended it.
+    let blame = crate::repo::git_in(books, &["blame", "-l", "-s", "--", crate::log::PATH]).map_err(|e| e.to_string())?;
+    let log = std::fs::read_to_string(books.join(crate::log::PATH)).map_err(|e| e.to_string())?;
+    let lines = crate::log::lines(&log)?;
+    for (l, b) in lines.iter().zip(blame.lines()) {
+        let commit = b.split_whitespace().next().unwrap_or_default().trim_start_matches('^').to_string();
+        let l = serde_json::json!({ "argv": l.argv().ok_or("not a command")?, "commit": commit, "date": l.date });
         let mut argv: Vec<String> = l["argv"].as_array().unwrap().iter().filter_map(|a| a.as_str().map(String::from)).collect();
         // The document from the commit that filed it: it may be taken out since.
         if argv[0] == "file" {
@@ -1128,9 +1171,8 @@ pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
                 *p = doc.display().to_string();
             }
         }
-        // As its stamp: a comment is signed with it (G-O8).
-        let date = crate::repo::git_in(books, &["log", "-1", "--format=%ad", "--date=raw", l["commit"].as_str().unwrap()]).unwrap();
-        let o = abo_env(&again, day, &argv, &[("GIT_AUTHOR_DATE", date.trim().to_string())]);
+        // As its line's date: a comment is signed with it (G-O8).
+        let o = abo_env(&again, day, &argv, &[("GIT_AUTHOR_DATE", l["date"].as_str().unwrap().to_string())]);
         if !o.ok {
             return Err(format!("{argv:?} did not run again: {}", o.stderr));
         }
@@ -1149,6 +1191,39 @@ fn the_log_makes_each_change_again(#[strategy(plan())] plan: Vec<Step>) {
     let theirs = store::Store::open(&books).unwrap().books;
     let ours = store::Store::open(&again).unwrap().books;
     prop_assert_eq!(without_pdfs(ours), without_pdfs(theirs));
+}
+
+/// The log, replayed, gives the state the live run gave: a plan run as a
+/// person types it, a date and a commodity left to abo, every default the
+/// command read from the books or the day written out in its line
+/// (MODEL.md §5.4, G-O8).
+#[proptest(cases(12))]
+fn replay_gives_the_live_state(#[strategy(plan())] plan: Vec<Step>) {
+    let (_parent, books, _) = run(&plan, true);
+    replays(&books).map_err(TestCaseError::fail)?;
+}
+
+/// Every commit that appends a line to the log holds that line's command
+/// in its message, the one value both are written from (MODEL.md §5.4):
+/// undo's and a corporate command's too.
+#[proptest(cases(8))]
+fn each_commit_holds_its_line(#[strategy(plan())] plan: Vec<Step>) {
+    let (_parent, books, today) = after(&plan);
+    prop_assert!(abo(&books, today, &args(&["corporate", "mkdir", "corporate/minutes/2025"])).ok);
+    let commits = crate::repo::git_in(&books, &["log", "--reverse", "--format=%H", "--", crate::log::PATH]).unwrap();
+    let mut seen = 0;
+    for c in commits.lines() {
+        let log = crate::repo::git_in(&books, &["show", &format!("{c}:{}", crate::log::PATH)]).unwrap();
+        let lines = crate::log::lines(&log).map_err(TestCaseError::fail)?;
+        prop_assert_eq!(lines.len(), seen + 1, "{} appended one line", c);
+        seen = lines.len();
+        let body = crate::repo::git_in(&books, &["log", "-1", "--format=%B", c]).unwrap();
+        let last = lines.last().unwrap();
+        prop_assert!(body.lines().any(|l| l == last.command), "{}: {:?} is not in\n{}", c, last.command, body);
+        let stamp = crate::repo::git_in(&books, &["log", "-1", "--format=%an%x09%ae%x09%aI", c]).unwrap();
+        prop_assert_eq!(stamp.trim(), format!("{}\t{}\t{}", last.name, last.email, last.date));
+    }
+    prop_assert_eq!(seen, crate::repo::git_in(&books, &["rev-list", "--count", "HEAD"]).unwrap().trim().parse::<usize>().unwrap());
 }
 
 /// A newline in a command's word is written `\n`, the command one line of
@@ -1411,10 +1486,12 @@ fn every_command_abo_suggests_reads() {
     assert!(wrong.is_empty(), "{} commands abo suggests do not read:\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// Every path the books hold, but under `corporate/`, with its blob: what
+/// Every path the books hold, but under `corporate/` and the log, with its blob: what
 /// the corporate commands may not change.
 fn outside_corporate(books: &Path) -> Vec<String> {
-    crate::repo::git_in(books, &["ls-tree", "-r", "-z", "HEAD"]).unwrap().split('\0').filter(|l| !l.is_empty() && !l.split('\t').nth(1).unwrap_or_default().starts_with("corporate/")).map(String::from).collect()
+    // The log aside: a corporate command appends its line (MODEL.md §5.4).
+    let ours = |p: &str| p.starts_with("corporate/") || p == crate::log::PATH;
+    crate::repo::git_in(books, &["ls-tree", "-r", "-z", "HEAD"]).unwrap().split('\0').filter(|l| !l.is_empty() && !ours(l.split('\t').nth(1).unwrap_or_default())).map(String::from).collect()
 }
 
 /// What a directory holds, by name, through every directory under it, no

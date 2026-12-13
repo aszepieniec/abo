@@ -21,7 +21,7 @@ pub mod tests;
 pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
-pub use ops::{apply, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
+pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
 pub use text::{comment_text, unsigned, tag_end, TIDY_BACK, formed, roles, Role, hand_ids, posted, parse, read, read_as_hledger_includes, read_with, render, Files, Hledger, TAGS};
 
 pub use jiff::civil::Date;
@@ -51,7 +51,9 @@ pub struct Books {
     /// What one unit of a commodity was worth on a date, in another.
     pub prices: BTreeMap<(Commodity, Date), Amount>,
     /// Entry `id` is `entries[id - 1]`. Only appended; undo removes the last.
-    pub entries: Vec<Entry>,
+    /// Shared between a state and the next, which copies no entry of it:
+    /// replay applies thousands of operations in turn (MODEL.md §5.4).
+    pub entries: Vec<std::sync::Arc<Entry>>,
     /// One per account, commodity and date.
     pub statements: BTreeMap<(Account, Commodity, Date), Statement>,
     /// Bills' and agreements' documents, by their hash.
@@ -1102,7 +1104,7 @@ impl Books {
 
     /// The entry with this id: none for a gap, an id taken back by undo.
     pub fn entry(&self, id: EntryId) -> Option<&Entry> {
-        self.entries.get(id.checked_sub(1)?).filter(|e| !matches!(e.kind, Kind::Gone))
+        self.entries.get(id.checked_sub(1)?).map(|e| &**e).filter(|e| !matches!(e.kind, Kind::Gone))
     }
 
     pub fn places(&self, c: &str) -> u32 {

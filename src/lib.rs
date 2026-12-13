@@ -7,6 +7,7 @@ pub mod corporate;
 pub mod input;
 pub mod invoice;
 pub mod links;
+pub mod log;
 pub mod model;
 pub mod pdf;
 pub mod questions;

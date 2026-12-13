@@ -1222,7 +1222,7 @@ mod test {
         let m = tests::fresh();
         let mut n = m.clone();
         let e = |kind| Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind };
-        n.entries.push(e(Kind::Plain(vec![], Default::default())));
+        n.entries.push(e(Kind::Plain(vec![], Default::default())).into());
         assert_eq!(of_this(&m, &n, "entry 1: a cost is in another commodity, with the amount's sign"), "this entry: a cost is in another commodity, with the amount's sign");
         assert_eq!(of_this(&m, &n, "entry 11 and entry 1's date"), "entry 11 and this entry's date");
         assert_eq!(of_this(&n, &n, "entry 1: a cost"), "entry 1: a cost");

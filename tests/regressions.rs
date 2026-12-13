@@ -1249,6 +1249,16 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(Command::new("git").args(args).current_dir(dir).output().unwrap().status.success(), "git {args:?}");
 }
 
+/// Two lines of history each append to abo.log, which git cannot merge:
+/// merged here as both lines', in this clone alone, so that a test of what
+/// the journals say of two lines gets that far. What the log says of them
+/// is its chain's (FOUNDATION.md, phase 2).
+fn union_log(dir: &Path) {
+    let info = dir.join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "abo.log merge=union\n").unwrap();
+}
+
 /// `abo tidy` committed an entry that did not balance, typed by hand, and
 /// said only that it had rewritten the books.
 #[test]
@@ -6018,6 +6028,7 @@ fn restore_takes_out_a_rebased_entry_of_another_copy_taken_in_by_fast_forward() 
     ok(&dir, &["post", "--date", "2027-03-20", "--desc", "Ink", "Expenses:General 70", "Assets:Bank"]);
     git(&dir, &["push", "-q"]);
     let j = read(&dir, "journal/2027.journal");
+    union_log(&mirror);
     git(&mirror, &["pull", "-q", "--rebase"]);
     git(&mirror, &["push", "-q"]);
     git(&dir, &["pull", "-q", "--ff-only"]);
@@ -7799,6 +7810,7 @@ fn two_lines_advise_this_copys_own_last_commit() {
     r11_as(&dir, "alice", "2027-03-02T10:00:00", &["git", "commit", "-qam", "alice adds a note"]);
     let own = r12_short(&dir, "HEAD");
     git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:theirs"]);
+    union_log(&dir);
     r11_as(&dir, "alice", "2027-03-03T10:00:00", &["git", "merge", "-q", "--no-edit", "theirs"]);
     let said = checked(&dir);
     assert!(said.contains("the books are on two lines of history") && said.contains(&format!("git reset --hard {own}")) && !said.contains("refs/abo/last"), "{said}");

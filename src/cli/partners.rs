@@ -66,7 +66,7 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
 }
 
 /// A name, then an address's lines.
-fn joined(name: &str, address: &str) -> String {
+pub(crate) fn joined(name: &str, address: &str) -> String {
     [name, address].iter().filter(|l| !l.trim().is_empty()).copied().collect::<Vec<_>>().join("\n")
 }
 
@@ -297,7 +297,7 @@ fn show(a: &views::AgreementView) -> String {
 impl VersionFlags {
     /// The version these flags say, over `base`, the one in force, for an
     /// amendment: what they do not give is its.
-    fn version(&self, b: &model::Books, base: Option<&model::Version>, no_template: bool) -> Result<model::Version> {
+    pub(crate) fn version(&self, b: &model::Books, base: Option<&model::Version>, no_template: bool) -> Result<model::Version> {
         let from = match &self.from {
             Some(d) => input::day(Some(d))?,
             None => bail!("--from is needed: the day it takes effect"),

@@ -1091,7 +1091,7 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
 /// none where not given. Of what is no debt, what it owes is not asked:
 /// paying it, or writing it off, is refused as it is. `cost`: what was
 /// paid in another commodity is `--cost`, as the refusal says.
-fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
+pub(crate) fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
     let (Some(a), Some(d)) = (amount, b.debt(id)) else { return Ok(None) };
     let owed = d.owed.commodity;
     match input::amount_in(Some(&owed), a) {

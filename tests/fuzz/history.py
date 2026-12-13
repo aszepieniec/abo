@@ -367,7 +367,8 @@ class Fuzz:
         def tree(b):
             out = {}
             for p in git(b, 'ls-files', '-z').split('\0'):
-                if not p or (p.startswith('invoices/') and p.endswith('.pdf')): continue
+                # the log aside: replayed, its lines are dated as replayed
+                if not p or p == 'abo.log' or (p.startswith('invoices/') and p.endswith('.pdf')): continue
                 data = open(os.path.join(b, p), 'rb').read()
                 if p.startswith('invoices/') and p.endswith('.json'):
                     j = json.loads(data); j.pop('pdf', None); data = json.dumps(j, sort_keys=True).encode()

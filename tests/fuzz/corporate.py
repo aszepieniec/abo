@@ -689,7 +689,8 @@ class Seq:
         t_post = tree(b); c_post = ctree(t_post)
         changed = sorted(p for p in set(t_pre) | set(t_post) if t_pre.get(p) != t_post.get(p))
         if op[0] in ("add", "mkdir", "mv", "rm"):
-            bad = [p for p in changed if not p.startswith("corporate/")]
+            # and the log, which each appends its line to
+            bad = [p for p in changed if not p.startswith("corporate/") and p != "abo.log"]
             if bad: self.issues.append(("changed-outside-corporate", argv, bad))
         if op[0] == "acct":
             bad = [p for p in changed if p.startswith("corporate/")]
@@ -778,7 +779,9 @@ class Seq:
                 self.issues.append(("replay-failed", argv, e2[-300:])); return
         ta, tb = tree(again), tree(b)
         if ta != tb:
-            d = [(p, tb.get(p), ta.get(p)) for p in sorted(set(ta) | set(tb)) if ta.get(p) != tb.get(p)]
+            # the log aside: replayed, its lines are dated as replayed
+            d = [(p, tb.get(p), ta.get(p)) for p in sorted(set(ta) | set(tb)) if ta.get(p) != tb.get(p) and p != "abo.log"]
+        if ta != tb and d:
             self.issues.append(("replay-differs", d[:8]))
 
 def main():

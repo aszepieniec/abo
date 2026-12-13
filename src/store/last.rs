@@ -473,7 +473,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Books, abos: usize, dis
         Some(n) => format!("entry {id}, invoice {n} on {}", e.date),
         None => format!("entry {id}, {:?} on {}", e.description, e.date),
     };
-    let gone = |e: &&model::Entry| !matches!(e.kind, model::Kind::Gone);
+    let gone = |e: &&std::sync::Arc<model::Entry>| !matches!(e.kind, model::Kind::Gone);
     for id in 1..=h.abos.max(abos) {
         let was = h.books.entries.get(id - 1).filter(|_| id <= h.abos).filter(gone);
         let is = books.entries.get(id - 1).filter(|_| id <= abos).filter(gone);

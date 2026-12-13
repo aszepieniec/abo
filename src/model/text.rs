@@ -581,12 +581,12 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
     };
     for (id, e) in entries {
         while m.entries.len() + 1 < id {
-            m.entries.push(Entry::gone());
+            m.entries.push(Entry::gone().into());
         }
-        m.entries.push(e);
+        m.entries.push(e.into());
     }
     while m.entries.len() + 1 < next {
-        m.entries.push(Entry::gone());
+        m.entries.push(Entry::gone().into());
     }
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
@@ -613,7 +613,7 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Books, Vec<Note>), Vec<S
         let t = theirs.get(&(name.clone(), at as u64)).ok_or(format!("{head:?} is not an entry as hledger reads one: a date, such as 2026-01-05, and a description, the postings indented under it"));
         match t.and_then(|t| json_hand(t, head, before)) {
             Ok((e, said)) => {
-                m.entries.push(e);
+                m.entries.push(e.into());
                 if !said.is_empty() {
                     m.notes.entries.insert(m.entries.len(), said);
                 }
