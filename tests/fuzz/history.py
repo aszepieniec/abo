@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Long mixed histories: bookkeeping + corporate, with undo/redo/tidy/check.
+"""Long mixed histories: bookkeeping + corporate, with undo/redo/restore/check.
 Model of the corporate tree kept here; replay of the log into fresh books.
 
 Usage: history.py ABO WORKDIR SEED STEPS. Exits 1 on any issue, printing
@@ -139,7 +139,7 @@ class Fuzz:
         elif r < 0.36: s.c_mv()
         elif r < 0.44: s.c_rm()
         elif r < 0.56: s.undo()
-        elif r < 0.60: s.tidy()
+        elif r < 0.60: s.restore()
         else: s.book()
 
     def commit_model(s, ok, m2):
@@ -259,7 +259,7 @@ class Fuzz:
     def resync(s):
         f, d, _ = actual(s.books); s.m.files = f; s.m.dirs = d
 
-    # ---- undo/tidy/check ----
+    # ---- undo/restore/check ----
     def undo(s):
         pred = s.before is not None and not s.last_invoice
         ok, p = s.do(['undo'], None)
@@ -270,10 +270,11 @@ class Fuzz:
             # bookkeeping undo might legitimately be refused? record
             s.trace[-1] = s.trace[-1] + ('undo-refused',)
 
-    def tidy(s):
-        h0 = head(s.books); p = run(s.books, ['tidy'])
-        if head(s.books) != h0: s.note(f'tidy committed something: {git(s.books, "show", "--stat", "HEAD")}')
-        s.trace.append((['tidy'], p.returncode == 0, p.stderr[:200]))
+    def restore(s):
+        # abo's files are as it writes them: nothing to write again.
+        h0 = head(s.books); p = run(s.books, ['restore'])
+        if head(s.books) != h0: s.note(f'restore committed something: {git(s.books, "show", "--stat", "HEAD")}')
+        s.trace.append((['restore'], p.returncode == 0, p.stderr[:200]))
 
     # ---- bookkeeping ----
     def book(s):
