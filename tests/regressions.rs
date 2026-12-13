@@ -6425,33 +6425,34 @@ fn two_alike_typed_entries_are_offered_two_bookings() {
         r19_run(&dir, s);
     }
     let said = r19_inbox(&dir);
-    assert!(said[0].contains("as entry 1:") && said[1].contains("as entry 3:"), "{said:?}");
+    assert!(said[0].contains("as entries 1 and 2:") && said[1].contains("as entries 3 and 4:"), "{said:?}");
 }
 
 /// A typed payment of a bill, and an invoice sent without abo: each was
 /// offered `abo post`, which I-P3 refuses. Offered `abo pay` and `abo
-/// book-invoice` instead; the invoice's number its code, or else NUMBER,
-/// for the person to give.
+/// book-invoice` instead, where what they book is the entry typed: the
+/// payment's description `abo pay`'s, the debts on their accounts for the
+/// commodity, the invoice's number its code (round 20).
 #[test]
 fn a_typed_payment_and_invoice_are_offered_pay_and_book_invoice() {
     let dir = books("r19-pay", &["--vat", "none"]);
     ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Chairs", "Expenses:General 400", "Liabilities:Payable"]);
-    let typed = "2027-02-02 Paid the chairs\n    Liabilities:Payable   400.00 EUR\n    Assets:Bank\n\n\
-                 2027-02-03 (2027-017) Sold consulting\n    Assets:Receivable   100.00 EUR\n    Income:Sales\n\n\
-                 2027-02-04 Sold more\n    Assets:Receivable   50.00 EUR\n    Income:Sales\n";
+    let typed = "2027-02-02 Pay Chairs\n    Liabilities:Payable:EUR   400.00 EUR\n    Assets:Bank\n\n\
+                 2027-02-03 (2027-017) Sold consulting\n    Assets:Receivable:EUR   100.00 EUR\n    Income:Sales\n\n\
+                 2027-02-04 Sold more\n    Assets:Receivable:EUR   50.00 EUR\n    Income:Sales\n";
     std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
     let said = r19_inbox(&dir);
     assert!(said[0].contains("`abo pay ") && said[0].contains("-- 1`"), "{said:?}");
     assert!(said[1].contains("`abo book-invoice ") && said[1].contains("--number=2027-017"), "{said:?}");
-    assert!(said[2].contains("--number=NUMBER") && said[2].contains("NUMBER being the number it prints"), "{said:?}");
+    assert!(said[2].ends_with("no command of abo's books it as typed"), "{said:?}");
     r19_run(&dir, &said[0]);
     r19_run(&dir, &said[1]);
     let said = r19_inbox(&dir);
     assert!(said[0].contains("hold it already") && said[1].contains("hold it already"), "{said:?}");
     // A payment no open bill takes: said, nothing offered.
-    std::fs::write(dir.join("journal/hand.journal"), "2027-02-05 Paid again\n    Liabilities:Payable   400.00 EUR\n    Assets:Bank\n").unwrap();
+    std::fs::write(dir.join("journal/hand.journal"), "2027-02-05 Pay Chairs\n    Liabilities:Payable:EUR   400.00 EUR\n    Assets:Bank\n").unwrap();
     let said = r19_inbox(&dir);
-    assert!(said[0].contains("abo cannot book it as typed") && said[0].contains("no bill or invoice standing has that open"), "{said:?}");
+    assert!(said[0].contains("no command of abo's books it as typed") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
 }
 
 /// A typed entry on an account not declared: offered a command I-A1
@@ -6877,4 +6878,76 @@ fn upgrade_stopped_leaves_the_old_books_or_the_whole_upgrade() {
     assert!(git_out(&dir, &["show", "HEAD:journal/hand.journal"]).contains("; NOTE: the red folder\n2027-03-01 Taxi\n"));
     assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("abo init --from=opening.json"));
     refused(&dir, &["upgrade"], "in HEAD");
+}
+
+// ---- round 20: the inbox's exact rule ----
+
+/// A bill paid when it came, and three entries typed of that day: the one
+/// paid when it came, then the bill and its payment typed apart. The first
+/// took the bill with its payment; the payment was said booked by that
+/// payment again, one entry of abo's for two typed. Each entry of abo's
+/// equals one typed at most: the two typed apart are offered the bill
+/// again and its payment, and each, run, is said held by its own.
+#[test]
+fn one_payment_of_abos_is_held_for_one_typed_entry() {
+    let dir = books("r20-twice", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "Printer", "Expenses:General 120", "Assets:Bank"]);
+    let typed = "2027-02-01 Printer\n    Expenses:General   120 EUR\n    Assets:Bank\n\n\
+                 2027-02-01 Printer\n    Expenses:General   120 EUR\n    Liabilities:Payable:EUR\n\n\
+                 2027-02-01 Pay Printer\n    Liabilities:Payable:EUR   120 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("as entries 1 and 2:"), "{said:?}");
+    assert!(said[1].contains("`abo bill ") && said[1].contains("--again"), "{said:?}");
+    assert!(said[2].contains("`abo pay ") && said[2].ends_with("-- 3` books it; then take it out of the hand journal"), "{said:?}");
+    r19_run(&dir, &said[1]);
+    r19_run(&dir, &said[2]);
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("as entries 1 and 2:") && said[1].contains("as entry 3:") && said[2].contains("as entry 4:"), "{said:?}");
+}
+
+/// A bill in USD paid from the bank in EUR, typed with its cost: offered
+/// the `abo pay` that books an exchange gain the entry does not hold. An
+/// entry typed as `abo pay` books it, the gain written, is offered it;
+/// one without the gain, none, `abo pay` only named.
+#[test]
+fn a_payment_at_a_cost_is_offered_only_as_it_books() {
+    let dir = books("r20-cost", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.92", "EUR"]);
+    ok(&dir, &["account", "add", "Income:ExchangeGains"]);
+    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Laptop", "Expenses:General 1200 USD", "Liabilities:Payable"]);
+    let without = "2027-02-01 Pay Laptop\n    Liabilities:Payable:USD   1200 USD @@ 1100 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), without).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].ends_with("no command of abo's books it as typed; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
+    let with = "2027-02-01 Pay Laptop\n    Liabilities:Payable:USD   1200 USD @@ 1104 EUR\n    Assets:Bank   -1100 EUR\n    Income:ExchangeGains   -4 EUR\n";
+    std::fs::write(dir.join("journal/hand.journal"), with).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("`abo pay ") && said[0].contains("--cost=1100 EUR") && said[0].contains("-- 1`"), "{said:?}");
+    r19_run(&dir, &said[0]);
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("hold it already, as entry 2:"), "{said:?}");
+    let gains = Command::new("hledger").args(["--no-conf", "-f", "journal/main.journal", "bal", "-N", "Income:ExchangeGains"]).current_dir(&dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&gains.stdout).contains("-4.00 EUR"), "{}", String::from_utf8_lossy(&gains.stdout));
+}
+
+/// Two open bills of 400, the later dated after the payment typed: the
+/// first was tried alone, refused, and the payment said unbookable. Each
+/// open debt is tried: the earlier bill's payment offered.
+#[test]
+fn a_typed_payment_tries_every_open_debt() {
+    let dir = books("r20-debts", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Later", "Expenses:General 400", "Liabilities:Payable"]);
+    ok(&dir, &["bill", "--again", "--date", "2027-01-01", "--desc", "Earlier", "Expenses:General 400", "Liabilities:Payable"]);
+    // Another description first: no command books it as typed, `abo pay` named.
+    let typed = "2027-02-01 Paid a 400 bill\n    Liabilities:Payable:EUR   400 EUR\n    Assets:Bank\n\n\
+                 2027-02-01 Pay Earlier\n    Liabilities:Payable:EUR   400 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("no command of abo's books it as typed; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
+    assert!(said[1].contains("`abo pay ") && said[1].contains("-- 2`"), "{said:?}");
+    r19_run(&dir, &said[1]);
+    let said = r19_inbox(&dir);
+    assert!(said[1].contains("hold it already, as entry 3:"), "{said:?}");
 }

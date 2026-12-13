@@ -26,7 +26,7 @@ pub struct Entry {
     /// The command that books it, its words with `abo` left off: none where
     /// abo's books hold it already, or abo cannot book it as typed.
     pub command: Option<Vec<String>>,
-    /// The entry of abo's that holds its date, accounts and amounts already.
+    /// The first entry of abo's that equals it, where some do.
     pub booked: Option<model::EntryId>,
     /// What abo says of it, in words: a line, with its place.
     pub said: String,
@@ -36,11 +36,10 @@ pub struct Entry {
 /// abo says of it; none where there is no hand journal. An entry hledger
 /// cannot read is said at its line, and the others are read without it.
 ///
-/// Each entry's command is the operation tried on the books: on the state
-/// after the commands offered for the entries above it, so that two alike
-/// entries are offered two commands, the second `--again` where N8 asks it.
-/// An entry is booked already where an entry of abo's moves what it moves
-/// on its day, and no entry above it in the hand journal took that one.
+/// An entry is booked already where entries of abo's equal it (`equal`),
+/// none taken by an entry above it. Else its command is the first of
+/// `candidates` that, applied to the books after the commands offered
+/// above it, books entries equal to it; else none.
 pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
     let path = root.join(crate::store::HAND);
     if !path.is_file() {
@@ -139,8 +138,8 @@ fn blank(text: &mut String, line: usize) -> Option<(usize, String)> {
 
 /// Transaction `t` of `hledger print -O json`, and what abo says of it: of
 /// the books `m`; `n`, the books with the commands offered above it made,
-/// which its own is made on; `taken`, the entries of abo's said to hold one
-/// above it.
+/// which its own is made on; `taken`, the entries of abo's said to equal
+/// one above it.
 fn entry(root: &Path, m: &Books, n: &mut Books, taken: &mut BTreeSet<model::EntryId>, today: model::Date, t: &serde_json::Value) -> Entry {
     let line = t["tsourcepos"][0]["sourceLine"].as_u64().unwrap_or(0) as usize;
     let file = match t["tsourcepos"][0]["sourceName"].as_str().unwrap_or("-") {
@@ -163,10 +162,14 @@ fn entry(root: &Path, m: &Books, n: &mut Books, taken: &mut BTreeSet<model::Entr
             return e;
         }
     };
-    if let Some(id) = booked(m, day, &postings, taken) {
-        taken.insert(id);
-        e.booked = Some(id);
-        e.said = format!("{at}: abo's books hold it already, as entry {id}: take it out of the hand journal");
+    if let Some(ids) = booked(m, day, &description, &postings, taken) {
+        taken.extend(&ids);
+        e.booked = Some(ids[0]);
+        let as_ = match &ids[..] {
+            [id] => format!("entry {id}"),
+            _ => format!("entries {} and {}", ids[0], ids[ids.len() - 1]),
+        };
+        e.said = format!("{at}: abo's books hold it already, as {as_}: take it out of the hand journal");
         return e;
     }
     let shell = |a: &[String]| format!("`{}`", crate::command::shell(&a.iter().map(String::as_str).collect::<Vec<_>>()));
@@ -177,70 +180,58 @@ fn entry(root: &Path, m: &Books, n: &mut Books, taken: &mut BTreeSet<model::Entr
                 [] => String::new(),
                 f => format!("first {}, then ", f.iter().map(|a| shell(a)).collect::<Vec<_>>().join(", ")),
             };
-            match o.number {
-                // An invoice sent without abo: its number is the person's to give.
-                true => e.said = format!("{at}: it reads as an invoice sent without abo: {first}{} books it, NUMBER being the number it prints; then take it out of the hand journal", shell(&o.argv)),
-                false => {
-                    e.said = format!("{at}: {first}{} books it; then take it out of the hand journal", shell(&o.argv));
-                    e.command = Some(o.argv);
-                }
-            }
+            e.said = format!("{at}: {first}{} books it; then take it out of the hand journal", shell(&o.argv));
+            e.command = Some(o.argv);
             e.first = o.first;
         }
-        Err(why) => e.said = format!("{at}: abo cannot book it as typed: {why}"),
+        Err(near) => {
+            let near = match &near[..] {
+                [] => String::new(),
+                v => format!("; the nearest it has: {}", v.iter().map(|c| format!("`{}`", crate::command::shell(&[c.as_str()]))).collect::<Vec<_>>().join(", ")),
+            };
+            e.said = format!("{at}: no command of abo's books it as typed{near}");
+        }
     }
     e
 }
 
 /// A command offered, as tried: the commands to run first, its own words,
-/// whether its `--number` is NUMBER for the person to give, and the books
-/// with all of them made.
+/// and the books with all of them made.
 struct Offer {
     first: Vec<Vec<String>>,
     argv: Vec<String>,
-    number: bool,
     books: Books,
 }
 
-/// The command that books an entry typed, tried on `n`: the operations it
-/// makes applied as abo applies them, so that it is offered only where it
-/// is accepted. An account it names that is not declared is declared
-/// first, by `abo account add`; a bill N8 takes for one booked is booked
-/// `--again`. Else why abo cannot book it.
-fn offer(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting], today: model::Date) -> Result<Offer, String> {
-    let (mut argv, number) = command_of(n, date, description, code, postings)?;
-    let mut first: Vec<Vec<String>> = vec![];
+/// The first command of `candidates` that, applied to `n` as abo applies
+/// a change, books entries that together equal the entry typed (`equal`).
+/// Each account it names that is not declared is declared first, by `abo
+/// account add`. Else the names of the commands accepted that book
+/// otherwise, none of them offered.
+fn offer(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting], today: model::Date) -> Result<Offer, Vec<String>> {
     let mut k = n.clone();
-    let mut why: Option<String> = None;
-    loop {
-        match tried(&k, &argv, today) {
-            Ok(books) => return Ok(Offer { first, argv, number, books }),
-            Err(v) => {
-                let said = why.get_or_insert_with(|| v.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")).clone();
-                if first.is_empty() && v.iter().any(|x| x.code == "I-A1") {
-                    // Each account it names, declared, that is not: where
-                    // abo would not book it under one of its own.
-                    let undeclared: BTreeSet<&str> = postings.iter().filter(|p| !k.accounts.contains(&p.account) && model::suffixed(&k, &p.account, &p.amount.commodity) == p.account).map(|p| p.account.as_str()).collect();
-                    for a in undeclared {
-                        let add = vec!["account".to_string(), "add".into(), a.into()];
-                        if let Ok(b) = tried(&k, &add, today) {
-                            k = b;
-                            first.push(add);
-                        }
-                    }
-                    if !first.is_empty() {
-                        continue;
-                    }
-                }
-                if argv[0] == "bill" && !argv.iter().any(|w| w == "--again") && v.iter().any(|x| x.code == "N8") {
-                    let at = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
-                    argv.insert(at, "--again".into());
-                    continue;
-                }
-                return Err(said);
-            }
+    let mut first: Vec<Vec<String>> = vec![];
+    // Not one abo books under its own in the commodity (I-A1).
+    let undeclared: BTreeSet<&str> = postings.iter().filter(|p| !k.accounts.contains(&p.account) && model::suffixed(&k, &p.account, &p.amount.commodity) == p.account).map(|p| p.account.as_str()).collect();
+    for a in undeclared {
+        let add = vec!["account".to_string(), "add".into(), a.into()];
+        if let Ok(b) = tried(&k, &add, today) {
+            k = b;
+            first.push(add);
         }
     }
+    let mut near: Vec<String> = vec![];
+    for argv in candidates(&k, date, description, code, postings) {
+        let Ok(books) = tried(&k, &argv, today) else { continue };
+        let ids: Vec<model::EntryId> = (k.entries.len() + 1..=books.entries.len()).collect();
+        if equal(&books, &ids, date, description, postings) {
+            return Ok(Offer { first, argv, books });
+        }
+        if !near.contains(&argv[0]) {
+            near.push(argv[0].clone());
+        }
+    }
+    Err(near)
 }
 
 /// `argv`'s operations, read as its line in the log is, applied to `n` as
@@ -254,63 +245,36 @@ fn tried(n: &Books, argv: &[String], today: model::Date) -> Result<Books, Vec<mo
     Ok(k)
 }
 
-/// The command that books an entry typed, not yet tried: `abo pay` where it
-/// pays an open bill or invoice; `abo book-invoice` where it debits the
-/// receivable, an invoice sent without abo, its number the entry's code or
-/// else NUMBER, for the person to give (the second of the pair true); else
-/// `abo bill` or `abo post`, as `command` says.
-fn command_of(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting]) -> Result<(Vec<String>, bool), String> {
+/// The commands tried for an entry typed, in turn, each written out whole
+/// as the log writes a command (MODEL.md §5.4): `abo bill`, then with
+/// `--again`; `abo post`; `abo book-invoice`, its number the entry's code,
+/// where it has one; and, for each open debt on an account it posts to,
+/// `abo pay` from, and `abo write-off` to, each other account it names, of
+/// what it posts to the debt's account.
+fn candidates(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting]) -> Vec<Vec<String>> {
+    let bill = Op::Bill { date, description: description.to_string(), postings: postings.to_vec(), document: None, again: false, more: model::BillMore::default() };
+    let again = Op::Bill { date, description: description.to_string(), postings: postings.to_vec(), document: None, again: true, more: model::BillMore::default() };
+    let post = Op::Post { date, description: description.to_string(), postings: postings.to_vec(), link: model::Link::default(), document: None };
+    let mut out = vec![crate::command::bill(&bill, postings, None, None, n), crate::command::bill(&again, postings, None, None, n), crate::command::argv(&post, n)];
+    if !code.is_empty() {
+        let more = model::ExternalMore { number: code.to_string(), ..Default::default() };
+        out.push(crate::command::argv(&Op::External { date, description: description.to_string(), postings: postings.to_vec(), more, document: None }, n));
+    }
     let standing = n.standing();
-    let receivable = n.config.invoice.receivable.clone();
-    let payable = n.payable();
-    // The accounts debts are on, the receivable and the payable, each with
-    // its accounts for a commodity: as I-P3 reads them.
-    let debts: BTreeSet<String> = (1..=n.entries.len()).filter(|&d| standing[d]).filter_map(|d| n.debt(d)).map(|d| n.base_of(&d.account).to_string()).collect();
-    let on_debt = |a: &str| {
-        let b = n.base_of(a);
-        b == receivable || payable.as_deref() == Some(b) || debts.contains(b)
-    };
-    let (on, off): (Vec<&Posting>, Vec<&Posting>) = postings.iter().partition(|p| on_debt(&p.account));
-    match (&on[..], &off[..]) {
-        // What a customer owes, debited: an invoice sent without abo.
-        ([p], _) if model::class(&p.account) == "Assets" && p.amount.quantity > Decimal::ZERO => {
-            let more = model::ExternalMore { number: if code.is_empty() { "NUMBER".into() } else { code.to_string() }, ..Default::default() };
-            let op = Op::External { date, description: description.to_string(), postings: postings.to_vec(), more, document: None };
-            Ok((crate::command::argv(&op, n), code.is_empty()))
+    for d in (1..=n.entries.len()).filter(|&d| n.open(d, &standing) > Decimal::ZERO) {
+        let Some(debt) = n.debt(d) else { continue };
+        let on = |p: &&Posting| p.account == debt.account && p.amount.commodity == debt.owed.commodity;
+        let amount = -postings.iter().filter(on).map(|p| p.amount.quantity).sum::<Decimal>() * debt.sign;
+        if amount.is_zero() {
+            continue;
         }
-        // A bill's debt taken off, or an invoice's: paid from or into one
-        // money account.
-        ([p], [o]) if (model::class(&p.account) == "Liabilities") == (p.amount.quantity > Decimal::ZERO) => {
-            let amount = p.amount.quantity.abs();
-            let c = &p.amount.commodity;
-            let open = |d: model::EntryId| n.debt(d).filter(|x| n.base_of(&x.account) == n.base_of(&p.account) && &x.owed.commodity == c).map(|_| n.open(d, &standing)).unwrap_or_default();
-            let fits: Vec<model::EntryId> = (1..=n.entries.len()).filter(|&d| open(d) >= amount).collect();
-            let Some(&debt) = fits.iter().find(|&&d| open(d) == amount).or(fits.first()) else {
-                return Err(format!("it pays {amount} {c} on {}, and no bill or invoice standing has that open: a payment is booked with `abo pay`, of the bill or invoice it pays", p.account));
-            };
-            let cost = (o.amount.commodity != *c).then(|| Amount { quantity: o.amount.quantity.abs(), commodity: o.amount.commodity.clone() });
-            let op = Op::Pay { debt, date, amount, from: o.account.clone(), cost };
-            Ok((crate::command::argv(&op, n), false))
+        for o in postings.iter().filter(|p| p.account != debt.account) {
+            let cost = (o.amount.commodity != debt.owed.commodity).then(|| Amount { quantity: o.amount.quantity.abs(), commodity: o.amount.commodity.clone() });
+            out.push(crate::command::argv(&Op::Pay { debt: d, date, amount, from: o.account.clone(), cost }, n));
+            out.push(crate::command::argv(&Op::WriteOff { debt: d, date, to: o.account.clone(), amount: Some(amount), credit: false, document: None }, n));
         }
-        _ => Ok((command(n, date, description, postings), false)),
     }
-}
-
-/// The command that books an entry typed: `abo bill` where its postings
-/// read as a bill's, or a bill paid when it came (G-O13); else `abo post`.
-/// Written out whole, as the log writes a command (MODEL.md §5.4).
-pub fn command(m: &Books, date: model::Date, description: &str, postings: &[Posting]) -> Vec<String> {
-    let payable = m.payable();
-    let owed = |p: &Posting| p.amount.quantity < Decimal::ZERO && payable.as_deref().is_some_and(|a| a == p.account || m.base_of(&p.account) == a);
-    let bill = postings.iter().any(owed) || matches!(m.paid_at_once(postings), Ok(Some(_)));
-    let op = match bill {
-        true => Op::Bill { date, description: description.to_string(), postings: postings.to_vec(), document: None, again: false, more: model::BillMore::default() },
-        false => Op::Post { date, description: description.to_string(), postings: postings.to_vec(), link: model::Link::default(), document: None },
-    };
-    match bill {
-        true => crate::command::bill(&op, postings, None, None, m),
-        false => crate::command::argv(&op, m),
-    }
+    out
 }
 
 /// The date and postings of transaction `t`, as abo would book them: one
@@ -360,37 +324,43 @@ fn json_amount(a: &serde_json::Value) -> Option<Amount> {
     Some(Amount { quantity: quantity.normalize(), commodity: a["acommodity"].as_str()?.into() })
 }
 
-/// What postings move, each account's own and its accounts' in a
-/// commodity as one: by account and commodity, those that move nothing
-/// left out.
-fn moves<'a>(m: &Books, ps: impl Iterator<Item = &'a Posting>) -> BTreeMap<(String, String), Decimal> {
-    let mut by: BTreeMap<(String, String), Decimal> = BTreeMap::new();
+/// Postings as compared: by account, commodity and the commodity of the
+/// cost, the amounts summed and the costs summed; where the amounts sum to
+/// nought, nothing.
+fn summed<'a>(ps: impl Iterator<Item = &'a Posting>) -> BTreeMap<(String, String, String), (Decimal, Decimal)> {
+    let mut by: BTreeMap<(String, String, String), (Decimal, Decimal)> = BTreeMap::new();
     for p in ps {
-        *by.entry((m.base_of(&p.account).to_string(), p.amount.commodity.clone())).or_default() += p.amount.quantity;
+        let cost = p.cost.as_ref();
+        let s = by.entry((p.account.clone(), p.amount.commodity.clone(), cost.map(|c| c.commodity.clone()).unwrap_or_default())).or_default();
+        s.0 += p.amount.quantity;
+        s.1 += cost.map_or(Decimal::ZERO, |c| c.quantity);
     }
-    by.retain(|_, q| !q.is_zero());
-    by.values_mut().for_each(|q| *q = q.normalize());
+    by.retain(|_, s| !s.0.is_zero());
+    by.values_mut().for_each(|s| *s = (s.0.normalize(), s.1.normalize()));
     by
 }
 
-/// The entry of abo's that holds what `postings` move on `date` already:
-/// one standing entry, or a bill and its payment of that day, as a bill
-/// paid when it came is booked (G-O13); none of those `taken`, which hold
-/// another entry typed already, one entry of abo's for one typed.
-pub fn booked(m: &Books, date: model::Date, postings: &[Posting], taken: &BTreeSet<model::EntryId>) -> Option<model::EntryId> {
-    let want = moves(m, postings.iter());
+/// Whether entries `ids` of `m` together equal the entry typed: each dated
+/// `date`, the first described `description`, and their postings, summed,
+/// the typed postings summed.
+fn equal(m: &Books, ids: &[model::EntryId], date: model::Date, description: &str, postings: &[Posting]) -> bool {
+    let Some(&first) = ids.first() else { return false };
+    let own: Vec<Posting> = ids.iter().flat_map(|&id| m.postings(id)).collect();
+    m.entries[first - 1].description == description && ids.iter().all(|&id| m.entries[id - 1].date == date) && summed(own.iter()) == summed(postings.iter())
+}
+
+/// The entries of abo's that equal the entry typed: one standing entry, or
+/// a bill and the payment booked right after it, as `abo bill` books a bill
+/// paid when it came (G-O13); none of them `taken`, each equal to an entry
+/// typed above it.
+fn booked(m: &Books, date: model::Date, description: &str, postings: &[Posting], taken: &BTreeSet<model::EntryId>) -> Option<Vec<model::EntryId>> {
     let standing = m.standing();
-    let on: Vec<model::EntryId> = (1..=m.entries.len()).filter(|&id| m.entries[id - 1].date == date && standing.get(id).copied().unwrap_or(false) && !taken.contains(&id)).collect();
-    for &id in &on {
-        let own = m.postings(id);
-        if moves(m, own.iter()) == want {
-            return Some(id);
-        }
-        // A bill with its payments of the day.
-        if matches!(m.entries[id - 1].kind, model::Kind::Bill(..)) {
-            let paid: Vec<Posting> = on.iter().filter(|&&p| matches!(&m.entries[p - 1].kind, model::Kind::Payment { of, .. } if *of == id)).flat_map(|&p| m.postings(p)).collect();
-            if !paid.is_empty() && moves(m, own.iter().chain(&paid)) == want {
-                return Some(id);
+    let free = |id: model::EntryId| standing.get(id).copied().unwrap_or(false) && !taken.contains(&id);
+    for id in (1..=m.entries.len()).filter(|&id| free(id)) {
+        let paid = matches!(m.entries.get(id).map(|e| &e.kind), Some(model::Kind::Payment { of, .. }) if *of == id) && free(id + 1);
+        for ids in [vec![id], vec![id, id + 1]].into_iter().take(if paid { 2 } else { 1 }) {
+            if equal(m, &ids, date, description, postings) {
+                return Some(ids);
             }
         }
     }
