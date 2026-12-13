@@ -76,6 +76,10 @@ fn author_env() -> Vec<(&'static str, String)> {
 /// committed, their line ends LF.
 pub fn git() -> Command {
     let mut c = Command::new("git");
+    // No lock git takes only to save work later, as `git status` takes
+    // index.lock to write back what it learned: a page read while a change
+    // commits would make that change fail. A write takes its locks still.
+    c.env("GIT_OPTIONAL_LOCKS", "0");
     for kv in ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true", "core.autocrlf=false"] {
         c.args(["-c", kv]);
     }
@@ -207,10 +211,22 @@ pub fn no_links(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether a change is being made to the books at `root` just now, by
-/// whoever holds them through `lock`.
-pub fn busy(root: &Path) -> bool {
-    std::fs::File::open(root.join(".abo/lock")).is_ok_and(|f| f.try_lock_shared().is_err())
+/// Hold the books for a read: shared, so that no change is made while it
+/// is held, and a read never sees one half written. `Err` while a change
+/// holds them, to try again in a moment; `Ok(None)` where a change stopped
+/// half way and no one holds them, which `Store::open` takes back first, so
+/// it is read unheld. Released when the file it returns is dropped.
+pub fn read_hold(root: &Path) -> std::result::Result<Option<std::fs::File>, ()> {
+    let lock = root.join(".abo/lock");
+    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).or_else(|_| std::fs::File::open(&lock)) else {
+        // No .abo/ to hold: no change of abo's has run here, or none can.
+        return Ok(None);
+    };
+    f.try_lock_shared().map_err(|_| ())?;
+    match crate::store::stopped(root) {
+        true => Ok(None),
+        false => Ok(Some(f)),
+    }
 }
 
 /// Hold the books for one change at a time, across processes: a terminal's

@@ -805,15 +805,45 @@ includes it and no report reads it: its entries count in nothing until abo
 books them.
 
 abo reads it alone, as hledger reads a journal (`hledger print -O json -f
-journal/hand.journal`), and says, for each entry, the command that books it:
-`abo bill …` where its postings read as a bill's, or a bill paid when it
-came (G-O13); else `abo post …`; written out whole, as the log writes a
-command (§5.4). The person runs the command, and takes the entry out of the
-file. An entry whose date, accounts and amounts an entry of abo's has is
-said to be booked already, to take out of the file. Text hledger cannot
-read is said at its line. `abo check` and the pages say it all, but it is
-no problem of the books (§8): it holds nothing up, and `abo check` does not
-fail for it.
+journal/hand.journal`), and says, for each entry in turn, either that it is
+booked already or the command that books it. An amount with no commodity is
+in the company's currency, as `abo post` reads one.
+
+An entry is **booked already** where an entry of abo's that stands, dated
+on its day, moves what it moves, by account and commodity (a bill with its
+payments of that day as one), and no entry above it in the hand journal is
+booked already by that same entry of abo's. Two alike entries typed are so
+booked by two alike entries of abo's, not one.
+
+The **command offered** for an entry not booked already is the command
+whose operations, applied to the books after the commands offered for the
+entries above it, are accepted as abo accepts a change (§5); it is written
+out whole, as the log writes a command (§5.4). By the postings:
+
+- one that takes a debt off, the payable debited or the receivable
+  credited, against one money account: `abo pay`, of the debt standing on
+  that account in that commodity whose open amount is the amount paid, else
+  the first whose open amount covers it;
+- one that debits the receivable: `abo book-invoice`, an invoice sent
+  without abo, its number the entry's code, `2026-02-03 (2026-017) Sold`;
+  with none, the command is said with `--number=NUMBER`, for the person to
+  write the number it prints, and is not offered to run as it is;
+- else `abo bill`, where the postings read as a bill's, or a bill paid when
+  it came (G-O13); else `abo post`.
+
+Where the operations are refused for an account the entry names that is
+not declared, `abo account add` of each such account is offered to run
+first, and the operations are tried after them; where N8 refuses a bill as
+one booked already, it is offered with `--again`. Refused otherwise, the
+entry is said with the refusal, and no command. The person runs the
+commands, and takes the entry out of the file.
+
+An entry hledger cannot read is said at its line with hledger's reason, and
+the rest is read without it: its lines, from its date line to the next
+line at column 0, read as empty. An entry in a file the hand journal
+includes is said at that file's line. `abo check` and the pages say it
+all, but it is no problem of the books (§8): it holds nothing up, and `abo
+check` does not fail for it.
 
 A **note**, a person's remark on an entry, an account or a period, may be
 kept in the hand journal as a comment. abo reads none, and no one else
@@ -873,7 +903,7 @@ not in the books.
 | G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it; for each entry abo says the command that books it, which, run, books it as typed, or says that abo's books hold it already, one entry of abo's for each typed | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
@@ -1500,6 +1530,14 @@ say, is taken back the same way at once. Where that cannot be done — git's
 index held by another git, `.git/index.lock` — the error says so, the
 files are left as they are, and the next abo tries again; an `index.lock`
 left by a git that was itself killed is taken out by hand, as git says.
+
+**A read** is a page abo-web shows, from reading the books to the page
+made. It holds the books' lock shared (`repo::read_hold`), so that no change
+is made while it reads and it never reads one half written; a change waits
+for it, and it waits for a change. Where a change stopped half way and no
+abo holds the books, the read takes the change back first, as above. git
+runs with `GIT_OPTIONAL_LOCKS=0`: `git status` takes `.git/index.lock` only
+to save a later git work, and held by a read it would make a change fail.
 
 What this does not cover: a file edited by hand and saved while abo is
 changing that same file is lost, as the edit lands between abo's check for
@@ -2233,8 +2271,15 @@ refuses them, naming it. `abo upgrade` gives them a log, in one commit:
    history, a rule broken, a change not committed. Those are mended first,
    with that abo.
 2. It writes the hand journal, new: each entry typed by hand, its lines as
-   typed, for the person to book (§2.11), then each note, as an hledger comment that says where it stood
-   (`; above entry 412:`, `; on account Assets:Bank:`).
+   typed, for the person to book (§2.11), then each note, as an hledger
+   comment that says where it stood (`; above entry 412:`, `; on account
+   Assets:Bank:`). A **note** here is a line of a journal, `abo.toml` or
+   `partners.toml` that holds what hledger or TOML reads as a comment, and
+   that the abo before would not write back from the state it read with
+   its notes; consecutive such lines are one note, said by its file and
+   first line (`; in journal/main.journal, at line 1:`). A note on the
+   lines just above an entry typed by hand is written above that entry, as
+   typed. What it says counts each, the entries typed and the notes.
 3. It signs a comment an abo before 2026-12-13 wrote without its writer
    from abo's history, as that abo's `abo tidy` did; one that history cannot
    sign keeps none.

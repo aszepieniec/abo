@@ -1037,7 +1037,7 @@ fn comment_line(l: &str) -> bool {
 /// comment ; x`, is none: hledger would read the rest of the file as one,
 /// abo's entries in it, or not at all; abo reads the lines, and says what
 /// it cannot read.
-fn commented(text: &str) -> Vec<bool> {
+pub(crate) fn commented(text: &str) -> Vec<bool> {
     let lines: Vec<&str> = text.lines().collect();
     let mut c: Vec<bool> = lines.iter().map(|l| comment_line(l)).collect();
     let mut i = 0;
@@ -1652,7 +1652,7 @@ fn read_year(f: &Files, name: &str) -> bool {
 }
 
 /// Whether TOML reads a comment in `line`: a `#` outside a string.
-fn toml_comment(line: &str) -> bool {
+pub(crate) fn toml_comment(line: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for c in line.chars() {

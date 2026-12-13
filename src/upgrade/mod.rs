@@ -48,19 +48,64 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         }
     }
     // The hand journal: entries typed by hand, then the notes (§9, 2).
+    // Every note is carried, wherever it stood: those the abo before kept,
+    // said by what they stood on; then every other line that holds what
+    // hledger or TOML reads as a comment and that the abo before would not
+    // write back, said by its file and line.
+    let kept = text::render(&text::Noted { books: books.clone(), notes: old.books.notes.clone() });
+    let mut stray: Vec<(String, usize, Vec<String>)> = vec![];
+    for (name, body) in disk.iter().filter(|(k, _)| (k.starts_with("journal/") && k.ends_with(".journal")) || matches!(k.as_str(), "abo.toml" | "partners.toml")) {
+        let toml = name.ends_with(".toml");
+        let mut ours: std::collections::HashMap<&str, usize> = Default::default();
+        for l in kept.get(name).into_iter().flat_map(|t| t.lines()) {
+            *ours.entry(l.trim_end()).or_default() += 1;
+        }
+        let typed: std::collections::BTreeSet<usize> = hand.iter().filter(|(n, ..)| n == name).flat_map(|(_, _, b)| b.iter().map(|(at, _)| *at)).collect();
+        let c = text::commented(body);
+        for (i, l) in body.lines().enumerate() {
+            let note = match toml {
+                true => text::toml_comment(l),
+                false => c.get(i).copied().unwrap_or(false) || l.contains(';'),
+            };
+            if !note || typed.contains(&(i + 1)) {
+                continue;
+            }
+            match ours.get_mut(l.trim_end()) {
+                Some(k) if *k > 0 => *k -= 1,
+                _ => match stray.last_mut() {
+                    Some((n, at, ls)) if n == name && *at + ls.len() == i + 1 => ls.push(l.trim_end().to_string()),
+                    _ => stray.push((name.clone(), i + 1, vec![l.trim_end().to_string()])),
+                },
+            }
+        }
+    }
     let mut inbox = String::new();
+    let mut notes = 0;
     for (name, at, block) in &hand {
-        inbox += &format!("; typed by hand in {name}, at line {at}:\n");
+        // A note on the lines just above it goes with it, as it stood.
+        let above = stray.iter().position(|(n, from, ls)| n == name && block.first().is_some_and(|(b, _)| *from + ls.len() == *b));
+        match above {
+            Some(i) => {
+                let (_, _, ls) = stray.remove(i);
+                notes += 1;
+                inbox += &format!("; typed by hand in {name}, at line {at}, with the note above it:\n");
+                for l in ls {
+                    inbox += &format!("{}\n", if l.starts_with([';', '#']) { l } else { format!("; {}", l.trim_start_matches('*')) });
+                }
+            }
+            None => inbox += &format!("; typed by hand in {name}, at line {at}:\n"),
+        }
         for (_, l) in block {
             inbox += l;
             inbox.push('\n');
         }
         inbox.push('\n');
     }
-    let said = |out: &mut String, head: String, lines: Vec<&str>| {
+    let mut said = |out: &mut String, head: String, lines: Vec<&str>| {
         if lines.is_empty() {
             return;
         }
+        notes += 1;
         *out += &format!("; {head}:\n");
         for l in lines {
             let l = l.trim().trim_start_matches(['#', ';', '*']).trim();
@@ -68,8 +113,8 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         }
         out.push('\n');
     };
-    let notes = &old.books.notes;
-    for (id, n) in notes.entries.iter().filter(|(id, _)| **id < first) {
+    let notes_of = &old.books.notes;
+    for (id, n) in notes_of.entries.iter().filter(|(id, _)| **id < first) {
         let mut ls: Vec<&str> = n.before.iter().map(String::as_str).collect();
         ls.extend(n.on.inline.iter().map(String::as_str));
         ls.extend(n.on.lines.iter().map(String::as_str));
@@ -79,10 +124,10 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         }
         said(&mut inbox, format!("above entry {id}"), ls);
     }
-    for (year, ls) in &notes.ends {
+    for (year, ls) in &notes_of.ends {
         said(&mut inbox, format!("at the end of journal/{year:04}.journal"), ls.iter().map(String::as_str).collect());
     }
-    for (d, n) in &notes.decls {
+    for (d, n) in &notes_of.decls {
         let at = match d {
             text::Decl::Account(a) => format!("on account {a}"),
             text::Decl::Commodity(c) => format!("on commodity {c}"),
@@ -92,7 +137,14 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         ls.extend(n.inline.iter().map(String::as_str));
         said(&mut inbox, at, ls);
     }
-    said(&mut inbox, "at the end of journal/accounts.journal".into(), notes.decls_end.iter().map(String::as_str).collect());
+    said(&mut inbox, "at the end of journal/accounts.journal".into(), notes_of.decls_end.iter().map(String::as_str).collect());
+    // The rest, by file and line: a comment after what abo wrote on that
+    // line, its comment alone.
+    for (name, at, ls) in &stray {
+        let toml = name.ends_with(".toml");
+        let ls: Vec<&str> = ls.iter().map(|l| comment_of(l, toml)).collect();
+        said(&mut inbox, format!("in {name}, at line {at}"), ls);
+    }
     // The opening: the state read, without notes, as that abo wrote it.
     let opening: Files = text::render(&text::Noted { books: books.clone(), notes: Default::default() });
     let json = serde_json::to_string_pretty(&opening)? + "\n";
@@ -133,10 +185,53 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let mut said = vec![];
     if !inbox.is_empty() {
         write(&root, HAND, inbox.as_bytes())?;
-        said.push(format!("{HAND}: {} typed by hand, and the notes, written there, for you to book with what `abo check` proposes; abo commits it never", hand.len()));
+        let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+        let what = [count(hand.len(), "entry typed by hand", "entries typed by hand"), count(notes, "note", "notes")].into_iter().flatten().collect::<Vec<_>>().join(" and ");
+        let then = match hand.is_empty() {
+            true => "kept there for you, read by no one",
+            false => "`abo check` says the command that books each entry",
+        };
+        said.push(format!("{HAND}: {what}, written there; {then}; abo commits the file never"));
     }
     let commit = repo::git_in(&root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
     Ok((commit, said))
+}
+
+/// The comment `line` holds, from where hledger or, in a TOML file, TOML
+/// reads it as one: the line whole where it is all comment.
+fn comment_of(line: &str, toml: bool) -> &str {
+    let t = line.trim_start();
+    if t.starts_with([';', '#', '*']) || t.is_empty() {
+        return line;
+    }
+    let at = match toml {
+        true => {
+            let mut quote: Option<char> = None;
+            let mut escaped = false;
+            line.char_indices().find(|&(_, c)| {
+                let hit = match (quote, c) {
+                    (Some('"'), '\\') if !escaped => {
+                        escaped = true;
+                        return false;
+                    }
+                    (Some(q), c) if c == q && !escaped => {
+                        quote = None;
+                        false
+                    }
+                    (None, '"' | '\'') => {
+                        quote = Some(c);
+                        false
+                    }
+                    (None, '#') => true,
+                    _ => false,
+                };
+                escaped = false;
+                hit
+            })
+        }
+        false => line.char_indices().find(|&(_, c)| c == ';'),
+    };
+    at.map_or(line, |(i, _)| &line[i..])
 }
 
 fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {

@@ -6283,3 +6283,149 @@ fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("I-K3") && !said.contains("overflow"), "{said}");
 }
+
+// ---- swarm round 19: inbox and upgrade ----
+
+/// What `abo check` says of each entry of the hand journal, by its line.
+fn r19_inbox(dir: &Path) -> Vec<String> {
+    json(dir, &["check"]).as_array().unwrap().iter().filter_map(|s| s.as_str()).filter(|s| s.starts_with("journal/hand.journal:")).map(String::from).collect()
+}
+
+/// Each command `said` offers, run in turn: those to run first, then the
+/// one that books the entry.
+fn r19_run(dir: &Path, said: &str) {
+    let argvs = suggested::suggested(said);
+    assert!(!argvs.is_empty(), "no command offered: {said}");
+    for argv in argvs {
+        let words: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        ok(dir, &words);
+    }
+}
+
+/// Two alike entries typed: the same command offered for both, the second
+/// refused by N8, then both said booked by the one entry. An offered
+/// command is the operation tried on the books, after those offered above
+/// it; and the hand journal's entries are matched to abo's one to one.
+#[test]
+fn two_alike_typed_entries_are_offered_two_bookings() {
+    let dir = books("r19-alike", &["--vat", "none"]);
+    let coffee = "2027-02-01 Coffee\n    Expenses:General   3.20 EUR\n    Assets:Bank\n\n";
+    std::fs::write(dir.join("journal/hand.journal"), coffee.repeat(2)).unwrap();
+    let said = r19_inbox(&dir);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(!said[0].contains("--again") && said[1].contains("--again"), "{said:?}");
+    for s in &said {
+        r19_run(&dir, s);
+    }
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("as entry 1:") && said[1].contains("as entry 3:"), "{said:?}");
+}
+
+/// A typed payment of a bill, and an invoice sent without abo: each was
+/// offered `abo post`, which I-P3 refuses. Offered `abo pay` and `abo
+/// book-invoice` instead; the invoice's number its code, or else NUMBER,
+/// for the person to give.
+#[test]
+fn a_typed_payment_and_invoice_are_offered_pay_and_book_invoice() {
+    let dir = books("r19-pay", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Chairs", "Expenses:General 400", "Liabilities:Payable"]);
+    let typed = "2027-02-02 Paid the chairs\n    Liabilities:Payable   400.00 EUR\n    Assets:Bank\n\n\
+                 2027-02-03 (2027-017) Sold consulting\n    Assets:Receivable   100.00 EUR\n    Income:Sales\n\n\
+                 2027-02-04 Sold more\n    Assets:Receivable   50.00 EUR\n    Income:Sales\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("`abo pay ") && said[0].contains("-- 1`"), "{said:?}");
+    assert!(said[1].contains("`abo book-invoice ") && said[1].contains("--number=2027-017"), "{said:?}");
+    assert!(said[2].contains("--number=NUMBER") && said[2].contains("NUMBER being the number it prints"), "{said:?}");
+    r19_run(&dir, &said[0]);
+    r19_run(&dir, &said[1]);
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("hold it already") && said[1].contains("hold it already"), "{said:?}");
+    // A payment no open bill takes: said, nothing offered.
+    std::fs::write(dir.join("journal/hand.journal"), "2027-02-05 Paid again\n    Liabilities:Payable   400.00 EUR\n    Assets:Bank\n").unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("abo cannot book it as typed") && said[0].contains("no bill or invoice standing has that open"), "{said:?}");
+}
+
+/// A typed entry on an account not declared: offered a command I-A1
+/// refuses. Offered `abo account add` first; a bare amount is in the
+/// company's currency, as `abo post` takes one.
+#[test]
+fn a_typed_entry_on_an_undeclared_account_is_offered_its_declaration_first() {
+    let dir = books("r19-undeclared", &["--vat", "none"]);
+    std::fs::write(dir.join("journal/hand.journal"), "2027-02-22 Taxi\n    Expenses:Travl   35.00 EUR\n    Assets:Bank\n\n2027-02-23 Lunch\n    Expenses:General   20\n    Assets:Bank\n").unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("first `abo account add Expenses:Travl`, then `abo "), "{said:?}");
+    assert!(said[1].contains("'Expenses:General  20 EUR'"), "{said:?}");
+    for s in &said {
+        r19_run(&dir, s);
+    }
+    let said = r19_inbox(&dir);
+    assert!(said.iter().all(|s| s.contains("hold it already")), "{said:?}");
+}
+
+/// An entry hledger cannot read hid every other: said alone, at its line;
+/// the others offered their commands.
+#[test]
+fn an_unreadable_typed_entry_hides_only_itself() {
+    let dir = books("r19-unreadable", &["--vat", "none"]);
+    let typed = "2027-02-01 Off\n    Expenses:General   3 EUR\n    Assets:Bank   -4 EUR\n\n2027-13-01 Bad day\n    Expenses:General   3 EUR\n    Assets:Bank\n\n2027-02-03 Fine\n    Expenses:General   3 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[0].starts_with("journal/hand.journal:1: hledger cannot read it: ") && said[0].contains("unbalanced"), "{said:?}");
+    assert!(said[1].starts_with("journal/hand.journal:5: hledger cannot read it: "), "{said:?}");
+    assert!(said[2].starts_with("journal/hand.journal:9: 2027-02-03 Fine: `abo bill "), "{said:?}");
+}
+
+/// `abo upgrade` dropped a note above an entry typed by hand, and every
+/// note in main.journal, abo.toml and partners.toml. Every note is carried
+/// to the hand journal, as an hledger comment that says where it stood
+/// (MODEL §9); what upgrade says counts what it carried.
+#[test]
+fn upgrade_carries_every_note_to_the_hand_journal() {
+    let dir = books("r19-upgrade-notes", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
+    // As an abo before the log kept them: no log, its last commit named by its tree.
+    git(&dir, &["rm", "-q", "abo.log"]);
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
+    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
+    git(&dir, &["commit", "-q", "--amend", "-m", &msg]);
+    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
+    // Notes, and an entry typed by hand under one, committed by hand.
+    let edit = |rel: &str, f: &dyn Fn(String) -> String| std::fs::write(dir.join(rel), f(read(&dir, rel))).unwrap();
+    edit("journal/2027.journal", &|t| t + "\n; NOTE-ABOVE: lunch with Acme\n2027-01-21 Lunch\n    Expenses:General   15.00 EUR\n    Assets:Bank\n");
+    edit("journal/main.journal", &|t| format!("; NOTE-MAIN: kept by Anna\n{t}"));
+    edit("abo.toml", &|t| format!("# NOTE-TOML: tax number confirmed\n{t}"));
+    edit("partners.toml", &|t| format!("# NOTE-PART: Acme pays late\n{t}"));
+    by_hand(&dir, "notes");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("1 entry typed by hand and 4 notes, written there"), "{said}");
+    let hand = read(&dir, "journal/hand.journal");
+    assert!(hand.contains("with the note above it:\n; NOTE-ABOVE: lunch with Acme\n2027-01-21 Lunch\n"), "{hand}");
+    for (place, note) in [("in journal/main.journal, at line 1", "NOTE-MAIN"), ("in abo.toml, at line 1", "NOTE-TOML"), ("in partners.toml, at line 1", "NOTE-PART")] {
+        assert!(hand.contains(&format!("; {place}:\n;   {note}")), "{place}: {hand}");
+    }
+    // An hledger comment each, the entry typed the one thing it reads.
+    let o = Command::new("hledger").args(["--no-conf", "-f", "journal/hand.journal", "print"]).current_dir(&dir).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).matches("2027-").count() == 1, "{}", err(&o));
+    assert!(ok(&dir, &["check"]).contains("`abo bill --date=2027-01-21 --desc=Lunch"));
+}
+
+/// Notes alone: said as notes, no entry to book named.
+#[test]
+fn upgrade_of_notes_alone_says_so() {
+    let dir = books("r19-upgrade-notes-alone", &["--vat", "none"]);
+    git(&dir, &["rm", "-q", "abo.log"]);
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
+    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
+    git(&dir, &["commit", "-q", "--amend", "-m", &msg]);
+    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
+    std::fs::write(dir.join("abo.toml"), format!("# NOTE-TOML\n{}", read(&dir, "abo.toml"))).unwrap();
+    by_hand(&dir, "a note");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("journal/hand.journal: 1 note, written there; kept there for you") && !said.contains("typed by hand"), "{said}");
+}
