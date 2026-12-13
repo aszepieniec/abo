@@ -777,6 +777,7 @@ wrong and stuck findings, each verified before it is counted):
 | 19, c0b47d9 | 15 | 13 (87%) | 2 | 7 |
 | 20, 17692da | 18 | 15 (83%) | 3 | 4 |
 | 21, 36eb30a | 23 | 17 (74%) | 6 | 9 |
+| 22, c172b38 | 8 | 7 (88%) | 1 | 6 |
 
 **Families**, as of 2026-12-07:
 
@@ -918,6 +919,29 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 22, on the two setups (c172b38): found 2026-12-13
+
+The first round held to the two setups. A year of books that are their own
+home, a team on a bare home, the inbox, the upgrade and the server held, the
+figures checked by hand. Eight findings, each reproduced twice, all in the
+mends abo names and what it says:
+
+1. A clone of an ordinary bare backup: abo made the backup a home at its
+   first change (the hook installed at each fetch from a bare repo on the
+   same computer), where it is to refuse the clone with the mend.
+2. A clone of a clone told to make its own bare home, a second home.
+3. A clone told `git config abo.home self` while it still follows the home:
+   it pushes there, the books forked.
+4. The set-aside mend restores one person's hand journal whole over the
+   home's, a teammate's entries lost unsaid.
+5. `abo check` in a clone of a download link says "No problems" while every
+   change is refused.
+6. An indented line above the first entry of the hand journal hides every
+   entry below it.
+7. A bare home cannot be upgraded by the mend the upgrade names (stuck).
+8. `abo restore` over a hand commit does not say what the commit held, as a
+   change does.
 
 ## Swarm round 21, on the foundation (36eb30a): found 2026-12-13
 
