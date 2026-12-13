@@ -2581,11 +2581,13 @@ fn tidy_drops_no_comment_and_takes_a_mark_off() {
     by_hand(&dir, "By hand");
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(said.contains("\"; a note of mine\" is a comment, and abo keeps none") && said.contains("without its mark *"), "{said}");
+    // Tidy waits on the note: not offered until it is out (round 16).
+    assert!(said.contains("\"; a note of mine\" is a comment, and abo keeps none") && !said.contains("`abo tidy`"), "{said}");
     refused(&dir, &["tidy"], "`abo tidy` would drop what these lines say");
     assert!(read(&dir, "journal/main.journal").contains("; a note of mine"));
     std::fs::write(dir.join("journal/main.journal"), main).unwrap();
     by_hand(&dir, "Note out");
+    assert!(checked(&dir).contains("without its mark *"));
     ok(&dir, &["tidy"]);
     assert!(read(&dir, "journal/2026.journal").contains("2026-03-02 Fee\n    ; id: 2"));
 }
@@ -4182,7 +4184,8 @@ fn a_report_refused_for_a_file_included_twice_offers_no_tidy_that_waits() {
     git(&dir, &["add", "-A"]);
     by_hand(&dir, "glob");
     let e = refused(&dir, &["balance"], "twice");
-    assert!(e.contains("after what `abo check` says to mend by hand"), "{e}");
+    // Tidy waits on the stray file: not offered (round 16).
+    assert!(!e.contains("`abo tidy`"), "{e}");
 }
 
 /// hledger's other ways of writing a cost and an assertion were read as
@@ -4722,8 +4725,8 @@ fn an_invoice_taken_out_is_put_back_from_abos_last_change_alone() {
     std::fs::write(dir.join("journal/2027.journal"), kept.join("\n\n")).unwrap();
     let o = abo(&dir, &["check"]);
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
-    // Not committed, restore refuses, and is not offered (round 15).
-    assert!(!said.contains("git checkout ") && !said.contains("`abo restore`"), "{said}");
+    // Not committed, restore refuses: offered once committed (round 16).
+    assert!(!said.contains("git checkout ") && said.contains("`abo restore`, once committed,") && !said.contains("`abo restore` puts back"), "{said}");
     by_hand(&dir, "rm entry");
     let said = checked(&dir);
     assert!(!said.contains("git checkout ") && said.contains("`abo restore`"), "{said}");
@@ -8380,7 +8383,7 @@ fn check_offers_within_a_line_only_what_would_run() {
     let j = read(&dir, "journal/2027.journal");
     std::fs::write(dir.join("journal/2027.journal"), j.replacen("2027-03-01 Paper", "2027-03-02 Paper", 1)).unwrap();
     let said = checked(&dir);
-    assert!(said.contains("was changed by hand") && said.contains("what abo writes, abo alone changes") && !said.contains("`abo restore` puts back"), "{said}");
+    assert!(said.contains("was changed by hand") && said.contains("what abo writes, abo alone changes: `abo restore`, once committed, puts back"), "{said}");
     refused(&dir, &["restore"], "a change abo did not make");
     // Committed, restore runs, and is offered.
     by_hand(&dir, "a date");
@@ -8390,14 +8393,14 @@ fn check_offers_within_a_line_only_what_would_run() {
     let j = read(&dir, "journal/2027.journal");
     std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-03-05 Hand\n    Expenses:General  5.00 EUR\n    Assets:Bank\n")).unwrap();
     let said = checked(&dir);
-    assert!(said.contains("`abo tidy` takes it in, once committed, as entry 2"), "{said}");
+    assert!(said.contains("`abo tidy`, once committed, takes it in as entry 2"), "{said}");
     refused(&dir, &["tidy"], "a change abo did not make");
     // Committed, beside a protected difference: after `abo restore`.
     let j = read(&dir, "journal/2027.journal");
     std::fs::write(dir.join("journal/2027.journal"), j.replacen("2027-03-01 Paper", "2027-03-02 Paper", 1)).unwrap();
     by_hand(&dir, "typed, and a date");
     let said = checked(&dir);
-    assert!(said.contains("`abo tidy` takes it in, after `abo restore`, as entry 2") && said.contains("`abo restore` puts back"), "{said}");
+    assert!(said.contains("`abo tidy`, after `abo restore`, takes it in as entry 2") && said.contains("`abo restore` puts back"), "{said}");
     refused(&dir, &["tidy"], "abo restore");
     ok(&dir, &["restore"]);
     assert!(checked(&dir).contains("`abo tidy` takes it in as entry 2"));
@@ -8486,4 +8489,113 @@ fn a_price_in_the_closed_period_is_abos() {
     std::fs::write(dir.join("journal/accounts.journal"), format!("{a}\nP 2027-01-31 USD 0.90 EUR\n")).unwrap();
     by_hand(&dir, "a price");
     assert!(!checked(&dir).contains("abo restore"));
+}
+
+// ---- swarm round 16: policy ----
+
+/// Every `abo` command a text says, at a line's head or within it, as each
+/// one, a single gate over the text: one that would not run alone is named
+/// with what it runs after, where that was tried on a copy and runs, else
+/// not named; one that would change nothing is no offer (MODEL §8). An
+/// entry typed by hand into the closed period: the line offered `abo tidy`
+/// after `abo restore`, which takes it out.
+#[test]
+fn an_entry_typed_into_the_closed_period_is_offered_no_tidy() {
+    let dir = books("r16-closed-typed", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    close(&dir, "2026-12-31");
+    let j = read(&dir, "journal/2026.journal");
+    std::fs::write(dir.join("journal/2026.journal"), format!("{j}\n2026-12-20 Hand closed\n    Expenses:General  50.00 EUR\n    Assets:Bank\n")).unwrap();
+    by_hand(&dir, "typed by hand");
+    let said = checked(&dir);
+    assert!(said.contains("is an entry abo did not write") && said.contains("`abo restore` puts back") && !said.contains("`abo tidy`"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An entry typed by hand beside a note holding abo's tag, or itself
+/// breaking a rule: the line offered `abo tidy`, which refused.
+#[test]
+fn an_entry_typed_beside_what_tidy_waits_on_is_offered_no_tidy() {
+    for (n, extra) in [(0, "\n2027-04-02 Tea\n    ; pays: 1\n    Expenses:General  3.00 EUR\n    Assets:Bank\n"), (1, "\n2027-04-02 Fee\n    Assets:Receivable:EUR  4.00 EUR\n    Assets:Bank\n")] {
+        let dir = books(&format!("r16-tidy-waits-{n}"), &["--vat", "none"]);
+        ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+        let j = read(&dir, "journal/2027.journal");
+        std::fs::write(dir.join("journal/2027.journal"), format!("{j}\n2027-04-01 Coffee\n    Expenses:General  4.00 EUR\n    Assets:Bank\n{extra}")).unwrap();
+        by_hand(&dir, "typed by hand");
+        let said = checked(&dir);
+        assert!(said.contains("is an entry abo did not write") && !said.contains("`abo tidy`"), "{said}");
+        abo(&dir, &["tidy"]).status.success().then(|| panic!("tidy ran: {said}"));
+    }
+}
+
+/// `; id: 1` typed `; id: : 1`, not committed: the books cannot be read,
+/// and the line named `abo restore`, which refused. Named once committed,
+/// as it then runs; committed, named alone.
+#[test]
+fn an_id_garbled_not_committed_names_restore_once_committed() {
+    let dir = books("r16-id-colon", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    let j = read(&dir, "journal/2027.journal");
+    std::fs::write(dir.join("journal/2027.journal"), j.replacen("    ; id: 1\n", "    ; id: : 1\n", 1)).unwrap();
+    let said = checked(&dir);
+    assert!(said.contains("`abo restore`, once committed, takes out") && !said.contains("`abo restore` takes out"), "{said}");
+    refused(&dir, &["restore"], "cannot be read");
+    by_hand(&dir, "an id typo");
+    let said = checked(&dir);
+    assert!(said.contains("`abo restore` takes out") && said.contains("`abo restore` puts it back"), "{said}");
+    ok(&dir, &["restore"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// HEAD reset back over abo's own change, `--soft` or `--mixed`: check
+/// offered `abo restore` to move it forward, which refused on the change
+/// left staged or on disk. That change is abo's last commit's: no one
+/// else's, and moving HEAD forward loses nothing (MODEL §8, P4).
+#[test]
+fn restore_moves_head_forward_over_abos_own_change_left_by_a_reset() {
+    for how in ["--soft", "--mixed"] {
+        let dir = books(&format!("r16-behind{how}"), &["--vat", "none"]);
+        ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+        ok(&dir, &["post", "--date", "2027-03-05", "--desc", "Lunch", "Expenses:General 30", "Assets:Bank"]);
+        let last = r14_git(&dir, &["rev-parse", "HEAD"]);
+        r14_git(&dir, &["reset", "-q", how, "HEAD~1"]);
+        let said = checked(&dir);
+        assert!(said.contains("`abo restore` moves it forward") && !said.contains("staged") && !said.contains("a change abo did not make"), "{how}: {said}");
+        ok(&dir, &["restore"]);
+        assert_eq!(r14_git(&dir, &["rev-parse", "HEAD"]), last);
+        assert!(r14_git(&dir, &["status", "--porcelain"]).trim().is_empty());
+        assert!(ok(&dir, &["check"]).contains("No problems"));
+        // Over a change of anyone else's besides, it is refused, as before.
+        ok(&dir, &["post", "--date", "2027-03-06", "--desc", "Tea", "Expenses:General 3", "Assets:Bank"]);
+        r14_git(&dir, &["reset", "-q", how, "HEAD~1"]);
+        let j = read(&dir, "journal/2027.journal");
+        std::fs::write(dir.join("journal/2027.journal"), j.replacen("Lunch", "Lunch!", 1)).unwrap();
+        refused(&dir, &["restore"], "a change abo did not make");
+    }
+}
+
+/// `abo config set company.currency` while a period is closed: the closed
+/// year's reports changed. Refused (N2, G-P1), saying the period is
+/// reopened first; the price N14 asks for, dated in the closed period,
+/// offered after the `abo undo` that reopens it, as it runs only so.
+#[test]
+fn the_currency_is_not_changed_while_a_period_is_closed() {
+    let dir = books("r16-currency", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    close(&dir, "2026-12-31");
+    let pl = ok(&dir, &["pl", "-p", "2026"]);
+    let said = refused(&dir, &["config", "set", "company.currency", "USD"], "N2");
+    assert!(said.contains("company.currency") && said.contains("G-P1") && said.contains("reopened first; `abo undo` reopens it"), "{said}");
+    assert!(said.contains("`abo price add 2026-01-10 EUR <price> USD`, after `abo undo`"), "{said}");
+    assert_eq!(ok(&dir, &["pl", "-p", "2026"]), pl);
+    // Closing no longer the last change: the price is offered nowhere.
+    ok(&dir, &["post", "--date", "2027-01-10", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
+    let said = refused(&dir, &["config", "set", "company.currency", "USD"], "N2");
+    assert!(!said.contains("`abo price add"), "{said}");
+    // Open, it is changed as before.
+    let dir = books("r16-currency-open", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["config", "set", "company.currency", "USD"]);
 }

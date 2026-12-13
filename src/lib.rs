@@ -132,14 +132,32 @@ pub fn cli_main() -> std::process::ExitCode {
             let code = if e.downcast_ref::<input::Unreadable>().is_some() { 2 } else { 1 };
             // Under --json a refusal is part of the API too, so it is JSON on
             // stdout like everything else; otherwise anyhow's usual report.
+            // Each offer in what is said tried first, on a copy (MODEL §8).
+            let books = dir.as_deref().and_then(|d| repo::books_root(d).ok().flatten());
+            // The command run, as a try takes it: what its message says of
+            // it is no offer.
+            let mut own: Vec<String> = vec![];
+            let mut args = std::env::args().skip(1);
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--dir" => drop(args.next()),
+                    "--json" | "--ni" => {}
+                    _ if a.starts_with("--dir=") => {}
+                    _ => own.push(a),
+                }
+            }
+            let said = |text: String| match &books {
+                Some(root) => cli::gate(root, &text, &own),
+                None => text,
+            };
             if json {
                 let rules: Vec<&str> = e.downcast_ref::<store::Refused>().map(|r| r.0.iter().map(|v| v.code).collect()).unwrap_or_default();
-                println!("{}", serde_json::json!({ "error": format!("{e:#}"), "rules": rules }));
+                println!("{}", serde_json::json!({ "error": said(format!("{e:#}")), "rules": rules }));
             } else {
                 // A refusal says so itself; anything else, its causes on one line.
                 match e.downcast_ref::<store::Refused>() {
                     Some(r) => {
-                        eprintln!("{}", model::answer::printed(&r.to_string()));
+                        eprintln!("{}", model::answer::printed(&said(r.to_string())));
                         // The books as they stand, to offer no command they would refuse.
                         let books = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.books);
                         let mut try_ = cli::hints(r, books.as_ref());
@@ -179,7 +197,7 @@ pub fn cli_main() -> std::process::ExitCode {
                             eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));
                         }
                     }
-                    None => eprintln!("Error: {}", model::answer::printed(&format!("{e:#}"))),
+                    None => eprintln!("Error: {}", model::answer::printed(&said(format!("{e:#}")))),
                 }
             }
             std::process::ExitCode::from(code)

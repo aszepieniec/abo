@@ -2,6 +2,7 @@
 //! what it did, as text or, with --json, as the API.
 
 use super::args::*;
+use super::offers::{gate, gated, runs};
 use super::prompt::*;
 use crate::model::{self, Op};
 use crate::store::{self, Store};
@@ -931,6 +932,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.
             if let (true, Some(why)) = (s.problems.is_empty(), s.hand_edit()?) {
+                let why = gate(&s.root, &why, &[]);
                 emit(cli.json, &[&why], || why.clone())?;
                 // Under --json the array is the answer, one document: the
                 // exit status says it is a problem.
@@ -941,9 +943,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
             // What holds undo up is said here too: check and undo agree.
             let undo = s.git_holds_undo_up()?.into_iter().chain(exchange_notes(&s.books)).reduce(|a, b| format!("{a}\n{b}"));
-            emit(cli.json, &s.problems.iter().chain(&undo).collect::<Vec<_>>(), || {
+            // Each offer in what is said tried first, as one gate over all (§8).
+            let said: Vec<String> = s.problems.iter().chain(&undo).cloned().chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).collect();
+            let said = gated(&s.root, &said, &[]);
+            emit(cli.json, &said, || {
                 let undo = undo.as_ref().map_or(String::new(), |u| format!("{u}\n"));
-                if s.problems.is_empty() { format!("{undo}{}", if undo.is_empty() { "No problems." } else { "The books hold no problem." }) } else { format!("{undo}{}\n{}", s.problems.join("\n"), mending(&s)) }
+                if s.problems.is_empty() { format!("{undo}{}", if undo.is_empty() { "No problems." } else { "The books hold no problem." }) } else { format!("{undo}{}", said.join("\n")) }
             })?;
             if !s.problems.is_empty() && cli.json {
                 std::process::exit(1);
@@ -956,8 +961,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Cmd::Tidy => {
             let mut s = Store::open(&here)?;
             let (commit, rewrote) = s.tidy()?;
-            let left = if s.problems.is_empty() { String::new() } else { format!("\nThe books still hold problems tidying does not mend:\n  {}\n{}", s.problems.join("\n  "), mending(&s)) };
-            emit(cli.json, &serde_json::json!({ "commit": commit, "problems": s.problems }), || match &commit {
+            let said = gated(&s.root, &s.problems.iter().cloned().chain((!s.problems.is_empty()).then(|| mending(&s))).collect::<Vec<_>>(), &[]);
+            let left = match said.split_last() {
+                Some((mend, problems)) => format!("\nThe books still hold problems tidying does not mend:\n  {}\n{mend}", problems.join("\n  ")),
+                None => String::new(),
+            };
+            emit(cli.json, &serde_json::json!({ "commit": commit, "problems": said.iter().take(s.problems.len()).collect::<Vec<_>>() }), || match &commit {
                 Some(c) => format!("Rewrote {} as abo writes them. Committed {c}.{left}", rewrote.join(", ")),
                 None => format!("Nothing to tidy.{left}"),
             })
@@ -1466,139 +1475,6 @@ fn mending(s: &Store) -> String {
         how.push(format!("by hand, at the line named{rest}, then committed yourself; git log -p shows what changed there"));
     }
     format!("To mend them:\n  {}", how.join("\n  "))
-}
-
-/// Whether the abo command `line` begins with, in backticks, runs on the
-/// books at `root` as they are: tried on a copy of them, which is then
-/// taken out. A line that begins with none, or with one that holds a
-/// placeholder, is not tried, and runs.
-// ponytail: a copy and a run of abo per command offered, on a refusal or
-// a check alone.
-pub(crate) fn runs(root: &std::path::Path, line: &str) -> bool {
-    let Some(cmd) = line.trim_start().strip_prefix('`').and_then(|r| r.split_once('`')).map(|(c, _)| c) else { return true };
-    let Some(argv) = cmd.starts_with("abo ").then(|| crate::command::unshell(cmd)).flatten() else { return true };
-    // Tried within a try: not again.
-    if cmd.contains('<') || cmd.contains("...") || std::env::var_os("ABO_TRYING").is_some() {
-        return true;
-    }
-    tried(root, &argv)
-}
-
-/// What `from` holds, copied into `to`, which is there, over what it holds;
-/// the names in `skip` left out at the top. A file or directory that cannot
-/// be read is made, empty, with its permissions, as abo would find it; a
-/// fifo or a socket is left out, as nothing abo reads.
-fn copy_into(from: &std::path::Path, to: &std::path::Path, skip: &[&str]) -> std::io::Result<()> {
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        if skip.iter().any(|s| e.file_name() == *s) {
-            continue;
-        }
-        let (kind, target) = (e.file_type()?, to.join(e.file_name()));
-        if kind.is_dir() {
-            if !target.is_dir() {
-                std::fs::create_dir(&target)?;
-            }
-            if let Err(err) = copy_into(&e.path(), &target, &[]) {
-                if err.kind() != std::io::ErrorKind::PermissionDenied {
-                    return Err(err);
-                }
-            }
-            std::fs::set_permissions(&target, e.metadata()?.permissions())?;
-        } else if kind.is_file() {
-            if std::fs::copy(e.path(), &target).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
-                std::fs::File::create(&target)?;
-                std::fs::set_permissions(&target, e.metadata()?.permissions())?;
-            }
-        } else if kind.is_symlink() {
-            return Err(std::io::Error::other(format!("{} is a link", e.path().display())));
-        }
-    }
-    Ok(())
-}
-
-/// The books at `root` copied to `to`, made new and private, with a git
-/// repository of their own: where `.git` names one elsewhere, as a
-/// worktree's does, that one is copied, so that nothing done to the copy
-/// reaches the books' history.
-pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(to)?;
-    copy_into(root, to, &[".git"])?;
-    let at = |flag: &str| crate::repo::git_in(root, &["rev-parse", "--path-format=absolute", flag]).map(|p| std::path::PathBuf::from(p.trim())).map_err(std::io::Error::other);
-    let (own, common) = (at("--git-dir")?, at("--git-common-dir")?);
-    let git = to.join(".git");
-    std::fs::create_dir(&git)?;
-    // The other worktrees are none of the copy's.
-    copy_into(&common, &git, &["worktrees"])?;
-    if own != common {
-        copy_into(&own, &git, &["commondir", "gitdir"])?;
-    }
-    // A submodule's names its work tree elsewhere: the copy is its own.
-    let _ = std::process::Command::new("git").args(["config", "--file"]).arg(git.join("config")).args(["--unset", "core.worktree"]).status();
-    Ok(())
-}
-
-/// Every directory under `dir` made writable, so that the copy, made with
-/// the books' modes, can be taken out.
-fn writable(dir: &std::path::Path) {
-    #[cfg(unix)]
-    if let Some(m) = std::fs::symlink_metadata(dir).ok().filter(|m| m.is_dir()) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            writable(&e.path());
-        }
-    }
-}
-
-/// Whether abo, given `argv`, runs on a copy of the books at `root`; and
-/// so, where abo is trying already. Books that cannot be copied are not
-/// tried: what is offered on them is offered by hand.
-pub(crate) fn tried(root: &std::path::Path, argv: &[String]) -> bool {
-    tried_all(root, &[argv.to_vec()])
-}
-
-/// Whether abo, given each of `argvs` in turn, runs each on one copy of the
-/// books at `root`, as `tried` says.
-pub(crate) fn tried_all(root: &std::path::Path, argvs: &[Vec<String>]) -> bool {
-    if std::env::var_os("ABO_TRYING").is_some() {
-        return true;
-    }
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let copy = std::env::temp_dir().join(format!("abo-try-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
-    // The books are the copy, whatever --dir was typed, before the command or after it.
-    let run = |argv: &Vec<String>| {
-        let mut args = vec![];
-        let mut it = argv.iter();
-        while let Some(a) = it.next() {
-            if a == "--dir" {
-                it.next();
-            } else if !a.starts_with("--dir=") {
-                args.push(a);
-            }
-        }
-        let mut c = std::process::Command::new(&exe);
-        // A hook's GIT_DIR, GIT_INDEX_FILE and the like name the books' own.
-        for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_")) {
-            c.env_remove(k);
-        }
-        c.arg("--dir")
-            .arg(&copy)
-            .args(args)
-            .env("ABO_TRYING", &copy)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    let ran = copy_books(root, &copy).is_ok() && argvs.iter().all(run);
-    writable(&copy);
-    let _ = std::fs::remove_dir_all(&copy);
-    ran
 }
 
 /// Whether `abo account add a` would be taken by `books`, if known.

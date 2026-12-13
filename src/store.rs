@@ -401,42 +401,7 @@ impl Store {
         if let Some(d) = differences.iter().find(|d| d.part == last::Part::Lines) {
             problems = vec![d.said.clone()];
         }
-        let mut s = Store { root, books, problems, last, differences };
-        s.offers();
-        Ok(s)
-    }
-
-    /// Each offer within a line tried as at the head of one (§8): made
-    /// only if the command it names would run. Where it would not, it is
-    /// struck, or said with what it runs after.
-    fn offers(&mut self) {
-        if !self.problems.iter().any(|p| p.contains("`abo ")) {
-            return;
-        }
-        // A change not committed: abo runs no command, `abo restore` and
-        // `abo tidy` included, until it is committed or taken out.
-        let uncommitted = self.edited().map_or(true, |f| !f.is_empty());
-        let broken = !model::check(&self.books).is_empty();
-        // An entry typed by hand that tidy would not take in: mended first.
-        let mended = self.problems.iter().any(|p| p.contains("is an entry abo did not write")) && !broken && matches!(self.taken_in(), Ok(Err(_)));
-        // `abo tidy` waits on what `abo restore` puts back: after it.
-        let after: Vec<&str> = [(uncommitted, "once committed"), (!self.differences.is_empty(), "after `abo restore`"), (mended, "once mended")].into_iter().filter(|(c, _)| *c).map(|(_, w)| w).collect();
-        let after = after.join(" and ");
-        // Written back once committed: not where a line tidy waits on, a
-        // difference `abo restore` puts back, or a rule broken stands.
-        let back = self.problems.iter().any(|p| waits(p)) || !self.differences.is_empty() || broken;
-        let (restore, held) = (format!("; {}", last::RESTORE), format!("; {}", last::HELD));
-        for p in self.problems.iter_mut() {
-            if uncommitted {
-                *p = p.replace(&restore, &held);
-            }
-            if back {
-                *p = p.replace(model::TIDY_BACK, "");
-            }
-            if !after.is_empty() {
-                *p = p.replace("; `abo tidy` takes it in as entry", &format!("; `abo tidy` takes it in, {after}, as entry")).replace("; `abo tidy` writes `; next id:", &format!("; `abo tidy`, {after}, writes `; next id:"));
-            }
-        }
+        Ok(Store { root, books, problems, last, differences })
     }
 
     /// Apply `op`, write what changed, with `also` — documents and PDFs, by
@@ -672,6 +637,12 @@ impl Store {
     /// The same, for `undo` when `undo` is true: committing is not offered,
     /// as abo's last change could no longer be undone after it.
     fn hand_edit_as(&self, undo: bool) -> Result<Option<String>> {
+        // HEAD moved back over abo's own change, which the files still hold
+        // as abo's last commit does: no change of anyone else's, and
+        // `abo restore` moves HEAD forward over it, losing nothing (P4).
+        if self.differences.iter().any(|d| d.part == last::Part::Behind) && self.last.as_deref().is_some_and(|l| forwards(&self.root, l)) {
+            return Ok(None);
+        }
         let files = self.edited()?;
         if files.is_empty() {
             return Ok(None);
@@ -1074,6 +1045,11 @@ impl Store {
     /// lies beside the books, but not while anything is staged, nor over a
     /// change, or a file not committed, where the commit wrote.
     pub fn git_holds_undo_up(&self) -> Result<Option<String>> {
+        // HEAD moved back over abo's own change, staged: said as that, with
+        // `abo restore`, after which nothing is staged (P4).
+        if self.hand_edit()?.is_none() && self.differences.iter().any(|d| d.part == last::Part::Behind) {
+            return Ok(None);
+        }
         if let Some(f) = repo::git_in(&self.root, &["diff", "--cached", "--name-only", "-z"])?.split('\0').find(|f| !f.is_empty()) {
             let q = crate::command::quoted(f);
             // Not committed: a commit of it would be the last, and abo's own
@@ -2056,13 +2032,39 @@ pub fn waits(p: &str) -> bool {
 /// (§8, P4): moved forward to it, as `git merge --ff-only` does, over no
 /// change not committed. The commit, and what was done.
 fn forward(root: &Path, rev: &str, said: &str) -> Result<(String, Vec<String>)> {
-    if !repo::git_in(root, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty() {
+    let clean = repo::git_in(root, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty();
+    if !clean && !forwards(root, rev) {
         bail!("{said}; but not over changes not committed, which git status shows: commit them yourself, or take them out, first");
     }
     let was = repo::git_in(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
-    repo::git_in(root, &["merge", "-q", "--ff-only", rev])?;
+    match clean {
+        true => repo::git_in(root, &["merge", "-q", "--ff-only", rev])?,
+        // What is not committed is what `rev` holds: HEAD and git's index
+        // moved to it, the files as they are.
+        false => repo::git_in(root, &["reset", "-q", rev])?,
+    };
     let now = repo::git_in(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
     Ok((now.clone(), vec![format!("HEAD, moved back to {was}, moved forward to abo's last commit, {now}")]))
+}
+
+/// Whether what is not committed at `root`, HEAD moved back from abo's
+/// last commit `rev` on its line, is what `rev` holds, so that HEAD moved
+/// forward to it loses nothing (P4): as after `git reset --soft` or
+/// `--mixed` over abo's own change. Every path git status names is one
+/// HEAD and `rev` differ in, and every one they differ in is on disk, byte
+/// for byte, as `rev` holds it, or, there not, not on disk (P0).
+fn forwards(root: &Path, rev: &str) -> bool {
+    let Ok(differ) = repo::git_in(root, &["diff", "--no-renames", "--name-only", "-z", "HEAD", rev]) else { return false };
+    let differ: std::collections::BTreeSet<&str> = differ.split('\0').filter(|p| !p.is_empty()).collect();
+    let Ok(status) = repo::git_in(root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]) else { return false };
+    let named: Vec<&str> = status.split('\0').filter_map(|e| e.get(3..)).filter(|p| !p.is_empty()).collect();
+    !differ.is_empty()
+        && named.iter().all(|p| differ.contains(p))
+        && differ.iter().all(|p| match (std::fs::read(root.join(p)).ok(), repo::git_bytes(root, &format!("{rev}:{p}")).ok()) {
+            (Some(disk), Some(held)) => disk == held,
+            (None, None) => true,
+            _ => false,
+        })
 }
 
 /// Whether `abo restore` makes the books at `root`, which cannot be read,

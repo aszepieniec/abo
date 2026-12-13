@@ -1515,6 +1515,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N6", "the books are closed through {c}; a closing date only moves forward, but undo takes it back while it is the last change");
         }
     }
+    // The company's currency is what every figure is reckoned in, a
+    // closed period's too: not changed while one is (N2, G-P1).
+    if let (Some(c), true) = (closed_through, n.config.company.currency != m.config.company.currency) {
+        no!("N2", "company.currency is what every figure of the books is in, those of the period closed through {c} too, which stay as they are (G-P1): it is not changed while a period is closed, which is reopened first; `abo undo` reopens it while closing it is the last change");
+    }
     // What income, expenses or equity hold in another commodity has a
     // worth: a price by its day, or what was given for it (N14).
     {

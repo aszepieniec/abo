@@ -1326,7 +1326,10 @@ neither for an entry made long ago.
   added.
 - **N2** On or before `closed_through`, no entry is added, no statement
   recorded or removed, no bill's document filed or taken out, and no price
-  added or removed. An agreement's document changes no figure of a period,
+  added or removed. While any period is closed, `company.currency` is not
+  changed: every figure of a closed period is in it, and would change
+  (G-P1); the period is reopened first, by `undo` while closing it is the
+  last change. An agreement's document changes no figure of a period,
   so a contract signed in a period closed is filed when it is scanned.
 - **N3** VAT accounts, and their accounts in a commodity (I-A3), are posted
   to only as the VAT method allows (DESIGN §6):
@@ -2334,7 +2337,12 @@ or not, and what abo does with what they change otherwise:
      abo's last commit from then on.
   2. HEAD is an ancestor of `refs/abo/last`: HEAD moved back, by a reset or
      a branch checked out. `abo restore` moves it forward to abo's last
-     commit, as `git merge --ff-only` does, and loses nothing.
+     commit, as `git merge --ff-only` does, and loses nothing. So too where
+     what is not committed is abo's own change, left staged or on disk by
+     `git reset --soft` or `--mixed`: every file HEAD and abo's last commit
+     differ in is on disk as abo's last commit holds it, and no other file
+     changed. That is no change of anyone else's, and is not said as one:
+     HEAD and git's index are moved forward, the files left as they are.
   3. Otherwise HEAD and abo's last commit are on two lines: a branch with
      commits of its own, a reset onto another copy's line, a merge. Two
      lines are mended one way: HEAD back to this copy's own line, at its
@@ -2492,17 +2500,25 @@ What follows are cases of these.
   held is put back. Books checked out at another branch are compared with
   abo's last commit all the same. Books cloned lose the ref, and with it
   what a commit of abo's that HEAD's history no longer holds gave.
-- **What abo offers is tried first.** A command `abo check` or a refusal
-  offers, at the head of its line, or an account offered in place of one
-  typed, is run on a copy of the books first, and offered only if it runs.
-  One offered within a line is tried as one at the head of a line: offered
-  only where it would run, or said with what it runs after. `abo restore`
-  runs on no change not committed. `abo tidy` runs on none, nor while a
-  protected difference stands; to write back what a change typed into a
-  derived posting changed, not while a line tidying waits on, a protected
-  difference or a rule broken stands either. An entry typed by hand is
-  taken in by `abo tidy` once committed, after `abo restore`, and once
-  mended, as each applies.
+- **What abo offers is tried first.** An offer is an `abo` command a
+  text abo says names in backticks — a line of `abo check`, a refusal,
+  any other message — that begins a clause after a `;`, a `:` or `, or`,
+  alone or after `then` or a phrase set off by a comma, or that heads a
+  line, alone or set off by a comma or a bracket. One that heads a
+  sentence saying what it does, stands within a clause, or is the command
+  run named in its own message, is what the line says, and no offer. Every offer is
+  run on a copy of the books before it is named, by one gate over the
+  whole text; so is an account offered in place of one typed. It runs if
+  abo takes it and, where it changes the books, it changes something: an
+  offer to change what is so already is none. One that would not run
+  alone is named with what it runs after, where that was tried on a copy
+  and runs: what is not committed committed, said "once committed";
+  another command the same text offers, said "after" it; or both.
+  Otherwise it is not offered: the line ends before its clause, and a
+  line it heads is left out. Not tried are a command named, not given —
+  `abo post` with none of what it takes —, one with a placeholder no
+  number stands for, `<date>` say, and `abo check`, which says the text.
+  Each command, and each sequence, is tried once a run.
 - **Reading never stops on a problem.** Pages and reports show the books, and
   every page says that the books hold problems, with a link to the list.
   Where hledger reads an account otherwise than abo, a report is hledger's

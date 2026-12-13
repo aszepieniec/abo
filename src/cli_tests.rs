@@ -947,7 +947,8 @@ fn every_command_check_offers_runs(#[strategy(plan())] plan: Vec<Step>, file: pr
     for line in said.lines() {
         let Some(cmd) = line.trim_start().strip_prefix('`').and_then(|r| r.split_once('`')).map(|(c, _)| c) else { continue };
         let Some(argv) = cmd.starts_with("abo ").then(|| crate::command::unshell(cmd)).flatten() else { continue };
-        if cmd.contains('<') || cmd.contains("...") {
+        // Named with what it runs after: tried so, not alone.
+        if cmd.contains('<') || cmd.contains("...") || line.contains(&format!("`{cmd}`, once committed")) || line.contains(&format!("`{cmd}`, after `")) {
             continue;
         }
         let copy = books.with_extension("try");

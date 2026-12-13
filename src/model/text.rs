@@ -1472,9 +1472,9 @@ fn place(f: &Files, of: &super::check::Subject, first_by_hand: EntryId) -> Optio
 }
 
 /// The offer of `abo tidy` to write back what a change typed into what abo
-/// derives changed: struck where tidy would refuse (§8, an offer stands
-/// only if it runs).
-pub const TIDY_BACK: &str = ", or, once it is committed, `abo tidy` writes them back";
+/// derives changed: tried, as every offer, and struck, or said with what it
+/// runs after, where tidy would refuse (§8).
+pub const TIDY_BACK: &str = ", or `abo tidy` writes them back";
 
 /// Of a line that differs from what abo writes: whether it lies in an entry
 /// whose postings abo derives — an invoice's, a credit note's, a
