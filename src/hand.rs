@@ -48,9 +48,28 @@ pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
     let today = crate::store::today().map_err(|e| format!("{e:#}"))?;
     let mut text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", crate::store::HAND))?;
     let mut out: Vec<Entry> = vec![];
+    // What abo does not take is said at its line and blanked: an include,
+    // as the hand journal is one file; a periodic entry and an auto
+    // posting rule, which hledger prints none of.
+    let mut blanked = false;
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    for (i, l) in lines.iter().enumerate() {
+        let why = if l.starts_with("include") || l.starts_with("!include") {
+            "abo takes no include: the hand journal is one file, of entries typed; take it out"
+        } else if l.starts_with('~') {
+            "abo takes no periodic entry; type each entry it would make"
+        } else if l.starts_with('=') {
+            "abo takes no auto posting rule; type the postings it would add"
+        } else {
+            continue;
+        };
+        if let Some((line, first)) = blank(&mut text, i + 1) {
+            out.push(Entry { file: crate::store::HAND.into(), line, date: String::new(), description: first, first: vec![], command: None, booked: None, said: format!("{}:{line}: {why}", crate::store::HAND) });
+            blanked = true;
+        }
+    }
     // Read whole; where hledger cannot, the entry it names is blanked, its
     // lines kept as empty ones, and the rest read again from its text.
-    let mut blanked = false;
     let v: serde_json::Value = loop {
         let mut cmd = crate::hledger();
         cmd.arg("--no-conf").arg("-f");
@@ -95,11 +114,14 @@ pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
     };
     let mut n = m.clone();
     let mut taken = BTreeSet::new();
-    for t in v.as_array().into_iter().flatten() {
+    // In the order of the file, as the person runs them, not hledger's
+    // order of dates.
+    let mut ts: Vec<&serde_json::Value> = v.as_array().into_iter().flatten().collect();
+    ts.sort_by_key(|t| t["tsourcepos"][0]["sourceLine"].as_u64().unwrap_or(0));
+    for t in ts {
         out.push(entry(root, m, &mut n, &mut taken, today, t));
     }
-    // In the order of the file: the hand journal's own, then what it includes.
-    out.sort_by_key(|e| (e.file != crate::store::HAND, e.file.clone(), e.line));
+    out.sort_by_key(|e| e.line);
     Ok(out)
 }
 
@@ -184,12 +206,13 @@ fn entry(root: &Path, m: &Books, n: &mut Books, taken: &mut BTreeSet<model::Entr
             e.command = Some(o.argv);
             e.first = o.first;
         }
-        Err(near) => {
+        Err((rule, near)) => {
+            let rule = rule.map_or(String::new(), |r| format!(": {r}"));
             let near = match &near[..] {
                 [] => String::new(),
                 v => format!("; the nearest it has: {}", v.iter().map(|c| format!("`{}`", crate::command::shell(&[c.as_str()]))).collect::<Vec<_>>().join(", ")),
             };
-            e.said = format!("{at}: no command of abo's books it as typed{near}");
+            e.said = format!("{at}: no command of abo's books it as typed{rule}{near}");
         }
     }
     e
@@ -206,23 +229,34 @@ struct Offer {
 /// The first command of `candidates` that, applied to `n` as abo applies
 /// a change, books entries that together equal the entry typed (`equal`).
 /// Each account it names that is not declared is declared first, by `abo
-/// account add`. Else the names of the commands accepted that book
-/// otherwise, none of them offered.
-fn offer(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting], today: model::Date) -> Result<Offer, Vec<String>> {
+/// account add`. Else the rule the first command refused breaks, in its
+/// own words, and the names of the commands accepted that book otherwise,
+/// none of them offered.
+fn offer(n: &Books, date: model::Date, description: &str, code: &str, postings: &[Posting], today: model::Date) -> Result<Offer, (Option<String>, Vec<String>)> {
     let mut k = n.clone();
     let mut first: Vec<Vec<String>> = vec![];
     // Not one abo books under its own in the commodity (I-A1).
     let undeclared: BTreeSet<&str> = postings.iter().filter(|p| !k.accounts.contains(&p.account) && model::suffixed(&k, &p.account, &p.amount.commodity) == p.account).map(|p| p.account.as_str()).collect();
+    let mut rule: Option<String> = None;
     for a in undeclared {
         let add = vec!["account".to_string(), "add".into(), a.into()];
-        if let Ok(b) = tried(&k, &add, today) {
-            k = b;
-            first.push(add);
+        match tried(&k, &add, today) {
+            Ok(b) => {
+                k = b;
+                first.push(add);
+            }
+            Err(v) => rule = rule.or(v.into_iter().next().map(|v| v.what)),
         }
     }
     let mut near: Vec<String> = vec![];
     for argv in candidates(&k, date, description, code, postings) {
-        let Ok(books) = tried(&k, &argv, today) else { continue };
+        let books = match tried(&k, &argv, today) {
+            Ok(b) => b,
+            Err(v) => {
+                rule = rule.or(v.into_iter().next().map(|v| v.what));
+                continue;
+            }
+        };
         let ids: Vec<model::EntryId> = (k.entries.len() + 1..=books.entries.len()).collect();
         if equal(&books, &ids, date, description, postings) {
             return Ok(Offer { first, argv, books });
@@ -231,7 +265,7 @@ fn offer(n: &Books, date: model::Date, description: &str, code: &str, postings: 
             near.push(argv[0].clone());
         }
     }
-    Err(near)
+    Err((rule, near))
 }
 
 /// `argv`'s operations, read as its line in the log is, applied to `n` as
@@ -292,6 +326,9 @@ fn postings(m: &Books, t: &serde_json::Value) -> Result<(model::Date, Vec<Postin
         }
         if !p["pbalanceassertion"].is_null() {
             return Err(format!("{account}: abo takes no balance assertion; a statement's balance is recorded with `abo record`"));
+        }
+        if let Some(d) = p["pdate"].as_str().or(p["pdate2"].as_str()) {
+            return Err(format!("{account}: abo keeps one date of an entry; take the posting's, date:{d}, out"));
         }
         let amounts = p["pamount"].as_array().cloned().unwrap_or_default();
         for a in &amounts {

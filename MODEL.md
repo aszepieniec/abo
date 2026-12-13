@@ -806,10 +806,14 @@ includes it and no report reads it: its entries count in nothing until abo
 books them.
 
 abo reads it alone, as hledger reads a journal (`hledger print -O json -f
-journal/hand.journal`), and says, for each entry in turn, that it is
-booked already, the command that books it, or that no command books it as
-typed. An amount with no commodity is in the company's currency, as `abo
-post` reads one.
+journal/hand.journal`), and says, for each entry in the order of the
+file, that it is booked already, the command that books it, or that no
+command books it as typed. An amount with no commodity is in the company's
+currency, as `abo post` reads one. An entry abo books has one date: one
+with a second date, `=DATE`, or a posting's date, `; date:`, is said at its
+line as not booked as typed. The hand journal is one file of entries: an
+`include`, a periodic entry (`~`) and an auto posting rule (`=`) are each
+said at their line as not taken, and read as empty lines.
 
 Two lists of entries are **equal** where every entry of both is dated the
 same day, the first of each has the same description, and their postings,
@@ -827,7 +831,7 @@ not by one.
 
 The **command offered** for an entry not booked already is the first of
 these whose operations, applied to the books after the commands offered
-for the entries above it and accepted as abo accepts a change (§5), book
+for the entries above it in the file and accepted as abo accepts a change (§5), book
 entries equal to it:
 
 - `abo bill` of its date, description and postings, then the same with
@@ -844,8 +848,10 @@ It is written out whole, as the log writes a command (§5.4). Where the
 entry names an account not declared, `abo account add` of each such
 account is offered to run first, and the commands are tried after them.
 Where no command of the list books entries equal to it, none is offered:
-abo says that no command of abo's books it as typed, and names, with no
-arguments, those whose operations were accepted. So a payment typed is
+abo says that no command of abo's books it as typed, the rule broken by the
+first command refused, `abo account add` among them, in that rule's own
+words, and names, with no arguments, those whose operations were
+accepted. So a payment typed is
 offered `abo pay` only where it is described as `abo pay` describes it,
 `Pay` and the bill's description, and posts to the debt's account as abo
 keeps it, `Liabilities:Payable:EUR`. The person runs the commands, and
@@ -853,8 +859,7 @@ takes the entry out of the file.
 
 An entry hledger cannot read is said at its line with hledger's reason, and
 the rest is read without it: its lines, from its date line to the next
-line at column 0, read as empty. An entry in a file the hand journal
-includes is said at that file's line. `abo check` and the pages say it
+line at column 0, read as empty. `abo check` and the pages say it
 all, but it is no problem of the books (§8): it holds nothing up, and `abo
 check` does not fail for it.
 
@@ -916,7 +921,7 @@ not in the books.
 | G-F3 | The books are read whatever their files hold: the log as far as it reads, and the rest said at its line; a log out of its hash chain, or that does not extend abo's last commit's, is said, and `abo restore` writes it back | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, but the upgrade's commit, which writes it new (§9), and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, but the upgrade's commit, which writes it new (§9), and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the rule the first command refused breaks said and the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
@@ -2301,7 +2306,11 @@ What abo says of the hand journal (§2.11) is no problem of the books.
 `abo restore` changes no state and appends no line: it writes abo's files
 from the log, and commits them with `abo restore` as their command. It
 writes nothing in the hand journal, `templates/` or `corporate/`, and
-restoring again changes nothing. It loses nothing of the books, since abo's
+restoring again changes nothing: where there is nothing to write, it says
+so, commits nothing and succeeds. Where the commit of abo's it reads the
+log from holds a hand journal, and neither the files on disk nor HEAD
+do, as after `git reset` past the upgrade, it says so, with the command
+that puts that hand journal back. It loses nothing of the books, since abo's
 files say nothing the log does not; what a person typed there is in git, if
 committed, and in what restore shows otherwise.
 
@@ -2401,7 +2410,8 @@ change is refused with the mend:
   --source=aside-<commit> -- journal/hand.journal`, which writes the
   person's hand journal back; with each change of the books they hold that
   the home does not: each line of HEAD's log that the home's does not
-  hold, with who made it, as the command that makes it again; and each
+  hold but a log's first line, which starts books and is made again by
+  none, with who made it, as the command that makes it again; and each
   commit that changes abo's files with no line of the log, by its subject.
   No change is lost unsaid.
 
@@ -2435,8 +2445,13 @@ abo's last commit (§5.4), or in any commit of HEAD's history. Every command
 but `abo upgrade` refuses them, naming it. `abo upgrade` refuses books
 where a log is in any of those four places, naming `abo restore`: such books
 are the replay of that log, and a second log would give its ids and numbers
-again. It refuses a shallow clone, naming `git fetch --unshallow`: its
-history is too short to sign comments by (3). Otherwise it gives the books a
+again. It refuses books that are a copy with a home other than themselves
+(§8), naming the home: the log is given once, in the home, and each copy
+takes it with `git pull`; two copies upgraded would give two logs. A bare
+home is upgraded in a clone made its own home (`git branch
+--unset-upstream`), and the upgrade sent there with `git push`. It refuses
+a shallow clone, naming `git fetch --unshallow`: its history is too short
+to sign comments by (3). Otherwise it gives the books a
 log, in one commit:
 
 1. It reads them as the abo before the log did, and refuses where that abo

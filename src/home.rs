@@ -318,6 +318,7 @@ fn lost(root: &Path, tip: &str, head: &str) -> Vec<String> {
     let home = log(tip);
     let held: std::collections::BTreeSet<&str> = home.lines().collect();
     let mine = log(head);
+    // A log's first line starts the books: none is made again.
     let mut said: Vec<String> = mine
         .lines()
         .filter(|l| !held.contains(l))

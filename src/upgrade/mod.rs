@@ -33,6 +33,15 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     if let Some(at) = found {
         bail!("these books have a log, abo.log, already, {at}: `abo upgrade` gives a log once, to books kept before it; `abo restore` writes the books from their log");
     }
+    // A clone with a home: the log is given once, in the home, and each
+    // clone takes it from there; two clones upgraded give two logs.
+    if let Some(h) = crate::home::of(&root).filter(|h| h.remote != ".") {
+        let b = h.branch.trim_start_matches("refs/heads/");
+        bail!(
+            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own, `git branch --unset-upstream`, then sent there with `git push {} HEAD:{b}`",
+            h.url, h.remote
+        );
+    }
     // A shallow clone holds too little history to sign comments by (§9, 3).
     if repo::git_in(&root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with `git fetch --unshallow`, then upgrade");
@@ -191,6 +200,9 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     }
     let gone: Vec<String> = crate::store::text_files(&root)?.into_keys().filter(|k| !new.contains_key(k)).collect();
     let old_head = repo::git_in(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+    // Books copied with `cp -a` hold files git's index has not seen as
+    // they are: refreshed, read-tree takes them as unchanged.
+    let _ = repo::git_in(&root, &["update-index", "-q", "--refresh"]);
     let index = repo::git_in(&root, &["rev-parse", "--path-format=absolute", "--git-path", "abo-upgrade-index"])?.trim().to_string();
     let _ = std::fs::remove_file(&index);
     let made = (|| -> Result<String> {

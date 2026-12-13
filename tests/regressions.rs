@@ -4047,7 +4047,7 @@ fn an_amount_past_its_places_is_shown_rounded_and_written_exactly() {
     assert!(j.contains(" 10.005 EUR\n") && j.contains("-10.005 EUR\n"), "{j}");
     let bs = ok(&dir, &["bs"]);
     assert!(bs.contains("10.01 EUR") && !bs.contains("10.005"), "{bs}");
-    refused(&dir, &["restore"], "nothing to write again");
+    assert!(ok(&dir, &["restore"]).contains("nothing to write again"));
     assert_eq!(read(&dir, "journal/2026.journal"), j);
     ok(&dir, &["check"]);
 }
@@ -4207,7 +4207,7 @@ fn restore_puts_back_a_closed_entry_redated_by_hand() {
     let said = ok(&dir, &["restore"]);
     assert!(said.contains("journal/2027.journal: written again") && said.contains("Committed"), "{said}");
     assert_eq!(read(&dir, "journal/2027.journal"), j);
-    refused(&dir, &["restore"], "nothing to write again");
+    assert!(ok(&dir, &["restore"]).contains("nothing to write again"));
     refused(&dir, &["undo"], "added no line to the log");
     // And abo's next change writes it again too.
     std::fs::write(dir.join("journal/2027.journal"), j.replace("2027-02-05 Pens", "2027-01-20 Pens")).unwrap();
@@ -6423,7 +6423,7 @@ fn a_typed_payment_and_invoice_are_offered_pay_and_book_invoice() {
     let said = r19_inbox(&dir);
     assert!(said[0].contains("`abo pay ") && said[0].contains("-- 1`"), "{said:?}");
     assert!(said[1].contains("`abo book-invoice ") && said[1].contains("--number=2027-017"), "{said:?}");
-    assert!(said[2].ends_with("no command of abo's books it as typed"), "{said:?}");
+    assert!(said[2].contains("no command of abo's books it as typed"), "{said:?}");
     r19_run(&dir, &said[0]);
     r19_run(&dir, &said[1]);
     let said = r19_inbox(&dir);
@@ -6811,6 +6811,8 @@ fn upgrade_refuses_a_shallow_clone() {
     let copy = dir.parent().unwrap().join("shallow");
     let o = Command::new("git").args(["clone", "-q", "--depth", "1"]).arg(format!("file://{}", dir.display())).arg(&copy).output().unwrap();
     assert!(o.status.success(), "{}", err(&o));
+    // Its own home: a clone with a home is upgraded in the home.
+    git(&copy, &["branch", "--unset-upstream"]);
     git(&copy, &["config", "user.name", "t"]);
     git(&copy, &["config", "user.email", "t@example.invalid"]);
     git(&copy, &["config", "abo.home", "self"]);
@@ -6907,7 +6909,7 @@ fn a_payment_at_a_cost_is_offered_only_as_it_books() {
     let without = "2027-02-01 Pay Laptop\n    Liabilities:Payable:USD   1200 USD @@ 1100 EUR\n    Assets:Bank\n";
     std::fs::write(dir.join("journal/hand.journal"), without).unwrap();
     let said = r19_inbox(&dir);
-    assert!(said[0].ends_with("no command of abo's books it as typed; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
+    assert!(said[0].contains("no command of abo's books it as typed") && said[0].ends_with("; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
     let with = "2027-02-01 Pay Laptop\n    Liabilities:Payable:USD   1200 USD @@ 1104 EUR\n    Assets:Bank   -1100 EUR\n    Income:ExchangeGains   -4 EUR\n";
     std::fs::write(dir.join("journal/hand.journal"), with).unwrap();
     let said = r19_inbox(&dir);
@@ -6932,7 +6934,7 @@ fn a_typed_payment_tries_every_open_debt() {
                  2027-02-01 Pay Earlier\n    Liabilities:Payable:EUR   400 EUR\n    Assets:Bank\n";
     std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
     let said = r19_inbox(&dir);
-    assert!(said[0].contains("no command of abo's books it as typed; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
+    assert!(said[0].contains("no command of abo's books it as typed") && said[0].ends_with("; the nearest it has: `abo pay`") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
     assert!(said[1].contains("`abo pay ") && said[1].contains("-- 2`"), "{said:?}");
     r19_run(&dir, &said[1]);
     let said = r19_inbox(&dir);
@@ -7129,4 +7131,192 @@ fn a_change_over_a_commit_not_abos_says_what_it_held() {
     assert!(o.status.success(), "{}", err(&o));
     let said = err(&o);
     assert!(said.contains("journal/2027.journal: written again over commit") && said.contains("+2027-01-06 Typed"), "{said}");
+}
+
+// ---- round 21: real use ----
+
+/// Typed in this order: bill B, bill A dated before it, the payment of B.
+/// abo worked them in hledger's order of dates: it offered `abo pay -- 2`,
+/// counting on A being entry 1, and run in the file's order that paid A.
+/// Worked in the file's order.
+#[test]
+fn the_inbox_is_worked_in_the_order_of_the_file() {
+    let dir = books("r21-order", &["--vat", "none"]);
+    let typed = "2027-02-02 Printer B\n    Expenses:General   100 EUR\n    Liabilities:Payable:EUR\n\n\
+                 2027-02-01 Toner A\n    Expenses:General   200 EUR\n    Liabilities:Payable:EUR\n\n\
+                 2027-02-03 Pay Printer B\n    Liabilities:Payable:EUR   100 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("Printer B") && said[2].contains("`abo pay ") && said[2].contains("-- 1`"), "{said:?}");
+    for s in &said {
+        r19_run(&dir, s);
+    }
+    let said = r19_inbox(&dir);
+    assert!(said.iter().all(|s| s.contains("hold it already")), "{said:?}");
+    assert!(read(&dir, "journal/2027.journal").contains("Pay Printer B\n    ; id: 3\n    ; pays: 1\n"));
+}
+
+/// An include in the hand journal read abo's own entries as typed, and
+/// offered for the typed one a command that booked it twice. The hand
+/// journal is one file: the include said at its line, not taken.
+#[test]
+fn the_inbox_takes_no_include() {
+    let dir = books("r21-include", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-03", "--desc", "Lunch", "Expenses:General 20", "Assets:Bank"]);
+    std::fs::write(dir.join("journal/hand.journal"), "include main.journal\n\n2027-01-03 Lunch\n    Expenses:General   20\n    Assets:Bank\n").unwrap();
+    let all: Vec<String> = json(&dir, &["check"]).as_array().unwrap().iter().filter_map(|s| s.as_str()).map(String::from).collect();
+    assert!(!all.iter().any(|s| s.starts_with("journal/2027.journal")), "{all:?}");
+    let said = r19_inbox(&dir);
+    assert!(said[0].starts_with("journal/hand.journal:1: ") && said[0].contains("no include"), "{said:?}");
+    assert!(said[1].contains("hold it already, as entry 1:"), "{said:?}");
+}
+
+/// A posting's date, `; date:`, was read as the entry's: the command
+/// offered booked the bank on the entry's day. Said, as `=DATE` is, and
+/// nothing offered.
+#[test]
+fn the_inbox_takes_no_posting_date() {
+    let dir = books("r21-pdate", &["--vat", "none"]);
+    std::fs::write(dir.join("journal/hand.journal"), "2027-02-01 Card purchase\n    Expenses:General   50\n    Assets:Bank   ; date:2027-02-04\n").unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("date:2027-02-04") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
+}
+
+/// An entry no command books said only that, not why: the rule the first
+/// command refused breaks is said.
+#[test]
+fn the_inbox_says_the_rule_an_entry_breaks() {
+    let dir = books("r21-rule", &["--vat", "none"]);
+    close(&dir, "2027-01-31");
+    let typed = "2027-02-04 Taxi\n    Expences:Travel   11\n    Assets:Bank\n\n\
+                 2027-01-15 Late receipt\n    Expenses:General   15\n    Assets:Bank\n\n\
+                 2027-02-08 Domain\n    Expenses:General   100 USD @@ 92 EUR\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].contains("no command of abo's books it as typed: Expences:Travel"), "{said:?}");
+    assert!(said[1].contains("closed"), "{said:?}");
+    assert!(said[2].contains("USD is not declared"), "{said:?}");
+}
+
+/// A periodic entry and an auto posting rule were dropped unsaid, as
+/// hledger prints neither. Each said at its line as not taken.
+#[test]
+fn the_inbox_says_periodic_and_auto_entries_at_their_line() {
+    let dir = books("r21-periodic", &["--vat", "none"]);
+    let typed = "~ monthly\n    Expenses:General   10\n    Assets:Bank\n\n\
+                 = Expenses:General\n    Assets:Bank   1\n    Equity:Opening   -1\n\n\
+                 2027-02-01 Pens\n    Expenses:General   5\n    Assets:Bank\n";
+    std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
+    let said = r19_inbox(&dir);
+    assert!(said[0].starts_with("journal/hand.journal:1: ") && said[0].contains("periodic"), "{said:?}");
+    assert!(said[1].starts_with("journal/hand.journal:5: ") && said[1].contains("auto"), "{said:?}");
+    assert!(said[2].starts_with("journal/hand.journal:9: ") && said[2].contains("books it"), "{said:?}");
+}
+
+/// Books copied with `cp -a`: git's index held the old files' inodes, and
+/// the upgrade failed in git read-tree, run again too. The index refreshed
+/// first.
+#[test]
+fn upgrade_takes_books_copied_with_cp() {
+    let dir = books("r21-cp", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t);
+    let copy = dir.parent().unwrap().join("copied");
+    assert!(Command::new("cp").arg("-a").arg(&dir).arg(&copy).status().unwrap().success());
+    ok(&copy, &["upgrade"]);
+    assert!(checked(&copy).contains("No problems"));
+}
+
+/// An entry typed by hand on an account not declared: the upgrade refused
+/// it (I-A1), though it takes entries typed by hand to the hand journal.
+/// Taken there, as an entry breaking any other rule is.
+#[test]
+fn upgrade_takes_a_typed_entry_breaking_a_rule() {
+    let dir = books("r21-typed-rule", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-03-01 Pens\n    Expenses:Office   9.90 EUR\n    Assets:Bank\n\n2027-03-02 Stamps\n    Expenses:General   5.00 USD\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "by hand");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("2 entries typed by hand"), "{said}");
+    let hand = read(&dir, "journal/hand.journal");
+    assert!(hand.contains("2027-03-01 Pens\n") && hand.contains("2027-03-02 Stamps\n"), "{hand}");
+    assert!(checked(&dir).contains("abo account add Expenses:Office"));
+}
+
+/// Upgraded, then `git reset --hard HEAD~1`: `abo restore` wrote abo's
+/// files from abo's last commit, and the typed entry and note in its hand
+/// journal were gone, said nowhere. Said, with the command that puts it
+/// back.
+#[test]
+fn restore_after_a_reset_past_the_upgrade_says_the_hand_journal() {
+    let dir = books("r21-reset", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t);
+    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n").unwrap();
+    by_hand(&dir, "taxi");
+    ok(&dir, &["upgrade"]);
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let said = ok(&dir, &["restore"]);
+    let at = said.find("`git restore --source=").unwrap_or_else(|| panic!("{said}"));
+    let cmd = &said[at + 1..at + 1 + said[at + 1..].find('`').unwrap()];
+    git(&dir, &cmd.split_whitespace().skip(1).collect::<Vec<_>>());
+    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
+    assert!(checked(&dir).contains("Taxi"));
+}
+
+/// Two clones of a bare home each upgraded: two logs, and the second told
+/// to make again `abo init --from=opening.json`, which abo refuses. The
+/// upgrade in a clone with a home is refused, naming the home; and no
+/// set-aside advice names a log's first line.
+#[test]
+fn upgrade_in_a_clone_is_refused_naming_the_home() {
+    let dir = books("r21-clone", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    before_log(&dir, |t| t);
+    let base = dir.parent().unwrap();
+    let home = base.join("home.git");
+    for (a, b) in [(&dir, &home), (&home, &base.join("a")), (&home, &base.join("b"))] {
+        let bare: &[&str] = if b == &home { &["--bare"] } else { &[] };
+        assert!(Command::new("git").arg("clone").arg("-q").args(bare).arg(a).arg(b).status().unwrap().success());
+    }
+    let (a, b) = (base.join("a"), base.join("b"));
+    for (c, n) in [(&a, "a"), (&b, "b")] {
+        git(c, &["config", "user.name", n]);
+        git(c, &["config", "user.email", "t@example.invalid"]);
+    }
+    let e = refused(&a, &["upgrade"], "Upgrade the home");
+    assert!(!e.contains("init --from") && !a.join("abo.log").exists(), "{e}");
+    // Each made its own home, both upgraded, a's sent: b's set-aside
+    // advice names no log's first line.
+    for c in [&a, &b] {
+        git(c, &["branch", "--unset-upstream"]);
+        ok(c, &["upgrade"]);
+    }
+    git(&a, &["push", "-q", "origin", "HEAD:master"]);
+    git(&b, &["branch", "-u", "origin/master"]);
+    let o = abo(&b, &["post", "--date", "2027-02-01", "--desc", "x", "Expenses:General 1", "Assets:Bank"]);
+    assert!(!o.status.success() && err(&o).contains("git reset --hard") && !err(&o).contains("init --from"), "{}", err(&o));
+}
+
+/// An invoice booked with `abo book-invoice`, listed by its number, was
+/// not found by it: `abo pay INV-7` said there is no entry INV-7.
+#[test]
+fn an_invoice_written_elsewhere_is_found_by_its_number() {
+    let dir = books("r21-extnum", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    ok(&dir, &["book-invoice", "--number", "INV-7", "--desc", "From Word", "--date", "2027-01-02", "--partner", "acme", "Assets:Receivable 500", "Income:Sales"]);
+    ok(&dir, &["comment", "INV-7", "hello"]);
+    ok(&dir, &["pay", "INV-7", "--amount", "100", "--date", "2027-02-01"]);
+    ok(&dir, &["write-off", "INV-7", "--to", "Expenses:General", "--date", "2027-02-02"]);
+}
+
+/// `abo corporate mkdir` said the change before it, `Declared …`: the
+/// store's log read before its own line.
+#[test]
+fn corporate_says_its_own_change() {
+    let dir = books("r21-corp", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Expenses:Office"]);
+    let said = ok(&dir, &["corporate", "mkdir", "corporate/minutes"]);
+    assert!(said.starts_with("Made the directory corporate/minutes."), "{said}");
 }

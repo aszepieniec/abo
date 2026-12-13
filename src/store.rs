@@ -732,7 +732,7 @@ impl Store {
             if !lost.is_empty() {
                 bail!("{} {} in no commit of abo's as the books hold {}: put {} back by hand", lost.join(", "), if lost.len() == 1 { "is" } else { "are" }, if lost.len() == 1 { "it" } else { "them" }, if lost.len() == 1 { "it" } else { "them" });
             }
-            bail!("abo's files are as abo writes them, from the log: there is nothing to write again");
+            return Ok((String::new(), vec![]));
         }
         // What it takes out that was never committed, shown: git holds the rest.
         let mut said: Vec<String> = paths.iter().map(|p| if gone.contains(p) { format!("{p}: taken out") } else { format!("{p}: written again") }).collect();
@@ -745,6 +745,15 @@ impl Store {
             said.push(format!("... and {} lines more", uncommitted.len() - 12));
         }
         said.extend(lost.iter().map(|l| format!("{l}: in no commit of abo's as the books hold it; put it back by hand")));
+        // The hand journal, which abo never writes but in the upgrade (MODEL
+        // §2.11): one the commit read holds, and neither the disk nor HEAD
+        // does, said with how it is put back, as after a reset past the
+        // upgrade.
+        let at = |rev: &str| repo::git_in(&self.root, &["cat-file", "-e", &format!("{rev}:{HAND}")]).is_ok();
+        if !self.root.join(HAND).exists() && !at("HEAD") && at(&from) {
+            let c = short(&self.root, &from);
+            said.push(format!("{HAND}: not here, and abo's commit {c} holds it, the person's: `git restore --source={c} -- {HAND}` puts it back"));
+        }
         let what = "Write abo's files again";
         let argv = vec!["restore".to_string()];
         let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();

@@ -321,10 +321,11 @@ pub fn line(n: usize, raw: &str) -> Result<model::Line> {
     Ok(model::Line { description: d.to_string(), quantity, unit_price })
 }
 
-/// An entry by its id, or an invoice or credit note by its number.
+/// An entry by its id, or an invoice or credit note by its number: abo's,
+/// or one an external invoice prints.
 pub fn debt(b: &Books, text: &str) -> Result<usize> {
-    // A number abo gave, not one an external invoice prints: that one is
-    // named by --number, so that `17` is never taken for it (MODEL.md §2.7).
+    // Digits alone are an id: an external invoice numbered `17` is named
+    // by --number, so that it is never taken for entry 17 (MODEL.md §2.7).
     let abo = |id| b.number(id).map(|(y, n)| format!("{y:04}-{n:04}"));
     // `0002` is no id, as abo writes none so, but the end of a number: not
     // taken for entry 2.
@@ -335,8 +336,11 @@ pub fn debt(b: &Books, text: &str) -> Result<usize> {
         let ends: Vec<String> = (1..=b.entries.len()).filter_map(abo).filter(|n| n.ends_with(&format!("-{text}"))).collect();
         return Err(not_found(format!("{text} is no entry's id, as abo writes none with a 0 first; give an invoice's whole number{}", if ends.is_empty() { String::new() } else { format!(", as {}", ends.join(" or ")) })));
     }
+    // Else the number an external invoice prints, `abo invoices` listing
+    // it so: never digits alone, which name an id.
     (1..=b.entries.len())
         .find(|&id| abo(id).as_deref() == Some(text))
+        .or_else(|| external(b, text).ok())
         .ok_or_else(|| match text.split_once('-').is_some_and(|(y, n)| y.len() == 4 && y.bytes().chain(n.bytes()).all(|b| b.is_ascii_digit())) {
             true => not_found(format!("there is no invoice {text}: `abo invoices` lists those issued")),
             false => not_found(format!("there is no entry {text}: give an entry's id, as `abo entries` shows it, or an invoice's number, as `abo invoices` does")),

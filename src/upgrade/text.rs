@@ -1357,8 +1357,16 @@ pub fn read_with(f: &Files, hledger: Hledger) -> (Option<Noted>, Vec<String>) {
     let raw = f;
     let formed_files: Files = f.iter().map(|(k, v)| (k.clone(), if is_year(k) { formed(v.strip_prefix('\u{feff}').unwrap_or(v)) } else { v.clone() })).collect();
     let f = &formed_files;
-    let violations = check(&m);
     let first_by_hand = m.entries.len() + 1 - hand_entries(f).len();
+    // A rule an entry typed by hand breaks is no problem: the upgrade
+    // takes it to the hand journal (MODEL §9, 1). The books checked
+    // without those entries, but where a number or date is out of range.
+    let mut violations = check(&m);
+    if !violations.iter().any(|v| matches!(v.code, "I-K3" | "I-D1")) {
+        let mut k = m.books.clone();
+        k.entries.truncate(first_by_hand - 1);
+        violations = check(&k);
+    }
     let mut problems: Vec<String> = violations.iter().map(|v| place(f, &v.of, first_by_hand).map_or_else(|| v.to_string(), |at| format!("{at}: {v}"))).collect();
     // A number or date out of range is reported alone: rendering computes
     // with them.
