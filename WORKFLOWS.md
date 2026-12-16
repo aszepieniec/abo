@@ -790,6 +790,7 @@ wrong and stuck findings, each verified before it is counted):
 | 20, 17692da | 18 | 15 (83%) | 3 | 4 |
 | 21, 36eb30a | 23 | 17 (74%) | 6 | 9 |
 | 22, c172b38 | 8 | 7 (88%) | 1 | 6 |
+| 23, 10bd034 | 18 | 0 (0%) | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -931,6 +932,65 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 23, on abo's commands and abo-web (10bd034): found 2026-12-16
+
+The first round on the narrowed scope, abo-web at fae6957. Held: a year of
+books checked by hand, 13 random years against hledger, parallel work in
+clones (275 commits, 39 invoices, no number twice), replay of the log, the
+upgrade of old books, a bare home's too, the import and compare-books, and
+the one check of a hand edit. Eighteen findings, each reproduced twice; none
+brought by round 22's mends.
+
+**abo-web reads the books before they are brought forward to the home's last
+commit, and makes the change after** (1 to 3: serving a clone that is behind):
+1. Wrong: an invoice or a credit note issued there is written over a
+   teammate's invoice PDF, and pushed; `abo restore` cannot mend it.
+2. Stuck: where a teammate issued the books' first invoice, the page's own
+   is refused each time, over the template it wrote itself.
+3. Wrong: a bill paid when it came is committed as paying a teammate's bill.
+
+**What an interruption leaves is not all taken back:**
+4. Wrong: `refs/abo/last` is moved before HEAD and not moved back where HEAD
+   is not: a change said to have failed is listed, every change is refused,
+   and `abo restore` books it (three testers).
+5. Stuck: Ctrl-C in `abo init` leaves books that no command opens or mends.
+6. Stuck: an undo killed leaves git in a revert; of the two mends named,
+   `git revert --continue` is refused and `git revert --abort` works.
+7. Wrong: Ctrl-C in the first invoice or credit note leaves the template,
+   and each later one is refused until it is moved or committed by hand.
+
+**A clone and its home:**
+8. Wrong: the home takes the push and the line drops before its answer: abo
+   says the change is not made, and to run it again, which books it twice.
+9. Stuck: `abo check` compares with the home as last fetched, and offers a
+   `git push` that is refused, again and again.
+
+**A command of the log is offered to be made again on other books than it was
+made on** (after the set-aside mend):
+10. Wrong: `abo undo` takes back a teammate's change.
+11. Wrong: `abo pay ... -- 2` pays another bill, the home's 2.
+12. Stuck: `abo bill --scan` names a file the mend has taken out.
+
+**Single ones:**
+13. Wrong: a page sent, gone back to, changed and sent again: the second is
+    dropped, and the page says the first is booked (over HTTP; not tried in
+    a browser).
+14. Wrong: several account moves confirmed together, one refused: "Not done",
+    and those before it are made.
+15. Wrong: a partner's name of one space is replaced by the address's first
+    line, on the page and by `abo partner add`.
+16. Stuck: Backups offers `git merge refs/abo/imported`, which abo refuses.
+17. Wrong: reverting a reversal skips N8 and N10: a supplier's bill number
+    stands twice; an invoice changes the agreement's version it is under.
+18. Stuck: `abo check` notes an exchange gain of a fraction of a cent that
+    there is not, and offers an `abo pay` that N4 refuses.
+
+**Doubtful, not counted:** `company.closed_through` typed in the future, then
+any other change, and nothing can be booked until that day (three testers; by
+N1, N2 and N6 as written); a stale `.git/abo-index.lock` refuses every change
+until taken out by hand; a credit above what is open in another commodity is
+refused with a false reason and a step that is refused.
 
 ## Swarm round 22, on the two setups (c172b38): found 2026-12-13
 
