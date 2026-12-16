@@ -698,15 +698,27 @@ Listed so the list is complete; each has its trigger in DESIGN.md.
 
 ## Swarm testing: when a swarm is done, and how progress is judged
 
-Decided with the user on 2026-12-07.
+Decided with the user on 2026-12-07; what is tested narrowed by the user on
+2026-12-16, from round 23 on.
 
-**A round** is five testers, each playing a careless user (typos, wrong
-flags, careless hand edits, git carelessness; no planted links, MODEL
-§10), on one commit, each with the same budget of turns. Counts are
-compared only between rounds of the same budget.
+**A round** is five testers, each playing a careless user of abo's commands
+and of abo-web (typos, wrong flags, wrong order, a command interrupted), on
+one commit, each with the same budget of turns. Counts are compared only
+between rounds of the same budget and the same scope: rounds 1 to 22 tested
+hand edits and git carelessness too.
+
+**In scope:** books with one canonical home: a bare home and its clones,
+several people changing the books through them at once, and books that are
+their own home, with no clone. Of git, only what setting these up takes.
+
+**Out of scope:** files in the books edited by hand, the hand journal, and
+git commands that rewrite, merge, branch or commit in the books. One tester
+checks one thing of these: an edit by hand of a file abo writes is said by
+`abo check`, changes no report, and is undone by `abo restore`. Anything
+else found there is recorded as rough.
 
 **Each finding is of one class.**
-- **Wrong:** after commands and hand edits a careless user might make, the
+- **Wrong:** after commands a careless user might give, the
   books, or what abo reports of them, are not what MODEL says; or abo
   changed or lost something committed without being asked; or a guarantee
   of MODEL's (ids, invoice numbers, the closed date) fails without abo
