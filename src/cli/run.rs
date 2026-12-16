@@ -62,7 +62,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 let branch = repo::git_in(&root, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
                 crate::home::own(&root, branch.as_deref().map(str::trim));
             }
-            crate::home::synced(&root)?;
+            // `abo upgrade` reads no home: it refuses a clone, naming the
+            // home, which a clone made its own home is then upgraded for.
+            if !matches!(cli.cmd, Cmd::Upgrade) {
+                crate::home::synced(&root)?;
+            } else if crate::home::is_own(&root) {
+                crate::home::setup(&root).map_err(anyhow::Error::msg)?;
+            }
         }
     }
 
@@ -936,7 +942,15 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Check => {
-            let s = Store::open(&here)?;
+            let mut s = Store::open(&here)?;
+            // The home read as a change reads it: a setup it refuses is
+            // the first problem.
+            if s.apart().is_none() {
+                if let Err(why) = crate::home::judge(&s.root) {
+                    s.problems.insert(0, why.clone());
+                    s.apart = Some(why);
+                }
+            }
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.
             if let (true, Some(why)) = (s.problems.is_empty(), s.hand_edit()?) {

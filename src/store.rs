@@ -25,7 +25,7 @@ pub struct Store {
     synced: std::cell::Cell<bool>,
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so; with its mend (MODEL.md §8).
-    apart: Option<String>,
+    pub(crate) apart: Option<String>,
 }
 
 /// The log, read: its text, as the commit of abo's it is read from holds
