@@ -103,6 +103,7 @@ pub(super) fn abo_last(root: &Path) -> Option<(String, Line)> {
         Some(l) => l,
         None => {
             let l = abo_commits(root, &head).into_iter().next().unwrap_or_else(|| head.clone());
+            // Ignored: not recorded, the next read finds it again.
             let _ = repo::git_in(root, &["update-ref", LAST, &l]);
             l
         }
@@ -113,6 +114,7 @@ pub(super) fn abo_last(root: &Path) -> Option<(String, Line)> {
     let was = kept(&last);
     let last = match abo_commits(root, &format!("{last}..{head}")).into_iter().find(|c| was.is_some() && kept(c) == was) {
         Some(c) => {
+            // Ignored: not recorded, the next read finds it again.
             let _ = repo::git_in(root, &["update-ref", LAST, &c]);
             c
         }
@@ -140,6 +142,7 @@ pub(super) fn abo_last(root: &Path) -> Option<(String, Line)> {
     }
     match above.into_iter().next() {
         Some(c) => {
+            // Ignored: not recorded, the next read finds it again.
             let _ = repo::git_in(root, &["update-ref", LAST, &c]);
             Some((c, Line::One))
         }

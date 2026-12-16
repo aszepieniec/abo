@@ -92,8 +92,7 @@ fn uses_account(m: &Books, a: &str) -> Vec<String> {
     if m.vat_accounts().iter().any(|x| *x == a) {
         v.push("the company's settings name it a VAT account".to_string());
     }
-    for (id, o) in c.payment.iter().filter(|(_, o)| o.account == a) {
-        let _ = o;
+    for (id, _) in c.payment.iter().filter(|(_, o)| o.account == a) {
         v.push(format!("the payment option {id} names it"));
     }
     v
@@ -623,7 +622,13 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     Op::External { .. } => p.amount.quantity > Decimal::ZERO,
                     _ => class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO,
                 };
-                if matches!(op, Op::Bill { .. } | Op::External { .. }) && !small.is_empty() && small.len() == off.len() {
+                // Nor is a posting offered that has more places than a figure
+                // takes (I-K1), nor one beside a cost that has: the cost is
+                // written as the total it came to.
+                let fits = |q: Decimal| round(q, 8) == q;
+                let long = !sums.values().all(|s| fits(*s)) || ps.iter().filter_map(|p| p.cost.as_ref()).any(|k| !fits(k.quantity));
+                let moves_none = matches!(op, Op::Bill { .. } | Op::External { .. });
+                if (moves_none || long) && !small.is_empty() && small.len() == off.len() {
                     let shown = |p: &Posting, cost: Decimal, c: &str| format!("'{} {} {} @@ {} {c}'", p.account, padded(p.amount.quantity, m.places(&p.amount.commodity)), p.amount.commodity, padded(cost.abs(), m.places(c)));
                     let at = |c: &str, s: Decimal| -> Vec<String> {
                         let costed: Vec<&Posting> = ps.iter().filter(|p| p.cost.as_ref().is_some_and(|k| k.commodity == c)).collect();
@@ -652,6 +657,13 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                             1 => "its cost is the total its other side states",
                             _ => "its costs sum to what its other side states, each worked out to its commodity's places, the last taking the rest",
                         };
+                        if !moves_none {
+                            return vec![format!(
+                                "the postings come to {} where they should come to nought, less than the smallest unit shown: a cost is written to 8 places at most, as the total its other side states, after @@; written after @@: {}",
+                                and(&off),
+                                and(&totals)
+                            )];
+                        }
                         return vec![format!(
                             "the postings come to {} where they should come to nought, less than the smallest unit shown: {what} moves no money when it is booked, and takes no exchange gain or loss; {cost}, written after @@: {}",
                             and(&off),
@@ -833,7 +845,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         }
         "I-B2" => {
             // The payable; else a liability declared; else one to declare.
-            let such = match m.payable().or_else(|| Some("Liabilities:Payable".to_string()).filter(|a| m.payable_free(a))) {
+            let such = match m.payable().or_else(|| m.payable_usual()) {
                 // No payable set: a bill paid when it came waits for one.
                 Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs, `abo config set bill.payable {a}`"),
                 Some(a) => a,

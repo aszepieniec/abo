@@ -1033,7 +1033,7 @@ does, and that the books do not depend on the tree.
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
-| G-O16 | Every command abo suggests, in a message or its help, is written in backticks and reads as a command abo takes, its blanks filled in; one a regression test is told to type runs, in a copy of its books, without a usage error or a panic | §5 | `every_command_abo_suggests_reads` |
+| G-O16 | Every command abo suggests, in a message or its help, is written in backticks and reads as a command abo takes, its blanks filled in; one with no blank, offered in a refusal or a problem, is taken by the books it is offered for, each after those named before it | §5 | `every_command_abo_suggests_reads`, `what_a_refusal_offers_is_taken`, `what_a_refusal_offers_is_taken_whatever_was_moved` |
 | G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but for what follows an entry made before the move; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
 ### Whoever uses the pages
@@ -1045,8 +1045,9 @@ operations, each logged as the command that makes the same change.
 |---|---|---|---|
 | G-W1 | A form does what its operation does in the model: taken exactly when the model takes it, and then the files say the model's state; refused, the page names the model's rules, and nothing changes | §5 | `abo-web::the_web_is_the_model` |
 | G-W2 | Every page answers, whatever the books hold: none fails | §5 | `abo-web::every_page_answers` |
-| G-W3 | A form sent twice is done once | §5 | `abo-web::a_form_sent_twice_changes_once` |
+| G-W3 | A form sent twice is done once, abo-web started anew between the two or not: the commit it makes names it, in a trailer `Form:` (§5.4) | §5 | `abo-web::a_form_sent_twice_changes_once`, `abo-web::a_form_sent_again_after_a_restart_is_made_once` |
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
+| G-W5 | What a form shows is its fields as its page fills them in, its words, and what its page says it acts on; a form with no field to fill in and nothing said of what it acts on shows its whole page. A form sent changes the books only where the same page, made as it is sent, holds a form that shows the same; else nothing changes, and the page says so. What else a list offers, the day, and notices are no part of what a form shows. Undo names the commit it takes back instead. One sent by a script that read no page is not compared | §5 | `abo-web::every_form_is_stamped_and_stands_while_what_it_shows_does`, `abo-web::a_form_on_what_has_changed_since_makes_nothing` |
 
 ### Messages, and checks of this document
 
@@ -1061,6 +1062,7 @@ and the code have drifted apart; the books are as they were.
 | M-4 | Every test a row of §3 names exists, and every test is named by a row | §3 | `every_guarantee_is_tested` |
 | M-5 | Refusing is not all the rules do: of the steps plans draw, a third or more are taken | §4 | `enough_is_taken` |
 | M-6 | Whatever abo is given, it answers: done, refused in words, or a usage message — never a panic | §5 | `no_argument_makes_abo_panic` |
+| M-7 | An error the code goes on past says beside it why that is safe | §5 | `no_error_is_ignored_unsaid` |
 
 ### What the list leaves out
 
@@ -1129,7 +1131,10 @@ not reused: those missing below were rules about a value now derived.
   that the parts standing sum to the cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
   and the amount of a
   posting typed without one, to the places of the amounts typed in its
-  commodity where those are more (§2.3).
+  commodity where those are more (§2.3). An amount times a price, where no
+  places of a commodity bound it, is rounded to 8 places (`model::times`),
+  wherever abo works one out; what the costs of a bill's parts then lack of
+  the whole is on the debt's.
 - **I-K2** A price is above nought, and in another commodity than its own.
 - **I-K3** Every number the state holds — an amount, a cost, a price, a
   statement's balance, an invoice line's quantity and unit price — is below
@@ -1818,7 +1823,9 @@ holds one is not abo's (§8).
 **The commit.** Every commit abo makes appends one line to the log, or none
 where it changes no state (`abo restore`); its message is a subject, a blank
 line, and the command of the line it appends, the same text; then the
-gateway's user, where there is one, as git's trailer `Gateway-User:`.
+gateway's user, where there is one, as git's trailer `Gateway-User:`, and
+the form of abo-web's that made it, as the trailer `Form:`: the form's
+one-time token, and a hash of what was sent with it.
 `abo restore`'s message holds `abo restore`, then the line `The log's last
 line:` and the command of the log's last line. One function writes an
 operation as its command, another as its commit's subject; both the line
@@ -2399,18 +2406,24 @@ pages, is made in a clone so:
    refuses it, and the change is not made, with the reason git gives. From
    the record's writing (§5) until HEAD is moved, abo ignores Ctrl-C and the
    signals a terminal or a shutdown sends.
-4. Where the push fails and the home did not refuse it, the line dropped
-   say, abo fetches the home's branch: the change is made where it holds the
-   commit, and not made where it does not. Where the home cannot be reached,
-   abo says that it is not known whether the change is made, and not to give
-   the command again. The next fetch settles it: where the home holds the
-   commit `refs/abo/sent` names, HEAD is brought forward, abo says that the
-   change is made, and the command given then is not made, as it may be the
-   same again.
+4. Where the push fails and no answer of the home was heard, the line
+   dropped say, the home's last commit says what became of the change. It is
+   **made** where that commit is the change's or comes after it; **not made**
+   where it is another than the one the change was made on, and does not come
+   after the change, as the home then takes the change no more; and **open**
+   where it is still the one the change was made on, as the push may yet
+   arrive. Open, the same commit is sent again: however often it arrives,
+   the home takes it once. Where it stays open, abo says that it is not known
+   whether the change is made, and not to give the command again;
+   `refs/abo/sent` keeps the commit, and the next command that changes the
+   books, or the next page, does this step again for it, says what became of
+   it, and makes no other change. `git update-ref -d refs/abo/sent` gives
+   the change up, where the home is gone for good.
 
-A **read** in a clone by abo-web does steps 1 and 2 first: each page shows the books as the home holds them. Where the home
-cannot be reached, or HEAD is not brought forward, the books are shown as
-the clone holds them, the reason said first, and take no change. The other
+A **read** in a clone by abo-web does steps 1, 2 and 4 first: each page
+shows the books as the home holds them. Where the home cannot be reached, or
+HEAD is not brought forward, the books are shown as the clone holds them,
+the reason said first, and take no change. The other
 commands that only read, `abo entries` say, read the clone as it is and
 fetch nothing.
 
@@ -2451,7 +2464,8 @@ taken where its log is that of the last commit of
 abo's from its tip back; the home's branch is never deleted. abo installs
 the hook in books that are their own home at each change; a bare
 repository has it, with `refs/abo/home`, by `abo receive --install` alone,
-run in it.
+run in it. Where the hook cannot be written, or another is there, the
+command fails, and the repository is no home of abo's.
 
 So the home's log only grows: no line of it is changed or taken out, and
 an id or number it gave is never given again (G-O12). Each change reaches
@@ -2635,6 +2649,27 @@ rule-version switches are gone.
   employee's agreement, and what is withheld and owed on it is said there, by
   whoever runs payroll. Agreements hold invoice templates alone today, so the
   entry is booked by hand from the payslip.
+
+**Limits.** What abo does not do, and someone using it may meet:
+
+- A price is of a commodity in the company's currency: abo works none out
+  through a third commodity.
+- A VAT box set as an hledger query is left as written when an account it
+  names is moved; it is set again by hand.
+- A balance sheet gives what is gained on exchange and not realised as one
+  figure, and an account holding a commodity of no known cost beside another
+  at its value.
+- The correction of an invoice ticks every payment option of the name the
+  invoice printed, two where two have one name.
+- The invoice form filled in again from another version of the agreement
+  keeps the partner, the date and the period typed, and nothing else.
+- abo-web fetches the home for each page, so a page takes as long as the
+  home takes to answer; a page waits 10 s for a change under way, and then
+  shows the books without waiting for it.
+- A form takes 32 MB, and a file of the books opened in the browser 1 GiB;
+  a download is made in memory, whole.
+- A form sent twice, with abo-web started anew between the two, goes to the
+  Log the second time; the form for a download link then makes a second link.
 
 ---
 

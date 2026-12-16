@@ -98,6 +98,7 @@ pub fn check(root: &Path, token: &str, today: Date) -> Option<Link> {
     let l = links.iter_mut().find(|l| l.sha256 == sha256 && !l.expired(today))?;
     l.used = Some(now());
     let found = l.clone();
+    // Ignored: only when it was last used is lost; the link answers.
     let _ = save(root, &links);
     Some(found)
 }

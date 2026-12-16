@@ -108,6 +108,7 @@ pub fn cli_main() -> std::process::ExitCode {
     #[cfg(unix)]
     // SAFETY: at the start of main, before any thread, the default action.
     unsafe {
+        // Ignored: left as it was, a closed pipe is said as an error.
         let _ = nix::sys::signal::signal(nix::sys::signal::Signal::SIGPIPE, nix::sys::signal::SigHandler::SigDfl);
     }
     // Under --json a usage error is JSON too: the output is the API.

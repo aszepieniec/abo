@@ -26,7 +26,7 @@ pub struct Store {
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so; with its mend (MODEL.md §8).
     pub(crate) apart: Option<String>,
-    taken: Option<String>,
+    taken: Option<crate::home::Told>,
     /// HEAD as the books were read from it, or as abo's change since left it.
     at: std::cell::RefCell<String>,
 }
@@ -270,6 +270,7 @@ fn replayed(root: &Path, from: &str, text: &str) -> std::result::Result<crate::l
     let len: usize = text.split_inclusive('\n').take(r.read).map(str::len).sum();
     let keep = Cached { key: sha256(text[..len].as_bytes()), len, lines: r.read, files: model::render_signed(&r.books), before: r.before.as_ref().map(model::render_signed), whats: r.whats.clone() };
     if let Ok(json) = serde_json::to_vec(&keep) {
+        // Ignored: without the cache the log is replayed whole.
         let _ = std::fs::create_dir_all(root.join(".abo")).and_then(|()| std::fs::write(root.join(CACHE).with_extension("tmp"), json)).and_then(|()| std::fs::rename(root.join(CACHE).with_extension("tmp"), root.join(CACHE)));
     }
     r.whats.truncate(r.read);
@@ -376,12 +377,14 @@ fn source(root: &Path, own: bool) -> Option<Source> {
     // Books that are their own home and keep no last commit of abo's yet,
     // a clone made its own home say: the last commit of abo's recorded.
     if let (true, None, Some((h, _))) = (own, &last, &found) {
+        // Ignored: not recorded, the next read finds it again.
         let _ = repo::git_in(root, &["update-ref", LAST, h]);
     }
     // History taken in by hand, a pull say: its log, extending abo's last
     // commit's, is abo's last now.
     if let (Some((h, l)), Some((ll, _))) = (&found, &last) {
         if l.len() > ll.len() && extends(l, ll) {
+            // Ignored: not recorded, the next read finds it again.
             let _ = repo::git_in(root, &["update-ref", LAST, h]);
         }
     }
@@ -460,6 +463,7 @@ impl Store {
         // for a change before its lock is taken. Held, it is the holder's.
         repo::no_links(&root)?;
         if changing(&root)?.exists() {
+            // Ignored: held, it is the holder's to end; what is left is said by the change.
             let _ = repo::lock(&root, false);
         }
         let head = head_of(&root);
@@ -568,15 +572,15 @@ impl Store {
                 }
                 self.apart = Some(why);
             }
-            Some(crate::home::Pulled::Taken(said)) => self.taken = Some(said),
+            Some(crate::home::Pulled::Settled(told)) => self.taken = Some(told),
             None => {}
         }
         self
     }
 
-    /// A change of these books' that their home took, not heard then: said.
-    pub fn taken(&self) -> Option<&str> {
-        self.taken.as_deref()
+    /// What became of a change whose answer their home was not heard to give.
+    pub fn taken(&self) -> Option<&crate::home::Told> {
+        self.taken.as_ref()
     }
 
     /// The entries of the hand journal, each with what abo says of it: the
@@ -1070,7 +1074,7 @@ impl Store {
                 *self = Store::open(&self.root)?;
                 n
             }
-            crate::home::Synced::Taken(said) => bail!("{said}"),
+            crate::home::Synced::Settled(t) => bail!("{}", t.said),
             _ => 0,
         };
         self.synced.set(true);
@@ -1081,7 +1085,7 @@ impl Store {
     /// moved on since, brought forward or changed by another, it is not
     /// made, as its numbers, ids and files are of books gone by.
     fn ready(&self) -> Result<()> {
-        if let Some(why) = self.apart.as_ref().or(self.taken.as_ref()) {
+        if let Some(why) = self.apart.as_ref().or(self.taken.as_ref().map(|t| &t.said)) {
             bail!("{why}");
         }
         if *self.at.borrow() != head_of(&self.root) {
@@ -1094,7 +1098,7 @@ impl Store {
         }
         match crate::home::sync(&self.root)? {
             crate::home::Synced::Forward(n) => bail!("the books' home held {n} change{} these books did not, and they are brought forward to it now; this change is not made: do it again, on them as they are now", if n == 1 { "" } else { "s" }),
-            crate::home::Synced::Taken(said) => bail!("{said}"),
+            crate::home::Synced::Settled(t) => bail!("{}", t.said),
             _ => {}
         }
         self.synced.set(true);
@@ -1846,9 +1850,11 @@ pub(crate) fn message(subject: &str, changes: &[(&[String], &str)]) -> String {
         m += &format!("{}\n", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()));
     }
     // Whom the gateway says made it, as git's trailers are written: last,
-    // after a blank line. The log reads no command in it.
-    if let Ok(user) = repo::USER.try_with(Clone::clone) {
-        m += &format!("\nGateway-User: {}\n", one(&user));
+    // after a blank line; and the form of abo-web's it was made by. The log
+    // reads no command in them.
+    let said = [("Gateway-User", repo::USER.try_with(Clone::clone)), ("Form", repo::FORM.try_with(Clone::clone))];
+    for (i, (k, v)) in said.iter().filter_map(|(k, v)| Some((k, v.as_ref().ok()?))).enumerate() {
+        m += &format!("{}{k}: {}\n", if i == 0 { "\n" } else { "" }, one(v));
     }
     m
 }
@@ -1962,13 +1968,14 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
             false => e,
         });
     }
+    // Ignored: the commit is made, and git ignores this hook's answer too.
     let _ = repo::git_in(root, &["hook", "run", "--ignore-missing", "post-commit"]);
     Ok(repo::git_in(root, &["rev-parse", "--short", &c]).map_or_else(|_| c[..7].to_string(), |s| s.trim().to_string()))
 }
 
 /// HEAD's commit, whole; empty where it has none.
 fn head_of(root: &Path) -> String {
-    repo::git_in(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default()
+    repo::head(root)
 }
 
 /// A file of abo's in git's directory taken out, with the lock a git killed
@@ -2043,6 +2050,7 @@ fn as_head(root: &Path, paths: &[String]) -> Result<()> {
 pub(crate) fn forward(root: &Path, old: &str, new: &str) -> Result<()> {
     // What writing the files would meet, before any is written.
     in_copy(root, false, |env| {
+        // Ignored: not refreshed, a file only looks changed, and git says so below.
         let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
         repo::git_env(root, &["read-tree", "-n", "-m", "-u", old, new], env).map(drop)
     })?;
@@ -2060,8 +2068,10 @@ pub(crate) fn follow(root: &Path, old: &str, new: &str, refs: impl FnOnce() -> R
     let _held = repo::Unstopped::new();
     begin(root, "forward", &Began::at(root, old), &paths, &[])?;
     let r = refs();
-    recover(root)?;
-    r
+    match (r, recover(root)) {
+        (Ok(()), Err(e)) => Err(e.context("it is made, and the files it changes could not be written out yet: the next abo does that, once what stops it is mended")),
+        (r, back) => back.and(r),
+    }
 }
 
 /// The books `init` opens: the configuration, the accounts it names and a
@@ -2414,6 +2424,7 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
         // The books are there, in `.git`: their files written out of it.
         repo::git_in(root, &["checkout-index", "-q", "-a", "-f"])?;
         staged(root, |env| {
+            // Ignored: not refreshed, a file only looks changed, and git says so below.
             let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
             Ok(())
         })?;
@@ -2440,6 +2451,7 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
         // Each path as HEAD has it, whichever of the two it is. `undo`, of an
         // abo before this one, reverted with git.
         if kind == "undo" && undone {
+            // Ignored: none under way, there is nothing to call off.
             let _ = repo::git_in(root, &["revert", "--abort"]).or_else(|_| repo::git_in(root, &["revert", "--quit"]));
         }
         if kind == "forward" || undone {

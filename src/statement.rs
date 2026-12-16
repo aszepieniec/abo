@@ -444,7 +444,11 @@ pub fn hledger_period(period: &str) -> Result<String> {
     };
     let first = match a {
         "" => None,
-        a => Some(read(a)?.0.with_context(|| format!("{a:?} has no first day"))?),
+        // From the first day there is: open.
+        a => match read(a)?.0 {
+            None if a.starts_with("0001") => None,
+            d => Some(d.with_context(|| format!("{a:?} has no first day"))?),
+        },
     };
     let last = match b {
         "" => None,
@@ -472,7 +476,9 @@ fn days(period: &str) -> Result<(Option<String>, Option<String>)> {
         return Ok((None, None));
     }
     if let Some((first, last)) = plain_days(period) {
-        return Ok((Some(first.to_string()), Some(last.to_string())));
+        // The first day there is, or the last, leaves that end open, as below.
+        let (open, end) = (jiff::civil::date(1, 1, 1), jiff::civil::date(9999, 12, 31));
+        return Ok((Some(first).filter(|d| *d > open).map(|d| d.to_string()), Some(last).filter(|d| *d < end).map(|d| d.to_string())));
     }
     // Open at its start, as hledger_period writes one: up to the day before the end.
     if let Some(end) = period.strip_prefix("to ").and_then(crate::model::ymd) {
@@ -518,8 +524,7 @@ fn plain_days(period: &str) -> Option<(crate::model::Date, crate::model::Date)> 
     }
     let (a, b) = period.strip_prefix("from ")?.split_once(" to ")?;
     let (first, last) = (ymd(a)?, ymd(b)?.yesterday().ok()?);
-    // The first day there is, or the last, hledger leaves open (`days`).
-    (first <= last && first.year() > 1 && last.year() < 9999).then_some((first, last))
+    (first <= last).then_some((first, last))
 }
 
 pub(crate) fn checked_period(period: &str) -> Result<()> {

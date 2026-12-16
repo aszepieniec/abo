@@ -951,7 +951,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             let why = repo::books_root(&here)?.and_then(|root| crate::home::compared(&root));
             let s = Store::open(&here)?.found(why);
             if let Some(said) = s.taken() {
-                eprintln!("Note: {said}.");
+                eprintln!("Note: {}.", said.said);
             }
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.
@@ -1382,7 +1382,11 @@ fn currency_meant(s: &Store) -> Option<String> {
 fn mending(s: &Store) -> String {
     // The books' setup, or how they stand to their home: abo changes
     // nothing until it is mended, as the first problem says.
-    if s.apart().is_some() {
+    if let Some(why) = s.apart() {
+        // Merely behind, the next change brings them forward itself.
+        if why.starts_with("these books are behind") {
+            return "To mend them: as it says".into();
+        }
         return "To mend them, first:\n  the first, as it says: abo makes no change until then".into();
     }
     // Changes abo did not make come first: abo changes nothing while they
@@ -1481,6 +1485,35 @@ fn addable(books: Option<&model::Books>, a: &str) -> bool {
         let held = model::check(m).len();
         store::today().is_ok_and(|t| model::apply(m, &model::Op::AccountAdd(a.into()), t).is_ok_and(|n| held == 0 || model::check(&n).len() < held))
     })
+}
+
+/// Whether the books take the commands `text` offers, each on those before
+/// it: tried in memory, on the state alone (`model::apply`). One with a blank
+/// left, one that only reads, and one whose words leave a default to the
+/// command itself are not tried: None where none is.
+pub(crate) fn takes(m: &model::Books, text: &str, today: model::Date) -> Option<Result<(), String>> {
+    let mut n = m.clone();
+    let mut tried = false;
+    // In backticks, as abo writes one it offers.
+    for cmd in text.split('`').skip(1).step_by(2).filter(|c| c.starts_with("abo ")) {
+        if cmd.contains('<') && cmd.contains('>') || cmd.contains("...") {
+            continue;
+        }
+        let Some(argv) = crate::command::unshell(cmd).filter(|a| !a.iter().all(|w| w.chars().all(|c| c.is_ascii_lowercase() || c == '-'))) else { continue };
+        // As given, else on today, the day a command takes where it is
+        // given none.
+        let mut dated = argv.clone();
+        dated.insert(1, format!("--date={today}"));
+        let Some(ops) = [&argv, &dated].into_iter().find_map(|a| super::ops::ops(a, &n, None).ok()) else { continue };
+        for op in ops {
+            tried = true;
+            match model::apply(&n, &op, today) {
+                Ok(next) => n = next,
+                Err(v) => return Some(Err(format!("`{cmd}`: {}", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; ")))),
+            }
+        }
+    }
+    tried.then_some(Ok(()))
 }
 
 /// What to type to get past a refusal, where what it is of says: the
@@ -1662,6 +1695,10 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
     if books.is_some_and(|m| !model::check(m).is_empty()) {
         let (cmd, add) = (format!("\u{60}abo "), format!("\u{60}abo {} ", "account add"));
         v.retain(|h| !h.contains(&cmd) || h.contains(&add));
+    }
+    // None is offered that the books would refuse.
+    if let (Some(m), Ok(today)) = (books, store::today()) {
+        v.retain(|h| !matches!(takes(m, h, today), Some(Err(_))));
     }
     if v.is_empty() && books.is_some_and(|m| !model::check(m).is_empty()) {
         v.push("the books hold a problem already, which abo mends first: `abo check` says how".into());

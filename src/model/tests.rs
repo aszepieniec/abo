@@ -991,6 +991,97 @@ fn refusals_name_a_rule(#[strategy(plan())] plan: Vec<Step>) {
     })?;
 }
 
+/// Every command a refusal offers whole, in its reasons or under "Try:", is
+/// one the books take: a constant written into a message, a name moved away
+/// or a figure with too many places does not pass.
+#[proptest]
+fn what_a_refusal_offers_is_taken(#[strategy(plan())] plan: Vec<Step>) {
+    let mut today = None;
+    run(&plan, |m, op, outcome, day| {
+        today = Some(day);
+        let (Some(op), Err(v)) = (op, outcome) else { return Ok(()) };
+        let reasons: Vec<String> = v.iter().map(|x| x.what.clone()).collect();
+        let hints = crate::cli::hints(&crate::store::Refused(v.to_vec()), Some(m));
+        for said in reasons.iter().chain(&hints) {
+            if let Some(Err(why)) = crate::cli::takes(m, said, day) {
+                prop_assert!(false, "{:?} is refused with an offer the books refuse:\n{}\n{}", op, said, why);
+            }
+        }
+        Ok(())
+    })?;
+}
+
+/// As `what_a_refusal_offers_is_taken`, where a constant in a message is
+/// likeliest to be wrong, which random histories seldom meet: the accounts
+/// books open with moved, settings unset, a commodity priced to many places,
+/// in every combination; and in each, commands that name what was there.
+#[test]
+fn what_a_refusal_offers_is_taken_whatever_was_moved() {
+    let today = day("2026-06-01");
+    let said = |t: &str| crate::command::unshell(&format!("abo {t}")).unwrap();
+    let changes: [&[&str]; 8] = [
+        &["account move --date=2026-03-10 -- Liabilities:Payable Liabilities:Creditors"],
+        &["config unset -- bill.payable"],
+        &["account move --date=2026-03-10 -- Assets:Bank Assets:Current"],
+        &["account move --date=2026-03-10 -- Expenses:General Expenses:Parts"],
+        &["account move --date=2026-03-10 -- Assets:Receivable Assets:Debtors"],
+        &["account move --date=2026-03-10 -- Income:Sales Income:Work"],
+        &["commodity add -- BTC 8", "account add -- Assets:Wallet", "price add -- 2026-02-01 BTC 80000.12 EUR"],
+        &["bill --date=2026-03-02 --desc=Old -- 'Expenses:General 5' Liabilities:Payable", "pay --date=2026-03-03 --amount=5 --from=Assets:Bank -- 1", "account add -- Expenses:ExchangeLosses"],
+    ];
+    let tries = [
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:General 8' Assets:Bank",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:Parts 8' Assets:Current",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:General 8' 'Assets:Bank -8'",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:General 8' Liabilities:Payable",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:Parts 8' Income:Work",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:Parts 0.12345678 BTC @ 80000.12 EUR' 'Liabilities:Creditors -9876.56 EUR'",
+        "bill --date=2026-04-01 --desc=A -- 'Expenses:General 0.12345678 BTC' Liabilities:Payable",
+        "post --date=2026-04-01 --desc=A -- 'Assets:Wallet 0.12345678 BTC @ 80000.12 EUR' 'Assets:Bank -9876.56 EUR'",
+        "post --date=2026-04-01 --desc=A -- 'Assets:Wallet 0.12345678 BTC @ 80000.12 EUR' 'Assets:Current -9876.56 EUR'",
+        "post --date=2026-04-01 --desc=A -- 'Assets:Bank 5' Equity:Opening",
+        "post --date=2026-04-01 --desc=A -- 'Liabilities:Payable 5' Assets:Bank",
+        "post --date=2026-04-01 --desc=A -- 'Expenses:Genral 5 USD' Assets:Bank",
+        "post --date=2026-04-01 --desc=A -- 'Assets:Wallet 1 BTC' 'Assets:Bank -5 USD'",
+        "account move --date=2026-04-01 -- Expenses:General Expenses:New",
+        "account add -- Liabilities:Payable",
+        "account remove -- Expenses:General",
+        "account remove -- Assets:Bank",
+        "commodity remove -- BTC",
+        "config set -- bill.payable Liabilities:Payable",
+        "config set -- bill.payable Assets:Bank",
+        "config set -- invoice.receivable Assets:Receivable",
+        "config set -- invoice.income Income:Sales",
+        "pay --date=2026-04-01 --amount=5 --from=Assets:Bank -- 1",
+    ];
+    let (mut tried, mut wrong) = (0, BTreeSet::new());
+    for on in 0u32..1 << changes.len() {
+        let mut m = crate::store::opening(fresh().config);
+        // The bill first, which the moves after it are of.
+        for c in changes.iter().enumerate().rev().filter(|(i, _)| on & (1 << i) != 0).flat_map(|(_, c)| c.iter()) {
+            for op in crate::command::ops(&said(c), &m, None).unwrap() {
+                if let Ok(n) = apply(&m, &op, today) {
+                    m = n;
+                }
+            }
+        }
+        for t in tries {
+            let Ok(ops) = crate::command::ops(&said(t), &m, None) else { continue };
+            let Some(Err(v)) = ops.first().map(|op| apply(&m, op, today)) else { continue };
+            let hints = crate::cli::hints(&crate::store::Refused(v.clone()), None);
+            for offer in v.iter().map(|x| x.what.clone()).chain(hints) {
+                match crate::cli::takes(&m, &offer, today) {
+                    Some(Err(why)) => drop(wrong.insert(format!("{t}\n  offers: {offer}\n  refused: {why}"))),
+                    Some(Ok(())) => tried += 1,
+                    None => {}
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} offers refused:\n{}", wrong.len(), wrong.into_iter().take(12).collect::<Vec<_>>().join("\n"));
+    assert!(tried > 1000, "{tried} offers tried");
+}
+
 /// Every text an operation was given, and every text the books hold that a
 /// message may repeat: these may hold anything, a quote or a backslash too.
 fn given_texts(m: &Books, op: &Op) -> Vec<String> {

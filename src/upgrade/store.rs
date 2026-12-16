@@ -172,7 +172,6 @@ impl Old {
         if let Some(d) = differences.iter().find(|d| d.part == last::Part::Lines) {
             problems = vec![d.said.clone()];
         }
-        let _ = (last, differences);
         Ok(Old { root, books, problems })
     }
 

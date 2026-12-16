@@ -192,16 +192,18 @@ pub struct File {
     /// The day of the last commit that changed it, put it there or moved it
     /// there: yyyy-mm-dd.
     pub modified: String,
+    /// That commit, its hash.
+    pub commit: String,
 }
 
-/// The day each path under corporate/ last changed, by the commit that
+/// The day each path under corporate/ last changed, and the commit that
 /// changed it last: one walk of the log, newest first.
-fn modified(root: &Path) -> Result<BTreeMap<String, String>> {
-    let out = repo::git_in(root, &["log", "--no-renames", "-z", "--format=@%cs", "--name-only", "--", ROOT])?;
-    let (mut days, mut day) = (BTreeMap::new(), String::new());
+fn modified(root: &Path) -> Result<BTreeMap<String, (String, String)>> {
+    let out = repo::git_in(root, &["log", "--no-renames", "-z", "--format=@%cs %H", "--name-only", "--", ROOT])?;
+    let (mut days, mut day) = (BTreeMap::new(), (String::new(), String::new()));
     for t in out.split('\0') {
         match t.strip_prefix('@') {
-            Some(d) => day = d.to_string(),
+            Some(d) => day = d.split_once(' ').map(|(d, c)| (d.to_string(), c.to_string())).unwrap_or_default(),
             None => {
                 let p = t.trim_start_matches('\n');
                 if !p.is_empty() {
@@ -229,7 +231,10 @@ pub fn list(root: &Path) -> Result<Listing> {
     // `.keep`, and whatever else begins with a dot, there or above.
     let shown = |p: &str| !p.split('/').any(|n| n.starts_with('.'));
     let days = modified(root)?;
-    let files = all.into_iter().filter(|(p, _)| shown(p)).map(|(path, size)| File { modified: days.get(&path).cloned().unwrap_or_default(), path, size }).collect();
+    let files = all.into_iter().filter(|(p, _)| shown(p)).map(|(path, size)| {
+        let (modified, commit) = days.get(&path).cloned().unwrap_or_default();
+        File { modified, commit, path, size }
+    }).collect();
     Ok(Listing { directories: directories.into_iter().filter(|d| shown(d)).collect(), files })
 }
 

@@ -220,6 +220,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         // Books copied with `cp -a` hold files git's index has not seen as
         // they are: refreshed, read-tree takes them as unchanged.
         crate::store::in_copy(&root, false, |env| {
+            // Ignored: not refreshed, a file only looks changed, and read-tree says so.
             let _ = repo::git_env(&root, &["update-index", "-q", "--refresh"], env);
             repo::git_env(&root, &["read-tree", "-n", "-m", "-u", &old_head, &commit], env).map(drop)
         })?;

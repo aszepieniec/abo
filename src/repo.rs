@@ -59,6 +59,27 @@ tokio::task_local! {
     /// its users, where their names and emails may not be. Each commit made
     /// for them says it, as a trailer `Gateway-User:`.
     pub static USER: String;
+    /// The form of abo-web's a change is made by: its one-time token and a
+    /// hash of what it said, a blank between. Each commit made for it says
+    /// it, as a trailer `Form:`, so that the form sent again, after a
+    /// restart say, is known to have made it (`form_made`).
+    pub static FORM: String;
+}
+
+/// What the form whose token is `token` said, as a hash, where a commit of
+/// HEAD's history was made by it.
+pub fn form_made(root: &Path, token: &str) -> Option<String> {
+    if token.is_empty() || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    let line = format!("Form: {token} ");
+    let msg = git_in(root, &["log", "-1", "--format=%B", "--fixed-strings", &format!("--grep={line}"), "HEAD", "--"]).ok()?;
+    msg.lines().rev().find_map(|l| l.strip_prefix(&line)).map(String::from)
+}
+
+/// The commit the books are at; blank where there is none.
+pub fn head(root: &Path) -> String {
+    git_in(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default()
 }
 
 /// The author as git takes it from the environment, over its config.

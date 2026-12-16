@@ -182,8 +182,10 @@ pub(crate) fn pick(question: &str, options: &[&'static str], default: &str) -> R
     struct Restore(nix::sys::termios::Termios);
     impl Drop for Restore {
         fn drop(&mut self) {
+            // Ignored: the terminal is gone, and nothing is left to restore.
             let _ = tcsetattr(std::io::stdin(), SetArg::TCSANOW, &self.0);
             print!("\x1b[?25h");
+            // Ignored: as above.
             let _ = std::io::stdout().flush();
         }
     }
@@ -248,7 +250,9 @@ pub fn confirm(question: &str, secs: u8) -> Result<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut s = String::new();
+        // Ignored: nothing read is no answer, which is asked again.
         let _ = std::io::stdin().read_line(&mut s);
+        // Ignored: who asked has stopped waiting.
         let _ = tx.send(s);
     });
     let mut err = std::io::stderr();

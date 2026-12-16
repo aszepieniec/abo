@@ -741,6 +741,12 @@ pub fn round(d: Decimal, places: u32) -> Decimal {
     d.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// `q` at `price` each: what abo works out of an amount and a price, to the
+/// 8 places a figure has at most (I-K1). abo multiplies the two nowhere else.
+pub fn times(q: Decimal, price: Decimal) -> Option<Decimal> {
+    q.checked_mul(price).map(|k| round(k, 8))
+}
+
 /// `q` written to `places` at least, every digit it has kept: padded,
 /// never rounded (I-K1).
 pub fn padded(q: Decimal, places: u32) -> Decimal {
@@ -1286,7 +1292,7 @@ impl Books {
     /// not one it was booked at (Books::exchanged then costs it).
     pub fn worth(&self, p: &Posting, d: Date) -> Option<Decimal> {
         let home = &self.config.company.currency;
-        let near = |c: &str, q: Decimal| self.rate(c, d).map(|r| r * q);
+        let near = |c: &str, q: Decimal| self.rate(c, d).and_then(|r| times(q, r));
         match &p.cost {
             _ if p.amount.commodity == *home => Some(p.amount.quantity),
             Some(k) => near(&k.commodity, k.quantity),
@@ -2027,10 +2033,7 @@ impl Books {
                 // No payable set, nor one to fall back on: set one, a
                 // liability declared already where there is one.
                 None => {
-                    // Liabilities:Payable, declared or to declare: no other
-                    // liability, whose role its name does not say.
-                    let to = Some("Liabilities:Payable".to_string()).filter(|a| self.payable_free(a));
-                    return Err(match to {
+                    return Err(match self.payable_usual() {
                         Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: `abo config set bill.payable {a}`, or the liability it is owed on"),
                         None => {
                             let a = self.payable_to_declare();
@@ -2097,8 +2100,17 @@ impl Books {
         let standing = self.standing();
         class(a) == "Liabilities"
             && self.postable(a)
+            && self.moved_to(a).is_none()
             && !self.vat_accounts().iter().any(|v| v.as_str() == a)
             && !(1..=self.entries.len()).any(|id| standing[id] && matches!(self.entries[id - 1].kind, Kind::Plain(..)) && self.postings(id).iter().any(|p| self.base_of(&p.account) == a))
+    }
+
+    /// `Liabilities:Payable`, or the account it was moved to, where that may
+    /// be set as the payable: no other liability, whose role its name does
+    /// not say.
+    pub fn payable_usual(&self) -> Option<Account> {
+        let usual = "Liabilities:Payable";
+        Some(self.moved_to(usual).unwrap_or(usual.into())).filter(|a| self.payable_free(a))
     }
 
     /// A liability to declare and set as the payable, where none declared

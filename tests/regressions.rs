@@ -84,19 +84,38 @@ fn copy_dir(from: &Path, to: &Path) {
 
 /// Every command abo tells a test to type, typed, in a copy of its books:
 /// each reads as a command abo takes (2 is a usage or unreadable error),
-/// and runs without a panic. Whether the books then take the change is
-/// theirs to say.
+/// and runs without a panic. One offered whole, with no blank to fill, is
+/// also taken by the books, as they are or after those offered before it;
+/// but for `abo check`, which fails where it finds a problem.
 fn typed(dir: &Path, o: &Output) {
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    for argv in suggested::suggested(&said) {
-        let copy = dir.with_extension(format!("typed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&copy);
-        copy_dir(dir, &copy);
+    let whole: Vec<Vec<String>> = suggested::tick().captures_iter(&said).filter(|c| suggested::fill(&c[1]) == c[1]).filter_map(|c| suggested::words(&c[1])).collect();
+    // The books with what was offered so far made, for `A, then B`.
+    let then = dir.with_extension(format!("then-{}", std::process::id()));
+    let offered = suggested::suggested(&said);
+    let copy_to = |copy: &Path| {
+        let _ = std::fs::remove_dir_all(copy);
+        copy_dir(dir, copy);
         // Its own home: a command tried in the copy sends nothing home.
-        let _ = Command::new("git").args(["branch", "--unset-upstream"]).current_dir(&copy).output();
+        let git = |args: &[&str]| Command::new("git").args(args).current_dir(copy).output().is_ok_and(|o| o.status.success());
+        if git(&["branch", "--unset-upstream"]) {
+            git(&["config", "abo.home", "self"]);
+        }
+    };
+    if offered.len() > 1 {
+        copy_to(&then);
+    }
+    for argv in &offered {
+        let copy = dir.with_extension(format!("typed-{}", std::process::id()));
+        copy_to(&copy);
         let words: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
         let t = run(&copy, &words);
         let _ = std::fs::remove_dir_all(&copy);
+        let after = then.exists().then(|| run(&then, &words));
+        if whole.contains(argv) && argv[1] != "check" {
+            let taken = t.status.success() || after.is_some_and(|o| o.status.success());
+            assert!(taken, "abo offers {argv:?}, and refuses it: {}\nIt was said in: {said}", err(&t));
+        }
         assert!(
             !matches!(t.status.code(), Some(2) | Some(101) | None) && !err(&t).contains("panicked"),
             "abo said to type {argv:?}, which does not run ({:?}): {}\nIt was said in: {said}",
@@ -104,6 +123,7 @@ fn typed(dir: &Path, o: &Output) {
             err(&t)
         );
     }
+    let _ = std::fs::remove_dir_all(&then);
 }
 
 fn ok(dir: &Path, args: &[&str]) -> String {
@@ -7847,4 +7867,225 @@ fn check_fetches_and_fails_where_the_home_is_elsewhere() {
     std::fs::rename(&h, h.with_extension("gone")).unwrap();
     assert!(!abo(&mine, &["check"]).status.success());
     assert!(checked(&mine).contains("cannot be reached"));
+}
+
+/// A clone whose pushes its home may never hear, or hear late: while `lost`
+/// is there, what a push sends is dropped once the home has said what it
+/// holds. Returns the home, the clone and `lost`.
+#[cfg(unix)]
+fn over_a_bad_line(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = bare_home(&books(name, &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    let (ssh, lost) = (h.with_extension("ssh"), h.with_extension("lost"));
+    // Holding `once`, the file goes with the first push it drops.
+    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; lost='{}'\ncase \"$c\" in *receive-pack*) if [ -e \"$lost\" ]; then [ \"$(cat \"$lost\")\" = once ] && rm \"$lost\"; git-receive-pack --http-backend-info-refs '{}'; timeout 1 cat > /dev/null; exit 255; fi;; esac\neval \"$c\"\n", lost.display(), h.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&c, &["config", "ssh.variant", "ssh"]);
+    (h, c, lost)
+}
+
+#[cfg(unix)]
+const RENT: [&str; 7] = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
+
+#[cfg(unix)]
+fn rents(home: &Path) -> usize {
+    git_out(home, &["show", "HEAD:abo.log"]).matches("--desc=Rent").count()
+}
+
+/// A push lost on its way is sent again, the same commit, by the command
+/// itself.
+#[cfg(unix)]
+#[test]
+fn a_push_lost_is_sent_again() {
+    let (h, c, lost) = over_a_bad_line("r24-again");
+    std::fs::write(&lost, "once").unwrap();
+    ok(&c, &RENT);
+    assert_eq!(rents(&h), 1);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+}
+
+/// The home not holding a change yet was taken for its not being made: the
+/// push landed late, and the command given again was booked twice.
+#[cfg(unix)]
+#[test]
+fn a_push_that_lands_late_is_made_once() {
+    let (h, c, lost) = over_a_bad_line("r24-late");
+    std::fs::write(&lost, "").unwrap();
+    let said = refused(&c, &RENT, "whether it took the change is not known");
+    assert!(!said.contains("is not made"), "{said}");
+    // Neither check nor a command says it is not made while it may be.
+    let said = checked(&c);
+    assert!(said.contains("not settled") && said.contains("Book Rent"), "{said}");
+    refused(&c, &["post", "--date", "2027-02-01", "--desc", "Typo", "Expenses:Generl 1", "Assets:Bank"], "not settled");
+    // The push lands now.
+    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
+    std::fs::remove_file(&lost).unwrap();
+    refused(&c, &RENT, "\"Book Rent\" is made");
+    assert_eq!(rents(&h), 1);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+    ok(&c, &RENT);
+    assert_eq!(rents(&h), 2);
+}
+
+/// What a change came to is said once the home is heard again, whatever was
+/// done in between; check was silent on it behind the home, and after a pull.
+#[cfg(unix)]
+#[test]
+fn what_became_of_a_change_not_heard_is_said() {
+    let (h, c, lost) = over_a_bad_line("r24-fate");
+    let other = clone_of(&h, "other", false);
+    let unheard = || {
+        std::fs::write(&lost, "").unwrap();
+        refused(&c, &RENT, "not known");
+        std::fs::remove_file(&lost).unwrap();
+    };
+    // The home moved on without it: never to be taken.
+    unheard();
+    post(&other, "One");
+    let said = checked(&c);
+    assert!(said.contains("behind their home") && said.contains("\"Book Rent\" is not made"), "{said}");
+    // Said, it is settled: given again, it is made.
+    ok(&c, &RENT);
+    assert_eq!(rents(&h), 1);
+    // As much where the next command, or a check after a pull, says it.
+    for pulled in [false, true] {
+        unheard();
+        post(&other, "Two");
+        if pulled {
+            git(&c, &["pull", "-q", "--ff-only"]);
+            let said = checked(&c);
+            assert!(said.contains("\"Book Rent\" is not made") && said.contains("No problems"), "{said}");
+        } else {
+            refused(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"], "\"Book Rent\" is not made");
+        }
+        assert_eq!(rents(&h), 1);
+    }
+    // Made, and pulled before anything said so.
+    unheard();
+    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
+    git(&c, &["pull", "-q", "--ff-only"]);
+    let said = checked(&c);
+    assert!(said.contains("\"Book Rent\" is made") && said.contains("No problems"), "{said}");
+    assert!(!checked(&c).contains("Book Rent"));
+    // Sent again by the next command, where the home never moved.
+    unheard();
+    refused(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"], "\"Book Rent\" is made");
+    assert_eq!(rents(&h), 3);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+}
+
+/// A home that refuses for good, by a hook here or a line it never opens,
+/// leaves nothing unsettled.
+#[cfg(unix)]
+#[test]
+fn a_push_never_sent_is_not_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (h, c, _) = over_a_bad_line("r24-never");
+    let hook = c.join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho not today >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    refused(&c, &RENT, "the change is not made");
+    std::fs::remove_file(&hook).unwrap();
+    git(&c, &["config", "remote.origin.pushurl", "/nowhere/books.git"]);
+    refused(&c, &RENT, "the change is not made");
+    git(&c, &["config", "--unset", "remote.origin.pushurl"]);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+    ok(&c, &RENT);
+    assert_eq!(rents(&h), 1);
+}
+
+/// The home's branch renamed: the checkout offered named a branch the clone
+/// did not have.
+#[test]
+fn a_homes_branch_renamed_is_followed_as_said() {
+    let h = bare_home(&books("r24-branch", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    git(&h, &["branch", "-m", "master", "books"]);
+    let said = checked(&c);
+    let mend = said.split('`').find(|w| w.starts_with("git fetch")).unwrap_or_else(|| panic!("{said}"));
+    assert!(Command::new("sh").args(["-c", mend]).current_dir(&c).output().unwrap().status.success(), "{mend}");
+    post(&c, "On books");
+    assert!(ok(&c, &["check"]).contains("No problems"));
+}
+
+/// A hook abo could not write was said nothing of, and the repository made
+/// a home all the same, which then took a forced push.
+#[cfg(unix)]
+#[test]
+fn a_home_is_made_whole_or_not() {
+    let b = books("r24-install", &[]);
+    for how in ["a file", "another's"] {
+        let h = clone_of(&b, "git", true);
+        let hooks = h.join("hooks");
+        std::fs::remove_dir_all(&hooks).unwrap();
+        match how {
+            "a file" => std::fs::write(&hooks, "").unwrap(),
+            _ => {
+                std::fs::create_dir(&hooks).unwrap();
+                std::fs::write(hooks.join("pre-receive"), "#!/bin/sh\n").unwrap();
+            }
+        }
+        refused(&h, &["receive", "--install"], "not made a home");
+        assert!(!Command::new("git").args(["rev-parse", "-q", "--verify", "refs/abo/home"]).current_dir(&h).output().unwrap().status.success(), "{how}");
+        if how == "a file" {
+            std::fs::remove_file(&hooks).unwrap();
+            ok(&h, &["receive", "--install"]);
+            assert!(read(&h, "hooks/pre-receive").contains("receive"));
+        }
+    }
+}
+
+/// An amount at a price has as many places as both have: a bill was booked
+/// at no cost for it, unsaid, so that a price added later changed what it
+/// was worth; a move of its account was refused; and the posting offered
+/// beside a cost given by `@` was refused itself.
+#[test]
+fn what_abo_works_out_of_a_price_fits_a_figure() {
+    let dir = books("r24-places", &["--vat", "none"]);
+    for a in ["Expenses:ExchangeLosses", "Expenses:Other", "Assets:Wallet"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["price", "add", "2026-03-01", "BTC", "80000.12", "EUR"]);
+    ok(&dir, &["bill", "--date", "2026-03-10", "--desc", "Chips", "Expenses:General 0.12345678 BTC", "Expenses:Other 0.00000001 BTC", "Liabilities:Payable"]);
+    let worth = || ok(&dir, &["pl", "-p", "2026-03"]);
+    let was = worth();
+    assert!(was.contains("9876.56") || was.contains("9 876.56"), "{was}");
+    ok(&dir, &["price", "add", "2026-03-05", "BTC", "60000", "EUR"]);
+    assert_eq!(worth(), was);
+    assert!(read(&dir, "journal/2026.journal").contains("@@"));
+    // A move of what is in it at no cost, and at one.
+    ok(&dir, &["post", "--date", "2026-03-11", "--desc", "Swap", "Expenses:General 0.00123457 BTC", "Assets:Wallet"]);
+    ok(&dir, &["account", "move", "--date", "2026-03-12", "Expenses:General", "Expenses:Parts"]);
+    // What is offered is taken: `typed`, in `refused`, runs it.
+    let said = refused(&dir, &["post", "--date", "2026-03-13", "--desc", "Buy", "Assets:Wallet 0.12345678 BTC @ 80000.12 EUR", "Assets:Bank"], "@@ 9876.56 EUR");
+    assert!(said.contains("Try:") && said.contains("abo post"), "{said}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// With the payable moved and none set, the name moved away was offered.
+#[test]
+fn the_payable_offered_is_the_one_it_was_moved_to() {
+    let dir = books("r24-payable", &["--vat", "none"]);
+    ok(&dir, &["bill", "--desc", "A", "Expenses:General 5", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "1"]);
+    ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Creditors"]);
+    ok(&dir, &["config", "unset", "bill.payable"]);
+    refused(&dir, &["bill", "--desc", "B", "Expenses:General 8", "Assets:Bank"], "`abo config set bill.payable Liabilities:Creditors`");
+}
+
+/// A period from year 1 was asked of hledger by day, two thousand years.
+#[test]
+fn a_period_from_the_first_year_is_read_at_once() {
+    let dir = books("r24-year1", &[]);
+    post(&dir, "Pens");
+    let t = std::time::Instant::now();
+    for p in ["0001-05-01..2027-12-31", "0001-01-01..2027-12-31", "0001..2027"] {
+        assert!(ok(&dir, &["pl", "-p", p]).contains("Profit"), "{p}");
+    }
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
 }

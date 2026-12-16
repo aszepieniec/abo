@@ -552,7 +552,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 .into_iter()
                 .filter(|((a, _), _)| moved.contains(a))
                 .flat_map(|((a, c), q)| {
-                    let cost = (c != *home && !["Assets", "Liabilities"].contains(&class(&a))).then(|| booked(&a, &c)).flatten().filter(|w| !w.is_zero() && w.is_sign_negative() == q.is_sign_negative()).map(|w| Amount { quantity: w, commodity: home.clone() });
+                    let cost = (c != *home && !["Assets", "Liabilities"].contains(&class(&a))).then(|| booked(&a, &c)).flatten().map(|w| round(w, 8)).filter(|w| !w.is_zero() && w.is_sign_negative() == q.is_sign_negative()).map(|w| Amount { quantity: w, commodity: home.clone() });
                     let with = |account: &str, sign: Decimal| Posting { cost: cost.clone().map(|k| Amount { quantity: k.quantity * sign, ..k }), ..Posting::new(account, q * sign, &c) };
                     [with(&new(&a), Decimal::ONE), with(&a, Decimal::NEGATIVE_ONE)]
                 })
@@ -746,7 +746,7 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, e: &mut Entry) -> Result<
         let k = match &p.cost {
             Some(k) if k.commodity == x => Some(k.quantity),
             None if p.amount.commodity == x => None,
-            None if at_cost && p.amount.commodity == d.owed.commodity && rate.is_some() => Some(p.amount.quantity * rate.unwrap_or_default()),
+            None if at_cost && p.amount.commodity == d.owed.commodity && rate.is_some() => times(p.amount.quantity, rate.unwrap_or_default()),
             _ => return Err(format!("{} booked its VAT in {}, which a write-off in {x} takes back at no cost it was booked at: write it off without --credit, and take back its VAT as it was booked by a plain entry", name(m, debt), p.amount.commodity)),
         };
         let at = on.entry((m.base_of(&p.account), p.amount.commodity.clone())).or_default();
@@ -928,22 +928,26 @@ pub fn routed(m: &Books, postings: Vec<Posting>, date: Date) -> Vec<Posting> {
 /// A debt in another commodity than the company's, given no cost, at its
 /// day's price as its cost (§5): each posting of the entry in a commodity
 /// `owed` is in, at no cost, at that price, so that the entry balances as
-/// before. Where there is no price, a cost would take more than 8 digits
-/// after the point (I-K1), or another posting is at a cost in that
-/// commodity, which then balances only as given, as given.
+/// before: to 8 places, what that leaves over on the debt's own. Where there
+/// is no price, or another posting is at a cost in that commodity, which
+/// then balances only as given, as given.
 fn at_price(m: &Books, postings: &mut [Posting], owed: &BTreeSet<Commodity>, date: Date) {
     let home = &m.config.company.currency;
     let costed: BTreeSet<Commodity> = postings.iter().filter_map(|p| p.cost.as_ref().map(|k| k.commodity.clone())).collect();
     for c in owed.iter().filter(|c| *c != home && !costed.contains(*c)) {
         let Some(rate) = m.rate(c, date) else { continue };
-        let at = |p: &Posting| (p.amount.commodity == *c && p.cost.is_none()).then(|| p.amount.quantity.checked_mul(rate)).flatten();
-        if postings.iter().filter(|p| p.amount.commodity == *c && p.cost.is_none()).any(|p| at(p).is_none_or(|k| round(k, 8) != k)) {
-            continue;
+        let at = |p: &Posting| (p.amount.commodity == *c && p.cost.is_none()).then(|| times(p.amount.quantity, rate)).flatten();
+        let of: Vec<usize> = (0..postings.len()).filter(|&i| postings[i].amount.commodity == *c).collect();
+        // A cost past what is computed with: refused as given (I-K3).
+        let Some(mut costs) = of.iter().map(|&i| at(&postings[i])).collect::<Option<Vec<Decimal>>>() else { continue };
+        // Each rounded apart, they may not come to nought as the amounts do.
+        if of.iter().map(|&i| postings[i].amount.quantity).sum::<Decimal>().is_zero() {
+            let left: Decimal = costs.iter().sum();
+            let debt = (0..of.len()).max_by_key(|&i| costs[i].abs()).unwrap_or_default();
+            costs[debt] -= left;
         }
-        for p in postings.iter_mut() {
-            if let Some(k) = at(p) {
-                p.cost = Some(Amount { quantity: k, commodity: home.clone() });
-            }
+        for (i, k) in of.into_iter().zip(costs) {
+            postings[i].cost = Some(Amount { quantity: k, commodity: home.clone() });
         }
     }
 }

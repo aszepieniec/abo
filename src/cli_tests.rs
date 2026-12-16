@@ -1467,6 +1467,33 @@ fn every_command_abo_suggests_reads() {
     assert!(wrong.is_empty(), "{} commands abo suggests do not read:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// An error thrown away says why that is safe, in a comment at it: one that
+/// was not, `abo receive --install`'s hook not written, had abo say it was
+/// done. A file taken out that may not be there says it itself.
+pub fn ignored_errors(src: &Path) -> Vec<String> {
+    let (mut dirs, mut wrong) = (vec![src.to_path_buf()], vec![]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if name.ends_with(".rs") && !name.contains("tests") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                let lines: Vec<&str> = text.lines().collect();
+                let said = |i: usize| lines[i].contains("//") || i > 0 && (lines[i - 1].trim_start().starts_with("//") || lines[i - 1].trim_start().starts_with("#["));
+                wrong.extend((0..lines.len()).filter(|&i| lines[i].contains("let _ =") && !lines[i].contains("remove_") && !said(i)).map(|i| format!("{}:{}: {}", p.display(), i + 1, lines[i].trim())));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn no_error_is_ignored_unsaid() {
+    let wrong = ignored_errors(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
+    assert!(wrong.is_empty(), "errors ignored with no reason given:\n{}", wrong.join("\n"));
+}
+
 /// Every path the books hold, but under `corporate/` and the log, with its blob: what
 /// the corporate commands may not change.
 fn outside_corporate(books: &Path) -> Vec<String> {

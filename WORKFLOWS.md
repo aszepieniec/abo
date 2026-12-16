@@ -944,8 +944,24 @@ abo-web at a3139d9. Held: a year of books checked by hand, 659 random changes
 in seven histories, 36 changes from four clones at once, 47 commands of the
 web's log replayed in a terminal, and some 4700 interruptions, none of which
 left a change half made. Nine findings, each reproduced by its tester and
-again from fresh books; 3 and 4 were brought by round 23's mends. None is
-mended yet.
+again from fresh books; 3 and 4 were brought by round 23's mends. All nine
+are mended, with what let each kind of them in:
+- 1, 2: nothing held for every form, as each handler was written alone. One
+  layer (`src/web/stale.rs`) now stamps and compares every form, and a test
+  goes through every page and every address a form is sent to (G-W5, G-W3).
+- 3, 4: three places each read the home's last commit their own way. One
+  function (`home::fate`) says made, not made or open, and an open change is
+  sent again as the same commit (§8, step 4).
+- 5 to 7: the product of an amount and a price was written in several places,
+  each with its own rounding or none. One function (`model::times`) has it.
+- 7, 8: no test ran the commands abo offers. Each offered is now tried on the
+  books before it is shown, and one they refuse is not shown; the regression
+  tests run every one they meet, and two model tests try them on books drawn
+  at random and on books with every default moved (G-O16).
+- 9: an error was thrown away. Every place that does so now says why that is
+  safe, and a test fails where one does not (`no_error_is_ignored_unsaid`).
+- Shortcuts known in the code were not known to anyone using abo: those that
+  can be met are now listed in MODEL §10, Limits.
 
 **abo-web makes a form's change on the books as they stand when it is sent,
 and does not compare them with those its page showed:**
@@ -984,14 +1000,14 @@ and does not compare them with those its page showed:**
 as the clone has no such branch; a report from year 1 is not answered (by
 day over 2025 years), and the tester saw the web server wait on it; `abo
 upgrade` failing once HEAD has moved says only git's error, though the
-upgrade is made (the tester's, not reproduced again).
+upgrade is made (the tester's, not reproduced again). All three are mended.
 
 **Rough**, the ones nearest to more: a scan of no bytes is dropped by the bill
 form without a word; `/backups` shows its forms where the books are only
 looked at; "abo makes no change until then" is said of a clone merely behind
 its home; an index abo cannot rename into place leaves its own lock; stdout on
 a full disk panics after the change; a request whose Host and Origin agree on
-another name is taken.
+another name is taken. The first three are mended, the last three are not.
 
 ## Swarm round 23, on abo's commands and abo-web (10bd034): found 2026-12-16
 
