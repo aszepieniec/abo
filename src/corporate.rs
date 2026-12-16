@@ -501,6 +501,10 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
             at = d.parent();
         }
     }
+    // Made: read as it left the books, where they read.
+    if let Ok(now) = Store::open(&s.root) {
+        *s = now;
+    }
     Ok(commit)
 }
 

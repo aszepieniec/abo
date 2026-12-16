@@ -4219,11 +4219,6 @@ fn restore_puts_back_a_closed_entry_redated_by_hand() {
 
 // ---- found by the careless-user swarm on bd8868d (round 4) ----
 
-/// The id of abo's last commit, or nothing.
-fn abo_last(dir: &Path) -> String {
-    String::from_utf8_lossy(&Command::new("git").args(["rev-parse", "refs/abo/last"]).current_dir(dir).output().unwrap().stdout).trim().to_string()
-}
-
 /// abo.toml, which abo alone writes, made unreadable by hand and
 /// committed: `abo restore` refused, as the books could not be read.
 #[test]
@@ -6615,7 +6610,7 @@ fn a_bare_home_takes_only_abos_history() {
 /// home again: apart from it, it is told each line it holds that the home
 /// does not, as the command that makes it again.
 #[test]
-fn a_copy_apart_from_its_home_says_each_line_it_holds() {
+fn a_copy_apart_from_its_home_says_each_change_it_holds() {
     let home = bare_home(&books("r20-apart", &[]));
     let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
     git(&b, &["branch", "--unset-upstream"]);
@@ -6624,8 +6619,8 @@ fn a_copy_apart_from_its_home_says_each_line_it_holds() {
     git(&b, &["config", "--unset", "abo.home"]);
     git(&b, &["branch", "-u", "origin/master"]);
     post(&a, "From A");
-    let said = refused(&b, &["post", "--date", "2027-01-07", "--desc", "Next", "Expenses:General 1", "Assets:Bank"], "git branch aside-");
-    assert!(said.contains("abo post --date=2027-01-05 --desc='Only in B'") || said.contains("--desc=Only in B") || said.contains("Only in B"), "{said}");
+    let said = refused(&b, &["post", "--date", "2027-01-07", "--desc", "Next", "Expenses:General 1", "Assets:Bank"], "git branch -f aside-");
+    assert!(said.contains("Book Only in B"), "{said}");
     assert!(said.contains("git reset --hard origin/master"), "{said}");
 }
 
@@ -7449,8 +7444,8 @@ fn setting_commits_aside_loses_no_entry_of_the_homes_hand_journal() {
             git(&b, &["push", "-q"]);
         }
         post(&b, "Bus");
-        let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "git branch aside-");
-        let mend = named(&said, "git branch aside-");
+        let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "git branch -f aside-");
+        let mend = named(&said, "git branch -f aside-");
         assert_eq!(mend.contains("git checkout aside-"), !theirs, "{said}");
         assert_eq!(said.contains("merge yours, `git show aside-"), theirs, "{said}");
         sh(&a, mend);
@@ -7697,4 +7692,125 @@ fn a_change_the_home_took_unheard_is_not_made_twice() {
     // Once more on purpose: made.
     ok(&c, &args);
     assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 2);
+}
+
+/// Closed through a day to come, the books took nothing of today's, and the
+/// date does not move back: refused unless it is said to be meant.
+#[test]
+fn a_closing_date_after_today_is_refused_unless_meant() {
+    let dir = books("r23-close", &["--vat", "none"]);
+    refused(&dir, &["config", "set", "company.closed_through", "2999-12-31"], "after today");
+    post(&dir, "Open");
+    ok(&dir, &["config", "set", "company.closed_through", TODAY]);
+    ok(&dir, &["config", "set", "--after-today", "company.closed_through", "2999-12-31"]);
+    // Another key is not refused for it, and the log reads back.
+    ok(&dir, &["config", "set", "invoice.terms_days", "14"]);
+    assert!(read(&dir, "abo.log").contains("abo config set --after-today -- company.closed_through 2999-12-31"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// Several accounts moved, the second refused: the first was moved all the
+/// same. All are, as one change one undo takes back, or none.
+#[test]
+fn several_accounts_are_moved_as_one_change() {
+    let dir = books("r23-moves", &["--vat", "none"]);
+    for a in ["Expenses:A", "Expenses:B"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    let was = read(&dir, "abo.log");
+    refused(&dir, &["account", "move", "Expenses:A", "Expenses:X:A", "Expenses:B", "Assets:B"], "");
+    refused(&dir, &["account", "move", "Expenses:A", "Expenses:X:A", "Expenses:B"], "in pairs");
+    assert_eq!(read(&dir, "abo.log"), was);
+    ok(&dir, &["account", "move", "Expenses:A", "Expenses:X:A", "Expenses:B", "Expenses:X:B"]);
+    assert_eq!(read(&dir, "abo.log").lines().count(), was.lines().count() + 1);
+    let all = ok(&dir, &["account"]);
+    assert!(all.contains("Expenses:X:A") && all.contains("Expenses:X:B"), "{all}");
+    ok(&dir, &["undo"]);
+    assert!(!ok(&dir, &["account"]).contains("Expenses:X"));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// A partner's name left blank took the first line of the address.
+#[test]
+fn a_partner_needs_a_name() {
+    let dir = books("r23-noname", &["--vat", "none"]);
+    refused(&dir, &["partner", "add", "acme", "--name", " ", "--address", "1 High Street", "--ni"], "name");
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
+    refused(&dir, &["partner", "edit", "acme", "--name", " ", "--address", "1 High Street"], "name");
+}
+
+/// A bill reverted, booked again under its number, and its reversal then
+/// reverted: the supplier's one bill stood twice (N8).
+#[test]
+fn a_bill_made_to_stand_again_is_held_to_its_number() {
+    let dir = books("r23-twice", &["--vat", "none"]);
+    let bill = ["bill", "--date", "2027-01-03", "--desc", "Rent", "--number", "R-1", "Expenses:General 10", "Liabilities:Payable"];
+    ok(&dir, &bill);
+    ok(&dir, &["revert", "1"]);
+    ok(&dir, &bill);
+    refused(&dir, &["revert", "2"], "numbers each bill once");
+    ok(&dir, &["revert", "3"]);
+    ok(&dir, &["revert", "2"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// An invoice written elsewhere, reverted, its agreement amended from before
+/// it, and made to stand again: it was then under another version (N10).
+#[test]
+fn an_invoice_made_to_stand_again_keeps_its_version() {
+    let dir = books("r23-version", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
+    ok(&dir, &["agreement", "add", "acme-work", "--partner", "acme", "--from", "2026-01-01", "--ni"]);
+    ok(&dir, &["book-invoice", "--date", "2027-01-03", "--number", "X-1", "--desc", "Work", "--agreement", "acme-work", "--partner", "acme", "Assets:Receivable 10", "Income:Sales"]);
+    ok(&dir, &["revert", "1"]);
+    ok(&dir, &["revert", "2"]);
+    ok(&dir, &["revert", "3"]);
+    ok(&dir, &["agreement", "amend", "acme-work", "--from", "2026-06-01", "--ni"]);
+    refused(&dir, &["revert", "4"], "more than one version");
+}
+
+/// Changes of a clone the home does not hold were offered as the commands
+/// that made them: their ids and paths are others' by then, and an undo
+/// among them took back a teammate's change.
+#[test]
+fn changes_to_make_again_are_said_by_what_they_did() {
+    let h = bare_home(&books("r23-lost", &[]));
+    let (mine, theirs) = (clone_of(&h, "mine", false), clone_of(&h, "theirs", false));
+    git(&mine, &["branch", "--unset-upstream"]);
+    git(&mine, &["config", "abo.home", "self"]);
+    ok(&mine, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 10", "Liabilities:Payable"]);
+    ok(&mine, &["pay", "1", "--date", "2027-01-04", "--from", "Assets:Bank"]);
+    post(&mine, "Mistaken");
+    ok(&mine, &["undo"]);
+    for k in ["abo.home", "abo.branch"] {
+        git(&mine, &["config", "--unset", k]);
+    }
+    git(&mine, &["branch", "-u", "origin/master"]);
+    post(&theirs, "Theirs");
+    let said = checked(&mine);
+    assert!(said.contains("Book the bill Rent") && said.contains("Pay "), "{said}");
+    for not in ["abo bill", "abo pay", "abo undo", "Take back: Book Mistaken\n"] {
+        assert!(!said.contains(not), "{not}: {said}");
+    }
+}
+
+/// A bill in dollars paid in part and the rest written off: `abo check`
+/// noted an exchange gain of a fraction of a cent that there is not, and
+/// offered an `abo pay` from an income account, which N4 refuses. And a
+/// credit above what is open was refused for its VAT, with a way out that
+/// is refused too.
+#[test]
+fn what_a_write_off_leaves_is_no_exchange_gain() {
+    let dir = books("r23-fraction", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.92", "EUR"]);
+    ok(&dir, &["account", "add", "Income:Other"]);
+    ok(&dir, &["bill", "--date", "2026-02-06", "--desc", "Cloud", "Expenses:General 10.01 USD", "Liabilities:Payable -10.01 USD"]);
+    ok(&dir, &["pay", "1", "--amount", "5", "--from", "Assets:Bank", "--date", "2026-02-13"]);
+    ok(&dir, &["write-off", "1", "--to", "Income:Other", "--date", "2026-03-03"]);
+    let o = abo(&dir, &["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &err(&o);
+    assert!(said.contains("No problems") && !said.contains("exchange"), "{said}");
+    ok(&dir, &["invoice", "--to", "Customer", "--date", "2026-02-01", "--currency", "USD", "--item", "1|100|Work"]);
+    refused(&dir, &["write-off", "2026-0001", "--date", "2026-03-01", "--amount", "500", "--credit", "--to", "Income:Sales"], "I-P2");
 }

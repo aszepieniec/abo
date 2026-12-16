@@ -678,7 +678,7 @@ fn init_opens_valid_books_or_nothing(
 fn a_key_set_reads_back_through_the_cli(key: mt::Key) {
     let (_parent, books) = opened();
     let m = store::Store::open(&books).unwrap().books;
-    let Some(Op::ConfigSet { key, value }) = mt::op(&Draw::Config(key), &m, start()) else { return Ok(()) };
+    let Some(Op::ConfigSet { key, value, .. }) = mt::op(&Draw::Config(key), &m, start()) else { return Ok(()) };
     // The model's text may hold a NUL, which no argument can.
     if key.contains('\0') || value.contains('\0') {
         return Ok(());

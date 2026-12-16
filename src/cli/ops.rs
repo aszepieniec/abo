@@ -123,7 +123,7 @@ pub(crate) fn ops(argv: &[String], m: &Books, file: Option<&str>) -> Result<Vec<
             clears: clears.iter().map(|c| input::posting_ref(c)).collect::<Result<_>>()?,
         }),
         Cmd::Unrecord { account, commodity } => one(Op::Unrecord { account: account.context("no --account")?, commodity: commodity.context("no --commodity")? }),
-        Cmd::Config { change: Some(ConfigCmd::Set { key, value }) } => one(Op::ConfigSet { key, value }),
+        Cmd::Config { change: Some(ConfigCmd::Set { after_today, key, value }) } => one(Op::ConfigSet { key, value, after_today }),
         Cmd::Config { change: Some(ConfigCmd::Unset { key }) } => one(Op::ConfigUnset { key }),
         Cmd::Company { name, address, country, tax_id } => one(Op::Company { name, address: (!address.is_empty()).then(|| address.join("\n")), country, tax_id }),
         Cmd::PaymentOptions { change: Some(PaymentCmd::Add { id: Some(id), parts }) } => {
@@ -147,7 +147,7 @@ pub(crate) fn ops(argv: &[String], m: &Books, file: Option<&str>) -> Result<Vec<
         Cmd::PaymentOptions { change: Some(PaymentCmd::Remove { id }) } => one(Op::OptionRemove { id }),
         Cmd::Account { change: Some(AccountCmd::Add { account }) } => one(Op::AccountAdd(account)),
         Cmd::Account { change: Some(AccountCmd::Remove { account }) } => one(Op::AccountRemove(account)),
-        Cmd::Account { change: Some(AccountCmd::Move { date, from, to }) } => one(Op::AccountMove { from, to, date: day(date.as_deref())? }),
+        Cmd::Account { change: Some(AccountCmd::Move { date, names }) } => moves(&names, day(date.as_deref())?),
         Cmd::Commodity { change: Some(CommodityCmd::Add { code, places }) } => one(Op::CommodityAdd(code, places)),
         Cmd::Commodity { change: Some(CommodityCmd::Remove { code }) } => one(Op::CommodityRemove(code)),
         Cmd::Price { change: Some(PriceCmd::Add { date, code, price }) } => one(Op::PriceAdd { of: code, date: day(Some(&date))?, price: input::amount(m, &price.join(" "))? }),
@@ -214,6 +214,12 @@ fn filed(m: &Books, text: &str) -> String {
 
 /// A partner's lines: the name, then the address, a line each; given
 /// empty, none.
+/// `abo account move` of each pair of names, in turn.
+pub(crate) fn moves(names: &[String], date: model::Date) -> Result<Vec<Op>> {
+    anyhow::ensure!(!names.is_empty() && names.len().is_multiple_of(2), "accounts are moved in pairs, each its name and then its new one");
+    Ok(names.chunks(2).map(|p| Op::AccountMove { from: p[0].clone(), to: p[1].clone(), date }).collect())
+}
+
 fn lines(name: String, address: Vec<String>) -> String {
     match &address[..] {
         [] => name,

@@ -152,7 +152,13 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             a.extend(clears.iter().map(|r| format!("{}.{}", r.entry, r.n)));
         }
         Op::Unrecord { account, commodity } => a = vec![s("unrecord"), flag("account", account), flag("commodity", commodity)],
-        Op::ConfigSet { key, value } => a = vec![s("config"), s("set"), s("--"), key.clone(), value.clone()],
+        Op::ConfigSet { key, value, after_today } => {
+            a = vec![s("config"), s("set")];
+            if *after_today {
+                a.push(s("--after-today"));
+            }
+            a.extend([s("--"), key.clone(), value.clone()]);
+        }
         Op::ConfigUnset { key } => a = vec![s("config"), s("unset"), s("--"), key.clone()],
         Op::Company { name, address, country, tax_id } => {
             a = vec![s("company")];
@@ -616,4 +622,9 @@ pub fn done(what: &str) -> (String, String) {
 /// `Assets:Bank in CHF`, of the account that holds it.
 fn in_commodity(m: &crate::model::Books, account: &str, commodity: &str) -> String {
     m.statement_of(&crate::model::suffixed(m, account, commodity), commodity)
+}
+
+/// `abo account move` of each pair of `names`, as one change.
+pub fn moves(names: &[String], date: crate::model::Date) -> Vec<String> {
+    ["account".to_string(), "move".into(), format!("--date={date}"), "--".into()].into_iter().chain(names.iter().cloned()).collect()
 }

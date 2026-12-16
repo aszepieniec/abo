@@ -404,7 +404,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
     let debts: Vec<EntryId> = (1..=m.entries.len()).filter(|&e| m.debt(e).is_some()).collect();
     let kind = |k: fn(&Kind) -> bool| -> Vec<EntryId> { (1..=m.entries.len()).filter(|&e| k(&m.entries[e - 1].kind)).collect() };
     let usd = |u: bool| if u { "USD" } else { "EUR" };
-    let set = |key: &str, value: String| Op::ConfigSet { key: key.into(), value };
+    let set = |key: &str, value: String| Op::ConfigSet { key: key.into(), value, after_today: true };
     let partners: Vec<Id> = m.partners.keys().cloned().collect();
     let agreements: Vec<Id> = m.agreements.keys().cloned().collect();
     Some(match d.clone() {
@@ -556,7 +556,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             Key::Flat => set("vat", format!(r#"{{ method = "flat", rate = "6.5", account = "{OUTPUT}" }}"#)),
             Key::Effective => set("vat", format!(r#"{{ method = "effective", input = "{INPUT}", output = "{OUTPUT}" }}"#)),
             Key::Unset(key) => Op::ConfigUnset { key },
-            Key::Any(key, value) => Op::ConfigSet { key, value },
+            Key::Any(key, value) => Op::ConfigSet { key, value, after_today: true },
         },
         Draw::AccountAdd(a) => Op::AccountAdd(a),
         Draw::AccountRemove(i) => Op::AccountRemove(pick(&i, &m.accounts.iter().cloned().collect::<Vec<_>>()).unwrap_or_default()),
@@ -1018,7 +1018,7 @@ fn given_texts(m: &Books, op: &Op) -> Vec<String> {
         Op::Pay { from, cost, .. } => v.extend([from.clone()].into_iter().chain(cost.iter().map(|c| c.commodity.clone()))),
         Op::WriteOff { to, .. } => v.push(to.clone()),
         Op::Record { account, commodity, .. } | Op::Unrecord { account, commodity } => v.extend([account.clone(), commodity.clone()]),
-        Op::ConfigSet { key, value } => v.extend([key.clone(), value.clone()]),
+        Op::ConfigSet { key, value, .. } => v.extend([key.clone(), value.clone()]),
         Op::ConfigUnset { key } => v.push(key.clone()),
         Op::Company { .. } | Op::OptionAdd { .. } | Op::OptionEdit { .. } | Op::OptionRemove { .. } | Op::Revert { .. } => {}
         Op::AccountAdd(a) | Op::AccountRemove(a) | Op::CommodityAdd(a, _) | Op::CommodityRemove(a) => v.push(a.clone()),
@@ -1367,7 +1367,7 @@ fn inverses_restore(#[strategy(plan())] plan: Vec<Step>, inverse: Inverse) {
             if m.config.payment.get("bank").is_some_and(|o| !o.label.is_empty()) {
                 m = apply(&m, &Op::ConfigUnset { key: "payment.bank.label".into() }, today).unwrap();
             }
-            (Op::ConfigSet { key: "payment.bank.label".into(), value: l }, Op::ConfigUnset { key: "payment.bank.label".into() })
+            (Op::ConfigSet { key: "payment.bank.label".into(), value: l, after_today: true }, Op::ConfigUnset { key: "payment.bank.label".into() })
         }
     };
     let Ok(n) = apply(&m, &there, today) else { return Ok(()) };
@@ -1703,7 +1703,7 @@ fn declaring_under_a_posted_account_is_refused(#[strategy(plan())] plan: Vec<Ste
 fn closed_dates_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64..30)] ago: i64) {
     let (m, today) = end(&plan);
     let at = today.checked_sub(jiff::Span::new().days(ago)).unwrap();
-    let Ok(m) = apply(&m, &Op::ConfigSet { key: "company.closed_through".into(), value: at.to_string() }, today) else { return Ok(()) };
+    let Ok(m) = apply(&m, &Op::ConfigSet { key: "company.closed_through".into(), value: at.to_string(), after_today: true }, today) else { return Ok(()) };
     let c = m.config.company.closed_through.unwrap();
     let names = |r: &Outcome, code: &str| r.as_ref().is_err_and(|v| v.iter().any(|v| v.code == code));
     let post = Op::Post { date: c, description: "Late".into(), postings: vec![Posting::new(BANK, Decimal::ONE, "EUR"), Posting::new("Equity:Opening", -Decimal::ONE, "EUR")], link: Default::default(), document: None };
@@ -1711,7 +1711,7 @@ fn closed_dates_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64
     let record = Op::Record { account: "Expenses:Other".into(), commodity: "EUR".into(), date: c, balance: Decimal::ZERO, clears: BTreeSet::new() };
     prop_assert!(names(&apply(&m, &record, today), "N2"));
     let earlier = c.yesterday().unwrap().to_string();
-    let back = apply(&m, &Op::ConfigSet { key: "company.closed_through".into(), value: earlier }, today);
+    let back = apply(&m, &Op::ConfigSet { key: "company.closed_through".into(), value: earlier, after_today: true }, today);
     prop_assert!(names(&back, "N6"));
     let open = apply(&m, &Op::ConfigUnset { key: "company.closed_through".into() }, today);
     prop_assert!(names(&open, "N6"));
@@ -1894,8 +1894,8 @@ fn issuing_follows_the_configuration(#[strategy(plan())] plan: Vec<Step>, usd: b
 #[proptest]
 fn a_key_set_reads_back(#[strategy(plan())] plan: Vec<Step>, key: Key) {
     let (m, today) = end(&plan);
-    let Some(Op::ConfigSet { key, value }) = op(&Draw::Config(key), &m, today) else { return Ok(()) };
-    let Ok(n) = apply(&m, &Op::ConfigSet { key: key.clone(), value: value.clone() }, today) else { return Ok(()) };
+    let Some(Op::ConfigSet { key, value, .. }) = op(&Draw::Config(key), &m, today) else { return Ok(()) };
+    let Ok(n) = apply(&m, &Op::ConfigSet { key: key.clone(), value: value.clone(), after_today: true }, today) else { return Ok(()) };
     let mut at = toml::Value::try_from(&n.config).unwrap();
     for part in key.split('.') {
         at = at.get(part).cloned().ok_or_else(|| TestCaseError::fail(format!("{key} is not there")))?;
@@ -1914,7 +1914,7 @@ fn a_key_set_reads_back(#[strategy(plan())] plan: Vec<Step>, key: Key) {
 fn unknown_keys_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy("(company|vat|invoice|report)?\\.?zz[a-z]{1,6}")] key: String, #[strategy(text())] value: String) {
     let (m, today) = end(&plan);
     let key = key.trim_start_matches('.').to_string();
-    let r = apply(&m, &Op::ConfigSet { key, value }, today);
+    let r = apply(&m, &Op::ConfigSet { key, value, after_today: true }, today);
     prop_assert!(r.is_err(), "{:?}", r.map(|n| n.config));
 }
 
@@ -2246,7 +2246,7 @@ fn any_text_the_rules_allow_survives(
     let post = Op::Post { date: today, description: description.clone(), postings: vec![Posting::new(&account, Decimal::ONE, "EUR"), Posting::new("Assets:Bank", -Decimal::ONE, "EUR")], link: Default::default(), document: None };
     let mut m = apply(&m, &post, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
     if check::lines_ok(&lines) {
-        m = apply(&m, &Op::ConfigSet { key: "company.address".into(), value: lines.clone() }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
+        m = apply(&m, &Op::ConfigSet { key: "company.address".into(), value: lines.clone(), after_today: true }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
         let invoice = Op::Invoice {
             date: today,
             customer: lines.clone(),

@@ -28,7 +28,7 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
                 let tax_id = read("Tax number (blank for none)", "")?.unwrap_or_default();
                 (name, address, tax_id)
             };
-            Op::PartnerAdd { id, partner: model::Partner { lines: joined(&name, &address), tax_id, employee, shareholder } }
+            Op::PartnerAdd { id, partner: model::Partner { lines: joined(&name, &address)?, tax_id, employee, shareholder } }
         }
         Some(PartnerCmd::Edit { id, details, employee, shareholder }) => {
             let p = s.books.partners.get(&id);
@@ -40,7 +40,7 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
                 let lines = (details.name.is_some() || !details.address.is_empty()).then(|| {
                     let address = if details.address.is_empty() { address.to_string() } else { details.address.join("\n") };
                     joined(details.name.as_deref().unwrap_or(name), &address)
-                });
+}).transpose()?;
                 Op::PartnerEdit { id, lines, tax_id: details.tax_id.clone(), employee, shareholder }
             } else {
                 // Refused as the model refuses it, before any question.
@@ -48,7 +48,7 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
                 let name = prompt_over_until("Name", name, |a| if a.trim().is_empty() { Err("a partner is named".into()) } else { Ok(a.trim().to_string()) })?;
                 let address = prompt_lines_over("Address", &address.lines().collect::<Vec<_>>())?.join("\n");
                 let tax_id = read_over("Tax number (blank for none)", &p.tax_id)?.unwrap_or_default();
-                Op::PartnerEdit { id, lines: Some(joined(&name, &address)), tax_id: Some(tax_id), employee: None, shareholder: None }
+                Op::PartnerEdit { id, lines: Some(joined(&name, &address)?), tax_id: Some(tax_id), employee: None, shareholder: None }
             }
         }
         Some(PartnerCmd::Remove { id }) => Op::PartnerRemove { id },
@@ -66,8 +66,11 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
 }
 
 /// A name, then an address's lines.
-pub(crate) fn joined(name: &str, address: &str) -> String {
-    [name, address].iter().filter(|l| !l.trim().is_empty()).copied().collect::<Vec<_>>().join("\n")
+/// A name and an address as a partner's lines: the first the name, which no
+/// line of the address takes the place of.
+pub(crate) fn joined(name: &str, address: &str) -> Result<String> {
+    anyhow::ensure!(!name.trim().is_empty(), "a partner needs a name");
+    Ok([name, address].iter().filter(|l| !l.trim().is_empty()).copied().collect::<Vec<_>>().join("\n"))
 }
 
 impl PartnerFlags {

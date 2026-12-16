@@ -491,8 +491,8 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     lines.join("\n")
                 };
                 if !waiting.is_empty() {
-                    let payable = s.books.payable().unwrap_or("Liabilities:Payable".into());
-                    out += &format!("\n\nFiled, not booked yet; `abo bill --document <path> --desc <description> 'Expenses:General <amount>' {payable}` books one:\n  {}", waiting.join("\n  "));
+                    let payable = s.books.payable().unwrap_or("<what is owed>".into());
+                    out += &format!("\n\nFiled, not booked yet; `abo bill --document <path> --desc <description> '<expense account> <amount>' {payable}` books one:\n  {}", waiting.join("\n  "));
                 }
                 out
             })
@@ -730,7 +730,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 // The flags answer the option's questions, as the terminal
                 // and the form do: what is not given is what they offer.
                 Some(PaymentCmd::Add { id, parts }) if parts.given() || ni() => {
-                    let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add: `abo payment-options add main --kind cash --details 'Office, weekdays' --ni`")?;
+                    let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add: `abo payment-options add <id> --kind <kind> --ni`, with its details as flags")?;
                     let mut answers = parts.answers();
                     answers.insert("id".into(), id);
                     let (id, option) = flagged_option(&s, answers, others(""))?;
@@ -826,8 +826,8 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     };
                     emit(cli.json, &serde_json::json!({ "key": key, "value": shown }), || shown.clone())
                 }
-                Some(ConfigCmd::Set { key, value }) => {
-                    changed(&mut s, &Op::ConfigSet { key, value }, &[], cli.json)
+                Some(ConfigCmd::Set { after_today, key, value }) => {
+                    changed(&mut s, &Op::ConfigSet { key, value, after_today }, &[], cli.json)
                 }
                 Some(ConfigCmd::Unset { key }) => {
                     changed(&mut s, &Op::ConfigUnset { key }, &[], cli.json)
@@ -884,9 +884,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 }
                 Some(AccountCmd::Add { account }) => changed(&mut s, &Op::AccountAdd(account.clone()), &[], cli.json),
                 Some(AccountCmd::Remove { account }) => changed(&mut s, &Op::AccountRemove(account.clone()), &[], cli.json),
-                Some(AccountCmd::Move { date, from, to }) => {
+                Some(AccountCmd::Move { date, names }) => {
                     let date = input::day(date.as_deref())?;
-                    changed(&mut s, &Op::AccountMove { from: from.clone(), to: to.clone(), date }, &[], cli.json)
+                    let ops = super::ops::moves(&names, date)?;
+                    match &ops[..] {
+                        [op] => changed(&mut s, op, &[], cli.json),
+                        _ => changed_as(&mut s, &ops.iter().collect::<Vec<_>>(), &[], crate::command::moves(&names, date), cli.json),
+                    }
                 }
             }
         }
@@ -1490,7 +1494,7 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
         let h = match (x.code, &x.of) {
             // A sign, as hledger reads it, is a commodity of its own.
             ("I-A1", Subject::Commodity(c)) if input::sign_code(c).is_some() => format!(
-                "{}, if that is what is meant, in its place: {c} is a commodity of its own, as hledger reads it; else `abo commodity add {c} 2`",
+                "{}, if that is what is meant, in its place: {c} is a commodity of its own, as hledger reads it; else `abo commodity add {c} <places>`",
                 input::sign_code(c).unwrap_or_default()
             ),
             ("I-A1", Subject::Commodity(c)) if c.to_uppercase() != *c => format!("{c} written in capitals, {}; and, if {0} is not declared, `abo commodity add {0} <places>`, its places the digits after the point, 2 for most currencies", c.to_uppercase()),
@@ -1535,18 +1539,18 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             // A reversal, which moves what its entry moved, where: the
             // opposite as an entry of its own goes to the account in it.
             ("N12", Subject::Account(a)) if x.what.contains("a reversal moves") => {
-                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("USD");
+                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("<commodity>");
                 format!("the opposite as an entry of its own, `abo post`, which books {c} to {a}:{c}, its account in {c}; or this, once {a} holds {c} again")
             }
             // Any other change: to the account in its commodity, declared.
             ("N12", Subject::Account(a)) => {
-                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("USD");
+                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("<commodity>");
                 format!("`abo account add {a}:{c}`, then {a}:{c} in place of {a}; or this, once {a} holds {c} again")
             }
             // Of `Assets:Bank in CHF`, as the refusal names it.
             ("N7", Subject::Account(a)) => match x.what.split(" has a statement on ").next().and_then(|n| n.split_once(" in ")) {
                 Some((account, commodity)) => format!("`abo unrecord --account {account} --commodity {commodity}`, which takes out its latest statement"),
-                None => format!("`abo unrecord --account {a}`, which takes out its latest statement"),
+                None => format!("`abo unrecord --account {a} --commodity <commodity>`, which takes out its latest statement"),
             },
             // The money moved as booked: what was wrong is the other side.
             ("N9", Subject::Account(a)) => {
@@ -1558,7 +1562,7 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                     (n, Some(d)) if n > 0 => format!(" once for each statement from {d} on, {} in all", n + 1),
                     _ => String::new(),
                 };
-                let post = "an entry of its own for what was wrong on the other side, as `abo post --desc <description> 'Expenses:General <amount>' Expenses:Other`";
+                let post = "an entry of its own for what was wrong on the other side, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to>`";
                 // A statement in a closed period stays (N2): unrecord never reaches it.
                 let closed = books.and_then(|m| m.config.company.closed_through).zip(on).is_some_and(|(c, d)| d <= c);
                 if closed {
@@ -1640,12 +1644,12 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             // Said of a declaration only: a posting's own says what to post to.
             ("I-A2", _) if !x.what.contains("cannot be declared under") || x.what.contains("named after a commodity declared") => continue,
             ("I-A2", Subject::Account(a)) if x.what.contains("payment option") && !x.what.contains("entries post to it") && !x.what.contains("statement") => format!(
-                "an account in use takes no accounts under it: declare the new one beside it, or move the payment option under it first (`abo payment-options edit <id> --account {a}:Current`)"
+                "an account in use takes no accounts under it: declare the new one beside it, or move the payment option under it first (`abo payment-options edit <id> --account {a}:<name>`)"
             ),
             ("I-A2", _) => "an account in use takes no accounts under it: declare the new one beside it".into(),
             // A count or a statement the books disagree with: what it shows and
             // the books lack is booked first, a shortage say.
-            ("I-S3", _) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack, a fee say, is booked first, `abo post --desc <description> 'Expenses:General <amount> <commodity>' <account>`; and what it does not show is left out".into(),
+            ("I-S3", _) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack, a fee say, is booked first, `abo post --desc <description> '<expense account> <amount> <commodity>' <account>`; and what it does not show is left out".into(),
             _ => continue,
         };
         if !v.contains(&h) {

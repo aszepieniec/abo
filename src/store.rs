@@ -1087,6 +1087,7 @@ impl Store {
         if *self.at.borrow() != head_of(&self.root) {
             bail!("the books changed since they were read for this change, which is not made: do it again, on them as they are now");
         }
+        free(&self.root)?;
         if self.synced.get() || crate::home::taken(&self.root).is_some() {
             self.synced.set(true);
             return Ok(());
@@ -1979,6 +1980,15 @@ fn cleared(p: &Path) {
     let _ = std::fs::remove_file(lock);
 }
 
+/// Refused where a git that is not abo's holds the index, before anything is
+/// changed: abo could make the change, but not the index after it.
+fn free(root: &Path) -> Result<()> {
+    match in_git(root, "index.lock").filter(|l| l.exists()) {
+        Some(l) => bail!("another git holds the books' index, or one stopped left {}; where no git is running, take that file out", l.display()),
+        None => Ok(()),
+    }
+}
+
 /// git's index changed by `with`, in a copy of abo's own (the environment it
 /// is given), which then takes its place at once. git's lock on it is taken
 /// as git takes it, but as a link to abo's copy: left by a kill, `recover`
@@ -2045,6 +2055,7 @@ pub(crate) fn forward(root: &Path, old: &str, new: &str) -> Result<()> {
 /// between them written as `new` holds them, recorded first: stopped
 /// anywhere, `recover` writes them as HEAD, moved or not, holds them.
 pub(crate) fn follow(root: &Path, old: &str, new: &str, refs: impl FnOnce() -> Result<()>) -> Result<()> {
+    free(root)?;
     let paths: Vec<String> = repo::git_in(root, &["diff-tree", "--name-only", "--no-renames", "-r", "-z", old, new])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
     let _held = repo::Unstopped::new();
     begin(root, "forward", &Began::at(root, old), &paths, &[])?;
@@ -2177,7 +2188,7 @@ fn plain(root: &Path, rev: &str) -> Result<()> {
 pub fn import(dir: &Path, bundle: &Path, author: Option<(String, String)>) -> Result<()> {
     opened(dir, |dir| {
         let to = dir.to_str().context("the directory's name is not text")?;
-        repo::git_in(dir.parent().unwrap_or(Path::new(".")), &["clone", "-q", "--", &bundle.display().to_string(), to])
+        repo::git_in(dir.parent().unwrap_or(Path::new(".")), &["clone", "-q", "-o", "origin", "--", &bundle.display().to_string(), to])
             .map_err(|_| anyhow::anyhow!("the file is not a copy of books, as Download the books makes one; books are brought up to date only from such a file"))?;
         // Where it came from is a file gone by now.
         repo::git_in(dir, &["remote", "remove", "origin"])?;

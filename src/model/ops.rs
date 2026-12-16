@@ -35,7 +35,8 @@ pub enum Op {
     External { date: Date, description: String, postings: Vec<Posting>, more: ExternalMore, document: Option<(Hash, String)> },
     Record { account: Account, commodity: Commodity, date: Date, balance: Decimal, clears: BTreeSet<PostingRef> },
     Unrecord { account: Account, commodity: Commodity },
-    ConfigSet { key: String, value: String },
+    /// `after_today`: a closing date after today is meant (N1).
+    ConfigSet { key: String, value: String, after_today: bool },
     /// The company's details, those given; an option held in its old name
     /// is held in its new one.
     Company { name: Option<String>, address: Option<String>, country: Option<String>, tax_id: Option<String> },
@@ -389,7 +390,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let key = key.ok_or(format!("there is no statement of {base} in {commodity}"))?;
             n.statements.remove(&key);
         }
-        Op::ConfigSet { key, value } => n.config = config_edit(&m.config, &key, Some(&value))?,
+        Op::ConfigSet { key, value, .. } => n.config = config_edit(&m.config, &key, Some(&value))?,
         Op::Company { name, address, country, tax_id } => {
             let c = &mut n.config.company;
             let was = c.name.clone();
@@ -725,6 +726,10 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, e: &mut Entry) -> Result<
     let is_vat = |a: &str| vat.iter().any(|v| v.as_str() == m.base_of(a));
     let booked: Vec<Posting> = m.postings(debt).into_iter().filter(|p| is_vat(&p.account)).collect();
     if booked.is_empty() {
+        return Ok(());
+    }
+    // More than is open, I-P2 refuses it, for what it is.
+    if amount > m.open(debt, &m.standing()) {
         return Ok(());
     }
     let date = e.date;
@@ -1445,6 +1450,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N1", "{d} is after today, {today}");
         }
     }
+    // The books closed through a day to come take no entry until it is past,
+    // and the date does not move back (N6): only where it is said to be meant.
+    if let (Op::ConfigSet { after_today: false, .. }, Some(d)) = (op, n.config.company.closed_through.filter(|d| *d > today && Some(*d) != closed_through)) {
+        no!("N1", "{d} is after today, {today}: closed through it, the books would take nothing dated up to it, today's entries included, and a closing date does not move back");
+    }
     for d in touched {
         if closed(d) {
             let c = closed_through.unwrap();
@@ -1669,8 +1679,18 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     // is owed on the same account within a week either side, however the
     // bill was split among expenses — a bill booked again on the day it
     // came — unless it is said to be another.
-    if let (Op::Bill { again, .. }, Some(new), Some(e)) = (op, n.debt(n.entries.len()).filter(|_| added.is_some()), added) {
-        let standing = m.standing();
+    // A bill whose reversal is reverted stands again, and is held to its
+    // number as one booked now; that it is like another was said when it was
+    // booked.
+    let standing = m.standing();
+    let stands = n.standing();
+    let again: Vec<EntryId> = if matches!(op, Op::Revert { .. }) { (1..=m.entries.len()).filter(|&id| !standing[id] && stands[id]).collect() } else { vec![] };
+    let booked = match op {
+        Op::Bill { again, .. } if added.is_some() => vec![(n.entries.len(), *again)],
+        _ => again.iter().filter(|&&id| matches!(m.entries[id - 1].kind, Kind::Bill(..))).map(|&id| (id, true)).collect(),
+    };
+    for (id, again) in booked {
+        let (Some(new), e) = (n.debt(id), &n.entries[id - 1]) else { continue };
         let near = |d: Date| (d - e.date).get_days().abs() <= BILL_WEEK;
         let (number, partner) = match &e.kind {
             Kind::Bill(_, more) => (more.number.as_str(), more.partner.as_ref()),
@@ -1704,6 +1724,18 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             });
         } else if let Some(id) = (1..=m.entries.len()).find(|&id| !again && owes_same(id) && near(m.entries[id - 1].date)) {
             no!("N8", "{}, dated {}, owes the same, {q} {}, on {}; to book another like it, say it is another", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account);
+        }
+    }
+    // So with an invoice under an agreement that stands again: it was under
+    // the version in force when it was booked, and would be under the one in
+    // force now.
+    // ponytail: the state does not say which version came after the invoice,
+    // so any two in effect by its day refuse it; keep the entry count with
+    // each version if that ever refuses one that did not change.
+    for id in again {
+        let Some((a, day)) = m.under(id).and_then(|a| Some((a, m.invoice_day(id)?))) else { continue };
+        if m.agreements.get(a).is_some_and(|x| x.versions.iter().filter(|v| v.from <= day).count() > 1) {
+            no!("N10", "{} is for {day}, under agreement {a}, of which more than one version took effect by then: made to stand again, it could be under another than it was booked under; book it again instead", name(m, id));
         }
     }
     // What was issued keeps its version: no version takes effect on or

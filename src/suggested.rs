@@ -30,7 +30,11 @@ pub fn fill(command: &str) -> String {
             let name = b.trim_matches(|c| "{}<>:?".contains(c));
             match name {
                 "a" | "account" | "the account it was paid from" | "from" | "first" | "to" | "own" => "Assets:Bank",
-                "such" => "Liabilities:Payable",
+                "such" | "what is owed" => "Liabilities:Payable",
+                "expense account" | "account it belongs to" => "Expenses:General",
+                "account it was booked to" => "Expenses:Other",
+                "name" => "Current",
+                "kind" => "cash",
                 "of" | "went" | "w" => "Assets:Bank",
                 "c" | "commodity" | "0" => "USD",
                 "places" => "2",

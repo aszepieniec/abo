@@ -396,6 +396,10 @@ pub(crate) enum ConfigCmd {
     /// so that nothing dated on or before it changes:
     /// `abo config set company.closed_through 2026-06-30`.
     Set {
+        /// Closes the books through a day after today, when nothing dated
+        /// up to it, today's entries included, can be booked any more.
+        #[arg(long)]
+        after_today: bool,
         key: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
@@ -461,8 +465,10 @@ pub(crate) enum AccountCmd {
         /// Defaults to today.
         #[arg(long)]
         date: Option<String>,
-        from: String,
-        to: String,
+        /// The account, and its new name; more pairs are moved with it, as
+        /// one change.
+        #[arg(required = true, num_args = 2..)]
+        names: Vec<String>,
     },
 }
 

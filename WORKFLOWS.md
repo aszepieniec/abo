@@ -288,11 +288,9 @@ and only plain files, no link or submodule.
   more since. The page then names each change brought in. A file of the
   same books says nothing to bring in; an older one, nothing brought in.
   When each has changes of its own, nothing is brought in, and the page
-  lists the changes each holds that the other does not, says that whoever
-  runs abo's server puts them together, and folds away for them the
-  commands: `git merge refs/abo/imported`, mend what clashes, `git
-  commit`, `abo check`. The file's changes are kept at that ref until the
-  next.
+  lists the changes each holds that the other does not: those the file
+  alone holds are made again here, each as the books are now. Books have one
+  history, and abo merges no two (MODEL.md §8).
 On the CLI both are git: `git clone <file>`, and `git pull <file>`.
 **Done when** a file opens the same books with the same log, a newer one
 brings them forward, and nothing made here is ever lost to one.
@@ -609,14 +607,19 @@ and the refusal names both git commands, or, where the change breaks the
 books, says to mend it by hand at the line named and commit it.
 
 ### F9. After abo was stopped half way — Supported (CLI, browser)
-abo killed in the middle of a change — Ctrl-C at the wrong moment, the
-terminal closed, the server restarted — leaves files half changed. Run any
-abo command, `abo check` say, or make any change in the browser: before it
-reads the books it takes the half-made change back and says so ("abo was
-stopped half way through a change; it is taken back"). Nothing is to be done
-by hand, unless git's index is held: the error names `.git/index.lock`, which
-is taken out once no git is running, and the next command finishes. What it
-does not cover is in MODEL.md §5.
+A change is made whole or not at all (MODEL.md §5). abo killed in the middle
+of one — the terminal closed, the server restarted, the power cut — may
+leave files half changed. Run any abo command, `abo check` say, or open any
+page: before it reads the books it ends the change, taken back, which it says
+("abo was stopped half way through a change; it is taken back"), or made.
+Nothing is to be done by hand, unless a git that is not abo's holds git's
+index: the error names `.git/index.lock`, which is taken out once no git is
+running. What it does not cover is in MODEL.md §5.
+
+In a clone, where the line to the home drops as the change is sent, abo says
+whether the change is made, or that it is not known. Then do not give the
+command again: once the home is reached, `abo check`, or any page, says
+whether it is made.
 **Done when** the books are as the last commit has them, or the change is
 committed whole, and `abo check` says no problem.
 
@@ -659,7 +662,8 @@ one cancelled already, and a credit note.
 company.closed_through 2026-06-30`. Nothing dated on or
 before it is added, no document there filed or taken out, and no statement
 or price there added or taken out; the date only moves forward (MODEL.md N2,
-N6). Setting it is a change like any other: while it is the last, Undo takes
+N6). A date after today is refused, as today's entries could not be booked
+either; on the CLI alone, `--after-today` says it is meant (N1). Setting it is a change like any other: while it is the last, Undo takes
 it back, for a date typed wrong, as the refusal to move it back says.
 
 ---
@@ -991,6 +995,58 @@ any other change, and nothing can be booked until that day (three testers; by
 N1, N2 and N6 as written); a stale `.git/abo-index.lock` refuses every change
 until taken out by hand; a credit above what is open in another commodity is
 refused with a false reason and a step that is refused.
+
+**Decided by the user (2026-12-16).** abo-web writes to the books' own branch
+alone, and may serve another to look at; it pulls before each read and pushes
+after each write. Every command of abo is atomic, not `abo init` alone. No
+command abo offers holds a constant that another book makes wrong. A closing
+date after today is refused unless a flag overrides it.
+
+**Mended**, the tests named where one is of the finding alone:
+- 1 to 3: a page pulls the books first, and a change made on books that
+  moved since they were read is not made (`pages_read_the_home_and_forms_write_to_it`);
+  abo's own template is committed with the first invoice, and written
+  nowhere before.
+- 4 to 7, 12 in part: each change has one instant (MODEL.md §5), undo without
+  `git revert` (`killed_whole`: killed at each git command).
+- 8: the push comes before HEAD moves, and a push whose answer was not heard
+  is settled at the next fetch (`a_change_the_home_took_unheard_is_not_made_twice`).
+- 9: `abo check` fetches first.
+- 10 to 12: what is to be made again is said by what it did, not as a command
+  (`changes_to_make_again_are_said_by_what_they_did`).
+- 13: a form sent again with other fields is refused.
+- 14: `abo account move` takes several pairs, one change.
+- 15: a blank name is refused. 16: no merge is offered.
+- 17: a bill made to stand again is held to N8, an invoice to N10; where two
+  versions took effect by the invoice's day, abo does not know which it was
+  booked under, and refuses.
+- 18: a difference is said where it is a unit shown or more, and of payments
+  alone.
+- The doubtful ones: N1 for `closed_through`; abo takes out its own stale
+  index; the credit is refused for being more than is open.
+
+**The sweep of the commands abo offers.** Each constant in one, and what
+stands there now:
+
+| Offered | Constant | Now |
+|---|---|---|
+| a bill for a filed document | `Expenses:General`, and `Liabilities:Payable` where none is set | blanks; the books' payable where set |
+| an entry beside a statement | `Expenses:General`, `Expenses:Other` | blanks |
+| an option moved under an account | `:Current` | a blank |
+| a payment option added | `main`, `cash`, `Office, weekdays` | blanks |
+| a commodity declared | 2 places | a blank |
+| an account in a commodity; `unrecord` | `USD` where none was read; none | a blank |
+| commits sent or rebased | `git push`, `git pull --rebase`, which depend on git's settings | the home's remote and branch named |
+| commits set aside | `git branch aside-…`, refused a second time | `git branch -f`, the name that of the commit |
+| changes to make again | the ids, numbers and paths of the log's commands | what each did |
+| pages: a bill's and an entry's examples | `Liabilities:Payable`, `Assets:Bank` | the books' payable, and the account they pay from |
+| pages: an entry between two periods | `Liabilities:Accrued` | an account to be declared |
+| a file's clone | the remote `origin`, which git's settings may name otherwise | the name given to git |
+
+Left as they are: the examples in `--help`, which know no books; the branch
+`master`, named once, where `abo init` makes it, and read from git
+everywhere else; and `Expenses:ExchangeLosses` and `Income:ExchangeGains`,
+which the model fixes (N16).
 
 ## Swarm round 22, on the two setups (c172b38): found 2026-12-13
 

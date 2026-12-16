@@ -599,7 +599,8 @@ undone, whether abo or a person at a terminal did it.
 
 Forms that change the books carry a one-time token. A second send of one that
 succeeded — a double click, a reload, the back button — is sent where the first
-went rather than done again; a failed attempt spends nothing. Reconciling
+went rather than done again, and one whose fields changed since is refused;
+a failed attempt spends nothing. Reconciling
 redirects after each commit for the same reason, so reloading its page only
 looks.
 
@@ -999,8 +1000,7 @@ whoever keeps the books has no shell.
   of A1 on an empty directory, `git clone` in place of the questions; and,
   admin only, on Backups, a newer copy brought in only as a fast
   forward. Diverged, nothing is brought in, and the page lists each side's
-  own changes and gives, for whoever runs the server, the `git merge`
-  that puts them together by hand: abo does not merge books. Nothing is
+  own changes: abo does not merge books. Nothing is
   taken on trust. The clone is read as any books are, against every
   invariant (MODEL.md §4) and hledger, with only plain files (a link could
   serve a file outside the books), and refused, and removed or reset, if it

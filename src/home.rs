@@ -369,7 +369,7 @@ pub fn apart(root: &Path, h: &Home) -> Option<String> {
             // Commits that change the hand journal alone: put on the home's.
             let files = repo::git_in(root, &["log", "--format=", "--name-only", &format!("{tip}..{head}")]).unwrap_or_default();
             if files.lines().all(|f| f.is_empty() || f == journal) {
-                s += &format!(". They change {journal} alone: put them on the home's, `git pull --rebase && git push`");
+                s += &format!(". They change {journal} alone: put them on the home's, `git pull --rebase {0} {1} && git push {0} HEAD:{1}`", h.remote, h.branch.trim_start_matches("refs/heads/"));
                 return Some(s);
             }
             let short = &head[..head.len().min(7)];
@@ -383,49 +383,52 @@ pub fn apart(root: &Path, h: &Home) -> Option<String> {
                 true => format!(" && git checkout aside-{short} -- {journal}"),
                 false => String::new(),
             };
-            s += &format!(". Keep them aside and take the home's: `git branch aside-{short} && git reset --hard {}{back}`, once anything not committed is committed or taken out", h.short());
+            s += &format!(". Keep them aside and take the home's: `git branch -f aside-{short} && git reset --hard {}{back}`, once anything not committed is committed or taken out", h.short());
             if !back.is_empty() {
                 s += &format!(", which writes your {journal} back as these books hold it, the home's unchanged since they parted");
             } else if mine != home {
                 s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, `git show aside-{short}:{journal}`, into the home's, {journal}, by hand");
             }
             let lost = lost(root, &tip, &head);
+            let filed = repo::git_in(root, &["diff", "--name-only", "--no-renames", "--diff-filter=A", &base, &head, "--", "bills", "contracts", "corporate"]).unwrap_or_default();
+            let docs = if filed.lines().any(|f| !f.ends_with("/index")) { format!(". The documents they filed are on aside-{short}") } else { String::new() };
             if lost.is_empty() {
                 s += "; no change of the books is in them but the home's";
             } else {
-                s += &format!("; then make again what the home does not hold:\n  {}", lost.join("\n  "));
+                s += &format!("; then make again what the home does not hold, each as the books then stand: an id or a number said here is of the books kept aside, and the home's may be another's{docs}:\n  {}", lost.join("\n  "));
             }
         }
     }
     Some(s)
 }
 
-/// The changes `head` holds that `tip` does not: each line of its log the
-/// home's does not hold, as the command that makes it again; each commit
-/// that changes abo's files with no line, by its subject.
+/// The changes `head` holds that `tip` does not, oldest first: each said by
+/// what it did, its commit's subject, and not as its command, whose ids,
+/// numbers and paths are of books gone by; but for those undone since, and
+/// the undoing. A commit that changes abo's files with no line, by its
+/// subject too.
 fn lost(root: &Path, tip: &str, head: &str) -> Vec<String> {
     let log = |r: &str| repo::git_bytes(root, &format!("{r}:{}", crate::log::PATH)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let home = log(tip);
     let held: std::collections::BTreeSet<&str> = home.lines().collect();
-    let mine = log(head);
-    // A log's first line starts the books: none is made again.
-    let mut said: Vec<String> = mine
-        .lines()
-        .filter(|l| !held.contains(l))
-        .filter(|l| mine.lines().next() != Some(*l))
-        .map(|raw| match crate::log::Line::read(raw) {
-            Some(l) => format!("{} <{}>'s, of {}: {}", l.name, l.email, l.date, l.command),
-            None => format!("a line of the log: {raw}"),
-        })
-        .collect();
+    let undo = crate::command::shell(&["undo"]);
+    // Each with whether an undo after it takes it back.
+    let mut said: Vec<(bool, String)> = vec![];
     let commits = repo::git_in(root, &["rev-list", "--reverse", "--no-merges", &format!("{tip}..{head}")]).unwrap_or_default();
-    for c in commits.lines() {
-        if changes_ours(root, c) && !changed_log(root, c) {
-            let s = repo::git_in(root, &["log", "-1", "--format=%h %an: %s", c]).unwrap_or_default();
-            said.push(format!("commit {}, which changes abo's files with no line of the log: what it did, abo has not booked", s.trim()));
+    for c in commits.lines().filter(|c| changes_ours(root, c)) {
+        let about = |f: &str| repo::git_in(root, &["log", "-1", &format!("--format={f}"), c]).unwrap_or_default().trim().to_string();
+        if !changed_log(root, c) {
+            said.push((false, format!("commit {}, which changes abo's files with no line of the log: what it did, abo has not booked", about("%h %an: %s"))));
+            continue;
+        }
+        let mine = log(c);
+        let Some(last) = mine.lines().last().filter(|l| !held.contains(l)) else { continue };
+        match crate::log::Line::read(last) {
+            Some(l) if l.command == undo && said.last().is_some_and(|(back, _)| *back) => drop(said.pop()),
+            l => said.push((l.is_some_and(|l| l.command != undo), about("%an <%ae>, %as: %s"))),
         }
     }
-    said
+    said.into_iter().map(|(_, s)| s).collect()
 }
 
 fn changed(root: &Path, c: &str) -> Vec<String> {

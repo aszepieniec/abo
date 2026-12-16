@@ -2187,8 +2187,13 @@ impl Books {
             // All of it covered: the cost itself, every digit it has; a part,
             // its share to the places a payment books it at (`booked`).
             let share = if covered == own.amount.quantity.abs() { c.quantity.abs() } else { round(share, self.places(&c.commodity)) };
-            let difference = (took - share) * -d.sign;
-            if !difference.is_zero() && !at_cost.is_empty() {
+            // Less than a unit shown is what rounding leaves, and no payment
+            // books it; nor does paying again what came from no money account,
+            // a write-off, at the cost the debt was booked at.
+            let difference = round(took, self.places(&c.commodity)) - round(share, self.places(&c.commodity));
+            let difference = difference * -d.sign;
+            let paid = at_cost.iter().all(|(.., from)| matches!(class(from), "Assets" | "Liabilities"));
+            if !difference.is_zero() && !at_cost.is_empty() && paid {
                 out.push((debt, at_cost, Amount { quantity: took, commodity: c.commodity.clone() }, Amount { quantity: difference, commodity: c.commodity }));
             }
         }
