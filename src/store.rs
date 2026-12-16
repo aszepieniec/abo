@@ -26,6 +26,9 @@ pub struct Store {
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so; with its mend (MODEL.md §8).
     pub(crate) apart: Option<String>,
+    taken: Option<String>,
+    /// HEAD as the books were read from it, or as abo's change since left it.
+    at: std::cell::RefCell<String>,
 }
 
 /// The log, read: its text, as the commit of abo's it is read from holds
@@ -459,6 +462,7 @@ impl Store {
         if changing(&root)?.exists() {
             let _ = repo::lock(&root, false);
         }
+        let head = head_of(&root);
         // The log of the last commit of abo's that changed it (§8): the
         // log on disk is abo's file as any other, and a difference from it
         // one restore mends.
@@ -548,7 +552,31 @@ impl Store {
         if let Some((what, mend)) = converts(&root) {
             problems.push(format!("{what}; {mend}"));
         }
-        Ok(Store { root, books, problems, log, differ, synced: Default::default(), apart })
+        Ok(Store { root, books, problems, log, differ, synced: Default::default(), apart, taken: None, at: head.into() })
+    }
+
+    /// The books as their home was found before they were read
+    /// (`home::pull`): not reached, or taking no change of theirs, said first
+    /// of what is wrong. Either way no change is made of this reading: one
+    /// the home turns out to have taken may be the one being given again.
+    pub fn found(mut self, pulled: Option<crate::home::Pulled>) -> Store {
+        match pulled {
+            Some(crate::home::Pulled::Apart(why)) => {
+                match self.apart.is_some() {
+                    true => self.problems[0] = why.clone(),
+                    false => self.problems.insert(0, why.clone()),
+                }
+                self.apart = Some(why);
+            }
+            Some(crate::home::Pulled::Taken(said)) => self.taken = Some(said),
+            None => {}
+        }
+        self
+    }
+
+    /// A change of these books' that their home took, not heard then: said.
+    pub fn taken(&self) -> Option<&str> {
+        self.taken.as_deref()
     }
 
     /// The entries of the hand journal, each with what abo says of it: the
@@ -579,7 +607,7 @@ impl Store {
     /// Refused, nothing is written. None where the change changes nothing:
     /// no commit, no line.
     pub fn change(&mut self, op: &Op, also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
-        self.home()?;
+        self.ready()?;
         self.changeable()?;
         let n = model::apply(&self.books, op, today()?).map_err(|v| self.held(v))?;
         self.mends(&n)?;
@@ -602,7 +630,7 @@ impl Store {
     /// one undo takes back (G-O8): a bill paid when it came, a bill filed
     /// with its scan. With what each operation did, in turn.
     pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
-        self.home()?;
+        self.ready()?;
         self.changeable()?;
         let mut n = self.books.clone();
         let mut whats: Vec<String> = vec![];
@@ -968,7 +996,7 @@ impl Store {
         }
         let mut changes: Vec<(&[String], &str)> = before.iter().map(|(a, w)| (a.as_slice(), w.as_str())).collect();
         changes.push((&argv, what));
-        let commit = self.commit_as(&stamp, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
+        let commit = self.commit_as(logged.is_some(), &stamp, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
         let was = std::mem::replace(&mut self.books, n);
         if let Some(l) = logged {
             self.log.before = Some(was);
@@ -1023,7 +1051,7 @@ impl Store {
     /// removed as `removes` has it, committed with `msg`; empty where it
     /// changes nothing. Failed, the files are as they were, nothing staged.
     pub(crate) fn commit(&self, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
-        self.commit_as(&Stamp::now(&self.root)?, paths, puts, removes, exec, msg)
+        self.commit_as(false, &Stamp::now(&self.root)?, paths, puts, removes, exec, msg)
     }
 
     /// The books on their home's last commit, before a change (MODEL.md
@@ -1042,21 +1070,31 @@ impl Store {
                 *self = Store::open(&self.root)?;
                 n
             }
+            crate::home::Synced::Taken(said) => bail!("{said}"),
             _ => 0,
         };
         self.synced.set(true);
         Ok(n)
     }
 
-    /// As `home`, for a change whose books were read already: brought
-    /// forward, the change is not made, as it was made on books gone by.
+    /// As `home`, for a change whose books were read already: where they
+    /// moved on since, brought forward or changed by another, it is not
+    /// made, as its numbers, ids and files are of books gone by.
     fn ready(&self) -> Result<()> {
+        if let Some(why) = self.apart.as_ref().or(self.taken.as_ref()) {
+            bail!("{why}");
+        }
+        if *self.at.borrow() != head_of(&self.root) {
+            bail!("the books changed since they were read for this change, which is not made: do it again, on them as they are now");
+        }
         if self.synced.get() || crate::home::taken(&self.root).is_some() {
             self.synced.set(true);
             return Ok(());
         }
-        if let crate::home::Synced::Forward(n) = crate::home::sync(&self.root)? {
-            bail!("the books' home held {n} change{} these books did not, and they are brought forward to it now: run the command again, on them", if n == 1 { "" } else { "s" });
+        match crate::home::sync(&self.root)? {
+            crate::home::Synced::Forward(n) => bail!("the books' home held {n} change{} these books did not, and they are brought forward to it now; this change is not made: do it again, on them as they are now", if n == 1 { "" } else { "s" }),
+            crate::home::Synced::Taken(said) => bail!("{said}"),
+            _ => {}
         }
         self.synced.set(true);
         Ok(())
@@ -1070,8 +1108,11 @@ impl Store {
         let head = repo::git_in(&self.root, &["rev-parse", "HEAD"])?.trim().to_string();
         let tree = repo::git_in(&self.root, &["rev-parse", "HEAD^{tree}"])?;
         let _held = repo::Unstopped::new();
-        let commit = commit_tree(&self.root, &stamp, &head, tree.trim(), msg, &[])?;
-        crate::home::push(&self.root, &head)?;
+        begin(&self.root, "put", &Began::at(&self.root, &head), &[], &[])?;
+        let r = commit_tree(&self.root, &stamp, &head, tree.trim(), msg, &[], |began| begin(&self.root, "put", began, &[], &[]));
+        recover(&self.root)?;
+        let commit = r?;
+        self.at.replace(head_of(&self.root));
         Ok(commit)
     }
 
@@ -1093,11 +1134,12 @@ impl Store {
         paths.push(crate::log::PATH.into());
         let mut puts = puts.to_vec();
         puts.push((crate::log::PATH, log.as_bytes()));
-        self.commit_as(&stamp, &paths, &puts, removes, exec, &message(subject, &[(argv, subject)]))
+        self.commit_as(true, &stamp, &paths, &puts, removes, exec, &message(subject, &[(argv, subject)]))
     }
 
-    /// `commit`, signed with `stamp`.
-    fn commit_as(&self, stamp: &Stamp, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
+    /// `commit`, signed with `stamp`; with a `line` added to the log, or not.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_as(&self, line: bool, stamp: &Stamp, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], msg: &str) -> Result<String> {
         // No paths given to git is every path to git: the whole tree
         // added and committed, what it ignores too.
         anyhow::ensure!(!paths.is_empty(), "abo has nothing to commit; this is a bug in abo");
@@ -1113,10 +1155,11 @@ impl Store {
         let _ = std::fs::remove_dir_all(&aside_dir);
         let mut aside: Vec<(std::path::PathBuf, std::path::PathBuf)> = vec![];
         let head = repo::git_in(&self.root, &["rev-parse", "HEAD"])?.trim().to_string();
-        // Not stopped from here until the commit is made and sent to the
-        // home, or taken back (MODEL.md §8).
+        // Not stopped from here until the commit is made, or taken back
+        // (MODEL.md §8).
         let _held = repo::Unstopped::new();
-        begin(&self.root, "aside", &head, paths, &[])?;
+        let began = Began::at(&self.root, &head);
+        begin(&self.root, "aside", &began, paths, &[])?;
         let r = (|| -> Result<String> {
             // What goes, before what comes: on a computer that ignores
             // case, `Minutes/a` put as `minutes/a` is the same file, which
@@ -1146,9 +1189,11 @@ impl Store {
             // The directories writing makes, which taking it back takes out:
             // none that was there before, empty or not.
             let mut made: Vec<String> = puts.iter().flat_map(|(p, _)| Path::new(p).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty() && !self.root.join(d).exists()).map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>()).collect();
+            // And the files where there was none.
+            made.extend(puts.iter().map(|(p, _)| p.to_string()).filter(|p| !aside.iter().any(|(at, _)| *at == self.root.join(p))));
             made.sort();
             made.dedup();
-            begin(&self.root, "put", &head, paths, &made)?;
+            begin(&self.root, "put", &began, paths, &made)?;
             for (rel, bytes) in puts {
                 put(&self.root, rel, bytes)?;
                 // Its mode as the file it replaces had it; executable where
@@ -1166,58 +1211,56 @@ impl Store {
                     std::fs::set_permissions(self.root.join(rel), std::fs::Permissions::from_mode(0o755))?;
                 }
             }
-            // Each path as it is, never a pattern: a name may hold `*` or
-            // `[`; and added though .gitignore names it, as `contract~`.
-            let mut add = vec!["--literal-pathspecs", "add", "-A", "--force", "--"];
-            add.extend(paths.iter().map(String::as_str));
-            repo::git_in(&self.root, &add)?;
-            // Written back as the last commit has it, there is nothing to
-            // commit; its line of the log alone is no change.
-            let mut staged = vec!["--literal-pathspecs", "diff", "--cached", "--quiet", "--"];
-            staged.extend(paths.iter().map(String::as_str).filter(|p| *p != crate::log::PATH));
-            if repo::git_in(&self.root, &staged).is_ok() {
-                if paths.iter().any(|p| p == crate::log::PATH) {
-                    repo::git_in(&self.root, &["reset", "-q", "--", crate::log::PATH])?;
-                    match repo::git_bytes(&self.root, &format!("HEAD:{}", crate::log::PATH)) {
-                        Ok(b) => put(&self.root, crate::log::PATH, &b)?,
-                        Err(_) => std::fs::remove_file(self.root.join(crate::log::PATH))?,
-                    }
-                }
-                return Ok(String::new());
-            }
             // HEAD's tree with these paths as the disk holds them, in an
-            // index of its own: what else is staged stays so, as `git
+            // index of abo's own: what else is staged stays so, as `git
             // commit -- <paths>` leaves it.
-            let index = repo::git_in(&self.root, &["rev-parse", "--path-format=absolute", "--git-path", "abo-index"])?.trim().to_string();
-            let _ = std::fs::remove_file(&index);
-            let env = [("GIT_INDEX_FILE", index.clone())];
+            let index = in_git(&self.root, "abo-index").context("git names no place for abo's index")?;
+            cleared(&index);
+            let env = [("GIT_INDEX_FILE", index.to_string_lossy().into_owned())];
             let r = (|| -> Result<String> {
                 repo::git_env(&self.root, &["read-tree", &head], &env)?;
+                // Each path as it is, never a pattern: a name may hold `*` or
+                // `[`; and added though .gitignore names it, as `contract~`.
                 let mut add = vec!["--literal-pathspecs", "add", "-A", "--force", "--"];
                 add.extend(paths.iter().map(String::as_str));
                 repo::git_env(&self.root, &add, &env)?;
                 let tree = repo::git_env(&self.root, &["write-tree"], &env)?;
-                commit_tree(&self.root, stamp, &head, tree.trim(), msg, &env)
+                // Written back as the last commit has it, there is nothing to
+                // commit; its line of the log alone is no change.
+                // Not so `abo restore`, which adds no line: the log is what it
+                // may have to write.
+                let changed = repo::git_in(&self.root, &["diff-tree", "--name-only", "-r", "-z", &head, tree.trim()])?;
+                if changed.split('\0').all(|p| p.is_empty() || (line && p == crate::log::PATH)) {
+                    if !changed.is_empty() {
+                        match repo::git_bytes(&self.root, &format!("HEAD:{}", crate::log::PATH)) {
+                            Ok(b) => put(&self.root, crate::log::PATH, &b)?,
+                            Err(_) => std::fs::remove_file(self.root.join(crate::log::PATH))?,
+                        }
+                    }
+                    // Its files are as they are to be: kept.
+                    begin(&self.root, "kept", &began, paths, &[])?;
+                    return Ok(String::new());
+                }
+                commit_tree(&self.root, stamp, &head, tree.trim(), msg, &env, |began| begin(&self.root, "put", began, paths, &made))
             })();
-            let _ = std::fs::remove_file(&index);
+            cleared(&index);
             r
         })();
+        // The change is made once HEAD is moved to its commit: what is left is
+        // git's index, and what was moved aside, which `recover` does after
+        // a kill too. Not made, the files are put back as they were; where
+        // that fails, the next abo does it.
+        let after = recover(&self.root);
         let commit = match r {
             Ok(c) => c,
             Err(e) => {
-                // As it was: no file half written, nothing left staged; or,
-                // where that fails too, as it will be for the next abo.
-                if let Err(r) = recover(&self.root) {
-                    return Err(e.context(format!("and abo could not yet put the files back as they were ({r:#}); the next abo command does")));
-                }
-                return Err(e);
+                return Err(match after {
+                    Err(r) => e.context(format!("and abo could not yet put the files back as they were ({r:#}); the next abo command does")),
+                    Ok(_) => e,
+                })
             }
         };
-        end(&self.root, paths)?;
-        // Sent to the home before it is said made; refused there, taken back.
-        if !commit.is_empty() {
-            crate::home::push(&self.root, &head)?;
-        }
+        self.at.replace(head_of(&self.root));
         // A directory the change emptied goes, as git keeps none and undo
         // leaves none: each above a path taken out, while empty.
         for rel in paths.iter().filter(|p| !puts.iter().any(|(q, _)| q == *p) && !self.root.join(p).exists()) {
@@ -1380,75 +1423,36 @@ impl Store {
         }
         let before = self.log.before.clone().context("the last line of the log has nothing before it to go back to")?;
         let undone = model::undo(&self.books, &before).map_err(anyhow::Error::msg)?;
-        // In the way of the revert, as it would write it: taken out first,
-        // as nothing is lost by it.
-        let back: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty() && self.as_before(p)).map(String::from).collect();
-        for p in &back {
-            if repo::git_in(&self.root, &["ls-files", "--error-unmatch", "--literal-pathspecs", "--", p]).is_err() {
-                std::fs::remove_file(self.root.join(p))?;
-            }
-        }
         let stamp = Stamp::now(&self.root)?;
         let what = crate::log::undone(self.log.whats.last().map(String::as_str).unwrap_or_default());
         let touched: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
         // abo's files from the state undo gives: those it writes, and those
-        // the state before it wrote and it does not.
+        // the state before it wrote and it does not. Every other file the
+        // change wrote, as the commit before it holds it.
         let new = model::render(&undone);
         let old = model::render(&self.books);
-        let mut recorded = touched.clone();
-        recorded.extend(new.keys().chain(old.keys()).cloned());
-        recorded.push(crate::log::PATH.into());
-        recorded.sort();
-        recorded.dedup();
         let log = self.log_line(&stamp, None, &argv)?;
-        let head_full = repo::git_in(&self.root, &["rev-parse", "HEAD"])?.trim().to_string();
-        // Each file's mode, which git keeps only whether it is executable,
-        // put back as it was if the undo is taken back.
-        let modes: Vec<(PathBuf, std::fs::Permissions)> = recorded.iter().map(|p| self.root.join(p)).filter_map(|p| std::fs::symlink_metadata(&p).ok().filter(|m| m.is_file()).map(|m| (p, m.permissions()))).collect();
-        let _held = repo::Unstopped::new();
-        begin(&self.root, "undo", &head_full, &recorded, &[])?;
-        let r = (|| -> Result<()> {
-            // Reverted, not yet committed, then committed once, as every
-            // change is: a pre-commit hook that refuses refuses the whole
-            // undo, which is then taken back.
-            repo::git_env(&self.root, &["revert", "--no-commit", "HEAD"], &stamp.env())?;
-            for (k, v) in &new {
-                if std::fs::read(self.root.join(k)).ok().as_deref() != Some(v.as_bytes()) {
-                    put(&self.root, k, v.as_bytes())?;
+        let mut puts: Vec<(String, Vec<u8>)> = new.iter().filter(|(k, v)| std::fs::read(self.root.join(k)).ok().as_deref() != Some(v.as_bytes())).map(|(k, v)| (k.clone(), v.as_bytes().to_vec())).collect();
+        let mut gone: Vec<String> = old.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
+        let mut exec = vec![];
+        for p in touched.iter().filter(|p| !new.contains_key(*p) && !old.contains_key(*p) && *p != crate::log::PATH) {
+            match repo::git_bytes(&self.root, &format!("HEAD~1:{p}")) {
+                Ok(b) => {
+                    puts.push((p.clone(), b));
+                    if repo::git_in(&self.root, &["--literal-pathspecs", "ls-tree", "HEAD~1", "--", p])?.starts_with("100755") {
+                        exec.push(p.clone());
+                    }
                 }
+                Err(_) => gone.push(p.clone()),
             }
-            for k in old.keys().filter(|k| !new.contains_key(*k)) {
-                let _ = std::fs::remove_file(self.root.join(k));
-            }
-            put(&self.root, crate::log::PATH, log.as_bytes())?;
-            let mut add = vec!["--literal-pathspecs", "add", "-A", "--force", "--"];
-            let mut ours: Vec<&str> = new.keys().chain(old.keys()).map(String::as_str).filter(|k| self.root.join(k).exists() || repo::git_in(&self.root, &["ls-files", "--error-unmatch", "--literal-pathspecs", "--", k]).is_ok()).collect();
-            ours.push(crate::log::PATH);
-            ours.sort();
-            ours.dedup();
-            add.extend(ours);
-            repo::git_in(&self.root, &add)?;
-            repo::git_env(&self.root, &["commit", "-q", "-m", &message(&what, &[(&argv, &what)])], &stamp.env())?;
-            mark(&self.root)?;
-            Ok(())
-        })();
-        // Sent to the home before it is said made; refused there, taken back.
-        let r = r.and_then(|()| {
-            end(&self.root, &recorded)?;
-            crate::home::push(&self.root, &head_full)
-        });
-        if let Err(e) = r {
-            // As it was: git's own way first, then each path the change
-            // touched as HEAD has it, and none HEAD has not.
-            if let Err(r) = recover(&self.root) {
-                return Err(e.context(format!("and abo could not yet put the files back as they were ({r:#}); the next abo command does")));
-            }
-            for (p, m) in modes {
-                let _ = std::fs::set_permissions(p, m);
-            }
-            return Err(e);
         }
-        let commit = repo::git_in(&self.root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
+        gone.retain(|p| self.root.join(p).exists() || repo::git_in(&self.root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]).is_ok());
+        puts.push((crate::log::PATH.into(), log.into_bytes()));
+        let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
+        paths.sort();
+        paths.dedup();
+        let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+        let commit = self.commit_as(true, &stamp, &paths, &puts, &gone, &exec, &message(&what, &[(&argv, &what)]))?;
         *self = Store::open(&self.root)?;
         Ok(commit)
     }
@@ -1913,22 +1917,17 @@ pub fn overwritten() -> Vec<String> {
 /// with it (MODEL.md §5.4).
 pub const LAST: &str = "refs/abo/last";
 
-/// HEAD recorded as abo's last commit, once abo has made it.
-fn mark(root: &Path) -> Result<()> {
-    // A clone has its home's last commit for that.
-    if !crate::home::is_own(root) {
-        return Ok(());
-    }
-    repo::git_in(root, &["update-ref", LAST, "HEAD"]).map(drop)
-}
-
 /// The tree `tree` committed on `head` with `msg`, as `git commit` commits
 /// it: its pre-commit hook run first, with the index `env` names, which may
-/// refuse it, and its post-commit hook after. In books that are their own
-/// home, abo's last commit is moved to it before HEAD is (MODEL.md §5.4):
-/// stopped between, HEAD is behind abo's last commit, as after a reset,
-/// never past it. Its short hash.
-fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, env: &[(&str, String)]) -> Result<String> {
+/// refuse it, and its post-commit hook after. `record` is given what
+/// `recover` needs, the commit among it, before any ref moves.
+///
+/// The change is made at one instant. In books that are their own home, git
+/// moves HEAD and abo's last commit together (MODEL.md §5.4). In a clone,
+/// the home takes the commit (`home::send`), and HEAD follows it: stopped
+/// between, these books are behind their home, as after a teammate's change.
+/// Its short hash.
+fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, env: &[(&str, String)], record: impl FnOnce(&Began) -> Result<()>) -> Result<String> {
     repo::git_env(root, &["hook", "run", "--ignore-missing", "pre-commit"], env)?;
     // As `git commit -m` writes it: each line without the blanks it ends
     // in, no blank line first or last, nor two in a row.
@@ -1943,12 +1942,115 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
     }
     let msg = lines.join("\n") + "\n";
     let c = repo::git_env(root, &["commit-tree", tree, "-p", head, "-m", &msg], &stamp.env())?.trim().to_string();
+    record(&Began { new: Some(c.clone()), ..Began::at(root, head) })?;
+    let sent = crate::home::send(root, &c)?;
+    let mut refs = String::from("start\n");
     if crate::home::is_own(root) {
-        repo::git_in(root, &["update-ref", LAST, &c])?;
+        refs += &format!("update {LAST} {c}\n");
     }
-    repo::git_in(root, &["update-ref", "-m", &format!("commit: {}", lines.first().copied().unwrap_or_default()), "HEAD", &c, head])?;
+    refs += &format!("update HEAD {c} {head}\n");
+    if sent {
+        refs += &format!("delete {}\n", crate::home::SENT);
+    }
+    refs += "prepare\ncommit\n";
+    let moved = repo::git_input(root, &["update-ref", "-m", &format!("commit: {}", lines.first().copied().unwrap_or_default()), "--stdin"], &[], refs.as_bytes());
+    // A git stopped once it had moved them says it failed: HEAD says.
+    if let Err(e) = moved.map(drop).or_else(|e| if head_of(root) == c { Ok(()) } else { Err(e) }) {
+        return Err(match sent {
+            true => e.context("the books' home took the change, and it is made; these books could not follow it, and the next abo brings them forward to it"),
+            false => e,
+        });
+    }
     let _ = repo::git_in(root, &["hook", "run", "--ignore-missing", "post-commit"]);
-    Ok(repo::git_in(root, &["rev-parse", "--short", &c])?.trim().to_string())
+    Ok(repo::git_in(root, &["rev-parse", "--short", &c]).map_or_else(|_| c[..7].to_string(), |s| s.trim().to_string()))
+}
+
+/// HEAD's commit, whole; empty where it has none.
+fn head_of(root: &Path) -> String {
+    repo::git_in(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default()
+}
+
+/// A file of abo's in git's directory taken out, with the lock a git killed
+/// over it left: abo's alone, and one abo at a time holds the books.
+fn cleared(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    let mut lock = p.as_os_str().to_owned();
+    lock.push(".lock");
+    let _ = std::fs::remove_file(lock);
+}
+
+/// git's index changed by `with`, in a copy of abo's own (the environment it
+/// is given), which then takes its place at once. git's lock on it is taken
+/// as git takes it, but as a link to abo's copy: left by a kill, `recover`
+/// knows it for abo's.
+fn staged(root: &Path, with: impl FnOnce(&[(&str, String)]) -> Result<()>) -> Result<()> {
+    in_copy(root, true, with)
+}
+
+/// `with` run on a copy of git's index, refreshed or changed there, which
+/// takes the index's place where `keep`.
+pub(crate) fn in_copy(root: &Path, keep: bool, with: impl FnOnce(&[(&str, String)]) -> Result<()>) -> Result<()> {
+    let at = |n: &str| in_git(root, n).context("git names no place for its index");
+    let (index, mine, lock) = (at("index")?, at("abo-staging")?, at("index.lock")?);
+    cleared(&mine);
+    if index.exists() {
+        std::fs::copy(&index, &mine)?;
+        // Its time too: by it git tells which files it has to read again.
+        std::fs::File::options().write(true).open(&mine)?.set_modified(std::fs::metadata(&index)?.modified()?)?;
+    }
+    let r = with(&[("GIT_INDEX_FILE", mine.to_string_lossy().into_owned())]).and_then(|()| {
+        if !keep {
+            return Ok(());
+        }
+        std::fs::hard_link(&mine, &lock).with_context(|| format!("another git holds the books' index, or one stopped left {}; where no git is running, take that file out", lock.display()))?;
+        std::fs::rename(&lock, &index).context("git's index could not be written")
+    });
+    cleared(&mine);
+    r
+}
+
+/// git's index made as HEAD holds `paths`.
+fn as_head(root: &Path, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    staged(root, |env| {
+        // Taken out first, so that git reads each file again: one whose size
+        // is another than its entry says, it takes for changed unread.
+        for mut git in [vec!["update-index", "--force-remove", "--"], vec!["--literal-pathspecs", "reset", "-q", "--"]] {
+            git.extend(paths.iter().map(String::as_str));
+            repo::git_env(root, &git, env)?;
+        }
+        // So that a git that only compares times sees no change in them.
+        let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
+        Ok(())
+    })
+}
+
+/// HEAD brought forward from `old` to `new`, which is after it, and the files
+/// with it: refused, nothing changed, where a file changed or not committed
+/// is in the way. Stopped half way, `recover` ends it.
+pub(crate) fn forward(root: &Path, old: &str, new: &str) -> Result<()> {
+    // What writing the files would meet, before any is written.
+    in_copy(root, false, |env| {
+        let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
+        repo::git_env(root, &["read-tree", "-n", "-m", "-u", old, new], env).map(drop)
+    })?;
+    follow(root, old, new, || {
+        repo::git_in(root, &["update-ref", "-m", "abo: brought forward", "HEAD", new, old]).map(drop).or_else(|e| if head_of(root) == new { Ok(()) } else { Err(e) })
+    })
+}
+
+/// HEAD moved by `refs` from `old` to `new`, then the files that differ
+/// between them written as `new` holds them, recorded first: stopped
+/// anywhere, `recover` writes them as HEAD, moved or not, holds them.
+pub(crate) fn follow(root: &Path, old: &str, new: &str, refs: impl FnOnce() -> Result<()>) -> Result<()> {
+    let paths: Vec<String> = repo::git_in(root, &["diff-tree", "--name-only", "--no-renames", "-r", "-z", old, new])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    let _held = repo::Unstopped::new();
+    begin(root, "forward", &Began::at(root, old), &paths, &[])?;
+    let r = refs();
+    recover(root)?;
+    r
 }
 
 /// The books `init` opens: the configuration, the accounts it names and a
@@ -1964,17 +2066,13 @@ pub fn opening(config: model::Config) -> Books {
 
 /// Open new books in `dir`, as `opening`, logged as `argv`.
 pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>, argv: Vec<String>) -> Result<String> {
-    // In an empty directory, as the web's opening form opens them; else in a new one.
-    let made = !dir.exists();
-    if !made && std::fs::read_dir(dir)?.next().is_some() {
-        bail!("{} already exists; choose another name, or move it out of the way", dir.display());
-    }
     let b = opening(config);
     let v = model::check(&b);
     if !v.is_empty() {
         return Err(Refused(v).into());
     }
-    let r = (|| -> Result<String> {
+    // In an empty directory, as the web's opening form opens them; else in a new one.
+    opened(dir, |dir| {
         for (rel, text) in model::render(&b) {
             put(dir, &rel, text.as_bytes())?;
         }
@@ -2001,26 +2099,51 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         repo::git_env(dir, &["commit", "-q", "-m", &message(&what, &[(&argv, &what)])], &stamp.env())?;
         // New books are their own home (MODEL.md §8).
         crate::home::own(dir, Some("master"));
-        mark(dir)?;
+        repo::git_in(dir, &["update-ref", LAST, "HEAD"])?;
         Ok(repo::git_in(dir, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
-    })();
-    if r.is_err() {
-        as_it_was(dir, made);
-    }
-    r
+    })
 }
 
-/// A directory books were refused in, as it was: gone if made for them,
-/// else empty again.
-fn as_it_was(dir: &Path, made: bool) {
-    if made {
-        let _ = std::fs::remove_dir_all(dir);
-    } else if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let _ = if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+/// The start of the name of the directory new books are made in, within the
+/// one they are opened in.
+const NEW: &str = ".abo-new-";
+
+/// Whether `dir` is there and holds nothing, but for what an abo stopped as
+/// it opened books there left.
+pub fn vacant(dir: &Path) -> Result<bool> {
+    Ok(std::fs::read_dir(dir)?.flatten().all(|e| e.file_name().to_string_lossy().starts_with(NEW)))
+}
+
+/// Books opened in `dir`, empty or not yet there, as `make` makes them in the
+/// directory it is given, within it. They are there at one instant, when
+/// their `.git` is moved to `dir`, which holds every file (`recover` writes
+/// them out of it); before it, and refused, there are none.
+fn opened<T>(dir: &Path, make: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let made = !dir.exists();
+    if !made && !vacant(dir)? {
+        bail!("{} holds something already: books are opened in an empty directory, or a new one", dir.display());
+    }
+    std::fs::create_dir_all(dir)?;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let _ = std::fs::remove_dir_all(e.path());
+    }
+    let new = dir.join(format!("{NEW}{}", std::process::id()));
+    let r = (|| -> Result<T> {
+        std::fs::create_dir(&new)?;
+        let t = make(&new)?;
+        begin(&new, "opened", &Began::at(&new, &head_of(&new)), &[], &[])?;
+        let _held = repo::Unstopped::new();
+        std::fs::rename(new.join(".git"), dir.join(".git")).context("the books could not be moved into place")?;
+        recover(dir)?;
+        Ok(t)
+    })();
+    if r.is_err() && !dir.join(".git").exists() {
+        let _ = std::fs::remove_dir_all(&new);
+        if made {
+            let _ = std::fs::remove_dir(dir);
         }
     }
+    r
 }
 
 /// Whether the books at `root` may be taken in from elsewhere: read with no
@@ -2052,11 +2175,7 @@ fn plain(root: &Path, rev: &str) -> Result<()> {
 /// are, with `author` set in the clone as `init` sets it, for whoever
 /// changes them here. Refused, the directory is left as it was.
 pub fn import(dir: &Path, bundle: &Path, author: Option<(String, String)>) -> Result<()> {
-    let made = !dir.exists();
-    if !made && std::fs::read_dir(dir)?.next().is_some() {
-        bail!("{} already holds something; books are opened from a file only in an empty directory", dir.display());
-    }
-    let r = (|| -> Result<()> {
+    opened(dir, |dir| {
         let to = dir.to_str().context("the directory's name is not text")?;
         repo::git_in(dir.parent().unwrap_or(Path::new(".")), &["clone", "-q", "--", &bundle.display().to_string(), to])
             .map_err(|_| anyhow::anyhow!("the file is not a copy of books, as Download the books makes one; books are brought up to date only from such a file"))?;
@@ -2073,11 +2192,7 @@ pub fn import(dir: &Path, bundle: &Path, author: Option<(String, String)>) -> Re
         }
         Stamp::now(dir).map_err(|_| NoIdentity)?;
         sound(dir)
-    })();
-    if r.is_err() {
-        as_it_was(dir, made);
-    }
-    r
+    })
 }
 
 /// What a newer copy of the books made of these (`Store::update`).
@@ -2089,15 +2204,15 @@ pub enum Update {
     Older,
     /// Brought forward by this many changes.
     Newer(usize),
-    /// Each holds changes the other does not: nothing taken in. The file's
-    /// are kept at `IMPORTED`, to merge on the command line.
+    /// Each holds changes the other does not: nothing taken in.
     Diverged(Diverged),
 }
 
-/// These books and a file of them went apart (`Update::Diverged`): merged by
-/// hand, on the command line, in the books' directory. With the changes
+/// These books and a file of them went apart (`Update::Diverged`): books have
+/// one history, and no merge of two is read (MODEL.md §8). With the changes
 /// each holds that the other does not, oldest first, each as `day · who ·
-/// what`, so whoever looks can judge what merging means.
+/// what`: those the file alone holds are made again here, by whoever knows
+/// what they are, each as the books are now.
 #[derive(Debug, PartialEq)]
 pub struct Diverged {
     pub root: PathBuf,
@@ -2105,23 +2220,15 @@ pub struct Diverged {
     pub file: Vec<String>,
 }
 
-impl Diverged {
-    /// The commands that merge them.
-    pub fn commands(&self) -> String {
-        format!("cd {}\ngit merge {IMPORTED}\n# mend what clashes, then\ngit commit\nabo check", crate::command::shell(&[self.root.to_str().unwrap_or_default()]).trim_start_matches("abo "))
-    }
-}
-
 impl std::fmt::Display for Diverged {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "these books and the file each hold changes the other does not, so nothing was taken in; merge them on the command line:\n{}", self.commands())
+        write!(f, "these books and the file each hold changes the other does not, so nothing was taken in. Make the changes only the file holds again here, each as these books are now:\n  {}", self.file.join("\n  "))
     }
 }
 
 impl std::error::Error for Diverged {}
 
-/// Where a copy of the books taken in is kept, to merge by hand when it
-/// and these went apart.
+/// Where a copy of the books taken in is kept.
 pub const IMPORTED: &str = "refs/abo/imported";
 
 impl Store {
@@ -2151,11 +2258,12 @@ impl Store {
         }
         plain(&self.root, &new)?;
         let n = git(&["rev-list", "--count", &format!("{head}..{new}")])?.trim().parse().unwrap_or(0);
-        git(&["merge", "-q", "--ff-only", IMPORTED])?;
-        if let Err(e) = sound(&self.root) {
-            git(&["reset", "-q", "--hard", &head])?;
-            return Err(e);
-        }
+        // Checked in a directory of their own, before these are changed.
+        let tried = Gone(self.root.join(".abo/incoming"));
+        let _ = std::fs::remove_dir_all(&tried.0);
+        let who = Stamp::now(&self.root).map_err(|_| NoIdentity)?;
+        import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
+        forward(&self.root, &head, &new)?;
         *self = Store::open(&self.root)?;
         Ok(Update::Newer(n))
     }
@@ -2219,15 +2327,33 @@ fn changing(root: &Path) -> Result<PathBuf> {
     Ok(if git.is_dir() { git.join("abo-changing") } else { root.join(repo::git_in(root, &["rev-parse", "--git-path", "abo-changing"])?.trim()) })
 }
 
+/// Where the refs stood as a change began, and its commit, once there is one.
+struct Began {
+    head: String,
+    /// abo's last commit, in books that are their own home.
+    last: Option<String>,
+    new: Option<String>,
+}
+
+impl Began {
+    fn at(root: &Path, head: &str) -> Began {
+        let last = repo::git_in(root, &["rev-parse", "--verify", "-q", LAST]).ok().map(|h| h.trim().to_string());
+        Began { head: head.into(), last, new: None }
+    }
+}
+
 /// Records that `paths` are being changed, as `kind`: `aside` while what is
 /// there is moved aside, `put` once all is and what comes is written, with
-/// the directories it `made`; `undo` for a revert. Written whole or not at
-/// all: the kind, the commit, each path, then after an empty one, which no
-/// path is, each directory made.
-fn begin(root: &Path, kind: &str, head: &str, paths: &[String], made: &[String]) -> Result<()> {
+/// what it `made`, files and directories that were not there; `kept` where what was written is to stay though
+/// nothing is committed; `forward` where HEAD moves to a commit there
+/// already; `opened` for new books. Written whole or not at all: the kind,
+/// where the refs stood, each path, then after an empty one, which no path
+/// is, each file and directory made.
+fn begin(root: &Path, kind: &str, began: &Began, paths: &[String], made: &[String]) -> Result<()> {
     let at = changing(root)?;
     let tmp = at.with_extension("tmp");
-    let mut s = format!("{kind}\0{head}");
+    let or = |o: &Option<String>| o.clone().unwrap_or_else(|| "-".into());
+    let mut s = format!("{kind}\0{} {} {}", began.head, or(&began.last), or(&began.new));
     for p in paths {
         s.push('\0');
         s.push_str(p);
@@ -2251,65 +2377,139 @@ fn aside_of(root: &Path, i: usize, rel: &str) -> Option<PathBuf> {
     [root.join(".abo/aside").join(i.to_string()), at.with_file_name(format!(".{name}.abo-aside-{i}~"))].into_iter().find(|a| std::fs::symlink_metadata(a).is_ok())
 }
 
-/// The change recorded by `begin` taken back, or only tidied away where it
-/// was committed; nothing recorded, nothing done. Each file put back as it
-/// was: what was moved aside put back, and what was written in its place
-/// taken out; an undo called off as git calls a revert off, each path it
-/// touched as the last commit has it. True when something was taken back.
-/// Failed — another git holding the index, say — the record stays, for the
-/// next abo to try again.
+/// The change recorded by `begin` ended: taken back where HEAD is the commit
+/// it began on, else what was left of it done; nothing recorded, nothing
+/// done. Taken back, each file is as it was: what was moved aside put back,
+/// what was written in its place taken out, and abo's last commit as it
+/// stood. Made, git's index is as HEAD has its paths. True when something
+/// was taken back. Failed, the record stays, for the next abo to try again;
+/// stopped, what it did is done again.
 pub(crate) fn recover(root: &Path) -> Result<bool> {
     let at = changing(root)?;
     let Ok(s) = std::fs::read_to_string(&at) else { return Ok(false) };
     let mut parts = s.split('\0');
-    let (kind, head) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let (kind, refs) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
     let rest: Vec<String> = parts.map(String::from).collect();
     let (paths, made) = match rest.iter().position(String::is_empty) {
         Some(i) => (rest[..i].to_vec(), rest[i + 1..].to_vec()),
         None => (rest, vec![]),
     };
-    let now = repo::git_in(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    // An abo before this one recorded HEAD alone.
+    let mut refs = refs.split(' ').map(|r| Some(r).filter(|r| *r != "-"));
+    let before = refs.clone().count() == 1;
+    let (head, last, new) = (refs.next().flatten().unwrap_or_default(), refs.next().flatten(), refs.next().flatten());
+    let now = head_of(root);
+    if kind == "opened" {
+        // The books are there, in `.git`: their files written out of it.
+        repo::git_in(root, &["checkout-index", "-q", "-a", "-f"])?;
+        staged(root, |env| {
+            let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
+            Ok(())
+        })?;
+        for e in std::fs::read_dir(root)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(NEW)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+        std::fs::remove_file(&at)?;
+        return Ok(false);
+    }
     let undone = now == head;
-    if undone && kind == "undo" {
-        let _ = repo::git_in(root, &["revert", "--abort"]);
-        let held: Vec<&str> = paths.iter().map(String::as_str).filter(|p| repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{p}")]).is_ok()).collect();
-        if !held.is_empty() {
-            let mut restore = vec!["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"];
-            restore.extend(held.iter().copied());
-            repo::git_in(root, &restore)?;
-        }
-        for p in paths.iter().filter(|p| !held.contains(&p.as_str())) {
-            repo::git_in(root, &["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", p])?;
-            let _ = std::fs::remove_file(root.join(p));
-        }
-    } else if undone && !paths.is_empty() {
-        let mut reset = vec!["--literal-pathspecs", "reset", "-q", "--"];
-        reset.extend(paths.iter().map(String::as_str));
-        repo::git_in(root, &reset)?;
-        for (i, p) in paths.iter().enumerate() {
-            let here = root.join(p);
-            // Once all is aside, what is at a path was written there.
-            if kind == "put" && std::fs::symlink_metadata(&here).is_ok_and(|m| !m.is_dir()) {
-                std::fs::remove_file(&here)?;
-            }
-            if let Some(a) = aside_of(root, i, p) {
-                // A directory a put made where a file was, emptied above.
-                let _ = std::fs::remove_dir(&here);
-                if let Some(d) = here.parent() {
-                    std::fs::create_dir_all(d)?;
-                }
-                std::fs::rename(&a, &here)?;
-            }
-        }
-        // The directories writing made, emptied above, deepest first.
-        let mut made = made;
-        made.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
-        for d in &made {
-            let _ = std::fs::remove_dir(root.join(d));
+    if let Some(new) = new {
+        // The two refs move together; a kill between them parts them.
+        let held = repo::git_in(root, &["rev-parse", "--verify", "-q", LAST]).ok().map(|h| h.trim().to_string());
+        if undone && held.as_deref() == Some(new) {
+            match last {
+                Some(l) => repo::git_in(root, &["update-ref", LAST, l])?,
+                None => repo::git_in(root, &["update-ref", "-d", LAST])?,
+            };
+        } else if now == new && last.is_some() && held.as_deref() == last {
+            repo::git_in(root, &["update-ref", LAST, new])?;
         }
     }
+    if kind == "undo" || kind == "forward" {
+        // Each path as HEAD has it, whichever of the two it is. `undo`, of an
+        // abo before this one, reverted with git.
+        if kind == "undo" && undone {
+            let _ = repo::git_in(root, &["revert", "--abort"]).or_else(|_| repo::git_in(root, &["revert", "--quit"]));
+        }
+        if kind == "forward" || undone {
+            let held: Vec<&str> = paths.iter().map(String::as_str).filter(|p| repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{p}")]).is_ok()).collect();
+            // What goes before what comes: a file may take a directory's place.
+            for p in paths.iter().filter(|p| !held.contains(&p.as_str())) {
+                let _ = std::fs::remove_file(root.join(p));
+                for d in Path::new(p).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+                    if std::fs::remove_dir(root.join(d)).is_err() {
+                        break;
+                    }
+                }
+            }
+            as_head(root, &paths)?;
+            if !held.is_empty() {
+                let mut out = vec!["checkout-index", "-q", "-f", "--"];
+                out.extend(held.iter().copied());
+                repo::git_in(root, &out)?;
+                as_head(root, &paths)?;
+            }
+        }
+    } else if undone && kind != "kept" && !paths.is_empty() {
+        // What writing made, each file where there was none and each
+        // directory, deepest first; then what was there, in its place at once.
+        let mut made = made;
+        if before && kind == "put" {
+            made.extend(paths.iter().enumerate().filter(|(i, p)| aside_of(root, *i, p).is_none() && repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{p}")]).is_err()).map(|(_, p)| p.clone()));
+        }
+        made.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
+        for d in made.iter().map(|d| root.join(d)) {
+            let _ = std::fs::remove_file(&d).or_else(|_| std::fs::remove_dir(&d));
+        }
+        for (i, p) in paths.iter().enumerate() {
+            let Some(a) = aside_of(root, i, p) else { continue };
+            let here = root.join(p);
+            if let Some(d) = here.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::rename(&a, &here)?;
+        }
+        as_head(root, &paths)?;
+    } else {
+        as_head(root, &paths)?;
+    }
     end(root, &paths)?;
-    Ok(undone)
+    Ok(undone && kind != "kept" && kind != "forward")
+}
+
+/// `recover`, of a change whose abo was killed: what it ran may still be
+/// ending, or have left its locks.
+pub(crate) fn recover_killed(root: &Path) -> Result<bool> {
+    let at = changing(root)?;
+    let Ok(began) = std::fs::metadata(&at).and_then(|m| m.modified()) else { return Ok(false) };
+    // ponytail: a moment, not a wait on the git itself, whose number is not
+    // kept; hold the books' lock in it too if one ever outlives this.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let branch = repo::git_in(root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    let refs = ["HEAD", branch.trim(), LAST, crate::home::SENT, "packed-refs"];
+    // A ref's lock made since the change began, and held for longer than git
+    // holds one.
+    let locks: Vec<PathBuf> = refs.iter().filter(|r| !r.is_empty()).filter_map(|r| in_git(root, &format!("{r}.lock"))).collect();
+    let left = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|m| m >= began);
+    for _ in 0..20 {
+        if !locks.iter().any(left) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for p in locks.iter().filter(|p| left(p)) {
+        let _ = std::fs::remove_file(p);
+    }
+    // The index's, where it is abo's copy (`staged`).
+    if let (Some(mine), Some(lock)) = (in_git(root, "abo-staging"), in_git(root, "index.lock")) {
+        if std::fs::read(&mine).is_ok_and(|m| std::fs::read(&lock).is_ok_and(|l| l == m)) {
+            let _ = std::fs::remove_file(&lock);
+        }
+    }
+    for p in ["abo-index", "abo-staging"].iter().filter_map(|n| in_git(root, n)) {
+        cleared(&p);
+    }
+    recover(root)
 }
 
 /// The change recorded by `begin` done with: what is aside, the last

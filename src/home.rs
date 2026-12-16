@@ -5,7 +5,7 @@
 //! home takes no other history.
 
 use crate::repo;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use std::path::{Path, PathBuf};
 
 /// The key of git's configuration that makes books their own home, set to
@@ -15,6 +15,8 @@ const KEY: &str = "abo.home";
 const BRANCH: &str = "abo.branch";
 /// The ref a bare home of abo's holds, which its clones look for.
 const BARE: &str = "refs/abo/home";
+/// The commit last sent to the home, until it is known whether it was taken.
+pub const SENT: &str = "refs/abo/sent";
 /// The push option an earlier build had books that are their own home send
 /// with every push: taken out where it is set.
 const FROM_OWN: &str = "abo-home=self";
@@ -200,6 +202,10 @@ pub enum Synced {
     Same,
     /// HEAD was behind it, and is brought forward by this many commits.
     Forward(usize),
+    /// Brought forward, and by a change of these books' own, which the home
+    /// took and was not heard to: said, as whoever made it was told that it
+    /// was not known.
+    Taken(String),
 }
 
 fn rev(root: &Path, r: &str) -> Option<String> {
@@ -212,7 +218,8 @@ fn below(root: &Path, a: &str, b: &str) -> bool {
 
 /// Before a change: the home's branch fetched, and HEAD brought forward to
 /// its last commit where HEAD is behind it. Refused, with the mend, where
-/// the home cannot be reached or HEAD holds a commit it does not.
+/// the home cannot be reached or HEAD holds a commit it does not. A change
+/// sent before whose answer was not heard is settled here (`send`).
 pub fn sync(root: &Path) -> Result<Synced> {
     let h = match judge(root).map_err(anyhow::Error::msg)? {
         Setup::Own(b) => {
@@ -225,20 +232,28 @@ pub fn sync(root: &Path) -> Result<Synced> {
     repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(|e| anyhow::anyhow!(unreached(&h, e)))?;
     let head = rev(root, "HEAD").unwrap_or_default();
     let Some(tip) = rev(root, &h.tracking) else { bail!("the books' home, {}, holds no such branch: push the books there first, `git push -u {} HEAD`", h.named(), h.remote) };
+    let sent = rev(root, SENT).filter(|c| *c != head && below(root, c, &tip));
+    let settled = || git(root, &["update-ref", "-d", SENT]);
     if head == tip {
+        settled();
         return Ok(Synced::Same);
     }
     if !below(root, &head, &tip) {
         bail!("{}", apart(root, &h).unwrap_or_else(|| "these books are not as their home holds them".into()));
     }
     let n = repo::git_in(root, &["rev-list", "--count", &format!("{head}..{tip}")])?.trim().parse().unwrap_or(0);
-    if let Err(e) = repo::git_in(root, &["merge", "-q", "--ff-only", &tip]) {
+    if let Err(e) = crate::store::forward(root, &head, &tip) {
         bail!(
             "the books' home, {}, holds {n} commit{} these books do not yet, and git does not bring {} in over a change not committed here ({e:#}): take the change out of each file git names (abo's own files abo writes again, `git checkout -- <file>`), or commit it, and run the command again",
             h.named(),
             if n == 1 { "" } else { "s" },
             if n == 1 { "it" } else { "them" }
         );
+    }
+    settled();
+    if let Some(c) = sent {
+        let what = git(root, &["log", "-1", "--format=%s", &c]).unwrap_or_default();
+        return Ok(Synced::Taken(format!("\"{what}\" is made: the books' home, {}, took it, though its answer was not heard then, and these books hold it now. Nothing else is done: give the command again only if it is to be made once more", h.named())));
     }
     Ok(Synced::Forward(n))
 }
@@ -250,6 +265,7 @@ static SYNCED: std::sync::Mutex<Option<(PathBuf, usize)>> = std::sync::Mutex::ne
 pub fn synced(root: &Path) -> Result<()> {
     let n = match sync(root)? {
         Synced::Forward(n) => n,
+        Synced::Taken(said) => bail!("{said}"),
         _ => 0,
     };
     *SYNCED.lock().unwrap_or_else(|e| e.into_inner()) = Some((root.to_path_buf(), n));
@@ -266,32 +282,65 @@ pub fn taken(root: &Path) -> Option<usize> {
     }
 }
 
-/// After a change's commit: sent to the home. Refused there, or not sent,
-/// the commit is taken back, as HEAD was `before`, and the change refused.
-pub fn push(root: &Path, before: &str) -> Result<()> {
-    let Some(h) = of(root).filter(|_| !is_own(root)) else { return Ok(()) };
-    let to = format!("HEAD:{}", h.branch);
+/// What `pull` found to say.
+#[derive(Clone, Debug)]
+pub enum Pulled {
+    /// `Synced::Taken`.
+    Taken(String),
+    /// The home not reached, or a setup or a history it does not take: the
+    /// books are as last fetched, and take no change.
+    Apart(String),
+}
+
+/// The books at `root` read from their home, before they are read here: a
+/// clone brought forward to it. What there is to say of it, if anything.
+pub fn pull(root: &Path) -> Option<Pulled> {
+    match sync(root) {
+        Ok(Synced::Taken(said)) => Some(Pulled::Taken(said)),
+        Ok(_) => None,
+        Err(e) => Some(Pulled::Apart(format!("{e:#}"))),
+    }
+}
+
+/// A change's commit `c`, made in git's store alone, sent to the home: made
+/// once the home holds it. False where the books are their own home, and
+/// nothing is sent. Refused by the home, the change is not made. Where the
+/// home fell silent, it is asked again; and where it cannot be, whether it
+/// took the change is not known, and said so: `SENT` keeps `c`, and the next
+/// `sync` settles it.
+pub(crate) fn send(root: &Path, c: &str) -> Result<bool> {
+    if is_own(root) {
+        return Ok(false);
+    }
+    // Neither: never taken for books that are their own home, whose change
+    // would be made here alone.
+    let h = of(root).context("abo could not read which home these books have, so the change is not made; run the command again")?;
+    repo::git_in(root, &["update-ref", SENT, c])?;
+    let to = format!("{c}:{}", h.branch);
     let out = repo::git().current_dir(root).args(["push", "-q", "--porcelain", "--", &h.remote, &to]).output()?;
     if out.status.success() {
-        return Ok(());
+        return Ok(true);
     }
     // What the home said, on stderr; and git's reason, which `--porcelain`
     // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
     let mut said: Vec<String> = String::from_utf8_lossy(&out.stderr).lines().map(|l| l.trim_start_matches("remote:").trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:")).collect();
-    said.extend(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l).to_string()));
+    let reasons: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l).to_string()).collect();
+    let refused = reasons.iter().any(|r| r.contains("rejected]"));
+    said.extend(reasons);
     if said.is_empty() {
         said.push("it gave no reason".into());
     }
-    let back = repo::git_in(root, &["reset", "-q", "--keep", before]);
-    let undone = match back {
-        Ok(_) => "the change is not made: its commit is taken back".to_string(),
-        Err(e) => format!("its commit could not be taken back ({e:#}): `git reset --keep {before}` takes it back"),
-    };
-    bail!(
-        "the books' home, {}, did not take the change: {}; {undone}. Run the command again: abo makes it on the home's last commit",
-        h.named(),
-        said.join(" ")
-    );
+    let said = said.join(" ");
+    if refused {
+        let _ = repo::git_in(root, &["update-ref", "-d", SENT]);
+        bail!("the books' home, {}, did not take the change: {said}; the change is not made. Run the command again: abo makes it on the home's last commit", h.named());
+    }
+    let spec = format!("+{}:{}", h.branch, h.tracking);
+    match repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]) {
+        Ok(_) if rev(root, &h.tracking).is_some_and(|tip| below(root, c, &tip)) => Ok(true),
+        Ok(_) => bail!("the books' home, {}, did not take the change: {said}; the change is not made. Run the command again: abo makes it on the home's last commit", h.named()),
+        Err(_) => bail!("the books' home, {}, fell silent as the change was sent: {said}; whether it took the change is not known, and these books do not hold it. Once the home is reached, `abo check` says whether it is made: do not give the command again before", h.named()),
+    }
 }
 
 /// What `HEAD` holds that the home, as last fetched, does not, said with

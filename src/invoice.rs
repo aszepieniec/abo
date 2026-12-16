@@ -152,9 +152,9 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
 
 /// The PDF of invoice or credit note `id` as the model holds it, made with
 /// the books' template: its bytes, and the template's path when it is to be
-/// committed with it: seeded by making it (true), or there and not tracked
-/// by git (false), so that the books hold what the PDF was made from.
-pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<(&'static str, bool)>, Vec<String>)> {
+/// committed with it, with its text: abo's own, where the books held none,
+/// so that they hold what the PDF was made from.
+pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<(&'static str, &'static str)>, Vec<String>)> {
     let (data, credit) = data_of(m, id)?;
     let (rel, src, data_rel) = if credit { (CREDIT_TEMPLATE_REL, CREDIT_TEMPLATE, CREDIT_DATA_REL) } else { (TEMPLATE_REL, TEMPLATE, DATA_REL) };
     // One there and not committed: what the PDF is made from is in the
@@ -164,7 +164,7 @@ pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8
     let seeded = crate::pdf::compile(root, rel, src, data_rel, &data, &out)?;
     let bytes = std::fs::read(&out)?;
     let _ = std::fs::remove_file(&out);
-    Ok((bytes, seeded.then_some((rel, true)), unprinted(root, rel, &data)))
+    Ok((bytes, seeded.then_some((rel, src)), if seeded { vec![] } else { unprinted(root, rel, &data) }))
 }
 
 fn unprinted(root: &Path, template: &str, data: &Data) -> Vec<String> {
@@ -253,17 +253,9 @@ pub fn issue(s: &mut Store, op: impl Fn(String) -> Op) -> Result<Issued> {
     let (bytes, seeded, warnings) = pdf_of(&s.root, &trial, id)?;
     let pdf = model::invoice_path(&number, "pdf");
     let mut also = vec![(pdf.clone(), bytes.clone())];
-    if let Some((t, _)) = seeded {
-        also.push((t.to_string(), std::fs::read(s.root.join(t))?));
-    }
-    let r = s.change(&op(sha256(&bytes)), &also);
-    // Seeded by this, taken out again; one that was there stays.
-    if r.is_err() {
-        if let Some((t, true)) = seeded {
-            let _ = std::fs::remove_file(s.root.join(t));
-        }
-    }
-    let commit = r?.unwrap_or_default();
+    // abo's own template, where the books held none, committed with it.
+    also.extend(seeded.map(|(t, src)| (t.to_string(), src.as_bytes().to_vec())));
+    let commit = s.change(&op(sha256(&bytes)), &also)?.unwrap_or_default();
     let total = invoices(&s.books, today()?).into_iter().find(|i| i.entry == id).map(|r| r.total).unwrap_or_else(|| Amount::new(&s.books, Decimal::ZERO, &s.books.config.company.currency));
     Ok(Issued { entry: id, number, pdf, total, commit, warnings })
 }

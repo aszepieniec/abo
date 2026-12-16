@@ -6871,7 +6871,10 @@ fn upgrade_stopped_leaves_the_old_books_or_the_whole_upgrade() {
     std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
     assert!(git_out(&dir, &["show", "HEAD:journal/hand.journal"]).contains("; NOTE: the red folder\n2027-03-01 Taxi\n"));
     assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("abo init --from=opening.json"));
-    refused(&dir, &["upgrade"], "in HEAD");
+    // The next abo ends it: its files written.
+    refused(&dir, &["upgrade"], "already, on disk");
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
+    ok(&dir, &["check"]);
 }
 
 // ---- round 20: the inbox's exact rule ----
@@ -7035,27 +7038,35 @@ fn losing_an_upstream_makes_no_own_home() {
     invoice(&a, "2027-0002", "2027-01-11", "50");
 }
 
-/// Killed between moving refs/abo/last and HEAD: HEAD is behind abo's last
-/// commit, never past it, and the invoice it holds keeps its number.
+/// Killed as HEAD and refs/abo/last move: the change was listed, every other
+/// refused, and `abo restore` booked it. They move together, and the next
+/// abo takes back what a kill parts, git's locks with it.
 #[cfg(unix)]
 #[test]
-fn abos_last_commit_moves_before_head() {
+fn a_kill_as_the_refs_move_leaves_the_books_as_they_were() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = books("r21-killmark", &["--vat", "none"]);
     invoice(&dir, "2027-0001", "2027-01-10", "100");
     let hook = dir.join(".git/hooks/reference-transaction");
+    let was = (git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"]));
     // abo and the git moving HEAD killed at once, as by a power cut.
     std::fs::write(&hook, "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/heads/master && kill -KILL $(ps -o ppid= -p $PPID) $PPID\nexit 0\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!abo(&dir, &["invoice", "--to", "Customer", "--date", "2027-01-11", "--item", "1|7|Work", "--vat-rate", "0", "--vat-reason", "Export"]).status.success());
     std::fs::remove_file(&hook).unwrap();
-    for lock in [".git/refs/heads/master.lock", ".git/HEAD.lock"] {
-        let _ = std::fs::remove_file(dir.join(lock));
-    }
-    assert_ne!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"]));
-    assert!(git_out(&dir, &["show", "refs/abo/last:abo.log"]).contains("1|7|Work"));
-    ok(&dir, &["restore"]);
-    invoice(&dir, "2027-0003", "2027-01-12", "9");
+    assert!(dir.join(".git/abo-changing").exists());
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!((git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"])), was);
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
+    // And where the kill came between the two refs.
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let x = git_out(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&dir, &["reset", "-q", "--soft", "HEAD~1"]);
+    git(&dir, &["update-ref", "refs/abo/last", &x]);
+    std::fs::write(dir.join(".git/abo-changing"), format!("put\0{} {} {x}", was.0.trim(), was.1.trim())).unwrap();
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    assert_eq!(git_out(&dir, &["rev-parse", "refs/abo/last"]), was.1);
+    invoice(&dir, "2027-0002", "2027-01-12", "9");
 }
 
 /// abo.toml and abo.log taken out and the commit made by hand: "no books
@@ -7476,4 +7487,214 @@ fn a_bare_home_is_upgraded_in_a_clone_made_its_own_home() {
         let b = clone_of(&home, "b", false);
         post(&b, "Too");
     }
+}
+
+// ---- round 23: every command whole or not at all ----
+
+/// A `git` put before the real one, which kills at its `at`th call: abo and
+/// itself (`abo`), or only itself, before it does its work or after.
+#[cfg(unix)]
+fn killing(at: &Path, n: usize, after: bool, all: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = at.with_extension("bin");
+    let _ = std::fs::remove_dir_all(&bin);
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    let (real, count, kill) = (real.trim(), bin.join("n"), if all { "kill -9 $PPID $$" } else { "kill -9 $$" });
+    let (before, done) = if after { (String::new(), format!("[ $n = {n} ] && {{ '{real}' \"$@\"; {kill}; }}")) } else { (format!("[ $n = {n} ] && {kill}"), String::new()) };
+    // Calls of abo's own alone: not those git, or a hook in the home, makes.
+    let text = format!("#!/bin/bash\n[ -n \"$ABO_KILLED\" ] && exec '{real}' \"$@\"\nexport ABO_KILLED=1\nn=$(($(cat '{c}' 2>/dev/null || echo 0) + 1)); echo $n > '{c}'\n{before}\n{done}\nexec '{real}' \"$@\"\n", c = count.display());
+    std::fs::write(bin.join("git"), text).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// Every 9th call of git, as all take ten minutes; all with ABO_KILL_ALL set:
+/// run so after a change to how abo commits.
+fn every() -> usize {
+    if std::env::var_os("ABO_KILL_ALL").is_some() { 1 } else { 9 }
+}
+
+/// `args` given in a copy of the books `of`, once for each call of git it
+/// makes, killed there. Each time the next abo finds the change made or not
+/// made, whole, nothing left over, and the books take another change.
+#[cfg(unix)]
+fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
+    let base = of.parent().unwrap().join(format!("{name}-kills"));
+    let cp = |to: &Path| {
+        let _ = std::fs::remove_dir_all(to);
+        assert!(Command::new("cp").arg("-a").arg(of).arg(to).status().unwrap().success());
+    };
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // A clone's home is copied with it, beside it.
+    let home = of.with_extension("git");
+    let log = |d: &Path| read(d, "abo.log").lines().count();
+    let was = log(of);
+    for (after, all) in [(false, true), (true, true), (false, false), (true, false)] {
+        for n in (1..).step_by(every()) {
+            let dir = base.join("books");
+            cp(&dir);
+            if home.exists() {
+                let h = base.join("home.git");
+                let _ = std::fs::remove_dir_all(&h);
+                assert!(Command::new("cp").arg("-a").arg(&home).arg(&h).status().unwrap().success());
+                git(&dir, &["remote", "set-url", "origin", h.to_str().unwrap()]);
+            }
+            let bin = killing(&dir, n, after, all);
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+            let calls: usize = std::fs::read_to_string(bin.join("n")).unwrap().trim().parse().unwrap();
+            let at = format!("{name}, {} git call {n}{}: {}", if after { "after" } else { "before" }, if all { "" } else { ", git alone" }, err(&o));
+            // The next abo, reading and changing.
+            let c = abo(&dir, &["check"]);
+            assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+            assert_eq!(git_out(&dir, &["status", "--porcelain", "--ignored=no"]), "", "{at}");
+            let now = log(&dir);
+            assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
+            if o.status.success() {
+                assert_eq!(now, was + 1, "{at}: said made");
+            } else if !all && !err(&o).contains("is made") && !err(&o).contains("not known") {
+                assert_eq!(now, was, "{at}: said not made");
+            }
+            for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
+                assert!(!dir.join(f).exists(), "{at}: {f} left");
+            }
+            ok(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
+            assert_eq!(log(&dir), now + 1, "{at}");
+            if home.exists() {
+                assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&base.join("home.git"), &["rev-parse", "HEAD"]), "{at}");
+            }
+            if calls < n {
+                assert!(o.status.success(), "{at}");
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The books these are tried on: a bill, a document filed, a partner, a
+/// corporate document.
+#[cfg(unix)]
+fn to_kill(name: &str) -> PathBuf {
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
+    ok(&dir, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 10", "Liabilities:Payable"]);
+    let doc = dir.with_extension("pdf");
+    std::fs::write(&doc, "%PDF-1.4\n%a\n%%EOF\n").unwrap();
+    ok(&dir, &["corporate", "add", doc.to_str().unwrap(), "corporate"]);
+    dir
+}
+
+#[cfg(unix)]
+macro_rules! killed {
+    ($($name:ident: $args:expr;)*) => { $(
+        #[test]
+        fn $name() {
+            let n = stringify!($name);
+            let dir = to_kill(n);
+            let doc = dir.with_extension("pdf");
+            std::fs::write(&doc, "%PDF-1.4\n%b\n%%EOF\n").unwrap();
+            let doc = doc.to_str().unwrap().to_string();
+            let args: Vec<&str> = $args.iter().map(|a: &&str| if *a == "DOC" { doc.as_str() } else { *a }).collect();
+            killed_at_every_git(n, &dir, &args);
+        }
+    )* };
+}
+
+#[cfg(unix)]
+killed! {
+    a_bill_with_its_scan_is_killed_whole: ["bill", "--date", "2027-01-05", "--desc", "Ink", "--scan", "DOC", "--issuer", "Shop", "Expenses:General 5", "Assets:Bank"];
+    a_first_invoice_is_killed_whole: ["invoice", "--to", "Customer", "--date", "2027-01-11", "--item", "1|7|Work", "--vat-rate", "0", "--vat-reason", "Export"];
+    a_partner_removed_is_killed_whole: ["partner", "remove", "acme"];
+    a_corporate_document_moved_is_killed_whole: ["corporate", "mv", "corporate/test-ltd.pdf", "corporate/kept/x.pdf"];
+}
+
+/// An undo of a change that wrote files of every kind.
+#[cfg(unix)]
+#[test]
+fn an_undo_is_killed_whole() {
+    let dir = to_kill("r23-undo");
+    killed_at_every_git("r23-undo", &dir, &["undo"]);
+}
+
+/// In a clone, a change is made once the home holds it.
+#[cfg(unix)]
+#[test]
+fn a_change_in_a_clone_is_killed_whole() {
+    let seed = to_kill("r23-seed");
+    let h = bare_home(&seed);
+    let c = clone_of(&h, "c", false);
+    // The home moves on, so that the clone is brought forward too.
+    let other = clone_of(&h, "other", false);
+    post(&other, "A teammate's");
+    git(&c, &["pull", "-q"]);
+    killed_at_every_git("r23-clone", &c, &["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"]);
+}
+
+/// `abo init` stopped half way left books no command opened or mended. The
+/// books are there whole, or the directory is free for the next init.
+#[cfg(unix)]
+#[test]
+fn init_is_killed_whole() {
+    let base = std::env::temp_dir().join(format!("abo-r23-init-{}", std::process::id()));
+    let args = ["init", "Acme", "--currency", "EUR", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"];
+    for (after, all) in [(false, true), (true, true), (false, false), (true, false)] {
+        for n in (1..).step_by(every()) {
+            let _ = std::fs::remove_dir_all(&base);
+            let dir = base.join("b");
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = killing(&dir, n, after, all);
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+            let calls: usize = std::fs::read_to_string(bin.join("n")).unwrap().trim().parse().unwrap();
+            if !dir.join(".git").exists() {
+                assert!(!o.status.success());
+                ok(&dir, &args);
+            }
+            assert!(ok(&dir, &["check"]).contains("No problems"), "git call {n}: {}", err(&o));
+            assert_eq!(git_out(&dir, &["status", "--porcelain"]), "", "git call {n}");
+            assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".abo-new")));
+            post(&dir, "First");
+            if calls < n {
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The home took a change and the line broke before it said so: abo said the
+/// change was not made, and to run the command again, which booked it twice.
+#[cfg(unix)]
+#[test]
+fn a_change_the_home_took_unheard_is_not_made_twice() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = bare_home(&books("r23-unheard", &[]));
+    let c = clone_of(&h, "c", false);
+    // ssh that runs the command here; once `cut` is there, a push is taken
+    // and its answer dropped, and the home is gone from then on.
+    let ssh = h.with_extension("ssh");
+    let cut = h.with_extension("cut");
+    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; cut='{}'\n[ -e \"$cut\" ] && [ -e \"$cut.gone\" ] && exit 255\ncase \"$c\" in *receive-pack*) if [ -e \"$cut\" ]; then eval \"$c\" | head -c $(cat \"$cut\"); touch \"$cut.gone\"; exit 255; fi;; esac\neval \"$c\"\n", cut.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&c, &["config", "ssh.variant", "ssh"]);
+    post(&c, "Heard");
+    // As many bytes as the home sends before it answers: its refs.
+    let refs = Command::new("sh").args(["-c", &format!("git-receive-pack --http-backend-info-refs '{}' | wc -c", h.display())]).output().unwrap();
+    let refs: usize = String::from_utf8_lossy(&refs.stdout).trim().parse().unwrap();
+    std::fs::write(&cut, refs.to_string()).unwrap();
+    let args = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
+    let said = refused(&c, &args, "whether it took the change is not known");
+    assert!(!said.contains("Run the command again"), "{said}");
+    std::fs::remove_file(&cut).unwrap();
+    // Given again all the same: it is made already, and said so.
+    refused(&c, &args, "\"Book Rent\" is made");
+    assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 1);
+    // Once more on purpose: made.
+    ok(&c, &args);
+    assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 2);
 }

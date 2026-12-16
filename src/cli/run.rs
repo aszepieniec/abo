@@ -85,7 +85,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             if let Some(books) = repo::books_root(&here)? {
                 bail!("{} is inside the books in {}; open new books outside them", here.display(), books.display());
             }
-            if std::fs::read_dir(&here)?.next().is_some() {
+            if !store::vacant(&here)? {
                 bail!("{} is not empty: `abo init` opens the books in an empty directory", here.display());
             }
             let dir = here.clone();
@@ -942,14 +942,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Check => {
-            let mut s = Store::open(&here)?;
-            // The home read as a change reads it: a setup it refuses is
-            // the first problem.
-            if s.apart().is_none() {
-                if let Err(why) = crate::home::judge(&s.root) {
-                    s.problems.insert(0, why.clone());
-                    s.apart = Some(why);
-                }
+            // The home read as a change reads it, and the books brought
+            // forward to it: what holds a change up is the first problem.
+            let why = repo::books_root(&here)?.and_then(|root| crate::home::pull(&root));
+            let s = Store::open(&here)?.found(why);
+            if let Some(said) = s.taken() {
+                eprintln!("Note: {said}.");
             }
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.

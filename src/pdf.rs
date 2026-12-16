@@ -7,51 +7,21 @@ use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
 
-/// Write `data` where the template reads it and compile the template to `out`,
-/// seeding the template into the books first if it is not there yet. Returns
-/// whether it was seeded, for the caller to commit. A failure takes back what
-/// this call created — the seeded template, the folders made for it and for
-/// `out` — so a missing typst leaves the books as they were.
-pub fn compile(
-    root: &Path,
-    template_rel: &str,
-    template_src: &str,
-    data_rel: &str,
-    data: &impl Serialize,
-    out: &Path,
-) -> Result<bool> {
-    let template = root.join(template_rel);
-    let seeded = !template.exists();
-    let mut made = vec![];
-    let mut dir = |d: &Path| -> Result<()> {
-        if !d.exists() {
-            std::fs::create_dir_all(d)?;
-            made.push(d.to_path_buf());
-        }
-        Ok(())
-    };
-    dir(template.parent().unwrap())?;
-    if let Some(parent) = out.parent() {
-        dir(parent)?;
+/// Write `data` where the template reads it and compile the template to `out`:
+/// the books' own, or where they hold none, `template_src`, from `.abo/`,
+/// which git ignores. Whether it was that: the caller commits it with what
+/// was made from it, and nothing is left in the books until it does.
+pub fn compile(root: &Path, template_rel: &str, template_src: &str, data_rel: &str, data: &impl Serialize, out: &Path) -> Result<bool> {
+    let json = root.join(data_rel);
+    std::fs::create_dir_all(json.parent().unwrap())?;
+    scratch(&json, &serde_json::to_vec_pretty(data)?)?;
+    let theirs = root.join(template_rel);
+    if theirs.exists() {
+        return typst(root, &theirs, out).map(|()| false);
     }
-    let result = (|| {
-        if seeded {
-            std::fs::write(&template, template_src)?;
-        }
-        let json = root.join(data_rel);
-        std::fs::create_dir_all(json.parent().unwrap())?;
-        scratch(&json, &serde_json::to_vec_pretty(data)?)?;
-        typst(root, &template, out)
-    })();
-    if result.is_err() {
-        if seeded {
-            let _ = std::fs::remove_file(&template);
-        }
-        for d in made.iter().rev() {
-            let _ = std::fs::remove_dir(d); // only if empty
-        }
-    }
-    result.map(|()| seeded)
+    let ours = root.join(".abo").join(theirs.file_name().unwrap_or_default());
+    scratch(&ours, template_src.as_bytes())?;
+    typst(root, &ours, out).map(|()| true)
 }
 
 /// A scratch file of abo's own, `.abo/…`.
@@ -71,7 +41,14 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
     if let Ok(s) = crate::repo::Stamp::now(root) {
         typst.arg("--creation-timestamp").arg(s.time.to_string());
     }
-    let result = typst.arg(template).arg(out).output();
+    // Beside where it goes, then in its place at once: stopped half way, what
+    // was there is as it was. Not where that is no file, as /dev/stdout.
+    let file = !out.exists() || out.is_file();
+    let part = match file {
+        true => out.with_file_name(format!(".{}.abo-part~", out.file_name().unwrap_or_default().to_string_lossy())),
+        false => out.to_path_buf(),
+    };
+    let result = typst.arg(template).arg(&part).output();
     let result = match result {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("typst is not installed; see https://github.com/typst/typst#installation")
@@ -79,7 +56,13 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
         other => other.context("running typst")?,
     };
     if !result.status.success() {
+        if file {
+            let _ = std::fs::remove_file(&part);
+        }
         bail!("typst: {}", String::from_utf8_lossy(&result.stderr).trim());
+    }
+    if file {
+        std::fs::rename(&part, out).with_context(|| format!("{} could not be written", out.display()))?;
     }
     Ok(())
 }

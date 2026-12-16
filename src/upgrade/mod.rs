@@ -200,9 +200,6 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     }
     let gone: Vec<String> = crate::store::text_files(&root)?.into_keys().filter(|k| !new.contains_key(k)).collect();
     let old_head = repo::git_in(&root, &["rev-parse", "HEAD"])?.trim().to_string();
-    // Books copied with `cp -a` hold files git's index has not seen as
-    // they are: refreshed, read-tree takes them as unchanged.
-    let _ = repo::git_in(&root, &["update-index", "-q", "--refresh"]);
     let index = repo::git_in(&root, &["rev-parse", "--path-format=absolute", "--git-path", "abo-upgrade-index"])?.trim().to_string();
     let _ = std::fs::remove_file(&index);
     let made = (|| -> Result<String> {
@@ -213,25 +210,27 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
             info += &format!("0 {}\t{k}\n", "0".repeat(40));
         }
         for (k, bytes) in &files {
-            let blob = git_input(&root, &["hash-object", "-w", "--no-filters", "--stdin"], &[], bytes)?;
+            let blob = repo::git_input(&root, &["hash-object", "-w", "--no-filters", "--stdin"], &[], bytes)?;
             info += &format!("100644 {}\t{k}\n", blob.trim());
         }
-        git_input(&root, &["update-index", "--index-info"], &env, info.as_bytes())?;
+        repo::git_input(&root, &["update-index", "--index-info"], &env, info.as_bytes())?;
         let tree = repo::git_env(&root, &["write-tree"], &env)?;
         let commit = repo::git_env(&root, &["commit-tree", tree.trim(), "-p", &old_head, "-m", &msg], &stamp.env())?.trim().to_string();
         // What writing the files out would meet, before anything moves.
-        repo::git_in(&root, &["read-tree", "-n", "-m", "-u", &old_head, &commit])?;
+        // Books copied with `cp -a` hold files git's index has not seen as
+        // they are: refreshed, read-tree takes them as unchanged.
+        crate::store::in_copy(&root, false, |env| {
+            let _ = repo::git_env(&root, &["update-index", "-q", "--refresh"], env);
+            repo::git_env(&root, &["read-tree", "-n", "-m", "-u", &old_head, &commit], env).map(drop)
+        })?;
         Ok(commit)
     })();
     let _ = std::fs::remove_file(&index);
     let new_head = made?;
-    {
-        let _held = Unstopped::new();
+    crate::store::follow(&root, &old_head, &new_head, || {
         let refs = format!("start\nupdate HEAD {new_head} {old_head}\nupdate {LAST} {new_head}\nprepare\ncommit\n");
-        git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes())?;
-        repo::git_in(&root, &["read-tree", "-m", "-u", &old_head, &new_head])
-            .with_context(|| format!("the books' commit {new_head} holds the upgrade, but its files were not written: `git read-tree -m -u {old_head} HEAD` writes them"))?;
-    }
+        repo::git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes()).map(drop)
+    })?;
     let mut said = vec![];
     if !inbox.is_empty() {
         let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
@@ -281,46 +280,4 @@ fn comment_of(line: &str, toml: bool) -> &str {
         false => line.char_indices().find(|&(_, c)| c == ';'),
     };
     at.map_or(line, |(i, _)| &line[i..])
-}
-
-/// git run in `root` with `input` on its standard input.
-fn git_input(root: &Path, args: &[&str], env: &[(&str, String)], input: &[u8]) -> Result<String> {
-    use std::io::Write as _;
-    let mut child = repo::git()
-        .current_dir(root)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("running git")?;
-    child.stdin.take().context("running git")?.write_all(input)?;
-    let out = child.wait_with_output()?;
-    let doing = args.first().copied().unwrap_or_default();
-    anyhow::ensure!(out.status.success(), "git {doing}: {}", String::from_utf8_lossy(&out.stderr).trim());
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// While held, Ctrl-C and the signals a terminal or a shutdown sends are
-/// ignored, by abo and by the git it runs: what moves HEAD and writes the
-/// files out is not stopped half way but by SIGKILL.
-struct Unstopped(Vec<(nix::sys::signal::Signal, nix::sys::signal::SigHandler)>);
-
-impl Unstopped {
-    fn new() -> Unstopped {
-        use nix::sys::signal::{signal, SigHandler, Signal};
-        let held = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT];
-        // SAFETY: SIG_IGN, no handler run.
-        Unstopped(held.into_iter().filter_map(|s| unsafe { signal(s, SigHandler::SigIgn) }.ok().map(|h| (s, h))).collect())
-    }
-}
-
-impl Drop for Unstopped {
-    fn drop(&mut self) {
-        for (s, h) in &self.0 {
-            // SAFETY: the handler that was there put back.
-            let _ = unsafe { nix::sys::signal::signal(*s, *h) };
-        }
-    }
 }

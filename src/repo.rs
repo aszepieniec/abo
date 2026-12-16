@@ -105,12 +105,13 @@ pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
-    let out = git()
-        .current_dir(dir)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .output()
-        .context("running git")?;
+    let run = || git().current_dir(dir).args(args).envs(env.iter().map(|(k, v)| (k, v))).output().context("running git");
+    let mut out = run()?;
+    // Stopped by a signal, git gave no answer, and none is no "no": asked
+    // once more.
+    if out.status.code().is_none() {
+        out = run()?;
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         // Said as what to do, not as git's dump of the machine's names.
@@ -128,8 +129,24 @@ pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Resu
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-
-
+/// git run in `root` with `input` on its standard input.
+pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, String)], input: &[u8]) -> Result<String> {
+    use std::io::Write as _;
+    let mut child = git()
+        .current_dir(root)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("running git")?;
+    child.stdin.take().context("running git")?.write_all(input)?;
+    let out = child.wait_with_output()?;
+    let doing = args.first().copied().unwrap_or_default();
+    anyhow::ensure!(out.status.success(), "git {doing}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 /// A name for a path, a bill document's issuer say: in ASCII, lower case,
 /// with every run of anything but letters and digits made one dash. ASCII so
@@ -249,7 +266,7 @@ pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
     }
     // An abo stopped half way through a change, which held the books till
     // then: the change is taken back before anything reads them.
-    if crate::store::recover(root)? {
+    if crate::store::recover_killed(root)? {
         eprintln!("abo was stopped half way through a change; it is taken back, and the books are as the last commit has them");
     }
     Ok(f)
