@@ -946,9 +946,9 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Check => {
-            // The home read as a change reads it, and the books brought
-            // forward to it: what holds a change up is the first problem.
-            let why = repo::books_root(&here)?.and_then(|root| crate::home::pull(&root));
+            // The home fetched, and nothing here changed: books not as it
+            // holds them fail, that the first problem.
+            let why = repo::books_root(&here)?.and_then(|root| crate::home::compared(&root));
             let s = Store::open(&here)?.found(why);
             if let Some(said) = s.taken() {
                 eprintln!("Note: {said}.");

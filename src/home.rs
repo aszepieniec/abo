@@ -216,22 +216,59 @@ fn below(root: &Path, a: &str, b: &str) -> bool {
     repo::git_in(root, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
-/// Before a change: the home's branch fetched, and HEAD brought forward to
-/// its last commit where HEAD is behind it. Refused, with the mend, where
-/// the home cannot be reached or HEAD holds a commit it does not. A change
-/// sent before whose answer was not heard is settled here (`send`).
-pub fn sync(root: &Path) -> Result<Synced> {
+/// The home's branch fetched: the home, HEAD, and the home's last commit; or
+/// the branch of books that are their own home. Refused where the home
+/// cannot be reached, or is none of abo's.
+fn fetched(root: &Path) -> Result<std::result::Result<(Home, String, String), String>> {
     let h = match judge(root).map_err(anyhow::Error::msg)? {
-        Setup::Own(b) => {
-            own(root, Some(&b));
-            return Ok(Synced::Own);
-        }
+        Setup::Own(b) => return Ok(Err(b)),
         Setup::Clone(h) => h,
     };
     let spec = format!("+{}:{}", h.branch, h.tracking);
     repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(|e| anyhow::anyhow!(unreached(&h, e)))?;
     let head = rev(root, "HEAD").unwrap_or_default();
     let Some(tip) = rev(root, &h.tracking) else { bail!("the books' home, {}, holds no such branch: push the books there first, `git push -u {} HEAD`", h.named(), h.remote) };
+    Ok(Ok((h, head, tip)))
+}
+
+/// The books at `root` compared with their home, fetched, for `abo check`:
+/// nothing in them is changed. What there is to say, if anything: the home
+/// not reached, or not at the commit these books are at; and what became of
+/// a change whose answer was not heard (`send`).
+pub fn compared(root: &Path) -> Option<Pulled> {
+    let (h, head, tip) = match fetched(root) {
+        Ok(Ok(f)) => f,
+        Ok(Err(_)) => return None,
+        Err(e) => return Some(Pulled::Apart(format!("{e:#}"))),
+    };
+    let sent = rev(root, SENT).filter(|c| *c != head).map(|c| (below(root, &c, &tip), git(root, &["log", "-1", "--format=%s", &c]).unwrap_or_default()));
+    if head == tip {
+        return sent.filter(|(made, _)| !made).map(|(_, what)| Pulled::Taken(format!("\"{what}\", sent to the books' home, whose answer was not heard, is not made: the home does not hold it")));
+    }
+    if !below(root, &head, &tip) {
+        return apart(root, &h).map(Pulled::Apart);
+    }
+    let n = git(root, &["rev-list", "--count", &format!("{head}..{tip}")]).unwrap_or_default();
+    let (s, them) = if n == "1" { ("", "it") } else { ("s", "them") };
+    let made = match sent {
+        Some((true, what)) => format!(", \"{what}\" among them, which was sent from here and is made"),
+        _ => String::new(),
+    };
+    Some(Pulled::Apart(format!("these books are behind their home, {}, which holds {n} commit{s} they do not{made}: `git pull --ff-only {} {}` brings {them} in, as does the next abo command that changes the books", h.named(), h.remote, h.branch.trim_start_matches("refs/heads/"))))
+}
+
+/// Before a change: the home's branch fetched, and HEAD brought forward to
+/// its last commit where HEAD is behind it. Refused, with the mend, where
+/// the home cannot be reached or HEAD holds a commit it does not. A change
+/// sent before whose answer was not heard is settled here (`send`).
+pub fn sync(root: &Path) -> Result<Synced> {
+    let (h, head, tip) = match fetched(root)? {
+        Ok(f) => f,
+        Err(b) => {
+            own(root, Some(&b));
+            return Ok(Synced::Own);
+        }
+    };
     let sent = rev(root, SENT).filter(|c| *c != head && below(root, c, &tip));
     let settled = || git(root, &["update-ref", "-d", SENT]);
     if head == tip {

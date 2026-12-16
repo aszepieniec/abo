@@ -619,7 +619,7 @@ running. What it does not cover is in MODEL.md §5.
 In a clone, where the line to the home drops as the change is sent, abo says
 whether the change is made, or that it is not known. Then do not give the
 command again: once the home is reached, `abo check`, or any page, says
-whether it is made.
+whether it is made; `abo check` fails while the clone is behind its home.
 **Done when** the books are as the last commit has them, or the change is
 committed whole, and `abo check` says no problem.
 
@@ -1011,7 +1011,8 @@ date after today is refused unless a flag overrides it.
   `git revert` (`killed_whole`: killed at each git command).
 - 8: the push comes before HEAD moves, and a push whose answer was not heard
   is settled at the next fetch (`a_change_the_home_took_unheard_is_not_made_twice`).
-- 9: `abo check` fetches first.
+- 9: `abo check` fetches first, changes nothing, and fails where the books and
+  their home are not at one commit (decided by the user).
 - 10 to 12: what is to be made again is said by what it did, not as a command
   (`changes_to_make_again_are_said_by_what_they_did`).
 - 13: a form sent again with other fields is refused.

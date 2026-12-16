@@ -7542,7 +7542,16 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
             let calls: usize = std::fs::read_to_string(bin.join("n")).unwrap().trim().parse().unwrap();
             let at = format!("{name}, {} git call {n}{}: {}", if after { "after" } else { "before" }, if all { "" } else { ", git alone" }, err(&o));
             // The next abo, reading and changing.
-            let c = abo(&dir, &["check"]);
+            let mut c = abo(&dir, &["check"]);
+            // A clone stopped once its home took the change is behind it:
+            // said so, with the change, and the mend named brings it in.
+            if home.exists() && err(&c).contains("the books hold 1 problem") {
+                let said = String::from_utf8_lossy(&c.stdout).into_owned();
+                assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
+                assert_eq!(log(&dir), was, "{at}: check changed the books");
+                git(&dir, &["pull", "-q", "--ff-only", "origin", "master"]);
+                c = abo(&dir, &["check"]);
+            }
             assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
             assert_eq!(git_out(&dir, &["status", "--porcelain", "--ignored=no"]), "", "{at}");
             let now = log(&dir);
@@ -7813,4 +7822,29 @@ fn what_a_write_off_leaves_is_no_exchange_gain() {
     assert!(said.contains("No problems") && !said.contains("exchange"), "{said}");
     ok(&dir, &["invoice", "--to", "Customer", "--date", "2026-02-01", "--currency", "USD", "--item", "1|100|Work"]);
     refused(&dir, &["write-off", "2026-0001", "--date", "2026-03-01", "--amount", "500", "--credit", "--to", "Income:Sales"], "I-P2");
+}
+
+/// `abo check` in a clone fetches, changes nothing, and fails where the
+/// books and their home are not at one commit, or the home is gone.
+#[test]
+fn check_fetches_and_fails_where_the_home_is_elsewhere() {
+    let h = bare_home(&books("r24-check", &[]));
+    let (mine, theirs) = (clone_of(&h, "mine", false), clone_of(&h, "theirs", false));
+    assert!(ok(&mine, &["check"]).contains("No problems"));
+    post(&theirs, "Theirs");
+    let head = git_out(&mine, &["rev-parse", "HEAD"]);
+    let o = abo(&mine, &["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!o.status.success() && said.contains("behind their home") && said.contains("holds 1 commit they do not"), "{said}");
+    assert_eq!(git_out(&mine, &["rev-parse", "HEAD"]), head);
+    assert!(!read(&mine, "abo.log").contains("Theirs"));
+    // As it says: the mend it names, or a change.
+    git(&mine, &["pull", "-q", "--ff-only", "origin", "master"]);
+    assert!(ok(&mine, &["check"]).contains("No problems"));
+    post(&theirs, "Theirs too");
+    post(&mine, "Mine");
+    assert!(ok(&mine, &["check"]).contains("No problems"));
+    std::fs::rename(&h, h.with_extension("gone")).unwrap();
+    assert!(!abo(&mine, &["check"]).status.success());
+    assert!(checked(&mine).contains("cannot be reached"));
 }

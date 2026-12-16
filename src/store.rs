@@ -556,7 +556,7 @@ impl Store {
     }
 
     /// The books as their home was found before they were read
-    /// (`home::pull`): not reached, or taking no change of theirs, said first
+    /// (`home::pull`, `home::compared`): not reached, or taking no change of theirs, said first
     /// of what is wrong. Either way no change is made of this reading: one
     /// the home turns out to have taken may be the one being given again.
     pub fn found(mut self, pulled: Option<crate::home::Pulled>) -> Store {

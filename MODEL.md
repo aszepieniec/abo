@@ -2408,12 +2408,16 @@ pages, is made in a clone so:
    change is made, and the command given then is not made, as it may be the
    same again.
 
-A **read** in a clone, by abo-web or by `abo check`, does steps 1 and 2
-first: each page shows the books as the home holds them. Where the home
+A **read** in a clone by abo-web does steps 1 and 2 first: each page shows the books as the home holds them. Where the home
 cannot be reached, or HEAD is not brought forward, the books are shown as
 the clone holds them, the reason said first, and take no change. The other
 commands that only read, `abo entries` say, read the clone as it is and
 fetch nothing.
+
+`abo check` in a clone does step 1, and brings nothing forward: it fails
+where HEAD is not the home's last commit, and where the home cannot be
+reached, and says which. Behind the home, it says by how many commits; after
+a push whose answer was not heard, whether the change is made.
 
 A change is of the books as they were read for it. Where HEAD has moved
 since, or step 2 moves it, the change is not made, and is to be made again:
