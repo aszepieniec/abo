@@ -795,6 +795,7 @@ wrong and stuck findings, each verified before it is counted):
 | 21, 36eb30a | 23 | 17 (74%) | 6 | 9 |
 | 22, c172b38 | 8 | 7 (88%) | 1 | 6 |
 | 23, 10bd034 | 18 | 0 (0%) | not counted | not counted |
+| 24, d660299 | 9 | 2 (22%) | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -936,6 +937,61 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 24, on abo's commands and abo-web (d660299): found 2026-12-16
+
+abo-web at a3139d9. Held: a year of books checked by hand, 659 random changes
+in seven histories, 36 changes from four clones at once, 47 commands of the
+web's log replayed in a terminal, and some 4700 interruptions, none of which
+left a change half made. Nine findings, each reproduced by its tester and
+again from fresh books; 3 and 4 were brought by round 23's mends. None is
+mended yet.
+
+**abo-web makes a form's change on the books as they stand when it is sent,
+and does not compare them with those its page showed:**
+1. Wrong: a form open while the books change, by a teammate, a terminal or
+   another tab, puts back every field it shows (an IBAN, an address, an
+   agreement's price); "Take out the statement of 2026-11-30" takes out
+   October's; "Write off 100.00" writes off 400.00; a corporate directory
+   shown empty is removed with the document put in it since.
+2. Wrong: a form sent again after the server was started again is made twice:
+   the tokens of forms made are kept in memory alone (`once`).
+
+**abo takes the home not holding a commit yet for the home not taking it**
+(`home::send`, `sync`, `compared`):
+3. Wrong: the line drops, abo says "not made", the home finishes the push a
+   moment later, and the command given again is booked twice.
+4. Wrong: after a push whose answer was not heard, `abo check` is silent on
+   the change where the home has moved on without it, and where it was pulled
+   by git first; the next change drops the record unsaid.
+
+**abo multiplies an amount by a price and does not round it** (I-K1):
+5. Wrong: a bill in another commodity whose cost would take more than 8
+   places is booked at no cost, unsaid (`at_price`): a price added later
+   changes the reports, and its payment books an exchange loss that is none.
+6. Stuck: `abo account move` is refused for such a cost, which abo made.
+7. Stuck: `abo post` offers a posting for what is left over of such a cost,
+   and refuses it; `@@` with the total is the way out.
+
+**On their own:**
+8. Stuck: with the payable moved and `bill.payable` unset, the setting
+   offered names the account moved away (`payable_free` does not ask).
+9. Wrong: `abo receive --install` that cannot write its hook, or finds
+   another's there, says nothing, exits 0 and marks the repository a home,
+   which then takes a forced push, and an id is given twice.
+
+**Doubtful:** a home's branch renamed, and the `git checkout` offered fails,
+as the clone has no such branch; a report from year 1 is not answered (by
+day over 2025 years), and the tester saw the web server wait on it; `abo
+upgrade` failing once HEAD has moved says only git's error, though the
+upgrade is made (the tester's, not reproduced again).
+
+**Rough**, the ones nearest to more: a scan of no bytes is dropped by the bill
+form without a word; `/backups` shows its forms where the books are only
+looked at; "abo makes no change until then" is said of a clone merely behind
+its home; an index abo cannot rename into place leaves its own lock; stdout on
+a full disk panics after the change; a request whose Host and Origin agree on
+another name is taken.
 
 ## Swarm round 23, on abo's commands and abo-web (10bd034): found 2026-12-16
 
