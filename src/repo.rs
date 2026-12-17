@@ -96,7 +96,7 @@ fn author_env() -> Vec<(&'static str, String)> {
 /// writes is not stripped as a comment, and files checked out as they are
 /// committed, their line ends LF.
 pub fn git() -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(git_path());
     // No lock git takes only to save work later, as `git status` takes
     // index.lock to write back what it learned: a page read while a change
     // commits would make that change fail. A write takes its locks still.
@@ -113,19 +113,95 @@ pub fn git() -> Command {
     c
 }
 
+/// git, found on PATH once: each run otherwise tries every directory of
+/// PATH before it, half a millisecond on a long one.
+pub fn git_path() -> &'static std::ffi::OsStr {
+    static AT: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    AT.get_or_init(|| crate::found("git").map_or_else(|| "git".into(), PathBuf::into_os_string))
+}
+
 pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
-    git_env(dir, args, &[])
+    if let Some(said) = read_ref(dir, args) {
+        return Ok(said);
+    }
+    if !(ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed) && fixed(args)) {
+        return git_env(dir, args, &[]);
+    }
+    let key = (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    if let Some(r) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return r.clone().map_err(anyhow::Error::msg);
+    }
+    let r = git_env(dir, args, &[]);
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, r.as_ref().map(String::clone).map_err(|e| format!("{e:#}")));
+    r
+}
+
+/// Whether this process is one command of the command line, which keeps
+/// git's answers of `fixed`. A server runs on while they change.
+pub(crate) static ONE_COMMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+type Kept = std::collections::BTreeMap<(PathBuf, Vec<String>), std::result::Result<String, String>>;
+
+/// git's answers of `fixed`, kept till a git that may change one is run.
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
+
+/// Whether git answers `args` the same all through a command: a setting, a
+/// path in git's directory, or what a commit named in full holds.
+fn fixed(args: &[&str]) -> bool {
+    let full = |a: &str| a.len() >= 40 && a.bytes().take(40).all(|b| b.is_ascii_hexdigit());
+    match args {
+        ["config", "--get", _] => true,
+        ["rev-parse", "--git-dir"] | ["rev-parse", "--git-path", _] | ["rev-parse", "--path-format=absolute", "--git-path", _] => true,
+        ["rev-parse", "--short", c] => full(c) && c.len() == 40,
+        ["show", spec] => full(spec) && spec.as_bytes().get(40) == Some(&b':'),
+        _ => false,
+    }
+}
+
+/// What git says of HEAD and abo's own refs, read from the files it keeps
+/// them in, each time anew. None, for git itself to say, where they are not
+/// plain there: packed, in another directory, missing, or kept otherwise.
+fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
+    let name = match args {
+        ["rev-parse", "--verify", "-q", r] => r.trim_end_matches("^{commit}"),
+        ["rev-parse", "HEAD"] | ["symbolic-ref", "-q", "HEAD"] | ["symbolic-ref", "-q", "--short", "HEAD"] => "HEAD",
+        _ => return None,
+    };
+    let git = dir.join(".git");
+    if !(name == "HEAD" || name.starts_with("refs/abo/") || name.starts_with("refs/heads/")) || std::env::var_os("GIT_DIR").is_some() || !git.is_dir() {
+        return None;
+    }
+    let read = |r: &str| std::fs::read_to_string(git.join(r)).ok().and_then(|t| t.strip_suffix('\n').map(String::from));
+    let mut held = read(name)?;
+    if let Some(to) = held.strip_prefix("ref: ").map(String::from) {
+        let branch = to.strip_prefix("refs/heads/").filter(|b| *b != ".invalid")?;
+        match args {
+            ["symbolic-ref", "-q", "HEAD"] => return Some(format!("{to}\n")),
+            ["symbolic-ref", ..] => return Some(format!("{branch}\n")),
+            _ => held = read(&to)?,
+        }
+    } else if args[0] == "symbolic-ref" {
+        return None;
+    }
+    (matches!(held.len(), 40 | 64) && held.bytes().all(|b| b.is_ascii_hexdigit())).then(|| held + "\n")
 }
 
 /// What git holds at `spec`, `HEAD~1:corporate/x.pdf`, as bytes, as it holds
 /// them: a document is not text.
 pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
+    // Kept as text, so only what is text.
+    if spec.ends_with(crate::log::PATH) && fixed(&["show", spec]) {
+        return git_in(dir, &["show", spec]).map(String::into_bytes);
+    }
     let out = git().current_dir(dir).args(["show", spec]).output().context("running git")?;
     anyhow::ensure!(out.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(out.stdout)
 }
 
 pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
+    if args.first().is_some_and(|a| matches!(*a, "branch" | "init" | "remote" | "checkout") || *a == "config" && args.get(1) != Some(&"--get")) {
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     let run = || git().current_dir(dir).args(args).envs(env.iter().map(|(k, v)| (k, v))).output().context("running git");
     let mut out = run()?;
     // Stopped by a signal, git gave no answer, and none is no "no": asked
@@ -295,7 +371,7 @@ pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
 
 /// The global git setting `key`, such as user.name, if there is one.
 fn git_global(key: &str) -> Option<String> {
-    let o = Command::new("git").args(["config", "--global", "--get", key]).output().ok()?;
+    let o = Command::new(git_path()).args(["config", "--global", "--get", key]).output().ok()?;
     Some(String::from_utf8(o.stdout).ok()?.trim().to_string()).filter(|s| !s.is_empty())
 }
 

@@ -338,7 +338,7 @@ pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
 /// how it is turned off (MODEL §8): what, and the mend.
 pub(crate) fn converts(root: &Path) -> Option<(String, String)> {
     // As the copy's git is set, not as abo runs it.
-    let autocrlf = std::process::Command::new("git").current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
+    let autocrlf = std::process::Command::new(crate::repo::git_path()).current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
     if ["true", "input", "yes", "on", "1"].contains(&autocrlf.as_str()) {
         return Some((format!("this copy's git converts line endings, as core.autocrlf is {autocrlf}: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"), "turn off git's conversion of line endings in the books (git config core.autocrlf false)".into()));
     }

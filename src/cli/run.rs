@@ -1384,7 +1384,8 @@ fn mending(s: &Store) -> String {
     // nothing until it is mended, as the first problem says.
     if let Some(why) = s.apart() {
         // Merely behind, the next change brings them forward itself.
-        if why.starts_with("these books are behind") {
+        // As a change sent and not settled: the next change settles it.
+        if why.starts_with("these books are behind") || why.contains(", is not settled: ") {
             return "To mend them: as it says".into();
         }
         return "To mend them, first:\n  the first, as it says: abo makes no change until then".into();

@@ -81,8 +81,13 @@ pub(crate) fn hledger() -> std::process::Command {
 /// Looked for, not run: hledger takes 20 ms to say its version, a third of
 /// what a short command takes.
 fn installed(name: &str) -> bool {
+    found(name).is_some()
+}
+
+/// Where `name` is on PATH, the first a run of it would find.
+pub(crate) fn found(name: &str) -> Option<std::path::PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&file).is_file()))
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|f| f.is_file())
 }
 
 /// Fails on a missing required program; returns the optional ones that are
@@ -125,6 +130,7 @@ pub fn cli_main() -> std::process::ExitCode {
             return std::process::ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
         }
     };
+    repo::ONE_COMMAND.store(true, std::sync::atomic::Ordering::Relaxed);
     if cli.parse_only {
         return std::process::ExitCode::SUCCESS;
     }

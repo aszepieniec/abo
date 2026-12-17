@@ -134,6 +134,20 @@ pub fn start() -> Date {
 /// Books as `abo init` opens them, with what the model tests' plans name
 /// declared by commands: the parent directory, and the books' own.
 pub fn opened() -> (Dir, PathBuf) {
+    // Made once a run, and copied: six commands for every case otherwise.
+    // ponytail: a static is never dropped, so each run leaves these books
+    // in the temp directory; sweep by pid, as tests/regressions.rs does, if
+    // they pile up.
+    static MADE: std::sync::OnceLock<(Dir, PathBuf)> = std::sync::OnceLock::new();
+    let (_, made) = MADE.get_or_init(open);
+    let parent = Dir::new();
+    let books = parent.0.join("test-llc");
+    std::fs::create_dir(&books).unwrap();
+    copy_into(made, &books, &[]).unwrap();
+    (parent, books)
+}
+
+fn open() -> (Dir, PathBuf) {
     let parent = Dir::new();
     let init = args(&[
         "init", "Test", "LLC", "--currency", "EUR", "--vat", "effective", "--vat-input", mt::INPUT, "--vat-output", mt::OUTPUT,
@@ -324,7 +338,10 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                 // A date outside the years 1 to 9999 cannot be written
                 // yyyy-mm-dd: it is refused as unreadable, before the model.
                 let unreadable = theirs.is_empty() && model::tests::has_unwritable_date(&argv.join(" ")) && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| e.contains("yyyy-mm-dd")));
-                let asked = asked || unreadable;
+                // A blank partner's name, refused before the model, which
+                // would take the address for it, naming the model's rule.
+                let named = theirs.is_empty() && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| ours.iter().all(|c| e.starts_with(&format!("{c} (")))));
+                let asked = asked || unreadable || named;
                 prop_assert!(asked || theirs == ours, "{:?}: rules {:?} where the model {:?}: {}", argv, theirs, ours, o.stderr);
                 prop_assert_eq!((head(&books), store::text_files(&books).unwrap()), before, "{:?} was refused and changed something", argv);
             }

@@ -481,14 +481,6 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 // Its accounts in the commodity left as accounts of their own.
                 Op::CommodityRemove(c) => format!("{c} cannot be removed: {p}:{c}, {p}'s account in {c}, would be an account of its own under {p}, which is in use; take {p}:{c} out first"),
                 _ => {
-                    // In a commodity none under it is named after, where some are.
-                    let c = match op {
-                        Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => postings.iter().find(|q| q.account == p).map(|q| q.amount.commodity.clone()),
-                        Op::Pay { from, cost, debt, .. } if from == p => cost.as_ref().map(|c| c.commodity.clone()).or_else(|| m.debt(*debt).map(|d| d.owed.commodity)),
-                        Op::Invoice { commodity, .. } => Some(commodity.clone()),
-                        _ => None,
-                    };
-                    let _ = c;
                     match under(m, p) {
                         Some(c) => format!("{p} has accounts under it, such as {c}: post to one of those"),
                         None => format!("{p} has accounts under it: post to one of those"),

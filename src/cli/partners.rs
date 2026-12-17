@@ -69,7 +69,9 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
 /// A name and an address as a partner's lines: the first the name, which no
 /// line of the address takes the place of.
 pub(crate) fn joined(name: &str, address: &str) -> Result<String> {
-    anyhow::ensure!(!name.trim().is_empty(), "a partner needs a name");
+    // Here, not in the model, which drops blank lines and would take the
+    // address's first line for the name: said in the model's words.
+    anyhow::ensure!(!name.trim().is_empty(), "I-T1 ({}): a partner needs a name, on their first line", crate::model::rule("I-T1"));
     Ok([name, address].iter().filter(|l| !l.trim().is_empty()).copied().collect::<Vec<_>>().join("\n"))
 }
 

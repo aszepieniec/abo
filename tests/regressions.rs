@@ -43,9 +43,25 @@ fn books(name: &str, extra: &[&str]) -> PathBuf {
     }
     args.extend(extra);
     let books = base.join("test-ltd");
+    copy_dir(&initialised(&args), &books);
+    books
+}
+
+/// Books `abo init` with `args` opened, once a run: copied for each test.
+fn initialised(args: &[&str]) -> PathBuf {
+    static MADE: std::sync::Mutex<Vec<(Vec<String>, PathBuf)>> = std::sync::Mutex::new(vec![]);
+    let key: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, p)) = made.iter().find(|(k, _)| *k == key) {
+        return p.clone();
+    }
+    // Swept as every test's books are, by the run's pid.
+    let books = std::env::temp_dir().join(format!("abo-reg-made{}-{}", made.len(), std::process::id())).join("test-ltd");
+    let _ = std::fs::remove_dir_all(&books);
     std::fs::create_dir_all(&books).unwrap();
-    let o = abo(&books, &args);
+    let o = abo(&books, args);
     assert!(o.status.success(), "init failed: {}", err(&o));
+    made.push((key, books.clone()));
     books
 }
 
@@ -7565,14 +7581,21 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
             let mut c = abo(&dir, &["check"]);
             // A clone stopped once its home took the change is behind it:
             // said so, with the change, and the mend named brings it in.
-            if home.exists() && err(&c).contains("the books hold 1 problem") {
+            if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains(", is not settled: ") {
                 let said = String::from_utf8_lossy(&c.stdout).into_owned();
                 assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
                 assert_eq!(log(&dir), was, "{at}: check changed the books");
                 git(&dir, &["pull", "-q", "--ff-only", "origin", "master"]);
                 c = abo(&dir, &["check"]);
             }
-            assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+            // Killed once sent, before its answer: not settled, said so,
+            // and settled by the next change, below.
+            let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains(", is not settled: ");
+            if unsettled {
+                assert!(err(&c).contains("the books hold 1 problem") && String::from_utf8_lossy(&c.stdout).contains("To mend them: as it says"), "{at}\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+            } else {
+                assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+            }
             assert_eq!(git_out(&dir, &["status", "--porcelain", "--ignored=no"]), "", "{at}");
             let now = log(&dir);
             assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
@@ -7584,8 +7607,21 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
             for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
                 assert!(!dir.join(f).exists(), "{at}: {f} left");
             }
+            // Not settled, the next change says what became of the one
+            // sent, and does nothing else: given again, it is made.
+            if unsettled {
+                let n = abo(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
+                assert!(!n.status.success() && (err(&n).contains("is made") || err(&n).contains("not made")), "{at}: {}", err(&n));
+            }
             ok(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-            assert_eq!(log(&dir), now + 1, "{at}");
+            // Not settled, the change sent is made first, or not: one line
+            // more or two.
+            let then = log(&dir);
+            assert!(then == now + 1 || unsettled && then == was + 2, "{at}: {now} lines, then {then}");
+            if unsettled {
+                let c = abo(&dir, &["check"]);
+                assert!(c.status.success(), "{at}: not settled by the next change\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+            }
             if home.exists() {
                 assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&base.join("home.git"), &["rev-parse", "HEAD"]), "{at}");
             }
