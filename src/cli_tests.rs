@@ -19,7 +19,15 @@ use test_strategy::{proptest, Arbitrary};
 /// `n` cases, or ABO_CLI_CASES: each case runs the binary, often many
 /// times, so PROPTEST_CASES, sized for the model, is not taken here.
 fn cases(n: u32) -> ProptestConfig {
-    ProptestConfig::with_cases(std::env::var("ABO_CLI_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(n))
+    let mut c = ProptestConfig::with_cases(std::env::var("ABO_CLI_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(n));
+    // proptest runs each seed saved for this file in every test of it, not
+    // only in the one it failed: some 37 more cases for each, most of the
+    // time these took. Run and saved with ABO_CLI_SEEDS set; a failure
+    // prints its input either way, to be made a regression test.
+    if std::env::var_os("ABO_CLI_SEEDS").is_none() {
+        c.failure_persistence = None;
+    }
+    c
 }
 
 /// Any text an argument can be: anything but a NUL, which no argument holds.

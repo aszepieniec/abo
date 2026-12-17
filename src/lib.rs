@@ -78,11 +78,11 @@ pub(crate) fn hledger() -> std::process::Command {
     c
 }
 
+/// Looked for, not run: hledger takes 20 ms to say its version, a third of
+/// what a short command takes.
 fn installed(name: &str) -> bool {
-    !matches!(
-        std::process::Command::new(name).arg("--version").output(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-    )
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&file).is_file()))
 }
 
 /// Fails on a missing required program; returns the optional ones that are
