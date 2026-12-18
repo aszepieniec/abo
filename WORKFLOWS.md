@@ -939,6 +939,51 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Swarm round 26, on abo's commands and abo-web (61873a8): found 2026-12-18
+
+abo-web at f2e2952. The first round with gix reading git. The tests of what
+is mended are in `tests/regressions.rs`, round 26, and abo-web's.
+
+**abo takes a push refused for the fate of the one before it** (`home::sync`;
+round 24's "the home not holding a commit yet", in its last place):
+1. Wrong: a change sent and not heard of is sent again by the next command;
+   refused, as the home's branch was still held by the first push, or by a
+   hook, it was said to be not made. The first then landed, and the command
+   given again, as told, was booked twice. The home's last commit is read
+   again now, and alone says it; until it does, the change is not settled.
+
+**abo-web keeps a list of its own of what abo has a function for:**
+2. Wrong: Issue again and Correct left out the invoice's payment terms,
+   unsaid: due in the company's 30 days, not the 10 agreed. The form is
+   filled in by `views::fields_of`, as `--like` is; the web's list is gone.
+   Found in mending it: `--like` left out VAT charged a customer abroad at
+   the company's own rate, who was then charged none, and named an income
+   account moved since, which was refused (N15).
+
+**Advice is written apart from the rule that judges it:**
+3. Stuck: `abo revert` of a payment a statement shows offered `abo post`
+   against the debt's account, which takes none (I-P3); so did `abo record`
+   on such an account. What the bill was booked to is corrected instead.
+4. Stuck: `abo revert` through an account that holds another commodity since
+   offered another account in its place, where a reversal takes none. Found
+   by two testers. The opposite as an entry of its own is offered.
+5. Stuck: the home's branch renamed and the old one pruned in the clone, the
+   branch HEAD is on already was offered to check out.
+
+**Doubtful, not mended:** what became of a change not heard of is said once,
+to whichever terminal asks first, and not to the one that made it. abo
+killed just after HEAD moved leaves the change made, and the next abo does
+not say so.
+
+**Rough, not mended:** no notice and no Undo on abo-web after a change of
+partners, agreements, comments, corporate documents or accounts moved, though
+the Log has it; `/invoice/N/correct` of a cancelled invoice promises a credit
+note, then refuses it; a file not abo's and not committed in `bills/` or
+`invoices/` is not said by `abo check`; `invoice.receivable` takes an account
+in one commodity, where `bill.payable` does not; `vat.method none` is refused
+without naming what to write; an agreement terminated shows a later version
+as in force.
+
 ## Swarm round 25, on abo's commands and abo-web (f9a3e2f): found 2026-12-18
 
 abo-web at 4dbb3c5. Held: 40 random histories of 2505 steps, the reports
