@@ -65,7 +65,15 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             // `abo upgrade` reads no home: it refuses a clone, naming the
             // home, which a clone made its own home is then upgraded for.
             if !matches!(cli.cmd, Cmd::Upgrade) {
-                crate::home::synced(&root)?;
+                // What is changed, or how much, is what the books say: the
+                // last statement, all that is open, all a directory holds.
+                // `abo undo` says so itself, naming what it would take back.
+                let by_the_books = match &cli.cmd {
+                    Cmd::Unrecord { .. } | Cmd::Pay { amount: None, .. } | Cmd::WriteOff { amount: None, .. } | Cmd::Record { all: true, .. } => true,
+                    Cmd::Corporate { change } => matches!(change, Some(CorporateCmd::Rm { .. } | CorporateCmd::Mv { .. })),
+                    _ => false,
+                };
+                crate::home::synced(&root, by_the_books)?;
             } else if crate::home::is_own(&root) {
                 crate::home::setup(&root).map_err(anyhow::Error::msg)?;
             }

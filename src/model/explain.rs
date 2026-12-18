@@ -982,7 +982,13 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 match m.entry(*entry).map(|e| &e.kind) {
                     // Cancelled already, it is said below by what cancels it.
                     Some(Kind::Invoice { .. }) if !m.standing()[*entry] => {}
-                    Some(Kind::Invoice { .. }) => v.push(format!("{} cannot be reverted: an invoice is cancelled by a credit note, `abo credit {}`", name(m, *entry), m.number_text(*entry).unwrap_or_default())),
+                    Some(Kind::Invoice { .. }) => {
+                        // Paid, it is not credited yet either: what is to be
+                        // reverted first is said below (I-R3).
+                        let paid = (1..=m.entries.len()).any(|id| m.standing()[id] && m.entries[id - 1].kind.names() == Some(*entry));
+                        let how = if paid { String::new() } else { format!(", `abo credit {}`", m.number_text(*entry).unwrap_or_default()) };
+                        v.push(format!("{} cannot be reverted: an invoice is cancelled by a credit note{how}", name(m, *entry)))
+                    }
                     Some(Kind::CreditNote { .. }) => v.push(format!("{} cannot be reverted: a credit note stands", name(m, *entry))),
                     _ => {}
                 }

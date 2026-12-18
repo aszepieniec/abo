@@ -671,9 +671,15 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
     Ok(n)
 }
 
-/// A partner's lines as kept: each trimmed, the blank ones left out.
+/// A partner's lines as kept: each trimmed, the blank ones left out, but
+/// for the first, the name: blank before an address it stays, and is
+/// refused (I-T1), as the address's first line is no name.
 fn lines(s: &str) -> String {
-    s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    let kept = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    match s.lines().next() {
+        Some(name) if name.trim().is_empty() && !kept.is_empty() => format!("\n{kept}"),
+        _ => kept,
+    }
 }
 
 /// A version as kept: its template without the fields left blank, and none
@@ -1540,12 +1546,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         no!("N2", "company.currency is what every figure of the books is in, those of the period closed through {c} too, which stay as they are (G-P1): it is not changed while a period is closed, which is reopened first; `abo undo` reopens it while closing it is the last change");
     }
     // What income, expenses or equity hold in another commodity has a
-    // worth: a price by its day, or what was given for it (N14).
+    // worth: a price by its day, or what was given for it (N14). One not
+    // declared takes no price, and is refused as that (I-A1).
     {
         let before: BTreeSet<PostingRef> = m.unpriced().into_iter().map(|(r, ..)| r).collect();
         // What a revert takes back is as though it never were: it needs no price.
         let gone = if matches!(op, Op::Revert { .. }) { n.taken_back(None) } else { BTreeSet::new() };
-        if let Some((r, d, p)) = n.unpriced().into_iter().find(|(r, ..)| !before.contains(r) && !gone.contains(&r.entry)) {
+        if let Some((r, d, p)) = n.unpriced().into_iter().find(|(r, _, p)| !before.contains(r) && !gone.contains(&r.entry) && n.commodities.contains_key(&p.amount.commodity)) {
             let (c, home) = (&p.amount.commodity, &n.config.company.currency);
             let amount = grouped(p.amount.quantity, n.places(c), c, " ");
             match op {

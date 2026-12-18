@@ -969,7 +969,7 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
             no!("I-T1", "{} is not a partner's id: an id is small letters, digits and dashes, no space, such as {}", super::explain::shown(id), crate::repo::slug(id));
         }
         if !lines_ok(&p.lines) || p.lines.lines().next().is_none_or(|l| l.trim().is_empty()) {
-            no!("I-T1", "partner {id} has no name on their first line, or a hidden character in what they say");
+            no!("I-T1", "partner {id} has no name on their first line, or a hidden character in what they say: a partner needs a name");
         }
         if !text_ok(&p.tax_id) {
             no!("I-T1", "partner {id}'s tax number is one line, with nothing hidden");

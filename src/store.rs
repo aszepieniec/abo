@@ -2271,6 +2271,8 @@ impl Store {
     /// else changes nothing.
     pub fn update(&mut self, bundle: &Path) -> Result<Update> {
         self.changeable()?;
+        // As any change: on the books' branch, at the home's last commit.
+        self.ready()?;
         let git = |args: &[&str]| repo::git_in(&self.root, args);
         let fetched = format!("+HEAD:{IMPORTED}");
         git(&["fetch", "-q", "--no-tags", "--", &bundle.display().to_string(), &fetched]).map_err(|_| anyhow::anyhow!("the file is not a copy of books, as Download the books makes one; books are brought up to date only from such a file"))?;
@@ -2296,7 +2298,12 @@ impl Store {
         let _ = std::fs::remove_dir_all(&tried.0);
         let who = Stamp::now(&self.root).map_err(|_| NoIdentity)?;
         import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
+        // The home first, as every change (MODEL.md §8).
+        let sent = crate::home::send(&self.root, &new)?;
         forward(&self.root, &head, &new)?;
+        if sent {
+            repo::git_in(&self.root, &["update-ref", "-d", "refs/abo/sent"])?;
+        }
         *self = Store::open(&self.root)?;
         Ok(Update::Newer(n))
     }

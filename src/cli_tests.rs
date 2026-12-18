@@ -336,11 +336,7 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                 // A date outside the years 1 to 9999 cannot be written
                 // yyyy-mm-dd: it is refused as unreadable, before the model.
                 let unreadable = theirs.is_empty() && model::tests::has_unwritable_date(&argv.join(" ")) && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| e.contains("yyyy-mm-dd")));
-                // A blank partner's name, refused before the model, which
-                // would take the address for it: whatever else the model
-                // refuses, the name's rule is said first.
-                let named = theirs.is_empty() && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| e.starts_with("I-T1 (")));
-                let asked = asked || unreadable || named;
+                let asked = asked || unreadable;
                 prop_assert!(asked || theirs == ours, "{:?}: rules {:?} where the model {:?}: {}", argv, theirs, ours, o.stderr);
                 prop_assert_eq!((head(&books), store::text_files(&books).unwrap()), before, "{:?} was refused and changed something", argv);
             }

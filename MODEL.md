@@ -909,7 +909,7 @@ not in the books.
 | G-H2 | hledger reads every entry, account, commodity and price exactly as abo holds it: date, description, tags, account, amount, cost | I-A0, I-K0, I-K3, I-D1, I-E0, §7 | `hledger_reads_entries_as_written`, `hledger_reads_declarations`, `hledger_reads_these_characters`, `any_text_the_rules_allow_survives`, `extremes_survive_hledger` |
 | G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
-| G-H5 | The balance sheet comes out nil, whatever the books hold: an exchange at a cost is equity's conversion | I-E1, I-E2 | `the_balance_sheet_comes_out_nil` |
+| G-H5 | The balance sheet comes out nil, whatever the books hold: an exchange at a cost is equity's conversion, and an entry reverted leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back` |
 | G-H6 | A commodity given out realises what it fetched less what it cost, by `company.cost_method`: the earliest taken in first, or at their average cost; held, owed and owing on a receivable apart, a debt paid in its commodity, or in the company's currency, at what it was booked at | I-E2 | `exchanges_realise_by_the_cost_method` |
 
 ### The files
@@ -1683,7 +1683,9 @@ difference realised: income on the P&L, part of net income on the balance
 sheet. What is held or owed still, at the latest price less its cost, is
 the balance sheet's exchange differences not realised; with no price, it
 is at its cost. Income, expenses and equity in another commodity are at
-what they cost, or the price of their day, as they were booked. A debt
+what they cost, or the price of their day, as they were booked; on an
+entry reverted and what reverts it, at what the entry was booked at, on
+both, so that they leave nothing. A debt
 paid in the company's currency is paid at what it was booked at, so its
 payment realises nothing there: its difference is booked by the payment
 itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. A part
@@ -2397,7 +2399,11 @@ pages, is made in a clone so:
    is refused.
 2. Where HEAD is the home's last commit, the change is made on it. Where
    HEAD is behind it, abo brings HEAD forward to it, as a fast-forward,
-   and reads the books again; a change not committed that git
+   and reads the books again; a command that goes by what the books hold,
+   not by what is typed (`abo unrecord`, `abo record --all`, `abo pay` and
+   `abo write-off` with no amount, `abo corporate rm` and `mv`), is then not
+   made, and is to be given again once they are looked at, as is `abo undo`;
+   a change not committed that git
    would write over refuses the change, naming its files. Where HEAD holds
    a commit the home does not, the change is refused, with the mend below.
 3. abo makes the change's commit in git's store alone, moves no ref of the

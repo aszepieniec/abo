@@ -1684,6 +1684,7 @@ impl Books {
                 }
             }
         }
+        self.as_reverted(&gone, &mut costed);
         // Each debt's lots with the others' of its side: held, owed, owing
         // and owed on a bill each apart (G-H6).
         let mut held: BTreeMap<(Commodity, usize), std::collections::VecDeque<(Decimal, Decimal)>> = BTreeMap::new();
@@ -1693,6 +1694,55 @@ impl Books {
         held.retain(|_, l| l.iter().any(|x| !x.0.is_zero()));
         unvalued.retain(|k| held.contains_key(k));
         Exchanged { gain, lots: held, costed, unvalued }
+    }
+
+    /// Into `costed`, what income, expenses and equity in another commodity
+    /// are worth on the entries `gone`, reverted and reversals: what the
+    /// entry reverted was booked at, on its day, whatever the price on the
+    /// reversal's; as neither realises anything, what they leave is nought.
+    fn as_reverted(&self, gone: &BTreeSet<EntryId>, costed: &mut BTreeMap<PostingRef, Decimal>) {
+        // The entry a reversal, or a reversal of one, goes back to.
+        let base = |mut id: EntryId| {
+            while let Some(Kind::Reversal { of, .. }) = self.entry(id).map(|e| &e.kind) {
+                if *of >= id {
+                    break;
+                }
+                id = *of;
+            }
+            id
+        };
+        let mut first: BTreeMap<EntryId, Date> = BTreeMap::new();
+        for &id in gone.iter().filter(|&&id| base(id) != id) {
+            let d = self.entries[id - 1].date;
+            first.entry(base(id)).and_modify(|f| *f = (*f).min(d)).or_insert(d);
+        }
+        if first.is_empty() {
+            return;
+        }
+        let home = &self.config.company.currency;
+        for (r, _, p) in self.all_postings() {
+            if !gone.contains(&r.entry) || ["Assets", "Liabilities"].contains(&class(&p.account)) || p.amount.commodity == *home {
+                continue;
+            }
+            let of = base(r.entry);
+            let Some(day) = first.get(&of).and_then(|d| d.yesterday().ok()) else { continue };
+            let k = match self.worth(&p, self.entries[of - 1].date) {
+                // Its own day's price, as without this.
+                Some(_) if of == r.entry => continue,
+                Some(k) => Some(k),
+                // No price by that day: at what was given for it cost, as it
+                // was while the entry stood.
+                // ponytail: the lots run again for each such posting; keep them by day if books hold many
+                None => {
+                    let was = PostingRef { entry: of, n: r.n };
+                    let q = self.all_postings().into_iter().find(|(x, ..)| *x == was).map(|(.., p)| p.amount.quantity);
+                    self.exchanged(None, Some(day)).costed.get(&was).map(|k| if q == Some(p.amount.quantity) { *k } else { -*k })
+                }
+            };
+            if let Some(k) = k {
+                costed.insert(r, k);
+            }
+        }
     }
 
     /// Whether entry `id` takes a document (I-B1): a bill, an entry booked
@@ -2020,7 +2070,7 @@ impl Books {
                 return Err(format!(
                     "this bill is paid from {}, and a bill paid when it came is booked as the bill and one payment, from one account: book the bill crediting what is owed, {}, with its total, then pay each part from its account",
                     explain::and(&froms.iter().map(|a| a.to_string()).collect::<Vec<_>>()),
-                    payable.as_deref().unwrap_or("such as Liabilities:Payable")
+                    payable.clone().or_else(|| self.payable_usual()).unwrap_or_else(|| "a liability declared for it".into())
                 ))
             }
         };

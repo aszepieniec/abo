@@ -240,7 +240,7 @@ enum Fate {
 fn fate(root: &Path, c: &str, tip: &str) -> Fate {
     if below(root, c, tip) {
         Fate::Made
-    } else if rev(root, &format!("{c}^")).as_deref() == Some(tip) {
+    } else if below(root, tip, c) {
         Fate::Open
     } else {
         Fate::Not
@@ -301,7 +301,7 @@ pub fn compared(root: &Path) -> Option<Pulled> {
         // Ignored: left there, it is said once more.
         let _ = repo::git_in(root, &["update-ref", "-d", SENT]);
     }
-    let told = sent.map(|(f, what)| told(&h, f == Fate::Made, &what));
+    let told = sent.map(|(f, what)| told(root, &h, f, &what, &tip));
     if head == tip {
         return told.map(Pulled::Settled);
     }
@@ -312,10 +312,18 @@ pub fn compared(root: &Path) -> Option<Pulled> {
 }
 
 /// What became of `what`, a change whose answer was not heard, in words.
-fn told(h: &Home, made: bool, what: &str) -> Told {
+/// Not made as the home moved on without it, its last change is named: a
+/// command that takes back the last change, or the last statement, now means
+/// another than it did.
+fn told(root: &Path, h: &Home, fate: Fate, what: &str, tip: &str) -> Told {
+    let made = fate == Fate::Made;
+    let moved = match fate {
+        Fate::Not => format!(", but look at the books first, `abo log`: the home holds other changes since, the last {}, and a command that takes back the last of something would take back one of those", self::what(root, tip)),
+        _ => String::new(),
+    };
     let said = match made {
         true => format!("{what} is made: the books' home, {}, took it, though its answer was not heard then. Give that command again only if it is to be made once more", h.named()),
-        false => format!("{what} is not made: the books' home, {}, whose answer was not heard then, did not take it. Give that command again if it is still to be made", h.named()),
+        false => format!("{what} is not made: the books' home, {}, whose answer was not heard then, did not take it. Give that command again if it is still to be made{moved}", h.named()),
     };
     Told { made, said }
 }
@@ -340,18 +348,18 @@ pub fn sync(root: &Path) -> Result<Synced> {
             let what = what(root, &c);
             // Open, the same commit is sent again: taken twice, it is made
             // once.
-            let made = match fate(root, &c, &tip) {
+            let came = match fate(root, &c, &tip) {
                 Fate::Open => match push(root, &h, &c) {
-                    Pushed::Taken => {
+                    Pushed::Taken | Pushed::Held => {
                         tip = c;
-                        true
+                        Fate::Made
                     }
-                    Pushed::Refused(_) => false,
+                    Pushed::Refused(_) => Fate::Open,
                     Pushed::Unheard(said) | Pushed::Unsent(said) => bail!("{what}, sent to the books' home, {}, before, is not settled: sent again now, its answer was not heard ({said}). Nothing else is done: do not give that command again; `abo check` says whether it is made once the home is reached; {GIVE_UP}", h.named()),
                 },
-                f => f == Fate::Made,
+                f => f,
             };
-            Some(told(&h, made, &what))
+            Some(told(root, &h, came, &what, &tip))
         }
         None => None,
     };
@@ -378,8 +386,12 @@ pub fn sync(root: &Path) -> Result<Synced> {
 /// them for a change; the change's own sync is then not made again.
 static SYNCED: std::sync::Mutex<Option<(PathBuf, usize)>> = std::sync::Mutex::new(None);
 
-pub fn synced(root: &Path) -> Result<()> {
+/// `by_the_books`: what the command changes, or how much, is what the books
+/// say and not what was typed, so it is not made on books whoever gave it
+/// has not seen.
+pub fn synced(root: &Path, by_the_books: bool) -> Result<()> {
     let n = match sync(root)? {
+        Synced::Forward(n) if by_the_books => bail!("the books' home held {n} change{} these books did not, and they are brought forward to it now, the last {}; this command goes by what the books hold, so it is not made: look at them, and run it again if it is still what is meant", if n == 1 { "" } else { "s" }, what(root, "HEAD")),
         Synced::Forward(n) => n,
         Synced::Settled(t) => bail!("{}", t.said),
         _ => 0,
@@ -421,6 +433,8 @@ pub fn pull(root: &Path) -> Option<Pulled> {
 /// What a push came to.
 enum Pushed {
     Taken,
+    /// The home held the very commit already.
+    Held,
     /// By the home, or by git before it: what was said.
     Refused(String),
     /// Sent, or perhaps sent, and no answer heard.
@@ -432,12 +446,14 @@ enum Pushed {
 /// Commit `c` pushed to the home's branch.
 fn push(root: &Path, h: &Home, c: &str) -> Pushed {
     let to = format!("{c}:{}", h.branch);
-    let out = match repo::git().current_dir(root).args(["push", "-q", "--porcelain", "--", &h.remote, &to]).output() {
+    let out = match repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &to]).output() {
         Ok(o) => o,
         Err(e) => return Pushed::Unsent(format!("git could not be run: {e}")),
     };
     if out.status.success() {
-        return Pushed::Taken;
+        // Without -q, which keeps `=`, nothing to send, unsaid.
+        let held = String::from_utf8_lossy(&out.stdout).lines().any(|l| l.starts_with("=\t"));
+        return if held { Pushed::Held } else { Pushed::Taken };
     }
     // What the home said, on stderr; and git's reason, which `--porcelain`
     // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
@@ -483,11 +499,19 @@ pub(crate) fn send(root: &Path, c: &str) -> Result<bool> {
     loop {
         let said = match push(root, &h, c) {
             Pushed::Taken => return Ok(true),
+            // Never sent before, and there: the same change, made on the
+            // same commit in the same second under one name, from another
+            // copy. That one is made, and this one is not.
+            Pushed::Held if first => {
+                given_up()?;
+                bail!("the same change was made from another copy at the same moment, and the books' home, {}, took that one; this one is not made. Run the command again only if it is to be made twice", h.named());
+            }
+            Pushed::Held => return Ok(true),
             // Refused as the home holds the commit already, by a push
             // before: that is read below.
             Pushed::Refused(said) if first => {
                 given_up()?;
-                let again = match said.contains("non-fast-forward") || said.contains("fetch first") {
+                let again = match ["non-fast-forward", "fetch first", "incorrect old value", "cannot lock ref"].iter().any(|w| said.contains(w)) {
                     true => "Run the command again: abo makes it on the home's last commit",
                     false => "What refused it is to be mended first; then run the command again",
                 };

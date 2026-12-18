@@ -688,6 +688,54 @@ fn hledger_agrees(#[strategy(plan())] plan: Vec<Step>) {
     hledger(&last(&plan), None).map_err(TestCaseError::fail)?;
 }
 
+/// G-H5: what reverts an entry is worth, in the company's currency, what the
+/// entry was booked at, whatever the price has come to since: taken back,
+/// the two leave nothing on a report. A price changes before each day.
+#[proptest]
+fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64..500)] up: i64, #[strategy(1usize..4)] deep: usize, priced: bool) {
+    let mut m = last(&plan);
+    // A plain entry in dollars, which plans draw none of, and reversals of
+    // it, each of the one before, a day apart after all there is.
+    let mut day = m.entries.iter().map(|e| e.date).max().unwrap_or(day("2026-01-01"));
+    if day > Date::constant(9990, 1, 1) {
+        return Ok(());
+    }
+    m.accounts.extend(["Expenses:Other".to_string(), "Assets:Dollars".to_string()]);
+    m.commodities.insert("USD".into(), 2);
+    let usd = |a: &str, q: i64| Posting::new(a, Decimal::new(q, 2), "USD");
+    let bought = Posting { cost: Some(Amount { quantity: Decimal::new(8000, 2), commodity: "EUR".into() }), ..usd("Assets:Dollars", 10000) };
+    let plain = |d: Date, ps: Vec<Posting>| crate::model::Entry { date: d, description: "X".into(), kind: Kind::Plain(ps, Default::default()) }.into();
+    m.entries.push(plain(day, vec![bought, Posting::new("Equity:Opening", Decimal::new(-8000, 2), "EUR")]));
+    day = day.tomorrow().unwrap();
+    m.entries.push(plain(day, vec![usd("Expenses:Other", 5000), usd("Assets:Dollars", -5000)]));
+    let spent = m.entries.len();
+    for _ in 0..deep {
+        day = day.tomorrow().unwrap();
+        let of = m.entries.len();
+        m.entries.push(crate::model::Entry { date: day, description: "X".into(), kind: Kind::Reversal { of, number: None } }.into());
+    }
+    let days: BTreeSet<Date> = m.entries.iter().map(|e| e.date).collect();
+    if !priced {
+        m.prices.clear();
+    }
+    let from = m.entries[spent - 1].date;
+    for (i, d) in days.into_iter().enumerate().filter(|(_, d)| priced || *d > from) {
+        m.prices.insert(("USD".into(), d), Amount { quantity: Decimal::new(50 + up * i as i64, 2), commodity: "EUR".into() });
+    }
+    let (costed, all) = (m.exchanged(None, None).costed, m.all_postings());
+    let worth = |r: &PostingRef| all.iter().find(|(x, ..)| x == r).map(|(_, d, p)| (p.clone(), costed.get(r).copied().or_else(|| m.worth(p, *d))));
+    let first = all.iter().find(|(r, ..)| r.entry == spent).unwrap().0;
+    let known = worth(&first).unwrap().1.is_some();
+    prop_assert!(known, "what was spent has no worth");
+    for (r, _, p) in all.iter().filter(|(_, _, p)| !["Assets", "Liabilities"].contains(&class(&p.account))) {
+        let Kind::Reversal { of, .. } = m.entries[r.entry - 1].kind else { continue };
+        // Not a part made again at another share, which is booked otherwise.
+        if let Some((q, w)) = worth(&PostingRef { entry: of, n: r.n }).filter(|(q, _)| q.negated() == *p) {
+            prop_assert_eq!(worth(r).unwrap().1, w.map(|w| -w), "{:?} of {:?} takes back {:?}", p, r, q);
+        }
+    }
+}
+
 /// §2.3: an entry never changes once added — neither what it holds nor what
 /// follows from it: its postings and its number.
 #[proptest]

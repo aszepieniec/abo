@@ -8235,3 +8235,136 @@ fn a_period_from_the_first_year_is_read_at_once() {
     }
     assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
 }
+
+// ---- round 25 ----
+
+/// A clone whose push the home never gets, and a teammate's; `f` is given
+/// whether the line is down.
+#[cfg(unix)]
+fn dropping(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let seed = books(name, &["--vat", "none"]);
+    let h = bare_home(&seed);
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
+    let _ = std::fs::remove_file(&down);
+    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) [ -e '{}' ] && {{ eval \"$c\" < /dev/null; exit 255; }};; esac\neval \"$c\"\n", down.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&a, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+    git(&a, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&a, &["config", "ssh.variant", "ssh"]);
+    (a, b, down)
+}
+
+/// An undo not made, as the home moved on: abo said to give it again, and
+/// that took a teammate's bill back. The last change is named, by the next
+/// change and by `abo check`.
+#[cfg(unix)]
+#[test]
+fn an_undo_not_made_names_what_is_now_the_last_change() {
+    for check in [false, true] {
+        let (a, b, down) = dropping(&format!("r25-undo-{check}"));
+        post(&a, "Wrong");
+        std::fs::write(&down, "").unwrap();
+        refused(&a, &["undo"], "is not known");
+        std::fs::remove_file(&down).unwrap();
+        post(&b, "Theirs");
+        let said = if check { checked(&a) } else { refused(&a, &["undo"], "is not made") };
+        assert!(said.contains("\"Take back: Book Wrong\" is not made") && said.contains("the last \"Book Theirs\""), "{said}");
+    }
+}
+
+/// A command that goes by what the books hold was made on a teammate's
+/// change nobody here had seen: a write-off of 400.00 where 100.00 was open.
+#[test]
+fn what_goes_by_the_books_is_not_made_on_books_unseen() {
+    let seed = books("r25-unseen", &["--vat", "none"]);
+    ok(&seed, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 400", "Liabilities:Payable"]);
+    ok(&seed, &["corporate", "mkdir", "corporate/old"]);
+    let h = bare_home(&seed);
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    for args in [&["write-off", "1", "--to", "Expenses:General"][..], &["pay", "1"], &["unrecord"], &["record", "--all", "--balance", "0"], &["corporate", "rm", "corporate/old"], &["corporate", "mv", "corporate/old", "corporate/new"]] {
+        post(&b, "Theirs");
+        let lines = read(&b, "abo.log").lines().count();
+        let said = refused(&a, args, "not made");
+        assert!(said.contains("brought forward") && said.contains("the last \"Book Theirs\""), "{args:?}: {said}");
+        assert_eq!(read(&a, "abo.log").lines().count(), lines, "{args:?}");
+    }
+    // Seen, it is made; and one that says all itself is made at once.
+    ok(&a, &["write-off", "1", "--to", "Expenses:General"]);
+    post(&b, "Theirs");
+    ok(&a, &["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"]);
+}
+
+/// Two copies under one name made one change in one second: one commit, which
+/// git pushed once, and both were told that theirs was booked.
+#[test]
+fn one_commit_from_two_copies_is_one_change_and_said_so() {
+    let h = bare_home(&books("r25-twins", &["--vat", "none"]));
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    // The second starts before the first's push ends: the home is as it was
+    // when the second reads it, and holds the first's commit as it sends.
+    let args = ["post", "--date", "2027-01-05", "--desc", "Twin", "Expenses:General 1", "Assets:Bank"];
+    let mut said_made = 0;
+    for _ in 0..3 {
+        let run = |d: &Path| Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(d).env("ABO_TODAY", TODAY).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let (x, y) = (run(&a), run(&b));
+        for o in [x.wait_with_output().unwrap(), y.wait_with_output().unwrap()] {
+            said_made += usize::from(o.status.success());
+        }
+    }
+    let c = clone_of(&h, "c", false);
+    assert_eq!(read(&c, "abo.log").matches("--desc=Twin").count(), said_made);
+}
+
+/// A commodity not declared takes no price, and none was to be offered.
+#[test]
+fn no_price_is_offered_for_a_commodity_not_declared() {
+    let dir = books("r25-usd", &["--vat", "none"]);
+    for c in ["usd", "GBP"] {
+        let said = refused(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", &format!("Expenses:General 12 {c}"), "Assets:Bank"], "I-A1");
+        assert!(!said.contains("price add"), "{said}");
+    }
+}
+
+/// An entry in another commodity, reverted once its price had changed, left
+/// the difference on the balance sheet, which did not come out nil. With no
+/// price by its day too, where it is at what was given for it.
+#[test]
+fn an_entry_reverted_at_another_price_leaves_nothing() {
+    for priced in [true, false] {
+        let dir = books(&format!("r25-price-{priced}"), &["--vat", "none"]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Bought", "Assets:Cash 100 USD @@ 80 EUR", "Assets:Bank"]);
+        if priced {
+            ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90"]);
+        }
+        let spent = abo(&dir, &["post", "--date", "2027-01-03", "--desc", "Spent", "Expenses:General 50 USD", "Assets:Cash"]);
+        if !spent.status.success() {
+            assert!(!priced && err(&spent).contains("N14"), "{}", err(&spent));
+            continue;
+        }
+        ok(&dir, &["price", "add", "2027-01-08", "USD", "1.00"]);
+        for (entry, day) in [("2", "2027-01-09"), ("3", "2027-01-10"), ("4", "2027-01-11")] {
+            ok(&dir, &["revert", entry, "--date", day]);
+            let bs = ok(&dir, &["bs", "2027-01-15"]);
+            let diff = bs.lines().find(|l| l.contains("should be nil")).unwrap();
+            assert!(diff.trim_end().ends_with(" 0.00 EUR"), "{bs}");
+        }
+        let pl = ok(&dir, &["pl", "-p", "2027"]);
+        assert!(!pl.contains("5.00") && !pl.contains("50.00"), "{pl}");
+    }
+}
+
+/// A paid invoice reverted: `abo credit` was offered, and refused while the
+/// payment stands.
+#[test]
+fn a_paid_invoice_reverted_offers_no_credit_yet() {
+    let dir = books("r25-paid", &["--vat", "none"]);
+    ok(&dir, &["invoice", "--ni", "--to", "X", "--date", "2027-01-03", "--item", "1|100|x"]);
+    let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "`abo credit ");
+    assert!(said.contains("I-R1"), "{said}");
+    ok(&dir, &["pay", "1", "--date", "2027-01-04", "--amount", "40"]);
+    let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "revert the payment first");
+    assert!(!said.contains("`abo credit "), "{said}");
+}

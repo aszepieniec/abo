@@ -28,7 +28,7 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
                 let tax_id = read("Tax number (blank for none)", "")?.unwrap_or_default();
                 (name, address, tax_id)
             };
-            Op::PartnerAdd { id, partner: model::Partner { lines: joined(&name, &address)?, tax_id, employee, shareholder } }
+            Op::PartnerAdd { id, partner: model::Partner { lines: joined(&name, &address), tax_id, employee, shareholder } }
         }
         Some(PartnerCmd::Edit { id, details, employee, shareholder }) => {
             let p = s.books.partners.get(&id);
@@ -39,13 +39,8 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
             if details.given() || employee.is_some() || shareholder.is_some() || ni() {
                 let lines = (details.name.is_some() || !details.address.is_empty()).then(|| {
                     let address = if details.address.is_empty() { address.to_string() } else { details.address.join("\n") };
-                    // Of a partner there is none of, the model says so, not
-                    // that a name is blank.
-                    match p {
-                        Some(_) => joined(details.name.as_deref().unwrap_or(name), &address),
-                        None => Ok(address),
-                    }
-                }).transpose()?;
+                    joined(details.name.as_deref().unwrap_or(name), &address)
+                });
                 Op::PartnerEdit { id, lines, tax_id: details.tax_id.clone(), employee, shareholder }
             } else {
                 // Refused as the model refuses it, before any question.
@@ -53,7 +48,7 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
                 let name = prompt_over_until("Name", name, |a| if a.trim().is_empty() { Err("a partner is named".into()) } else { Ok(a.trim().to_string()) })?;
                 let address = prompt_lines_over("Address", &address.lines().collect::<Vec<_>>())?.join("\n");
                 let tax_id = read_over("Tax number (blank for none)", &p.tax_id)?.unwrap_or_default();
-                Op::PartnerEdit { id, lines: Some(joined(&name, &address)?), tax_id: Some(tax_id), employee: None, shareholder: None }
+                Op::PartnerEdit { id, lines: Some(joined(&name, &address)), tax_id: Some(tax_id), employee: None, shareholder: None }
             }
         }
         Some(PartnerCmd::Remove { id }) => Op::PartnerRemove { id },
@@ -70,13 +65,10 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
     .transpose()
 }
 
-/// A name and an address as a partner's lines: the first the name, which no
-/// line of the address takes the place of.
-pub(crate) fn joined(name: &str, address: &str) -> Result<String> {
-    // Here, not in the model, which drops blank lines and would take the
-    // address's first line for the name: said in the model's words.
-    anyhow::ensure!(!name.trim().is_empty(), "I-T1 ({}): a partner needs a name, on their first line", crate::model::rule("I-T1"));
-    Ok([name, address].iter().filter(|l| !l.trim().is_empty()).copied().collect::<Vec<_>>().join("\n"))
+/// A name and an address as a partner's lines: the first the name, blank or
+/// not, for the model to refuse (I-T1).
+pub(crate) fn joined(name: &str, address: &str) -> String {
+    format!("{name}\n{address}")
 }
 
 impl PartnerFlags {
