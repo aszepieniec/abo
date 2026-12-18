@@ -1620,11 +1620,16 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                     (n, Some(d)) if n > 0 => format!(" once for each statement from {d} on, {} in all", n + 1),
                     _ => String::new(),
                 };
-                let post = "an entry of its own for what was wrong on the other side, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to>`";
+                // The other side of a payment is the debt's account, which
+                // takes no plain entry (I-P3): what it paid for is corrected.
+                let post = match x.what.split_once("; it paid ") {
+                    Some((_, debt)) => format!("an entry of its own for what {debt} was booked to, if that was wrong, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to, or was moved to since>`"),
+                    None => "an entry of its own for what was wrong on the other side, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to, or was moved to since>`".into(),
+                };
                 // A statement in a closed period stays (N2): unrecord never reaches it.
                 let closed = books.and_then(|m| m.config.company.closed_through).zip(on).is_some_and(|(c, d)| d <= c);
                 if closed {
-                    post.to_string()
+                    post
                 } else {
                     format!("{post}; or `abo unrecord --account {a} --commodity {commodity}`{times}, if the statement was wrong")
                 }
@@ -1707,6 +1712,8 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
             ("I-A2", _) => "an account in use takes no accounts under it: declare the new one beside it".into(),
             // A count or a statement the books disagree with: what it shows and
             // the books lack is booked first, a shortage say.
+            // On an account debts are on, only a debt or its payment (I-P3).
+            ("I-S3", Subject::Statement(a, _)) if books.is_some_and(|m| (1..=m.entries.len()).any(|i| m.debt(i).is_some_and(|d| m.base_of(&d.account) == m.base_of(a)))) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack is booked first, as a bill, an invoice or a payment; and what it does not show is left out".into(),
             ("I-S3", _) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack, a fee say, is booked first, `abo post --desc <description> '<expense account> <amount> <commodity>' <account>`; and what it does not show is left out".into(),
             _ => continue,
         };

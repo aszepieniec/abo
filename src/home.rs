@@ -110,9 +110,11 @@ pub fn setup(root: &Path) -> std::result::Result<Setup, String> {
         };
     }
     let Some(h) = of(root) else {
-        // The branch that follows a home, which a clone is changed on.
-        let follows = git(root, &["for-each-ref", "--format=%(if)%(upstream)%(then)%(refname:short)%(end)", "refs/heads"]).unwrap_or_default();
-        let mend = match follows.lines().find(|l| !l.is_empty()) {
+        // The branch that follows a home, which a clone is changed on: not
+        // one whose upstream is gone, the home's branch renamed say.
+        let follows = git(root, &["for-each-ref", "--format=%(refname:short) %(upstream) %(upstream:track)", "refs/heads"]).unwrap_or_default();
+        let follows = follows.lines().map(|l| l.split(' ').collect::<Vec<_>>()).find(|w| w.get(1).is_some_and(|u| !u.is_empty()) && w.get(2) != Some(&"[gone]"));
+        let mend = match follows.map(|w| w[0]) {
             Some(b) => format!("`git checkout {b}`, the branch that follows the home"),
             None => "`git fetch <remote>`, then `git branch -u <remote>/<branch>`, the home's branch".into(),
         };
@@ -369,7 +371,18 @@ pub fn sync(root: &Path) -> Result<Synced> {
                         tip = c;
                         Fate::Made
                     }
-                    Pushed::Refused(_) => Fate::Open,
+                    // Refused now says nothing of the push before, which the
+                    // home may be taking as it refuses this one: its last
+                    // commit does, read again.
+                    Pushed::Refused(said) => {
+                        let spec = format!("+{}:{}", h.branch, h.tracking);
+                        let held = repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).ok().and_then(|_| rev(root, &h.tracking));
+                        tip = held.unwrap_or(tip);
+                        match fate(root, &c, &tip) {
+                            Fate::Open => bail!("{what}, sent to the books' home, {}, before, is not settled: sent again now, the home did not take it ({said}), and may yet take what was sent before. Nothing else is done: do not give that command again; `abo check`, in a moment, says whether it is made; {GIVE_UP}", h.named()),
+                            f => f,
+                        }
+                    }
                     Pushed::Unheard(said) | Pushed::Unsent(said) => bail!("{what}, sent to the books' home, {}, before, is not settled: sent again now, its answer was not heard ({said}). Nothing else is done: do not give that command again; `abo check` says whether it is made once the home is reached; {GIVE_UP}", h.named()),
                 },
                 f => f,

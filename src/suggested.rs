@@ -32,7 +32,7 @@ pub fn fill(command: &str) -> String {
                 "a" | "account" | "the account it was paid from" | "from" | "first" | "to" | "own" => "Assets:Bank",
                 "such" | "what is owed" => "Liabilities:Payable",
                 "expense account" | "account it belongs to" => "Expenses:General",
-                "account it was booked to" => "Expenses:Other",
+                "account it was booked to, or was moved to since" => "Expenses:Other",
                 "name" => "Current",
                 "kind" => "cash",
                 "of" | "went" | "w" => "Assets:Bank",

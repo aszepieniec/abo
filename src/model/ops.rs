@@ -1615,9 +1615,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                 v.push(Violation {
                     code: "N12",
                     what: format!(
-                        "{} holds {}, and this moves {q} {c} through it; an account holds one commodity at a time: post {c} to an account of its own, or to this one once its balance is nought",
+                        "{} holds {}, and this moves {q} {c} through it; an account holds one commodity at a time: {}",
                         p.account,
-                        super::explain::and(&balance)
+                        super::explain::and(&balance),
+                        match op {
+                            Op::Revert { .. } => "a reversal moves what its entry moved, where it did".to_string(),
+                            _ => format!("post {c} to an account of its own, or to this one once its balance is nought"),
+                        }
                     ),
                     of: Subject::Account(p.account.clone()),
                 });
@@ -1680,7 +1684,10 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if let Some(((a, c, d), _)) = m.statements.iter().find(|(_, s)| s.clears.iter().any(|r| r.entry == *entry)) {
             v.push(Violation {
                 code: "N9",
-                what: format!("{} moved money the statement of {} in {c} on {d} shows, as it was booked: reverting it, on any day, would book a movement that never was", name(m, *entry), m.base_of(a)),
+                what: format!("{} moved money the statement of {} in {c} on {d} shows, as it was booked: reverting it, on any day, would book a movement that never was{}", name(m, *entry), m.base_of(a), match &m.entries[*entry - 1].kind {
+                    Kind::Payment { of, .. } => format!("; it paid {}", name(m, *of)),
+                    _ => String::new(),
+                }),
                 of: Subject::Account(a.clone()),
             });
             // Whatever its date, it is refused: no advice to date it later.

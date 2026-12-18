@@ -534,7 +534,8 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
                 put("currency", c.commodity.clone());
             }
             match &c.vat {
-                InvoiceVat::Charged { rate } if *rate != b.config.invoice.vat_rate => put("vat_rate", rate.normalize().to_string()),
+                // A customer of another country is charged none by default.
+                InvoiceVat::Charged { rate } if *rate != b.config.invoice.vat_rate || b.untaxed(&c.customer_tax_id).is_some() => put("vat_rate", rate.normalize().to_string()),
                 InvoiceVat::Exempt { reason } => {
                     put("vat_rate", "0".into());
                     put("vat_reason", reason.clone());
@@ -542,10 +543,12 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
                 _ => {}
             }
             // Named as given: one booked to its account in the company's
-            // currency (N12) names the account it is under.
+            // currency (N12) names the account it is under; one moved since,
+            // which takes nothing new (N15), the one it was moved to.
             let income = b.base_of(&c.accounts.income);
+            let income = b.moved_to(income).unwrap_or(income.into());
             if income != b.config.invoice.income {
-                put("income", income.to_string());
+                put("income", income);
             }
             let days = (c.due - e.date).get_days() as i64;
             if days != b.config.invoice.terms_days {

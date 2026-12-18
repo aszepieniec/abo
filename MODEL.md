@@ -2434,8 +2434,10 @@ pages, is made in a clone so:
    after the change, as the home then takes the change no more; and **open**
    where it is still the one the change was made on, as the push may yet
    arrive. Open, the same commit is sent again: however often it arrives,
-   the home takes it once. Where it stays open, abo says that it is not known
-   whether the change is made, and not to give the command again;
+   the home takes it once; refused, that says nothing of the first push, and
+   the home's last commit is read again. Where it stays open, abo says that
+   it is not known whether the change is made, and not to give the command
+   again;
    `refs/abo/sent` keeps the commit, and the next command that changes the
    books, or the next page, does this step again for it, says what became of
    it, and makes no other change. `git update-ref -d refs/abo/sent` gives

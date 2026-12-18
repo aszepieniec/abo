@@ -8517,3 +8517,92 @@ fn what_is_not_realised_is_said_by_commodity() {
     let text = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; ");
     assert!(text.contains("not realised 4 000.00 EUR; BTC 5 000.00 EUR; USD -1 000.00 EUR; Total 104 000.00 EUR"), "{text}");
 }
+
+// ---- round 26 ----
+
+/// What an invoice says is carried to one like it, where a default has
+/// changed or differs by customer: its income account, moved since, was
+/// refused (N15), and VAT charged a customer abroad became none.
+#[test]
+fn an_invoice_like_another_takes_the_moved_account_and_the_rate_charged() {
+    if Command::new("typst").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = books("like-moved-abroad", &["--vat", "effective", "--sales-rate", "10", "--tax-id", "NL123456789B01"]);
+    ok(&dir, &["account", "add", "Income:Work"]);
+    ok(&dir, &["account", "add", "Income:Services"]);
+    let v = json(&dir, &["invoice", "--to", "C", "--customer-tax-id", "DE123456789", "--vat-rate", "10", "--income", "Income:Work", "--due-days", "7", "--date", "2026-01-05", "--item", "1|100|Work"]);
+    ok(&dir, &["account", "move", "Income:Work", "Income:Services"]);
+    let like = json(&dir, &["invoice", "--like", v["number"].as_str().unwrap(), "--date", "2026-01-06"]);
+    let n = like["number"].as_str().unwrap();
+    let rows = ok(&dir, &["invoices"]);
+    let row = rows.lines().find(|l| l.contains(n)).unwrap_or_else(|| panic!("{rows}"));
+    assert!(row.contains("110.00") && row.contains("2026-01-13"), "{row}");
+    let log = read(&dir, "abo.log");
+    assert!(log.lines().last().unwrap().contains("--income=Income:Services"), "{log}");
+}
+
+/// A change sent and not heard of, sent again by the next command and
+/// refused, as the home was still taking the first: said to be not made, it
+/// was given again, as told, and booked twice.
+#[cfg(unix)]
+#[test]
+fn a_second_push_refused_does_not_settle_the_first() {
+    let (h, c, lost) = over_a_bad_line("r26-refused");
+    std::fs::write(&lost, "").unwrap();
+    refused(&c, &RENT, "not known");
+    std::fs::remove_file(&lost).unwrap();
+    // The home's branch is held, by the first push say.
+    let lock = h.join("refs/heads/master.lock");
+    std::fs::write(&lock, "").unwrap();
+    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not settled");
+    assert!(!said.contains("\"Book Rent\" is not made"), "{said}");
+    std::fs::remove_file(&lock).unwrap();
+    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
+    refused(&c, &RENT, "\"Book Rent\" is made");
+    assert_eq!(rents(&h), 1);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+}
+
+/// The home's branch renamed, and the old one pruned here: the branch HEAD
+/// is on already was offered to check out, for ever.
+#[test]
+fn a_branch_whose_upstream_is_gone_is_not_offered() {
+    let h = bare_home(&books("r26-pruned", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    git(&h, &["branch", "-m", "master", "books"]);
+    git(&c, &["fetch", "-q", "--prune"]);
+    let said = checked(&c);
+    assert!(said.contains("git branch -u <remote>/<branch>") && !said.contains("git checkout"), "{said}");
+    git(&c, &["branch", "-u", "origin/books"]);
+    assert!(ok(&c, &["check"]).contains("No problems"));
+}
+
+/// Advice that was refused in its turn: an entry against a debt's account
+/// (I-P3), and an account in place of another, where a reversal takes none.
+#[test]
+fn a_reversal_refused_offers_what_is_taken() {
+    let dir = books("r26-advice", &["--vat", "none"]);
+    let bill = entry(&dir, &["bill", "--date", "2026-03-01", "--desc", "Paper", "Expenses:General 10", "Liabilities:Payable"]);
+    let pay = entry(&dir, &["pay", &bill, "--date", "2026-03-02"]);
+    ok(&dir, &["record", "--date", "2026-03-03", "--balance=-10", "--all"]);
+    let said = refused(&dir, &["revert", &pay], "N9");
+    assert!(said.contains("was booked to, if that was wrong") && said.contains("it paid"), "{said}");
+    ok(&dir, &["account", "add", "Expenses:Rent"]);
+    ok(&dir, &["post", "--desc", "Meant for rent", "Expenses:Rent 10", "Expenses:General"]);
+    let said = refused(&dir, &["record", "--account", "Liabilities:Payable", "--date", "2026-03-04", "--balance", "5"], "I-S3");
+    assert!(!said.contains("abo post"), "{said}");
+
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.95 EUR"]);
+    ok(&dir, &["account", "add", "Income:Other"]);
+    ok(&dir, &["account", "add", "Assets:Till"]);
+    let first = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "T", "Assets:Till 5 USD", "Income:Other"]);
+    ok(&dir, &["post", "--date", "2026-03-02", "--desc", "U", "Assets:Till -5 USD", "Income:Other"]);
+    ok(&dir, &["post", "--date", "2026-03-03", "--desc", "V", "Assets:Till 7 EUR", "Income:Other"]);
+    let said = refused(&dir, &["revert", &first], "N12");
+    assert!(said.contains("the opposite as an entry of its own") && !said.contains("in place of"), "{said}");
+    ok(&dir, &["account", "add", "Assets:Till:USD"]);
+    ok(&dir, &["post", "--desc", "T undone", "Assets:Till -5 USD", "Income:Other"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
