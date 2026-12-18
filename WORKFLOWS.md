@@ -938,6 +938,53 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Swarm round 25, on abo's commands and abo-web (f9a3e2f): found 2026-12-18
+
+abo-web at 4dbb3c5. Held: 40 random histories of 2505 steps, the reports
+checked after each change; 141 changes from four clones over a line that
+failed at random, none lost or made twice; 40 kills of abo-web within a form;
+374 commands abo offered, on books with every default moved. Tester 4's part,
+interruptions, is to be added. Those mended are in r25's tests.
+
+**abo values what an entry holds by the day of each posting, where exchanges
+take an entry reverted and its reversal as though neither were:**
+1. Wrong: a plain entry in another commodity, reverted once its price had
+   changed, leaves the difference: the balance sheet does not come out nil.
+   No random plan drew a plain entry in another commodity; the property for
+   it now makes one (`a_reversal_is_worth_what_it_takes_back`).
+
+**abo makes a command that goes by what the books hold on books whoever gave
+it has not seen** (round 24's finding 1, in a terminal):
+2. Wrong: an undo not made, as the home moved on, was told to be given
+   again, and took a teammate's bill back; `abo unrecord` likewise. What is
+   now the last change is named.
+3. Wrong: `abo write-off` with no amount, `abo unrecord` and `abo corporate
+   rm` in a clone behind its home took in a teammate's change unsaid. Not
+   made now, on books brought forward by the same command.
+
+**On their own:**
+4. Wrong: one change made in two clones under one name in one second is one
+   commit, and both said theirs was booked. Found by reading what the push
+   says; not seen again in six tries.
+5. Wrong: a file of books taken in by abo-web moved the branch without
+   asking the home, and on a branch that is not the books'. It goes as every
+   change does (`Store::update`).
+6. Stuck: a price offered for a commodity not declared, which takes none.
+7. Doubtful: a form sent again after its change was undone said "Booked".
+   It goes to the Log.
+8. Doubtful: a paid invoice reverted offered `abo credit`, refused while the
+   payment stands.
+
+**Found by a saved random case, the same day:** a partner's blank name,
+refused before the model was asked, hid the model's other reasons. The model
+refuses it.
+
+**Rough, not mended:** a balance sheet at 9999-12-31, and a text
+of 120,000 characters, give another program's error; `abo reconcile` names no
+other commodity the account holds; an agreement's days of payment take any
+text until an invoice is made; forms on a branch only looked at are answered
+with the wrong reason; `/backups` offers a download link there.
+
 ## Swarm round 24, on abo's commands and abo-web (d660299): found 2026-12-16
 
 abo-web at a3139d9. Held: a year of books checked by hand, 659 random changes
