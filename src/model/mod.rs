@@ -11,6 +11,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod answer;
+pub mod change;
 mod check;
 mod explain;
 mod ops;

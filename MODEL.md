@@ -2026,7 +2026,12 @@ What follows, with no rule of its own:
 | A directory shown empty, removed, a document put in it since | `R` holds the document: 3 fails |
 | A bill beside a teammate's, another one | `R` is empty on both: made, with the next id |
 
-**Making it.** Books have one **home** (§8): the repository itself, or the bare
+Where `op` is not defined on `m₀`, `R(op, m₀)` is empty: a bill a teammate
+booked since, named by its id, is paid. A value to be read from `m₀` that is
+not there, what is open on that bill, refuses the change before it is one.
+
+**Making it.** A change is made by the copy it was given in, and by no other.
+Books have one **home** (§8): the repository itself, or the bare
 one a clone follows. Let `t` be the books at the home's last commit. To make
 `c`:
 
