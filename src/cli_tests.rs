@@ -1438,6 +1438,7 @@ fn every_command_abo_suggests_reads() {
     let subcommands: Vec<String> = crate::cli::command().get_subcommands().map(|c| c.get_name().to_string()).collect();
     let tick = crate::suggested::tick();
     let named = regex::Regex::new(r"\babo ([a-z][a-z-]*)").unwrap();
+    let blank = regex::Regex::new(r"<[^>]+>|\.\.\.").unwrap();
     let mut wrong = vec![];
     let mut files = vec![];
     let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
@@ -1469,6 +1470,11 @@ fn every_command_abo_suggests_reads() {
                 }
             }
             for c in tick.captures_iter(line) {
+                // Complete, but for what the help says of the command's own
+                // words: nothing offered has a blank (G-O16).
+                if !help && blank.is_match(&c[1]) {
+                    wrong.push(format!("{at}: `{}` has a blank", &c[1]));
+                }
                 let typed = crate::suggested::fill(&c[1]);
                 let argv = match crate::suggested::words(&typed) {
                     Some(a) => a,
@@ -1489,6 +1495,208 @@ fn every_command_abo_suggests_reads() {
         }
     }
     assert!(wrong.is_empty(), "{} commands abo suggests do not read:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+fn git_at(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// Every command git is given in a change fails in turn, undone or done:
+/// said made exactly when it is made, with what failed after (G-O19).
+#[cfg(unix)]
+#[test]
+fn a_change_made_is_never_said_to_have_failed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (parent, books) = opened();
+    for a in [&["commodity", "add", "CHF", "2"][..], &["post", "--desc", "Pens", "Expenses:Hosting 1", "Assets:Bank"]] {
+        assert!(abo(&books, start(), &args(a)).ok);
+    }
+    let real = crate::found("git").unwrap();
+    let bin = parent.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let n = bin.join("n");
+    // Git's own calls of git are not abo's.
+    std::fs::write(bin.join("git"), format!("#!/bin/bash\n[ -n \"$ABO_IN\" ] && exec '{r}' \"$@\"\nexport ABO_IN=1\nread n 2>/dev/null < '{n}' || n=0; n=$((n + 1)); echo $n > '{n}'\n[ $n = $ABO_AT ] || exec '{r}' \"$@\"\n[ -n \"$ABO_DONE\" ] && '{r}' \"$@\" >/dev/null\necho 'made to fail' >&2; exit 1\n", r = real.display(), n = n.display())).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let copy = parent.0.join("copy");
+    let mut after = 0;
+    for command in [&["post", "--desc", "Ink", "Expenses:Hosting 2", "Assets:Bank"][..], &["account", "add", "Expenses:Car"], &["undo"]] {
+        for done in ["", "1"] {
+            for at in 1.. {
+                let _ = std::fs::remove_dir_all(&copy);
+                let _ = std::fs::remove_file(&n);
+                std::fs::create_dir(&copy).unwrap();
+                copy_into(&books, &copy, &[]).unwrap();
+                let was = git_at(&copy, &["rev-parse", "HEAD"]);
+                let o = abo_env(&copy, start(), &args(command), &[("PATH", path.clone()), ("ABO_AT", at.to_string()), ("ABO_DONE", done.into())]);
+                let is = git_at(&copy, &["rev-parse", "HEAD"]) != was;
+                assert_eq!(o.ok, is, "{command:?}, git call {at} failed{}: made {is}: {:?} {}", if done.is_empty() { "" } else { " once done" }, o.json, o.stderr);
+                after += usize::from(is && o.stderr.contains("the change is made"));
+                // And the next abo finds the books whole.
+                assert!(abo(&copy, start(), &args(&["check"])).ok, "{command:?}, git call {at}: {}", o.stderr);
+                assert_eq!(git_at(&copy, &["status", "--porcelain"]), "", "{command:?}, git call {at}");
+                if std::fs::read_to_string(&n).unwrap().trim().parse::<usize>().unwrap() < at {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(after > 0, "nothing failed after a change was made");
+}
+
+/// The commands a setup's refusal names, each run as written in a copy of
+/// that setup: abo then changes the books (G-O18).
+#[cfg(unix)]
+#[test]
+fn the_mend_of_a_setup_mends_it() {
+    let (parent, made) = opened();
+    // Each in a directory of its own, where `at` is the copy refused.
+    let setup = |name: &str, root: &Path| {
+        let _ = std::fs::remove_dir_all(root);
+        std::fs::create_dir(root).unwrap();
+        let (own, home, at) = (root.join("own"), root.join("home.git"), root.join("at"));
+        std::fs::create_dir(&own).unwrap();
+        copy_into(&made, &own, &[]).unwrap();
+        let branch = git_at(&own, &["symbolic-ref", "--short", "HEAD"]);
+        let clone = |of: &Path, to: &Path, bare: bool| {
+            git_at(root, &[&["clone", "-q"][..], if bare { &["--bare"] } else { &[] }, &[of.to_str().unwrap(), to.to_str().unwrap()]].concat());
+        };
+        if let Some(how) = name.strip_prefix("own, ") {
+            git_at(&own, if how == "detached" { &["checkout", "-q", "--detach"] } else { &["checkout", "-q", "-b", "wip"] });
+            return own;
+        }
+        if name == "clone of books" {
+            clone(&own, &at, false);
+            return at;
+        }
+        clone(&own, &home, true);
+        if name != "clone of a backup" {
+            assert!(abo(&home, start(), &args(&["receive", "--install"])).ok);
+        }
+        if name == "clone of a clone" {
+            clone(&home, &root.join("first"), false);
+            clone(&root.join("first"), &at, false);
+            return at;
+        }
+        clone(&home, &at, false);
+        match name {
+            "clone, detached" => drop(git_at(&at, &["checkout", "-q", "--detach"])),
+            "clone on a branch of its own" => drop(git_at(&at, &["checkout", "-q", "--no-track", "-b", "wip"])),
+            "clone on another branch of the home's" => {
+                git_at(&home, &["branch", "side"]);
+                git_at(&at, &["fetch", "-q"]);
+                git_at(&at, &["checkout", "-q", "--track", "origin/side"]);
+                git_at(&at, &["branch", "-q", "-D", &branch]);
+            }
+            "made its own home, following one" => drop(git_at(&at, &["config", "abo.home", "self"])),
+            "clone of a backup" => {}
+            _ => unreachable!("{name}"),
+        }
+        at
+    };
+    let path = format!("{}:{}", exe().parent().unwrap().display(), std::env::var("PATH").unwrap());
+    let add = args(&["account", "add", "Expenses:Car"]);
+    let mut run = 0;
+    for name in ["own, detached", "own, on another branch", "clone of books", "clone of a backup", "clone of a clone", "clone, detached", "clone on a branch of its own", "clone on another branch of the home's", "made its own home, following one"] {
+        let root = parent.0.join("setup");
+        let said = {
+            let o = abo(&setup(name, &root), start(), &add);
+            assert!(!o.ok, "{name}: taken");
+            o.json.unwrap()["error"].as_str().unwrap().to_string()
+        };
+        let mends: Vec<&str> = said.split('`').skip(1).step_by(2).filter(|c| !c.ends_with("--help")).collect();
+        assert!(!mends.is_empty(), "{name}: {said}");
+        for mend in mends {
+            let at = setup(name, &root);
+            // Said to be run in the home.
+            let dir = if mend == "abo receive --install" { root.join("home.git") } else { at.clone() };
+            let o = Command::new("sh").args(["-c", mend]).current_dir(&dir).env("PATH", &path).output().unwrap();
+            assert!(o.status.success(), "{name}: `{mend}`: {}\n{said}", String::from_utf8_lossy(&o.stderr));
+            let o = abo(&at, start(), &add);
+            assert!(o.ok, "{name}: after `{mend}`, refused: {:?}\nsaid: {said}", o.json);
+            run += 1;
+        }
+    }
+    assert!(run >= 9, "{run}");
+}
+
+/// No code reads a refusal's sentence: what is offered, and what a page
+/// says, is told from its rule and its values (G-O16).
+pub fn sentences_read(src: &Path) -> Vec<String> {
+    let read = regex::Regex::new(r"\bwhat\s*\.(as_str\(\)\s*\.)?(contains|starts_with|ends_with|strip_prefix|strip_suffix|split|rsplit|find|rfind|lines|match)\w*\(").unwrap();
+    let (mut dirs, mut wrong) = (vec![src.to_path_buf()], vec![]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().contains("tests") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                wrong.extend(text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//") && read.find(l).is_some_and(|m| l[..m.start()].ends_with('.'))).map(|(i, l)| format!("{}:{}: {}", p.display(), i + 1, l.trim())));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn no_sentence_is_read_back() {
+    let wrong = sentences_read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
+    assert!(wrong.is_empty(), "a refusal's sentence read:\n{}", wrong.join("\n"));
+}
+
+/// What a person slips in: the commands of a plan, each with one name in it
+/// misspelt, or one commodity for another. Every offer made, its commands
+/// run in turn in a copy of the books, is taken, the last of them too
+/// (G-O16).
+#[proptest(cases(12))]
+fn an_offer_is_taken_whole(#[strategy(plan())] plan: Vec<Step>, slips: Vec<(proptest::sample::Index, proptest::sample::Index)>) {
+    let (parent, books, today) = after(&plan[..plan.len() / 2]);
+    let src = parent.0.join("scans");
+    let m = store::Store::open(&books).unwrap().books;
+    let slip = regex::Regex::new(r"(Assets|Expenses|Income|Liabilities)(:[A-Za-z]+)+|\b[A-Z]{3}\b").unwrap();
+    for (step, (at, how)) in plan[plan.len() / 2..].iter().zip(&slips) {
+        let Some(op) = mt::op(&step.draw, &m, today) else { continue };
+        let mut argv = command(&op, &m, &src).0;
+        let named: Vec<(usize, std::ops::Range<usize>)> = argv.iter().enumerate().flat_map(|(i, w)| slip.find_iter(w).map(move |x| (i, x.range()))).collect();
+        if named.is_empty() || argv.iter().any(|a| a.contains('\0')) {
+            continue;
+        }
+        let (i, r) = at.get(&named).clone();
+        let name = argv[i][r.clone()].to_string();
+        let slipped = match how.index(3) {
+            0 if name.len() > 3 => name[..name.len() - 1].to_string(),
+            1 => name.to_lowercase(),
+            _ if name.len() == 3 => if name == "USD" { "BTC".into() } else { "USD".into() },
+            _ => format!("{name}s"),
+        };
+        argv[i].replace_range(r, &slipped);
+        // As a person reads it, not as --json gives it.
+        let typed = |dir: &Path, argv: &[String]| Command::new(exe()).args(argv).current_dir(dir).env("ABO_TODAY", today.to_string()).stdin(std::process::Stdio::null()).output().unwrap();
+        let copy = parent.0.join("typed");
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&copy);
+            std::fs::create_dir(&copy).unwrap();
+            copy_into(&books, &copy, &[]).unwrap();
+        };
+        fresh();
+        let o = typed(&copy, &argv);
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        let Some(offers) = said.split("Try:\n").nth(1) else { continue };
+        for line in offers.lines().take_while(|l| l.starts_with("  ")) {
+            let mut run: Vec<Vec<String>> = line.split('`').skip(1).step_by(2).map(|c| crate::command::unshell(c).unwrap()).collect();
+            if line.ends_with("first, then this again") {
+                run.push(argv.clone());
+            }
+            fresh();
+            for c in run {
+                let o = typed(&copy, &c);
+                prop_assert!(o.status.success(), "{:?} was offered\n{}\nand {:?} is refused: {}", argv, line, c, String::from_utf8_lossy(&o.stderr));
+            }
+        }
+    }
 }
 
 /// An error thrown away says why that is safe, in a comment at it: one that

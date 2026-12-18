@@ -50,6 +50,30 @@ struct Log {
     source: Source,
 }
 
+thread_local! {
+    /// The books a command is tried on (MODEL.md §5.7): opened in place of
+    /// those on disk, and changed in memory alone.
+    static TRIED: std::cell::RefCell<Option<Store>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether what runs is only tried: nothing is written, and nothing said.
+pub(crate) fn trying() -> bool {
+    TRIED.with(|t| t.borrow().is_some())
+}
+
+/// `f` on books `s`, in memory: what it changes is gone when it is done.
+pub(crate) fn on_trial<T>(s: Store, f: impl FnOnce() -> T) -> T {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            TRIED.with(|t| *t.borrow_mut() = None);
+        }
+    }
+    TRIED.with(|t| *t.borrow_mut() = Some(s));
+    let _done = Done;
+    f()
+}
+
 /// A change the rules refuse, with the rules it would break.
 #[derive(Debug)]
 pub struct Refused(pub Vec<Violation>);
@@ -285,7 +309,7 @@ fn replayed(root: &Path, from: &str, text: &str) -> std::result::Result<crate::l
     let keep = Cached { key: sha256(text[..len].as_bytes()), len, lines: r.read, files: model::render_signed(&r.books), before: r.before.as_ref().map(model::render_signed), whats: r.whats.clone() };
     if let Ok(json) = serde_json::to_vec(&keep) {
         // Ignored: without the cache the log is replayed whole.
-        let _ = std::fs::create_dir_all(root.join(".abo")).and_then(|()| std::fs::write(root.join(CACHE).with_extension("tmp"), json)).and_then(|()| std::fs::rename(root.join(CACHE).with_extension("tmp"), root.join(CACHE)));
+        let _ = std::fs::create_dir_all(root.join(".abo")).and_then(|()| write_whole(&root.join(CACHE), &json, false));
     }
     r.whats.truncate(r.read);
     Ok(r)
@@ -470,6 +494,9 @@ fn extends(text: &str, last: &str) -> bool {
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Store> {
+        if let Some(s) = TRIED.with(|t| t.borrow().clone()) {
+            return Ok(s);
+        }
         if !dir.is_dir() {
             bail!("there is no directory {}: --dir names the directory of the books", dir.display());
         }
@@ -645,6 +672,15 @@ impl Store {
         }
         let commit = self.make(Change::new(Work::Ops(ops.iter().map(|o| (*o).clone()).collect(), Some(one)), also.to_vec())?)?;
         Ok((commit, self.did.clone()))
+    }
+
+    /// A change as `make` would make it, on the books on trial.
+    pub(crate) fn tried(&mut self, p: Plan) -> Option<String> {
+        self.log.whats.push(p.whats.join("; "));
+        self.log.before = Some(std::mem::replace(&mut self.books, p.after));
+        self.did = p.whats;
+        TRIED.with(|t| *t.borrow_mut() = Some(self.clone()));
+        Some(String::new())
     }
 
     /// What each operation of the last change made did, in turn.
@@ -857,6 +893,7 @@ impl Store {
             true => self.commit_empty(&msg)?,
             false => self.commit(&paths, &puts, &gone, &[], &msg)?,
         };
+        made(&commit);
         *self = Store::open(&self.root)?;
         Ok((commit, said))
     }
@@ -1130,8 +1167,11 @@ impl Store {
         let _held = repo::Unstopped::new();
         begin(&self.root, "put", &Began::at(&self.root, &head), &[], &[])?;
         let r = commit_tree(&self.root, &stamp, &head, tree.trim(), msg, &[], |began| begin(&self.root, "put", began, &[], &[]));
-        recover(&self.root)?;
+        let after = recover(&self.root);
         let commit = r?;
+        if let Err(e) = after {
+            unfinished(&e);
+        }
         self.at.replace(head_of(&self.root));
         Ok(commit)
     }
@@ -1251,7 +1291,12 @@ impl Store {
         // that fails, the next abo does it.
         let after = recover(&self.root);
         let commit = match r {
-            Ok(c) => c,
+            Ok(c) => {
+                if let (false, Err(e)) = (c.is_empty(), after) {
+                    unfinished(&e);
+                }
+                c
+            }
             Err(e) => {
                 return Err(match after {
                     Err(r) => e.context(format!("and abo could not yet put the files back as they were ({r:#}); the next abo command does")),
@@ -1340,7 +1385,7 @@ impl Store {
         let passed = crate::home::is_own(&self.root) && repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).is_ok_and(|m| m.trim() != full.trim());
         if passed {
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };
-            return Ok(Some(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert <entry>`{after}")));
+            return Ok(Some(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert`{after}")));
         }
         if repo::git_in(&self.root, &["rev-parse", "--verify", "-q", "HEAD~1"]).is_err() {
             return Ok(Some("the last change opened the books; there is nothing before it to go back to".into()));
@@ -1348,7 +1393,7 @@ impl Store {
         // A restore appends no line, though it may write lines back: the
         // change undo would take back is not its (§5.3).
         if repo::git_in(&self.root, &["log", "-1", "--format=%B", "HEAD"])?.lines().any(|l| l == crate::command::shell(&["restore"])) {
-            return Ok(Some(format!("the last change, {head}, is `abo restore`, which wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last; take one back by `abo revert <entry>`")));
+            return Ok(Some(format!("the last change, {head}, is `abo restore`, which wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last; take one back by `abo revert`")));
         }
         // HEAD appended the log's last line, and no other.
         let at = |rev: &str| repo::git_bytes(&self.root, &format!("{rev}:{}", crate::log::PATH)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -1828,7 +1873,39 @@ fn porcelain(out: &str) -> Vec<String> {
 fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, bytes).with_context(|| rel.to_string())
+    write_whole(&p, bytes, false).with_context(|| rel.to_string())
+}
+
+/// Where a file is written before it takes its place: beside it, by a name
+/// ending in `~`, which the books' .gitignore names.
+pub(crate) fn part_of(to: &Path) -> PathBuf {
+    to.with_file_name(format!(".{}.abo-part~", to.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// Every file abo writes (MODEL.md §5): written beside its place, then
+/// renamed into it, so that whoever reads it, whenever abo is stopped, finds
+/// the old one whole or the new one whole. `exec`: executable from the first.
+pub(crate) fn write_whole(to: &Path, bytes: &[u8], exec: bool) -> std::io::Result<()> {
+    // No file, as /dev/stdout: there is nothing to put in its place.
+    if to.exists() && !to.is_file() {
+        return std::fs::write(to, bytes);
+    }
+    let part = part_of(to);
+    let r = std::fs::write(&part, bytes).and_then(|()| {
+        #[cfg(unix)]
+        if exec {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
+        }
+        // Windows has no such mode: nothing to set.
+        #[cfg(not(unix))]
+        let _ = exec;
+        std::fs::rename(&part, to)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
 }
 
 /// A commit's message: its subject, then the command of each operation it
@@ -1911,6 +1988,29 @@ pub fn notes() -> Vec<String> {
 
 pub(crate) fn note(said: String) {
     OVER.with(|o| o.borrow_mut().push(said));
+}
+
+/// A change is made, and abo could not end it: the next one does.
+fn unfinished(e: &anyhow::Error) {
+    note(format!("the change is made; what abo does after it failed ({e:#}), and the next abo command does it"));
+}
+
+thread_local! {
+    /// The commit of the change the command given made, once it is made.
+    static MADE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The change given is made, as `commit`: nothing after it is its failure
+/// (MODEL.md §5).
+pub(crate) fn made(commit: &str) {
+    if !commit.is_empty() {
+        MADE.with(|m| *m.borrow_mut() = Some(commit.into()));
+    }
+}
+
+/// The commit of the change the command given made, if it made one.
+pub(crate) fn was_made() -> Option<String> {
+    MADE.with(|m| m.borrow().clone())
 }
 
 /// abo's last commit, kept where git keeps a branch, in `.git` alone: HEAD
@@ -2283,7 +2383,12 @@ impl Store {
         import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
         // The home first, as every change (MODEL.md §8).
         let sent = crate::home::send(&self.root, &new, false)?;
-        forward(&self.root, &head, &new)?;
+        // Taken by the home, they are brought up to date, whatever fails here.
+        match forward(&self.root, &head, &new) {
+            Err(e) if sent => unfinished(&e),
+            r => r?,
+        }
+        made(&new);
         if sent {
             crate::home::drop_sent(&self.root);
         }
@@ -2373,8 +2478,8 @@ impl Began {
 /// where the refs stood, each path, then after an empty one, which no path
 /// is, each file and directory made.
 fn begin(root: &Path, kind: &str, began: &Began, paths: &[String], made: &[String]) -> Result<()> {
+    anyhow::ensure!(!trying(), "a command that is only tried writes nothing");
     let at = changing(root)?;
-    let tmp = at.with_extension("tmp");
     let or = |o: &Option<String>| o.clone().unwrap_or_else(|| "-".into());
     let mut s = format!("{kind}\0{} {} {}", began.head, or(&began.last), or(&began.new));
     for p in paths {
@@ -2388,9 +2493,7 @@ fn begin(root: &Path, kind: &str, began: &Began, paths: &[String], made: &[Strin
             s.push_str(d);
         }
     }
-    std::fs::write(&tmp, s).context("abo could not record the change it begins")?;
-    std::fs::rename(&tmp, &at).context("abo could not record the change it begins")?;
-    Ok(())
+    write_whole(&at, s.as_bytes(), false).context("abo could not record the change it begins")
 }
 
 /// Where `paths[i]` is moved aside, if it is (`Store::commit`).
@@ -2497,6 +2600,10 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
             made.extend(paths.iter().enumerate().filter(|(i, p)| aside_of(root, *i, p).is_none() && !held.contains(*p)).map(|(_, p)| p.clone()));
         }
         made.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
+        // One being written as abo was stopped.
+        for p in &paths {
+            let _ = std::fs::remove_file(part_of(&root.join(p)));
+        }
         for d in made.iter().map(|d| root.join(d)) {
             let _ = std::fs::remove_file(&d).or_else(|_| std::fs::remove_dir(&d));
         }

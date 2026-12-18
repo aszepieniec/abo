@@ -496,7 +496,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // An account in a commodity is its account's: it moves with it.
             if m.base_of(&from) != from {
                 let of = m.base_of(&from);
-                return Err(format!("{from} is {of}'s account in {}: it moves with {of}, `abo account move {of} <to>`", &from[of.len() + 1..]));
+                return Err(format!("{from} is {of}'s account in {}: it moves with {of}, which is the one to move", &from[of.len() + 1..]));
             }
             // Where abo books exchange differences itself, by name.
             if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(x, &from) && m.accounts.contains(*x)) {
@@ -1409,7 +1409,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             let Some(to) = m.moved_to(&p.account) else { continue };
             let last = m.all_postings().iter().filter(|(_, _, q)| q.account == p.account).map(|(_, d, _)| *d).max();
             if !follows(&p) {
-                v.push(Violation { code: "N15", what: format!("{} was moved to {to}: what is booked now goes to {to}", p.account), of: Subject::Account(p.account.clone()) });
+                v.push(Violation { code: "N15", what: format!("{} was moved to {to}: what is booked now goes to {to}", p.account), of: Subject::Instead(p.account.clone(), to.to_string()) });
             } else if let Some(last) = last.filter(|l| e.date < *l) {
                 v.push(Violation { code: "N15", what: format!("{} was moved to {to}, its last posting dated {last}: what follows an entry made before the move is dated {last} or later", p.account), of: Subject::Field("date") });
             }
@@ -1427,7 +1427,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                     base if base != a && n.config.bill.payable.as_deref() == Some(a.as_str()) => m.moved_to(base).unwrap_or(to),
                     _ => to,
                 };
-                v.push(Violation { code: "N15", what: format!("{a} was moved to {to}: the settings name {to}"), of: Subject::Account(a.clone()) });
+                v.push(Violation { code: "N15", what: format!("{a} was moved to {to}: the settings name {to}"), of: Subject::Instead(a.clone(), to.to_string()) });
             }
         }
     }
@@ -1560,7 +1560,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             let of = if set == *c { String::new() } else { format!(", nor of {set}, which it is priced in") };
             match op {
                 Op::PriceRemove { .. } => no!("N14", "{} posts {amount} {c} to {} on {d}, valued in {home} at this price; it stays while that does, or another is set on or before {d}", name(m, r.entry), p.account),
-                _ => no!("N14", "{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}{of}; set one first, `abo price add {d} {set} <price> {home}`", n.base_of(&p.account)),
+                _ => no!("N14", "{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}{of}; set one first, of {set} on {d} or before, `abo price add --help`", n.base_of(&p.account)),
             }
         }
     }
@@ -1569,7 +1569,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         for p in n.postings(n.entries.len()) {
             let c = p.amount.commodity.clone();
             if let Some((_, _, d)) = m.statements.keys().filter(|k| k.1 == c && k.2 >= e.date && m.same(&k.0, &p.account)).max_by_key(|k| k.2) {
-                v.push(Violation { code: "N7", what: format!("{} in {} has a statement on {d}, and this is dated {}, on or before it; date it after {d}, or take the statement out first", m.base_of(&p.account), p.amount.commodity, e.date), of: Subject::Account(p.account.clone()) });
+                v.push(Violation { code: "N7", what: format!("{} in {} has a statement on {d}, and this is dated {}, on or before it; date it after {d}, or take the statement out first", m.base_of(&p.account), p.amount.commodity, e.date), of: Subject::In(m.base_of(&p.account).to_string(), c) });
                 break;
             }
         }
@@ -1583,6 +1583,13 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N13", "{}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
         }
     }
+    // The account for a posting's commodity, which takes it where its own
+    // does not; a reversal moves what its entry moved, where it did.
+    let apart = |p: &Posting| match op {
+        Op::Revert { .. } => Subject::Account(p.account.clone()),
+        _ if m.base_of(&p.account) != p.account => Subject::Account(p.account.clone()),
+        _ => Subject::Instead(p.account.clone(), format!("{}:{}", p.account, p.amount.commodity)),
+    };
     // An account holds one commodity at a time, that of its latest
     // posting: emptied, it may take another. One named after a commodity,
     // under another, holds that one alone.
@@ -1596,7 +1603,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                     v.push(Violation {
                         code: "N12",
                         what: format!("{} is named after {named}, and this posts {} {c} to it; an account named after a commodity holds that one alone: post {c} to {to}", p.account, p.amount.quantity.abs()),
-                        of: Subject::Account(p.account.clone()),
+                        of: if to == parent { Subject::Instead(p.account.clone(), to.to_string()) } else { Subject::Account(p.account.clone()) },
                     });
                     continue;
                 }
@@ -1619,11 +1626,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                         p.account,
                         super::explain::and(&balance),
                         match op {
-                            Op::Revert { .. } => "a reversal moves what its entry moved, where it did".to_string(),
+                            Op::Revert { .. } => "a reversal moves what its entry moved, where it did: book the opposite as an entry of its own instead, which goes to the account for its commodity".to_string(),
                             _ => format!("post {c} to an account of its own, or to this one once its balance is nought"),
                         }
                     ),
-                    of: Subject::Account(p.account.clone()),
+                    of: apart(&p),
                 });
                 break;
             }
@@ -1651,7 +1658,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                 v.push(Violation {
                     code: "N12",
                     what: format!("{} would hold {} from {d}, as this is dated {}, before then; an account holds one commodity at a time: {mend}", p.account, super::explain::and(&h), e.date),
-                    of: Subject::Account(p.account.clone()),
+                    of: apart(&p),
                 });
                 break;
             }
@@ -1673,7 +1680,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                 v.push(Violation {
                     code: "N12",
                     what: format!("{from} holds {}, the debt's own commodity, and no {c}, itself or in {there}, to pay its cost of {} with: a payment from it in {d} is given with no cost", super::explain::and(&balance), super::explain::amount(m, cost.quantity.abs(), c)),
-                    of: Subject::Account(from.clone()),
+                    of: Subject::Field("cost"),
                 });
             }
         }
@@ -1684,11 +1691,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if let Some(((a, c, d), _)) = m.statements.iter().find(|(_, s)| s.clears.iter().any(|r| r.entry == *entry)) {
             v.push(Violation {
                 code: "N9",
-                what: format!("{} moved money the statement of {} in {c} on {d} shows, as it was booked: reverting it, on any day, would book a movement that never was{}", name(m, *entry), m.base_of(a), match &m.entries[*entry - 1].kind {
-                    Kind::Payment { of, .. } => format!("; it paid {}", name(m, *of)),
-                    _ => String::new(),
+                what: format!("{} moved money the statement of {} in {c} on {d} shows, as it was booked: reverting it, on any day, would book a movement that never was; {} was booked to, if that was wrong, is put right by an entry of its own", name(m, *entry), m.base_of(a), match &m.entries[*entry - 1].kind {
+                    Kind::Payment { of, .. } => format!("what {}, which it paid,", name(m, *of)),
+                    _ => "what its other side".to_string(),
                 }),
-                of: Subject::Account(a.clone()),
+                of: Subject::Shown { account: m.base_of(a).to_string(), commodity: c.clone(), paid: matches!(m.entries[*entry - 1].kind, Kind::Payment { .. }) },
             });
             // Whatever its date, it is refused: no advice to date it later.
             v.retain(|x| x.code != "N7");
@@ -1734,14 +1741,14 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             v.push(Violation {
                 code: "N8",
                 what: format!("{}, dated {}, is the bill of partner {} under their number {number}; a supplier numbers each bill once, so this is that bill", name(m, id), m.entries[id - 1].date, partner.unwrap()),
-                of: Subject::Field("number"),
+                of: Subject::Entry(id),
             });
         } else if let Some(id) = (1..=m.entries.len()).find(|&id| owes_same(id) && same_number(&m.entries[id - 1].kind)) {
             let number = theirs(id);
             v.push(Violation {
                 code: "N8",
                 what: format!("{}, dated {}, under the supplier's number {number}, owes the same, {q} {}, on {}; a supplier numbers each bill once, so this is that bill", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account),
-                of: Subject::Field("number"),
+                of: Subject::Entry(id),
             });
         } else if let Some(id) = (1..=m.entries.len()).find(|&id| !again && owes_same(id) && near(m.entries[id - 1].date)) {
             no!("N8", "{}, dated {}, owes the same, {q} {}, on {}; to book another like it, say it is another", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account);

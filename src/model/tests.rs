@@ -1079,32 +1079,61 @@ fn refusals_name_a_rule(#[strategy(plan())] plan: Vec<Step>) {
     })?;
 }
 
-/// Every command a refusal offers whole, in its reasons or under "Try:", is
-/// one the books take: a constant written into a message, a name moved away
-/// or a figure with too many places does not pass.
-#[proptest]
-fn what_a_refusal_offers_is_taken(#[strategy(plan())] plan: Vec<Step>) {
-    let mut today = None;
-    run(&plan, |m, op, outcome, day| {
-        today = Some(day);
-        let (Some(op), Err(v)) = (op, outcome) else { return Ok(()) };
-        let reasons: Vec<String> = v.iter().map(|x| x.what.clone()).collect();
-        let hints = crate::cli::hints(&crate::store::Refused(v.to_vec()), Some(m));
-        for said in reasons.iter().chain(&hints) {
-            if let Some(Err(why)) = crate::cli::takes(m, said, day) {
-                prop_assert!(false, "{:?} is refused with an offer the books refuse:\n{}\n{}", op, said, why);
-            }
+/// `commands` in turn on books `m`, as their logged words say: what refuses
+/// the last of them, for `offers`.
+fn applied(m: &Books, commands: &[Vec<String>], today: Date) -> Option<Vec<Violation>> {
+    let (last, first) = commands.split_last()?;
+    let mut n = m.clone();
+    for c in first {
+        for op in crate::command::ops(c, &n, None).ok()? {
+            n = apply(&n, &op, today).ok()?;
         }
-        Ok(())
-    })?;
+    }
+    for op in crate::command::ops(last, &n, None).ok()? {
+        match apply(&n, &op, today) {
+            Ok(next) => n = next,
+            Err(v) => return Some(v),
+        }
+    }
+    Some(vec![])
 }
 
-/// As `what_a_refusal_offers_is_taken`, where a constant in a message is
-/// likeliest to be wrong, which random histories seldom meet: the accounts
+/// Whether the books take the commands `text` offers, each on those before
+/// it: tried in memory, on the state alone (`apply`). One with a blank
+/// left, one that only reads, and one whose words leave a default to the
+/// command itself are not tried: None where none is.
+fn takes(m: &Books, text: &str, today: Date) -> Option<Result<(), String>> {
+    let mut n = m.clone();
+    let mut tried = false;
+    // In backticks, as abo writes one it offers.
+    for cmd in text.split('`').skip(1).step_by(2).filter(|c| c.starts_with("abo ")) {
+        if cmd.contains('<') && cmd.contains('>') || cmd.contains("...") {
+            continue;
+        }
+        let Some(argv) = crate::command::unshell(cmd).filter(|a| !a.iter().all(|w| w.chars().all(|c| c.is_ascii_lowercase() || c == '-'))) else { continue };
+        // As given, else on today, the day a command takes where it is
+        // given none.
+        let mut dated = argv.clone();
+        dated.insert(1, format!("--date={today}"));
+        let Some(ops) = [&argv, &dated].into_iter().find_map(|a| crate::command::ops(a, &n, None).ok()) else { continue };
+        for op in ops {
+            tried = true;
+            match apply(&n, &op, today) {
+                Ok(next) => n = next,
+                Err(v) => return Some(Err(format!("`{cmd}`: {}", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; ")))),
+            }
+        }
+    }
+    tried.then_some(Ok(()))
+}
+
+/// Every command a refusal offers, under "Try:" or in its reasons, is one
+/// the books take (G-O16), where a constant in a message is likeliest to be
+/// wrong, which random histories seldom meet: the accounts
 /// books open with moved, settings unset, a commodity priced to many places,
 /// in every combination; and in each, commands that name what was there.
 #[test]
-fn what_a_refusal_offers_is_taken_whatever_was_moved() {
+fn an_offer_is_taken_whole_whatever_was_moved() {
     let today = day("2026-06-01");
     let said = |t: &str| crate::command::unshell(&format!("abo {t}")).unwrap();
     let changes: [&[&str]; 8] = [
@@ -1156,18 +1185,27 @@ fn what_a_refusal_offers_is_taken_whatever_was_moved() {
         for t in tries {
             let Ok(ops) = crate::command::ops(&said(t), &m, None) else { continue };
             let Some(Err(v)) = ops.first().map(|op| apply(&m, op, today)) else { continue };
-            let hints = crate::cli::hints(&crate::store::Refused(v.clone()), None);
-            for offer in v.iter().map(|x| x.what.clone()).chain(hints) {
-                match crate::cli::takes(&m, &offer, today) {
-                    Some(Err(why)) => drop(wrong.insert(format!("{t}\n  offers: {offer}\n  refused: {why}"))),
-                    Some(Ok(())) => tried += 1,
-                    None => {}
+            for x in &v {
+                if let Some(Err(why)) = takes(&m, &x.what, today) {
+                    wrong.insert(format!("{t}\n  says: {}\n  refused: {why}", x.what));
                 }
+            }
+            let typed = said(t)[..].to_vec();
+            for offer in crate::cli::offer::offers(&m, &typed, &v, |o| applied(&m, o, today)) {
+                tried += 1;
+                // Made one after another, the last of them that command.
+                let mut n = m.clone();
+                for c in &offer {
+                    for op in crate::command::ops(c, &n, None).unwrap() {
+                        n = apply(&n, &op, today).unwrap_or_else(|v| panic!("{t}\n  offers {offer:?}: {v:?}"));
+                    }
+                }
+                assert_eq!(offer.last().unwrap()[0], typed[0], "{t}: {offer:?}");
             }
         }
     }
     assert!(wrong.is_empty(), "{} offers refused:\n{}", wrong.len(), wrong.into_iter().take(12).collect::<Vec<_>>().join("\n"));
-    assert!(tried > 1000, "{tried} offers tried");
+    assert!(tried > 500, "{tried} offers");
 }
 
 /// Every text an operation was given, and every text the books hold that a
@@ -1303,7 +1341,7 @@ fn every_guarantee_is_tested() {
         .flat_map(|l| l.rsplit('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .filter(|n| !n.contains("::"))
         .collect();
-    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs")].concat();
+    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs"), include_str!("change.rs")].concat();
     let mut tests = BTreeSet::new();
     // Spelled apart, so as not to find themselves.
     let (proptest, test) = (["#[", "proptest"].concat(), ["#[", "test]"].concat());
@@ -3001,7 +3039,7 @@ fn an_account_holds_one_commodity_at_a_time() {
     let id = m.entries.len();
     let pay = |from: &str| Op::Pay { debt: id, date, amount: Decimal::new(1940, 2), from: from.into(), cost: Some(Amount { quantity: Decimal::new(2100, 2), commodity: "USD".into() }) };
     let v = apply(&m, &pay(BANK), today).unwrap_err();
-    assert!(v.iter().any(|v| v.code == "N12" && v.what.starts_with("Assets:Bank holds 1 000.00 EUR, the debt's own commodity, and no USD, itself or in Assets:Bank:USD") && v.of == Subject::Account(BANK.into())), "{v:?}");
+    assert!(v.iter().any(|v| v.code == "N12" && v.what.starts_with("Assets:Bank holds 1 000.00 EUR, the debt's own commodity, and no USD, itself or in Assets:Bank:USD") && v.of == Subject::Field("cost")), "{v:?}");
     // In EUR it is taken; through an account for USD, holding nothing yet, too.
     m.accounts.insert("Assets:Dollars".into());
     let n = apply(&m, &pay("Assets:Dollars"), today).unwrap();

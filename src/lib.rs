@@ -149,6 +149,17 @@ pub fn cli_main() -> std::process::ExitCode {
     }
     match r {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        // Once the change is made, nothing after it is its failure
+        // (MODEL.md §5): a script that gives it again would make another.
+        Err(e) if store::was_made().is_some() => {
+            let commit = store::was_made().unwrap_or_default();
+            let said = format!("the change is made, as {commit}, and is not to be given again; what came after it failed: {e:#}");
+            if json {
+                println!("{}", serde_json::json!({ "commit": commit, "warnings": [said] }));
+            }
+            eprintln!("warning: {}", model::answer::printed(&said));
+            std::process::ExitCode::SUCCESS
+        }
         Err(e) => {
             // 2 when what was typed cannot be read, as clap's own; 1 for the rest.
             let code = if e.downcast_ref::<input::Unreadable>().is_some() { 2 } else { 1 };
@@ -162,11 +173,13 @@ pub fn cli_main() -> std::process::ExitCode {
                 match e.downcast_ref::<store::Refused>() {
                     Some(r) => {
                         eprintln!("{}", model::answer::printed(&r.to_string()));
-                        // The books as they stand, to offer no command they would refuse.
-                        let books = dir.as_deref().and_then(|d| store::Store::open(d).ok()).map(|s| s.books);
-                        let try_ = cli::hints(r, books.as_ref());
-                        if !try_.is_empty() {
-                            eprintln!("Try:\n  {}", model::answer::printed(&try_.join("\n  ")));
+                        // Judged on the books as they stand, which may have
+                        // come forward since.
+                        if let Some(s) = dir.as_deref().and_then(|d| store::Store::open(d).ok()) {
+                            let typed: Vec<String> = std::env::args().skip(1).collect();
+                            if let Some(said) = cli::offer::after(&s.books, &typed, &r.0, |commands| cli::tried(&s, commands)) {
+                                eprintln!("{}", model::answer::printed(&said));
+                            }
                         }
                     }
                     None => eprintln!("Error: {}", model::answer::printed(&format!("{e:#}"))),

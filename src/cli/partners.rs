@@ -277,7 +277,7 @@ fn show(a: &views::AgreementView) -> String {
             out += &format!("\n    document: {d}");
         }
         if v.documents.is_empty() {
-            out += &format!("\n    no signed copy filed: `abo file --for {}/{} --date <date> --issuer <issuer> <scan>`", a.id, v.n);
+            out += &format!("\n    no signed copy filed; `abo file --help` says how, --for {}/{}", a.id, v.n);
         }
     }
     if !a.invoices.is_empty() {
@@ -341,7 +341,7 @@ impl VersionFlags {
 /// Said once the signed copy is filed, dated as it takes effect for want of
 /// --signed: never of a change refused.
 fn dated(defaulted: bool, from: model::Date) {
-    if defaulted {
+    if defaulted && !crate::store::trying() {
         eprintln!("The signed copy is dated {from}, the day it takes effect; --signed gives the day it was signed.");
     }
 }

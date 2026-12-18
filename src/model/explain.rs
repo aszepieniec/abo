@@ -232,7 +232,7 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             // after a commodity amiss: I-A3 says how.
             "I-A2" if has("I-A3") => true,
             // A customer named by a partner that is not there: that is said.
-            "I-I1" => matches!(op, Op::Invoice { .. }) && has("I-T2") && new.iter().filter(|x| x.code == "I-I1").all(|x| x.what.contains("customer")),
+            "I-I1" => matches!(op, Op::Invoice { .. }) && has("I-T2") && invoice_problem(m, n, op).is_some_and(|(_, of)| of == Subject::Field("customer")),
             // A version over what is issued: N10 says why.
             "I-T4" => matches!(op, Op::Amend { .. }) && has("N10"),
             _ => false,
@@ -253,22 +253,25 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             ("I-E4", Op::Invoice { commodity, .. }) => vec![Subject::Commodity(commodity.clone()); said.len()],
             // A removal refused for what is in use is of nothing to declare.
             ("I-A1", Op::AccountRemove(_) | Op::CommodityRemove(_)) => vec![Subject::None; said.len()],
-            // An account with accounts under it is nothing to declare.
             ("I-A1", _) if said.len() == these.len() => these.iter().map(|x| match &x.of {
-                // Nor is what cannot be declared, or not so written (N13).
-                Subject::Account(a) if under(m, a).is_some() || !super::check::account_ok(a) || !super::check::account_canonical(a) => Subject::None,
+                Subject::Account(a) => undeclared(m, a),
                 o => o.clone(),
             }).collect(),
-            // Of splitting an account, only where an account is declared.
-            ("I-A2", op) if !matches!(op, Op::AccountAdd(_)) => vec![Subject::None; said.len()],
-            ("I-I1", Op::Invoice { .. }) => said
+            // Of splitting an account, only where an account is declared;
+            // one that debts are owed on per commodity is split by none.
+            ("I-A2", Op::AccountAdd(_)) => these
                 .iter()
-                .map(|w| match () {
-                    _ if w.ends_with("say why no VAT is charged, or give a rate") => Subject::Field("default rate"),
-                    _ if w.ends_with("say why no VAT is charged") => Subject::Field("reason"),
-                    _ => Subject::None,
+                .map(|x| match &x.of {
+                    Subject::Account(p) if *p == m.config.invoice.receivable || m.payable().as_ref() == Some(p) => Subject::None,
+                    // Only an option names it, which may name another.
+                    Subject::Account(p) if uses_account(m, p).len() == m.config.payment.values().filter(|o| o.account == *p).count() => Subject::Field("payment option"),
+                    o => o.clone(),
                 })
                 .collect(),
+            ("I-A2", _) => vec![Subject::None; said.len()],
+            ("I-I1", Op::Invoice { .. }) => vec![invoice_problem(m, n, op).map(|(_, of)| of).unwrap_or_default(); said.len()],
+            // What an exchange leaves over, as the postings that take it.
+            ("I-E1" | "N16", _) => vec![leftover(m, op).map(|l| Subject::Written(l.postings)).unwrap_or_default(); said.len()],
             _ if said.len() == these.len() => these.iter().map(|x| x.of.clone()).collect(),
             _ => vec![Subject::None; said.len()],
         };
@@ -293,6 +296,86 @@ enum Slip<'a> {
     Sign(&'a Posting),
     /// An amount in another commodity than the company's, without its cost.
     Cost(&'a Posting),
+}
+
+/// What `ps` come to in each commodity, each at its cost where it has one.
+fn come_to(ps: &[Posting]) -> BTreeMap<&str, Decimal> {
+    let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
+    for p in ps {
+        let a = p.cost.as_ref().unwrap_or(&p.amount);
+        let s = sums.entry(&a.commodity).or_default();
+        *s = s.checked_add(a.quantity).unwrap_or(*s);
+    }
+    sums
+}
+
+impl Leftover {
+    fn quoted(&self) -> Vec<String> {
+        self.postings.iter().map(|p| format!("'{p}'")).collect()
+    }
+
+    fn cost(&self) -> String {
+        let cost = match self.postings.len() {
+            1 => "its cost is the total its other side states",
+            _ => "its costs sum to what its other side states, each worked out to its commodity's places, the last taking the rest",
+        };
+        format!("{cost}, written after @@: {}", and(&self.quoted()))
+    }
+}
+
+/// What the postings `op` was given leave over, if that is less than a
+/// smallest unit in each commodity. A bill or an invoice moves no money when
+/// it is booked, and takes no exchange posting: one given is left out, and
+/// the rest are to come to nought.
+fn leftover(m: &Books, op: &Op) -> Option<Leftover> {
+    let moves_none = matches!(op, Op::Bill { .. } | Op::External { .. });
+    let ps: Vec<Posting> = given_postings(op)?.iter().filter(|p| !moves_none || !super::ops::exchange(m, &p.account)).cloned().collect();
+    let sums: BTreeMap<&str, Decimal> = come_to(&ps).into_iter().filter(|(_, s)| !s.is_zero()).collect();
+    let unit = |c: &str| Decimal::new(1, m.places(c));
+    let small: Vec<(&str, Decimal)> = sums.iter().filter(|(c, s)| m.commodities.contains_key(**c) && s.abs() < unit(c)).map(|(c, s)| (*c, *s)).collect();
+    if small.is_empty() {
+        return None;
+    }
+    let off = sums.iter().map(|(c, s)| amount(m, *s, c)).collect();
+    let units = small.iter().map(|(c, _)| format!("{} {c}", unit(c))).collect();
+    // Nor is a posting offered that has more places than a figure takes
+    // (I-K1), nor one beside a cost that has: the cost is written as the
+    // total it came to.
+    let fits = |q: Decimal| round(q, 8) == q;
+    let long = !sums.values().all(|s| fits(*s)) || ps.iter().filter_map(|p| p.cost.as_ref()).any(|k| !fits(k.quantity));
+    if (moves_none || long) && small.len() == sums.len() {
+        // The debt's own posting at a cost, an external invoice's debit or a
+        // bill's credit to a liability; else those at a cost, each worked
+        // out to the commodity's places, the last taking the rest.
+        let debt = |p: &Posting| match op {
+            Op::External { .. } => p.amount.quantity > Decimal::ZERO,
+            _ => class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO,
+        };
+        let shown = |p: &Posting, cost: Decimal, c: &str| format!("{} {} {} @@ {} {c}", p.account, padded(p.amount.quantity, m.places(&p.amount.commodity)), p.amount.commodity, padded(cost.abs(), m.places(c)));
+        let cost = |p: &Posting| p.cost.as_ref().map_or(Decimal::ZERO, |k| k.quantity);
+        let mut postings = vec![];
+        let written = sums.iter().all(|(c, s)| {
+            let costed: Vec<&Posting> = ps.iter().filter(|p| p.cost.as_ref().is_some_and(|k| k.commodity == *c)).collect();
+            if let Some(p) = costed.iter().find(|p| debt(p)) {
+                postings.push(shown(p, cost(p) - s, c));
+                return true;
+            }
+            let Some((last, rest)) = costed.split_last() else { return false };
+            let mut left = cost(last) - s;
+            for p in rest {
+                let k = round(cost(p), m.places(c));
+                left += cost(p) - k;
+                postings.push(shown(p, k, c));
+            }
+            postings.push(shown(last, left, c));
+            true
+        });
+        if written {
+            return Some(Leftover { off, units, postings, totals: true });
+        }
+    }
+    let postings = small.iter().map(|(c, s)| format!("{} {} {c}", if s.is_sign_negative() { super::ops::EXCHANGE_LOSSES } else { super::ops::EXCHANGE_GAINS }, (-*s).normalize())).collect();
+    Some(Leftover { off, units, postings, totals: false })
 }
 
 /// The slip that likely unbalanced `ps`, if one does.
@@ -364,6 +447,84 @@ fn of_this(m: &Books, n: &Books, what: &str) -> String {
     let full = name(n, next);
     let what = if full.starts_with("entry ") { what.to_string() } else { what.replace(&full, this) };
     named.replace_all(&what, this).into_owned()
+}
+
+/// What is wrong in the invoice `op` would make of books `n`, and what that
+/// is of.
+fn invoice_problem(m: &Books, n: &Books, op: &Op) -> Option<(String, Subject)> {
+    let Op::Invoice { date, .. } = op else { return None };
+    let Some(Kind::Invoice { content: c, pdf }) = n.entries.get(m.entries.len()).map(|e| &e.kind) else { return None };
+    let (_, vat, total) = n.totals(c);
+    let exempt = match &c.vat {
+        InvoiceVat::Exempt { reason } => Some(reason.as_str()),
+        _ => None,
+    };
+    let defaulted = match (op, &c.vat) {
+        (Op::Invoice { rate: None, more, .. }, InvoiceVat::Exempt { .. }) => m.untaxed(&more.customer_tax_id),
+        _ => None,
+    };
+    let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
+    let said = if c.lines.is_empty() {
+        "an invoice needs a line".to_string()
+    } else if c.lines.iter().any(|l| l.description.trim().is_empty()) {
+        "a line needs a description".into()
+    } else if total <= Decimal::ZERO {
+        format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note, `abo credit --help`", amount(n, total, &c.commodity))
+    } else if let (InvoiceVat::Charged { rate, .. }, true) = (&c.vat, vat <= Decimal::ZERO) {
+        format!("the VAT at {rate}% rounds to nought; at 0% VAT, say why")
+    } else if c.due < *date {
+        "the invoice would be due before its date".into()
+    } else if let Some(r) = exempt.filter(|r| r.trim().is_empty() || !text_ok(r)) {
+        return Some(match (&defaulted, r.trim().is_empty()) {
+            (Some(why), true) => (format!("the rate defaulted to 0%, as {why}: say why no VAT is charged, or give a rate"), Subject::Field("default rate")),
+            (None, true) => ("at 0% VAT, say why no VAT is charged".into(), Subject::Field("reason")),
+            _ => ("the reason for 0% VAT holds a hidden character".into(), Subject::None),
+        });
+    } else if !hash_ok(pdf) {
+        "the PDF's hash is not a SHA-256".into()
+    } else if c.customer.lines().next().is_none_or(|l| l.trim().is_empty()) {
+        return Some(("a customer is needed".into(), Subject::Field("customer")));
+    } else if !lines_ok(&c.customer) {
+        "the customer's name or address holds a hidden character".into()
+    } else if class(&c.accounts.income) != "Income" {
+        format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income)
+    } else if !text_ok(&c.customer_tax_id) || !lines_ok(&c.note) || !texts.into_iter().all(text_ok) {
+        "a line, the reference, the note or the customer's tax number holds a hidden character".into()
+    } else {
+        return None;
+    };
+    Some((said, Subject::None))
+}
+
+/// What an account named and not declared is, as data.
+fn undeclared(m: &Books, a: &str) -> Subject {
+    use super::check::{account_canonical, account_ok, canonical_account, commodity_ok};
+    // One with accounts under it is nothing to declare.
+    if under(m, a).is_some() {
+        return Subject::None;
+    }
+    let parts = a.rsplit_once(':');
+    let (meant, first, can) = match parts {
+        // A commodity before its last part: no account can be so named.
+        _ if a.split(':').rev().skip(1).any(|c| m.is_commodity(c)) => (None, None, false),
+        // The account it is under, in that commodity.
+        Some((x, c)) if m.accounts.contains(x) && (m.is_commodity(&c.to_uppercase()) || commodity_ok(&c.to_uppercase())) => (Some(x.to_string()), None, true),
+        Some((x, c)) if class(x) == x && m.is_commodity(c) => (None, None, false),
+        Some((x, c)) if m.is_commodity(c) => (None, Some(x.to_string()), false),
+        _ => (near(m, a).or_else(|| a.contains(' ').then(|| canonical_account(a))), None, true),
+    };
+    Subject::Undeclared { account: a.into(), meant, under: first, can: can && account_ok(a) && account_canonical(a) }
+}
+
+/// What an exchange leaves over, less than a commodity's smallest unit, and
+/// the postings as they are to be written for it to come to nought (§2.3).
+struct Leftover {
+    off: Vec<String>,
+    units: Vec<String>,
+    postings: Vec<String>,
+    /// The postings are those at a cost, each written as the total it came
+    /// to: not one more, the gain or the loss.
+    totals: bool,
 }
 
 /// The violations of one code, said of the operation; none where there is
@@ -498,9 +659,16 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             .iter()
             .map(|x| {
                 // Of an entry not booked: what it moves, not its number.
-                let (said, posts) = match x.what.split_once("; entry ") {
-                    Some((said, rest)) => (said, rest.split_once(" posts ").and_then(|(_, r)| r.strip_suffix(" to it"))),
-                    None => (x.what.as_str(), None),
+                let posts = match &x.of {
+                    Subject::Entry(id) => n.postings(*id).into_iter().find_map(|p| {
+                        let (_, c) = p.account.rsplit_once(':').filter(|(_, c)| n.is_commodity(c) && **c != p.amount.commodity)?;
+                        Some((format!("{0}, named after {c}, holds {c} alone", p.account), p.amount.commodity.clone()))
+                    }),
+                    _ => None,
+                };
+                let (said, posts) = match posts {
+                    Some((said, c)) => (said, Some(c)),
+                    None => (x.what.clone(), None),
                 };
                 match (op, posts) {
                     (Op::AccountMove { from, .. }, Some(c)) => format!("{said}, and {from}, moved to it, holds {c}"),
@@ -563,114 +731,34 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             Op::Post { description, .. } | Op::Bill { description, .. } | Op::External { description, .. } => vec![description_problem(description)],
             _ => vec![],
         },
-        // The exchange posting left out: what I-E1 would offer for the
-        // rest, the costs as totals, or else to leave it out.
+        // The exchange posting left out: the costs as totals, for the rest
+        // to come to nought, or else to leave it out.
         "N16" => {
             let Some(ps) = given_postings(op) else { return vec![] };
             let named: Vec<String> = ps.iter().filter(|p| super::ops::exchange(m, &p.account)).map(|p| p.account.clone()).collect();
-            let rest: Vec<Posting> = ps.iter().filter(|p| !super::ops::exchange(m, &p.account)).cloned().collect();
-            let without = match op.clone() {
-                Op::Bill { date, description, document, again, more, .. } => Op::Bill { date, description, postings: rest, document, again, more },
-                Op::External { date, description, more, document, .. } => Op::External { date, description, postings: rest, more, document },
-                _ => return vec![],
-            };
             let what = if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" };
-            let offer = say(m, n, &without, "I-E1", &[]).into_iter().find_map(|s| s.split_once("takes no exchange gain or loss; ").map(|(_, t)| t.to_string()));
-            vec![match offer {
-                Some(t) => format!("{what} moves no money when it is booked, and takes no exchange gain or loss, which {} books; {t}", and(&named)),
+            vec![match leftover(m, op).filter(|l| l.totals) {
+                Some(l) => format!("{what} moves no money when it is booked, and takes no exchange gain or loss, which {} books; {}", and(&named), l.cost()),
                 None => format!("{what} moves no money when it is booked, and takes no exchange gain or loss, which {} books: leave it out; an exchange difference arises when it is paid, and its payment books it", and(&named)),
             }]
         }
         "I-E1" => match given_postings(op) {
             Some(ps) if ps.len() < 2 => vec!["an entry needs two postings or more".into()],
             Some(ps) => {
-                let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
-                for p in ps {
-                    let a = p.cost.as_ref().unwrap_or(&p.amount);
-                    let s = sums.entry(&a.commodity).or_default();
-                    *s = s.checked_add(a.quantity).unwrap_or(*s);
-                }
+                let sums = come_to(ps);
                 let off: Vec<String> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| amount(m, *s, c)).collect();
                 // What was given balances: what abo made of it does not,
                 // which `check` says of the entry.
                 if off.is_empty() {
                     return vec![];
                 }
-                // Less than a commodity's smallest unit: what an exchange
-                // left over, a posting of its own (§2.3).
-                let unit = |c: &str| Decimal::new(1, m.places(c));
-                let small: Vec<String> = sums
-                    .iter()
-                    .filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c))
-                    .map(|(c, s)| format!("'{} {} {c}'", if s.is_sign_negative() { super::ops::EXCHANGE_LOSSES } else { super::ops::EXCHANGE_GAINS }, (-*s).normalize()))
-                    .collect();
-                // A debt moves no money when booked, and takes no such
-                // posting: its cost the total its other side states (§2.3).
-                // The debt's own posting at a cost, else those at a cost,
-                // each worked out to the commodity's places, the last taking
-                // the rest; the debt's an external invoice's debit, a bill's
-                // credit to a liability.
-                let debt = |p: &Posting| match op {
-                    Op::External { .. } => p.amount.quantity > Decimal::ZERO,
-                    _ => class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO,
-                };
-                // Nor is a posting offered that has more places than a figure
-                // takes (I-K1), nor one beside a cost that has: the cost is
-                // written as the total it came to.
-                let fits = |q: Decimal| round(q, 8) == q;
-                let long = !sums.values().all(|s| fits(*s)) || ps.iter().filter_map(|p| p.cost.as_ref()).any(|k| !fits(k.quantity));
-                let moves_none = matches!(op, Op::Bill { .. } | Op::External { .. });
-                if (moves_none || long) && !small.is_empty() && small.len() == off.len() {
-                    let shown = |p: &Posting, cost: Decimal, c: &str| format!("'{} {} {} @@ {} {c}'", p.account, padded(p.amount.quantity, m.places(&p.amount.commodity)), p.amount.commodity, padded(cost.abs(), m.places(c)));
-                    let at = |c: &str, s: Decimal| -> Vec<String> {
-                        let costed: Vec<&Posting> = ps.iter().filter(|p| p.cost.as_ref().is_some_and(|k| k.commodity == c)).collect();
-                        let cost = |p: &Posting| p.cost.as_ref().map_or(Decimal::ZERO, |k| k.quantity);
-                        if let Some(p) = costed.iter().find(|p| debt(p)) {
-                            return vec![shown(p, cost(p) - s, c)];
-                        }
-                        let Some((last, rest)) = costed.split_last() else { return vec![] };
-                        let mut left = cost(last) - s;
-                        let mut v: Vec<String> = rest
-                            .iter()
-                            .map(|p| {
-                                let k = round(cost(p), m.places(c));
-                                left += cost(p) - k;
-                                shown(p, k, c)
-                            })
-                            .collect();
-                        v.push(shown(last, left, c));
-                        v
-                    };
-                    let totals: Vec<Vec<String>> = sums.iter().filter(|(_, s)| !s.is_zero()).map(|(c, s)| at(c, *s)).collect();
-                    let totals: Option<Vec<String>> = (!totals.iter().any(Vec::is_empty)).then(|| totals.concat());
-                    if let Some(totals) = totals {
-                        let what = if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" };
-                        let cost = match totals.len() {
-                            1 => "its cost is the total its other side states",
-                            _ => "its costs sum to what its other side states, each worked out to its commodity's places, the last taking the rest",
-                        };
-                        if !moves_none {
-                            return vec![format!(
-                                "the postings come to {} where they should come to nought, less than the smallest unit shown: a cost is written to 8 places at most, as the total its other side states, after @@; written after @@: {}",
-                                and(&off),
-                                and(&totals)
-                            )];
-                        }
-                        return vec![format!(
-                            "the postings come to {} where they should come to nought, less than the smallest unit shown: {what} moves no money when it is booked, and takes no exchange gain or loss; {cost}, written after @@: {}",
-                            and(&off),
-                            and(&totals)
-                        )];
-                    }
-                }
-                if !small.is_empty() {
-                    let units: Vec<String> = sums.iter().filter(|(c, s)| !s.is_zero() && m.commodities.contains_key(**c) && s.abs() < unit(c)).map(|(c, _)| format!("{} {c}", unit(c))).collect();
-                    return vec![format!(
-                        "the postings come to {} where they should come to nought, less than the smallest unit shown, {}: what an exchange leaves over is an exchange gain or loss, a posting of its own: {}",
-                        and(&off),
-                        and(&units),
-                        and(&small)
-                    )];
+                if let Some(l) = leftover(m, op) {
+                    let come = format!("the postings come to {} where they should come to nought, less than the smallest unit shown", and(&l.off));
+                    return vec![match op {
+                        _ if !l.totals => format!("{come}, {}: what an exchange leaves over is an exchange gain or loss, a posting of its own: {}", and(&l.units), and(&l.quoted())),
+                        Op::Bill { .. } | Op::External { .. } => format!("{come}: {} moves no money when it is booked, and takes no exchange gain or loss; {}", if matches!(op, Op::Bill { .. }) { "a bill" } else { "an invoice" }, l.cost()),
+                        _ => format!("{come}: a cost is written to 8 places at most, as the total its other side states, after @@; written after @@: {}", and(&l.quoted())),
+                    }];
                 }
                 let mut said = format!("the postings come to {} where they should come to nought: change an amount, or leave one out for abo to work out", and(&off));
                 let currency = &m.config.company.currency;
@@ -864,49 +952,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             }
         }
         "I-I1" => match (op, new_kind) {
-            (Op::Invoice { date, .. }, Some(Kind::Invoice { content: c, pdf })) => {
-                let (_, vat, total) = n.totals(c);
-                let exempt = match &c.vat {
-                    InvoiceVat::Exempt { reason } => Some(reason.as_str()),
-                    _ => None,
-                };
-                let defaulted = match (op, &c.vat) {
-                    (Op::Invoice { rate: None, more, .. }, InvoiceVat::Exempt { .. }) => m.untaxed(&more.customer_tax_id),
-                    _ => None,
-                };
-                let reason = |r: &str| match (&defaulted, r.trim().is_empty()) {
-                    (Some(why), true) => format!("the rate defaulted to 0%, as {why}: say why no VAT is charged, or give a rate"),
-                    (None, true) => "at 0% VAT, say why no VAT is charged".to_string(),
-                    _ => "the reason for 0% VAT holds a hidden character".to_string(),
-                };
-                let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
-                let said = if c.lines.is_empty() {
-                    "an invoice needs a line".to_string()
-                } else if c.lines.iter().any(|l| l.description.trim().is_empty()) {
-                    "a line needs a description".into()
-                } else if total <= Decimal::ZERO {
-                    format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note, `abo credit <number>`", amount(n, total, &c.commodity))
-                } else if let (InvoiceVat::Charged { rate, .. }, true) = (&c.vat, vat <= Decimal::ZERO) {
-                    format!("the VAT at {rate}% rounds to nought; at 0% VAT, say why")
-                } else if c.due < *date {
-                    "the invoice would be due before its date".into()
-                } else if let Some(r) = exempt.filter(|r| r.trim().is_empty() || !text_ok(r)) {
-                    reason(r)
-                } else if !hash_ok(pdf) {
-                    "the PDF's hash is not a SHA-256".into()
-                } else if c.customer.lines().next().is_none_or(|l| l.trim().is_empty()) {
-                    "a customer is needed".into()
-                } else if !lines_ok(&c.customer) {
-                    "the customer's name or address holds a hidden character".into()
-                } else if class(&c.accounts.income) != "Income" {
-                    format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income)
-                } else if !text_ok(&c.customer_tax_id) || !lines_ok(&c.note) || !texts.into_iter().all(text_ok) {
-                    "a line, the reference, the note or the customer's tax number holds a hidden character".into()
-                } else {
-                    return vec![];
-                };
-                vec![said]
-            }
+            (Op::Invoice { .. }, Some(Kind::Invoice { .. })) => invoice_problem(m, n, op).map(|(said, _)| said).into_iter().collect(),
             (Op::Credit { invoice, .. }, Some(Kind::CreditNote { note, pdf, .. })) => {
                 vec![if !matches!(m.entry(*invoice), Some(Entry { kind: Kind::Invoice { .. }, .. })) {
                     format!("{} is not an invoice", name(m, *invoice))

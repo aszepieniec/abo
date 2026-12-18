@@ -4,15 +4,14 @@
 pub(crate) mod args;
 pub(crate) mod partners;
 pub(crate) mod ops;
+pub(crate) mod offer;
 mod prompt;
 pub(crate) mod run;
 
 pub(crate) use args::{command, Cli};
 #[cfg(test)]
 pub(crate) use args::PASSED_HELP;
-pub(crate) use run::{hints, run};
-#[cfg(test)]
-pub(crate) use run::takes;
+pub(crate) use run::{run, tried};
 pub use prompt::{confirm, NI};
 
 /// The words of a command, `abo` left off, as clap reads them.

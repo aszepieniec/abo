@@ -214,6 +214,10 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
     let trial = model::apply(&s.books, op, today()?).map_err(Refused)?;
     let id = trial.entries.len();
     let number = trial.number_text(id).context("what would be issued is not numbered")?;
+    // A command only tried writes nothing, the person's file least of all.
+    if crate::store::trying() {
+        return Ok(number);
+    }
     let (mut data, _) = data_of(&trial, id)?;
     data.preview = "PREVIEW - not an invoice".into();
     let root = &s.root;

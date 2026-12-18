@@ -26,7 +26,7 @@ pub fn compile(root: &Path, template_rel: &str, template_src: &str, data_rel: &s
 
 /// A scratch file of abo's own, `.abo/…`.
 pub fn scratch(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)
+    crate::store::write_whole(path, bytes, false)
 }
 
 /// Compile a template to PDF. The one place abo runs typst.
@@ -45,7 +45,7 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
     // was there is as it was. Not where that is no file, as /dev/stdout.
     let file = !out.exists() || out.is_file();
     let part = match file {
-        true => out.with_file_name(format!(".{}.abo-part~", out.file_name().unwrap_or_default().to_string_lossy())),
+        true => crate::store::part_of(out),
         false => out.to_path_buf(),
     };
     let result = typst.arg(template).arg(&part).output();

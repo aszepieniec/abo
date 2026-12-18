@@ -83,6 +83,8 @@ pub enum Came {
     Unread,
     /// Judged by `Store::make`, which said what became of it.
     Judged,
+    /// Made, whatever fails after it, which is said here.
+    Made(String),
     /// Refused, as it would replace other things than its page showed: which.
     Differs(String),
     /// Made before, by the same form: as the log's last change, or not.

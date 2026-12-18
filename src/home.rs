@@ -106,7 +106,7 @@ pub fn setup(root: &Path) -> std::result::Result<Setup, String> {
         return match (git(root, &["config", "--get", BRANCH]).or_else(|| head.clone()), &head) {
             (Some(b), Some(h)) if b == *h && !unborn => Ok(Setup::Own(b)),
             (Some(b), _) => Err(format!("these books are their own home, and abo changes them on their branch {b} alone; HEAD is {}: `git checkout {b}`", at(&head))),
-            (None, _) => Err(format!("these books are their own home, and abo changes them on one branch alone; HEAD is {}: `git checkout <branch>`, the branch that holds them", at(&head))),
+            (None, _) => Err(format!("these books are their own home, and abo changes them on one branch alone; HEAD is {}: check out the branch that holds them", at(&head))),
         };
     }
     let Some(h) = of(root) else {
@@ -116,7 +116,7 @@ pub fn setup(root: &Path) -> std::result::Result<Setup, String> {
         let follows = follows.lines().map(|l| l.split(' ').collect::<Vec<_>>()).find(|w| w.get(1).is_some_and(|u| !u.is_empty()) && w.get(2) != Some(&"[gone]"));
         let mend = match follows.map(|w| w[0]) {
             Some(b) => format!("`git checkout {b}`, the branch that follows the home"),
-            None => "`git fetch <remote>`, then `git branch -u <remote>/<branch>`, the home's branch".into(),
+            None => "fetch the home's branch, and set it as the upstream of the branch checked out, as `git branch --help` says of -u".into(),
         };
         let none = match &head {
             Some(_) if !unborn => ", which follows no home",
@@ -152,9 +152,10 @@ fn not_bare(h: &Home, dir: &Path) -> String {
         return format!("the books' home, {}, is a clone with a working tree, and its home is {url}: abo changes a clone of that home alone. Follow it: `git remote set-url {} {url}`", h.named(), h.remote);
     }
     format!(
-        "the books' home, {}, has a working tree: abo changes a clone only where its home is a bare repository, as a push would change the files under whoever works there. Make the home bare (`git clone --bare {} <home>.git`, and here `git remote set-url {} <home>.git`), and work in clones of it alone; or make these books their own home, {MAKE_OWN}, and their home takes no change of theirs",
+        "the books' home, {}, has a working tree: abo changes a clone only where its home is a bare repository, as a push would change the files under whoever works there. Make a bare home of it, `git clone --bare {1} {2} && abo --dir {2} receive --install && git remote set-url {3} {2}`, and work in clones of that alone; or make these books their own home, {MAKE_OWN}, and their home takes no change of theirs",
         h.named(),
-        h.url,
+        crate::command::quoted(&h.url),
+        crate::command::quoted(&format!("{}.git", h.url.trim_end_matches('/').trim_end_matches("/.git"))),
         h.remote
     )
 }
@@ -717,7 +718,7 @@ fn hooks(dir: &Path) -> Result<()> {
         Ok(t) if !t.contains(MARK) => bail!("{} is another's hook, and abo's, which keeps the home's history, belongs in its place: move it out first", at.display()),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("{} could not be read", at.display())),
         Ok(t) if t == text => {}
-        _ => std::fs::create_dir_all(&to).and_then(|()| std::fs::write(&at, &text)).with_context(|| format!("{} could not be written", at.display()))?,
+        _ => std::fs::create_dir_all(&to).and_then(|()| crate::store::write_whole(&at, text.as_bytes(), true)).with_context(|| format!("{} could not be written", at.display()))?,
     }
     #[cfg(unix)]
     {

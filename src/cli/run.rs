@@ -271,7 +271,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                         _ => false,
                     }) {
                         let path = d.path(&sha256);
-                        let why = format!("this document is filed already, as {path}, and no standing bill books it: `abo bill --document {path} --desc <description> <postings>` books it");
+                        let why = format!("this document is filed already, as {path}, and no standing bill books it: book it with --document {path}, as `abo bill --help` says");
                         return Err(store::Refused(vec![model::Violation::new("OP", why)]).into());
                     }
                     let path = model::Document { date: day, name: name.clone(), ext: ext.clone(), of: None }.path(&sha256);
@@ -340,7 +340,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                         None => s.books.clone(),
                     };
                     model::apply(&filed, &Op::Bill { date, description, postings, document, again, more }, store::today()?).map_err(store::Refused)?;
-                    bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then `abo pay <id> --date <date>`")
+                    bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
                 }
                 _ => {
                     let bill = Op::Bill { date, description, postings, document, again, more };
@@ -501,7 +501,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 };
                 if !waiting.is_empty() {
                     let payable = s.books.payable().unwrap_or("<what is owed>".into());
-                    out += &format!("\n\nFiled, not booked yet; `abo bill --document <path> --desc <description> '<expense account> <amount>' {payable}` books one:\n  {}", waiting.join("\n  "));
+                    out += &format!("\n\nFiled, not booked yet; `abo bill --help` says how one is booked, with --document and its path, crediting {payable}:\n  {}", waiting.join("\n  "));
                 }
                 out
             })
@@ -617,7 +617,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let op = Op::Record { account: account.clone(), commodity: commodity.clone(), date, balance, clears: refs };
             changed(&mut s, &op, &[], cli.json)?;
             // How what it shows stands against the books, on its day.
-            if !cli.json {
+            if !cli.json && !store::trying() {
                 let r = views::reconciled(&s.books, &account, &commodity, date, None);
                 let n = r.outstanding.len();
                 println!("{}", crate::model::answer::printed(&format!("The statement says {}.", views::Amount::new(&s.books, balance, &commodity).text(" "))));
@@ -742,7 +742,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 // The flags answer the option's questions, as the terminal
                 // and the form do: what is not given is what they offer.
                 Some(PaymentCmd::Add { id, parts }) if parts.given() || ni() => {
-                    let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add: `abo payment-options add <id> --kind <kind> --ni`, with its details as flags")?;
+                    let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add, with its details as flags: `abo payment-options add --help`")?;
                     let mut answers = parts.answers();
                     answers.insert("id".into(), id);
                     let (id, option) = flagged_option(&s, answers, others(""))?;
@@ -945,7 +945,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 Some(PriceCmd::Add { date, code, price }) => {
                     // The date first, as typed: left out, the commodity takes its place.
                     if model::ymd(&date).is_none() && date.starts_with(|c: char| c.is_alphabetic()) {
-                        bail!("{date} is not a date: a price is added as `abo price add <date> <c> <price>`, the date first, such as 2026-09-30");
+                        bail!("{date} is not a date: a price is added with the date first, such as 2026-09-30, then what is priced, then its price: `abo price add --help`");
                     }
                     let date = input::day(Some(&date))?;
                     let price = input::amount(&s.books, &price.join(" "))?;
@@ -1301,6 +1301,9 @@ pub(crate) fn still(s: &Store) {
 }
 
 fn say_still(s: &Store, problems: impl FnOnce() -> usize) {
+    if store::trying() {
+        return;
+    }
     // A change abo did not make is what most needs saying: abo changes
     // nothing while it is there, though it still reports.
     if let Ok(files) = s.edited() {
@@ -1327,7 +1330,7 @@ pub(crate) fn past(what: &str) -> String {
 /// `given`: the VAT rate was given, not chosen by abo's default.
 pub(crate) fn issue(s: &mut Store, op: impl Fn(String) -> Op, json: bool, given: bool) -> Result<()> {
     let r = crate::invoice::issue(s, op)?;
-    for w in &r.warnings {
+    for w in r.warnings.iter().filter(|_| !store::trying()) {
         eprintln!("Warning: {}", crate::model::answer::printed(w));
     }
     let e = &s.books.entries[r.entry - 1];
@@ -1368,6 +1371,9 @@ pub(crate) fn passthrough(here: &std::path::Path, cmd: &str, args: &[String], js
 
 /// The one place that renders. Workflow functions return structs; they never print.
 pub(crate) fn emit<T: serde::Serialize>(json: bool, value: &T, human: impl FnOnce() -> String) -> Result<()> {
+    if store::trying() {
+        return Ok(());
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(value)?);
     } else {
@@ -1378,9 +1384,9 @@ pub(crate) fn emit<T: serde::Serialize>(json: bool, value: &T, human: impl FnOnc
 }
 
 
-/// `abo config set` of the setting that names account `a`, to the declared
-/// account `a` is a typo of, where that runs.
-fn setting_meant(s: &Store, a: &str) -> Option<String> {
+/// The setting that names account `a`, set to the declared account `a` is a
+/// typo of.
+fn setting_meant(m: &model::Books, a: &str) -> Option<Op> {
     fn key(v: &toml::Value, a: &str, at: String) -> Option<String> {
         match v {
             toml::Value::String(x) if x == a => Some(at),
@@ -1388,19 +1394,17 @@ fn setting_meant(s: &Store, a: &str) -> Option<String> {
             _ => None,
         }
     }
-    let key = key(&toml::Value::try_from(&s.books.config).ok()?, a, String::new())?;
-    let to = model::near(&s.books, a)?;
-    let line = format!("`abo config set {key} {to}`");
-    Some(line)
+    let key = key(&toml::Value::try_from(&m.config).ok()?, a, String::new())?;
+    Some(Op::ConfigSet { key, value: model::near(m, a)?, after_today: false })
 }
 
-/// `abo config set company.currency` of the code the currency set by
-/// hand is written for, `€`, `eur` or `EUR ` for EUR, where that is another.
-fn currency_meant(s: &Store) -> Option<String> {
-    let c = &s.books.config.company.currency;
+/// The company's currency set to the code it is written for: `€`, `eur` or
+/// `EUR ` for EUR, where that is another.
+fn currency_meant(m: &model::Books) -> Option<Op> {
+    let c = &m.config.company.currency;
     let t = c.trim();
     let currency = input::sign_code(t).map(str::to_string).unwrap_or_else(|| t.to_uppercase());
-    (currency != *c && model::commodity_ok(&currency)).then(|| format!("`abo config set company.currency {currency}`"))
+    (currency != *c && model::commodity_ok(&currency)).then(|| Op::ConfigSet { key: "company.currency".into(), value: currency, after_today: false })
 }
 
 /// How the problems `abo check` lists are mended, from what each is of.
@@ -1423,319 +1427,74 @@ fn mending(s: &Store) -> String {
     if let Some(mend) = s.restore_mend() {
         return format!("To mend them, first:\n  {mend}");
     }
-    let mut how: Vec<String> = vec![];
-    let broken = model::check(&s.books);
-    let mut by_hand = s.problems.len() - usize::from(s.behind);
-    // The receivable or payable a VAT account, as a setting says: set to
-    // another, of its kind and no VAT account, where that runs; what it
-    // breaks besides, an invoice's postings to both, is mended with it.
-    let vats: Vec<String> = s.books.vat_accounts().into_iter().cloned().collect();
-    let resettable = |v: &model::Violation| {
-        let (key, class, word) = if v.what.starts_with("invoice.receivable names ") {
-            ("invoice.receivable", "Assets", "receivable")
-        } else if v.what.starts_with("bill.payable ") {
-            ("bill.payable", "Liabilities", "payable")
-        } else {
-            return None;
-        };
-        (v.code == "I-C3" && v.what.contains(", which is the VAT account ")).then_some(())?;
-        let near = |a: &str| vats.iter().any(|x| a == x || a.starts_with(&format!("{x}:")) || x.starts_with(&format!("{a}:")));
-        let to = s.books.accounts.iter().find(|a| model::class(a) == class && a.to_lowercase().contains(word) && s.books.base_of(a) == a.as_str() && !near(a))?;
-        Some(format!("`abo config set {key} {to}`"))
-    };
-    let reset: Vec<String> = broken.iter().filter_map(resettable).collect();
-    for v in &broken {
-        let line = match (&v.of, v.code) {
-            (_, "I-C3") if resettable(v).is_some_and(|l| reset.contains(&l)) => resettable(v).unwrap_or_default(),
-            (model::Subject::Entry(id), "I-P3") if !reset.is_empty() && !matches!(s.books.entry(*id).map(|e| &e.kind), Some(model::Kind::Plain(..))) => {
-                by_hand = by_hand.saturating_sub(1);
-                continue;
-            }
-            // A name no account takes (N13): nothing to declare; mended by hand.
-            (model::Subject::Account(a), "I-A1") if !model::account_canonical(a) => continue,
-            // The company's currency written by its sign, or not in
-            // capitals: set as its code, which mends what it breaks too.
-            (_, "I-A1" | "I-E4") if currency_meant(s).is_some() => currency_meant(s).unwrap_or_default(),
-            // A setting that names it, mistyped: set to the account meant.
-            (model::Subject::Account(a), "I-A1") if setting_meant(s, a).is_some() => setting_meant(s, a).unwrap_or_default(),
-            (model::Subject::Account(a), "I-A1") if addable(Some(&s.books), a) => format!("`abo account add {a}`"),
-            (model::Subject::Account(_), "I-A1") => continue,
-            (model::Subject::Commodity(c), "I-A1") if c.to_uppercase() != *c => format!("`abo commodity add {} <places>`, and {c} written {0}", c.to_uppercase()),
-            (model::Subject::Commodity(c), "I-A1") => format!("`abo commodity add {c} <places>`"),
-            // A plain entry to the receivable or payable: reverted, it moves nothing there.
-            (model::Subject::Entry(id), "I-P3") if matches!(s.books.entry(*id).map(|e| &e.kind), Some(model::Kind::Plain(..))) => {
-                // Reverted where a change may move it; where N9 refuses,
-                // as a statement shows it, its posting moved by hand to an
-                // account of its own.
-                let revert = format!("`abo revert {id}`, and what is owed booked as a bill or an invoice");
-                if store::today().is_ok_and(|t| model::apply(&s.books, &Op::Revert { entry: *id, date: t, number: None, document: None }, t).is_ok()) {
-                    revert
-                } else {
-                    // Refused, as a statement shows it or a closed period
-                    // holds it: its posting there moved by hand, to an
-                    // account of its own in its commodity, and a statement
-                    // of that account, which shows it, with it.
-                    let debts = [Some(s.books.config.invoice.receivable.clone()), s.books.payable()];
-                    let all = s.books.postings(*id);
-                    let on: Vec<&model::Posting> = all.iter().filter(|p| debts.iter().flatten().any(|d| s.books.base_of(&p.account) == d.as_str())).collect();
-                    let to: Vec<String> = on.iter().map(|p| if p.amount.commodity == s.books.config.company.currency { "Equity:Opening".to_string() } else { format!("Equity:Opening:{}", p.amount.commodity) }).collect();
-                    let stated: Vec<String> = on.iter().filter(|p| s.books.statements.keys().any(|k| k.0 == p.account)).map(|p| p.account.clone()).collect();
-                    let with = if stated.is_empty() { String::new() } else { format!(", and the statements of {} with it, as they show it", stated.join(", ")) };
-                    format!(
-                        "by hand, as `abo revert {id}` is refused: at its line, post what it posts to {} to {} in its place, declared in journal/accounts.journal{with}, and commit that; then what is owed booked as a bill or an invoice",
-                        on.iter().map(|p| p.account.as_str()).collect::<Vec<_>>().join(" and "),
-                        to.join(" and "),
-                    )
-                }
-            }
-            _ => continue,
-        };
-        by_hand = by_hand.saturating_sub(1);
-        if !how.contains(&line) {
-            how.push(line);
-        }
+    // Each tried, in memory, on the books the ones before it leave: shown
+    // where its problem is gone after it, and none is brought.
+    let (mut m, mut how) = (s.books.clone(), vec![]);
+    let Ok(today) = store::today() else { return String::new() };
+    while let Some((op, next)) = model::check(&m).iter().find_map(|v| {
+        let held = model::check(&m);
+        mends(&m, v, today).into_iter().find_map(|op| {
+            let next = model::apply(&m, &op, today).ok()?;
+            let left = model::check(&next);
+            (left.len() < held.len() && !left.contains(v)).then_some((op, next))
+        })
+    }) {
+        let argv = super::offer::plain(crate::command::argv(&op, &m));
+        how.push(format!("`{}`", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())));
+        m = next;
     }
-    if by_hand > 0 {
-        let rest = if how.is_empty() { "" } else { ", for the rest" };
-        how.push(format!("by hand, at the line named{rest}, then committed yourself; git log -p shows what changed there"));
+    let left = model::check(&m);
+    how.extend(super::offer::wanted(&left));
+    // A problem of the books' own, none of the files': `abo restore` mends those.
+    if how.is_empty() {
+        how.push("no one command of abo's mends what is left: each change that mends one problem, and brings none, is made".into());
     }
     format!("To mend them:\n  {}", how.join("\n  "))
 }
 
-/// Whether `abo account add a` would be taken by `books`, if known.
-fn addable(books: Option<&model::Books>, a: &str) -> bool {
-    // Taken by the model, and on books that break a rule, mending one (MODEL.md §8).
-    books.is_none_or(|m| {
-        let held = model::check(m).len();
-        store::today().is_ok_and(|t| model::apply(m, &model::Op::AccountAdd(a.into()), t).is_ok_and(|n| held == 0 || model::check(&n).len() < held))
-    })
-}
-
-/// Whether the books take the commands `text` offers, each on those before
-/// it: tried in memory, on the state alone (`model::apply`). One with a blank
-/// left, one that only reads, and one whose words leave a default to the
-/// command itself are not tried: None where none is.
-pub(crate) fn takes(m: &model::Books, text: &str, today: model::Date) -> Option<Result<(), String>> {
-    let mut n = m.clone();
-    let mut tried = false;
-    // In backticks, as abo writes one it offers.
-    for cmd in text.split('`').skip(1).step_by(2).filter(|c| c.starts_with("abo ")) {
-        if cmd.contains('<') && cmd.contains('>') || cmd.contains("...") {
-            continue;
-        }
-        let Some(argv) = crate::command::unshell(cmd).filter(|a| !a.iter().all(|w| w.chars().all(|c| c.is_ascii_lowercase() || c == '-'))) else { continue };
-        // As given, else on today, the day a command takes where it is
-        // given none.
-        let mut dated = argv.clone();
-        dated.insert(1, format!("--date={today}"));
-        let Some(ops) = [&argv, &dated].into_iter().find_map(|a| super::ops::ops(a, &n, None).ok()) else { continue };
-        for op in ops {
-            tried = true;
-            match model::apply(&n, &op, today) {
-                Ok(next) => n = next,
-                Err(v) => return Some(Err(format!("`{cmd}`: {}", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; ")))),
-            }
-        }
+/// What may mend `v`, each to be tried.
+fn mends(m: &model::Books, v: &model::Violation, today: model::Date) -> Vec<Op> {
+    let set = |key: &str, value: &str| Op::ConfigSet { key: key.into(), value: value.into(), after_today: false };
+    match (&v.of, v.code) {
+        // The receivable or payable a VAT account, as a setting says: set to
+        // another of its kind.
+        (_, "I-C3") => [("invoice.receivable", "Assets", "receivable"), ("bill.payable", "Liabilities", "payable")]
+            .into_iter()
+            .flat_map(|(key, class, word)| m.accounts.iter().filter(move |a| model::class(a) == class && a.to_lowercase().contains(word) && m.base_of(a) == a.as_str()).map(move |a| set(key, a)))
+            .collect(),
+        // The company's currency written by its sign, or not in capitals;
+        // a setting that names an account mistyped; else declared.
+        (model::Subject::Account(a), "I-A1") => currency_meant(m).into_iter().chain(setting_meant(m, a)).chain([Op::AccountAdd(a.clone())]).collect(),
+        (_, "I-A1" | "I-E4") => currency_meant(m).into_iter().collect(),
+        // A plain entry to the receivable or payable: reverted, it moves nothing there.
+        (model::Subject::Entry(id), "I-P3") => vec![Op::Revert { entry: *id, date: today, number: None, document: None }],
+        _ => vec![],
     }
-    tried.then_some(Ok(()))
 }
 
-/// What to type to get past a refusal, where what it is of says: the
-/// commands that declare, price or take out what it lacks, and the flags it
-/// wants.
-pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<String> {
-    use model::Subject;
-    let addable = |a: &str| addable(books, a);
-    let mut v: Vec<String> = vec![];
-    for x in &r.0 {
-        let h = match (x.code, &x.of) {
-            // A sign, as hledger reads it, is a commodity of its own.
-            ("I-A1", Subject::Commodity(c)) if input::sign_code(c).is_some() => format!(
-                "{}, if that is what is meant, in its place: {c} is a commodity of its own, as hledger reads it; else `abo commodity add {c} <places>`",
-                input::sign_code(c).unwrap_or_default()
-            ),
-            ("I-A1", Subject::Commodity(c)) if c.to_uppercase() != *c => format!("{c} written in capitals, {}; and, if {0} is not declared, `abo commodity add {0} <places>`, its places the digits after the point, 2 for most currencies", c.to_uppercase()),
-            ("I-A1", Subject::Commodity(c)) => format!("`abo commodity add {c} <places>`, its places the digits after the point, 2 for most currencies"),
-            // ponytail: the account likely meant, read back from the message's end.
-            // Not a name an account can have: nothing to declare.
-            ("I-A1", _) if x.what.contains(", and cannot be:") => continue,
-            ("I-A1", Subject::Account(a)) if x.what.ends_with(", which is declared first") && addable(a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)) => format!("`abo account add {}`", a.rsplit_once(':').map_or(a.as_str(), |(x, _)| x)),
-            ("I-A1", Subject::Account(_)) if x.what.ends_with(", which is declared first") => continue,
-            ("I-A1", of) => match (x.what.strip_suffix(" is").and_then(|w| w.rsplit_once(": ")), of) {
-                // The account a commodity's is under: that one, in that commodity.
-                (Some((_, meant)), Subject::Account(a)) if a.strip_prefix(meant).is_some_and(|r| r.starts_with(':')) => format!("{meant} in place of {a}"),
-                (Some((_, meant)), Subject::Account(a)) if addable(a) => format!("{meant} in place of {a}, if that is what was meant; else `abo account add {a}`"),
-                (Some((_, meant)), Subject::Account(a)) => format!("{meant} in place of {a}"),
-                // Not a name an account can have: only the one meant.
-                (Some((typed, meant)), _) => format!("{meant} in place of {}", typed.strip_suffix(" is not declared").unwrap_or(typed)),
-                (None, Subject::Account(a)) if !model::account_canonical(a) || !addable(a) => continue,
-                (None, Subject::Account(a)) => format!("`abo account add {a}`"),
-                (None, _) => continue,
-            },
-            ("I-E4", Subject::Commodity(c)) => {
-                // As the refusal says them: `no price of USD in EUR on or before 2026-03-01`.
-                let after = |w: &str| x.what.split(w).nth(1).and_then(|r| r.split([' ', ':']).next()).map(str::to_string);
-                let (home, date) = (after(&format!("no price of {c} in ")).unwrap_or("<company currency>".into()), after("on or before ").unwrap_or("<date>".into()));
-                // Priced that day in another, with no price: that one.
-                let c = after(", nor of ").map_or(c.clone(), |c| c.trim_end_matches(',').to_string());
-                let date = date.trim_end_matches(',');
-                format!("`abo price add {date} {c} <price> {home}`")
+/// `commands` tried in turn on books `s`, in memory, as the command line
+/// runs them: what refuses the last of them, nothing where it is taken; or
+/// None, where one before it is refused, or it fails of anything but a rule.
+pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Violation>> {
+    let (last, first) = commands.split_last()?;
+    let asks = NI.swap(true, std::sync::atomic::Ordering::Relaxed);
+    let r = store::on_trial(s.clone(), || {
+        let run = |words: &Vec<String>| -> Option<Result<()>> {
+            let cli = super::parsed(words).ok()?;
+            // Those make no change of these books' log.
+            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Upgrade | Cmd::Receive { .. }) {
+                return None;
             }
-            ("I-I1", Subject::Field("reason")) => "--vat-reason '<why no VAT is charged>'".into(),
-            ("I-I1", Subject::Field("default rate")) => "--vat-reason '<why no VAT is charged>'; or --vat-rate <percent>, to charge VAT after all".into(),
-            ("N12", _) if x.what.contains("is given with no cost") => {
-                let there = x.what.split(" itself or in ").nth(1).and_then(|r| r.split(", to pay").next()).unwrap_or("the account in the cost's commodity");
-                format!("the payment in the debt's own commodity, at no cost; or {there} funded first, by an entry of the money that came in")
-            }
-            // As `X in place of Y`, so that it is tried, and offered only if it runs.
-            ("N12", Subject::Account(_)) if x.what.ends_with(" to an account of its own") => continue,
-            ("N12", Subject::Account(a)) if x.what.contains(" is named after ") => {
-                let to = x.what.rsplit(" to ").next().unwrap_or_default();
-                format!("{to} in place of {a}")
-            }
-            // Dated back into another commodity's days: the refusal says when.
-            ("N12", _) if x.what.contains(" would hold ") && x.what.contains("a reversal moves") => "the opposite as an entry of its own, `abo post`".into(),
-            ("N12", _) if x.what.contains(" would hold ") => continue,
-            // A reversal, which moves what its entry moved, where: the
-            // opposite as an entry of its own goes to the account in it.
-            ("N12", Subject::Account(a)) if x.what.contains("a reversal moves") => {
-                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("<commodity>");
-                format!("the opposite as an entry of its own, `abo post`, which books {c} to {a}:{c}, its account in {c}; or this, once {a} holds {c} again")
-            }
-            // Any other change: to the account in its commodity, declared.
-            ("N12", Subject::Account(a)) => {
-                let c = x.what.split_once(" through it").and_then(|(m, _)| m.rsplit(' ').next()).unwrap_or("<commodity>");
-                format!("`abo account add {a}:{c}`, then {a}:{c} in place of {a}; or this, once {a} holds {c} again")
-            }
-            // Of `Assets:Bank in CHF`, as the refusal names it.
-            ("N7", Subject::Account(a)) => match x.what.split(" has a statement on ").next().and_then(|n| n.split_once(" in ")) {
-                Some((account, commodity)) => format!("`abo unrecord --account {account} --commodity {commodity}`, which takes out its latest statement"),
-                None => format!("`abo unrecord --account {a} --commodity <commodity>`, which takes out its latest statement"),
-            },
-            // The money moved as booked: what was wrong is the other side.
-            ("N9", Subject::Account(a)) => {
-                let commodity = x.what.split(" on ").next().and_then(|w| w.rsplit_once(" in ")).map_or("", |(_, c)| c);
-                // unrecord takes out the latest: the one that shows it, and each after it.
-                let on = x.what.split(" on ").nth(1).and_then(|r| r.split(' ').next()).and_then(model::ymd);
-                let after = books.zip(on).map_or(0, |(m, d)| m.statements.keys().filter(|k| k.0 == *a && k.1 == commodity && k.2 > d).count());
-                let times = match (after, on) {
-                    (n, Some(d)) if n > 0 => format!(" once for each statement from {d} on, {} in all", n + 1),
-                    _ => String::new(),
-                };
-                // The other side of a payment is the debt's account, which
-                // takes no plain entry (I-P3): what it paid for is corrected.
-                let post = match x.what.split_once("; it paid ") {
-                    Some((_, debt)) => format!("an entry of its own for what {debt} was booked to, if that was wrong, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to, or was moved to since>`"),
-                    None => "an entry of its own for what was wrong on the other side, as `abo post --desc <description> '<account it belongs to> <amount>' <account it was booked to, or was moved to since>`".into(),
-                };
-                // A statement in a closed period stays (N2): unrecord never reaches it.
-                let closed = books.and_then(|m| m.config.company.closed_through).zip(on).is_some_and(|(c, d)| d <= c);
-                if closed {
-                    post
-                } else {
-                    format!("{post}; or `abo unrecord --account {a} --commodity {commodity}`{times}, if the statement was wrong")
-                }
-            }
-            // A name retired by a move: the one it was moved to, wherever
-            // the command took the old one from.
-            // Given where another class belongs: that is what to put right.
-            ("N15", _) if r.0.iter().any(|v| v.code == "I-I1" && v.what.contains("income")) => continue,
-            ("N15", Subject::Account(a)) => {
-                let to = x.what.split(" was moved to ").nth(1).and_then(|r| r.split(':').next().map(|_| r.split(": ").next().unwrap_or(r))).unwrap_or("its new name");
-                format!("{to} in place of {a}, wherever this takes {a} from: a posting or flag given (`--income`, `--from`, `--to`), an invoice copied by `--like`, an agreement's invoice template (amended to name {to}), or a setting")
-            }
-            // A VAT setting typed with a debt account, the receivable or the
-            // payable: the VAT account likely meant in its place, the one
-            // set now, else one declared of its kind with VAT in its name.
-            ("I-C3", _) if x.what.contains("the VAT account ") => {
-                let v = x.what.split("the VAT account ").nth(1).and_then(|r| r.split([',', ' ']).next()).unwrap_or_default();
-                let Some(m) = books.filter(|m| !m.vat_accounts().iter().any(|a| a.as_str() == v)) else { continue };
-                let debt = |a: &str| a == v || a.starts_with(&format!("{v}:")) || v.starts_with(&format!("{a}:"));
-                let fits = |a: &&String| model::class(a) == model::class(v) && m.postable(a) && !debt(a);
-                let set = m.vat_accounts().into_iter().find(fits).cloned();
-                let Some(meant) = set.or_else(|| m.accounts.iter().filter(fits).find(|a| a.to_lowercase().contains("vat")).cloned()) else { continue };
-                format!("{meant} in place of {v}")
-            }
-            // Short of nought by less than a unit shown: the command typed,
-            // with the posting the refusal names, and its account declared
-            // first where it is not.
-            ("I-E1", _) if x.what.contains("a posting of its own: '") => {
-                let said = x.what.split("a posting of its own: ").nth(1).unwrap_or_default();
-                let postings: Vec<&str> = said.split('\'').skip(1).step_by(2).collect();
-                let typed: Vec<String> = std::env::args().skip(1).chain(postings.iter().map(|p| p.to_string())).collect();
-                let cmd = format!("`{}`", crate::command::shell(&typed.iter().map(String::as_str).collect::<Vec<_>>()));
-                let lacking: std::collections::BTreeSet<&str> = postings.iter().filter_map(|p| p.split(' ').next()).filter(|a| books.is_some_and(|m| !m.accounts.contains(*a))).collect();
-                match lacking.is_empty() {
-                    true => cmd,
-                    false => format!("{}, then {cmd}", lacking.iter().map(|a| format!("`abo account add {a}`")).collect::<Vec<_>>().join(", then ")),
-                }
-            }
-            // A debt's cost as the total its other side states: the command
-            // typed, with each posting in place of the one typed at a cost,
-            // in turn, of those to its account.
-            // An exchange posting on a debt (N16): the command typed without
-            // it, and with the costs offered.
-            ("I-E1" | "N16", _) if x.what.contains("written after @@: '") => {
-                let said = x.what.split("written after @@: ").nth(1).unwrap_or_default();
-                let mut typed: Vec<String> = std::env::args().skip(1).collect();
-                if x.code == "N16" {
-                    typed.retain(|t| !books.is_some_and(|m| t.split([' ', '=']).next().is_some_and(|a| model::exchange(m, a))));
-                }
-                let mut done = vec![false; typed.len()];
-                for p in said.split('\'').skip(1).step_by(2) {
-                    let account = p.split(' ').next().unwrap_or_default();
-                    if let Some(i) = (0..typed.len()).find(|&i| !done[i] && typed[i].split_whitespace().next() == Some(account) && typed[i].contains('@')) {
-                        typed[i] = p.to_string();
-                        done[i] = true;
-                    }
-                }
-                format!("`{}`", crate::command::shell(&typed.iter().map(String::as_str).collect::<Vec<_>>()))
-            }
-            // Under the same number it is that bill: no flag makes it another.
-            ("N8", Subject::Field("number")) => continue,
-            ("N8", _) => "--again, if it is another bill just like it".into(),
-            // Paid from two accounts, say: the refusal says how to book it.
-            ("I-B2", _) if x.what.contains("a bill is a debt") || x.what.contains("in one posting") => continue,
-            // The payable, as the refusal names it: `bill.payable`, or the one it falls back on.
-            ("I-B2", _) => {
-                let payable = x.what.rsplit("such as ").next().and_then(|p| p.split([',', ';']).next()).filter(|p| p.starts_with("Liabilities")).unwrap_or("Liabilities:Payable");
-                // With no payable set, a bill paid when it came is refused: not offered.
-                match x.what.contains("declared first") || x.what.contains("no payable is set") {
-                    true => format!("a posting crediting what is owed, '{payable}', which takes what balances the others"),
-                    false => format!("a posting crediting what is owed, '{payable}', which takes what balances the others; a bill paid when it came credits the money account instead, and is booked as paid"),
-                }
-            }
-            // To split an account in use: what names it moves under it first.
-            // Said of a declaration only: a posting's own says what to post to.
-            ("I-A2", _) if !x.what.contains("cannot be declared under") || x.what.contains("named after a commodity declared") => continue,
-            ("I-A2", Subject::Account(a)) if x.what.contains("payment option") && !x.what.contains("entries post to it") && !x.what.contains("statement") => format!(
-                "an account in use takes no accounts under it: declare the new one beside it, or move the payment option under it first (`abo payment-options edit <id> --account {a}:<name>`)"
-            ),
-            ("I-A2", _) => "an account in use takes no accounts under it: declare the new one beside it".into(),
-            // A count or a statement the books disagree with: what it shows and
-            // the books lack is booked first, a shortage say.
-            // On an account debts are on, only a debt or its payment (I-P3).
-            ("I-S3", Subject::Statement(a, _)) if books.is_some_and(|m| (1..=m.entries.len()).any(|i| m.debt(i).is_some_and(|d| m.base_of(&d.account) == m.base_of(a)))) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack is booked first, as a bill, an invoice or a payment; and what it does not show is left out".into(),
-            ("I-S3", _) => "name each posting the statement shows, by the first column of `abo reconcile`: `abo record --account <account> --commodity <commodity> --balance <balance> <ENTRY.N>`; what it shows and the books lack, a fee say, is booked first, `abo post --desc <description> '<expense account> <amount> <commodity>' <account>`; and what it does not show is left out".into(),
-            _ => continue,
+            Some(act(cli, s.root.clone()))
         };
-        if !v.contains(&h) {
-            v.push(h);
+        for c in first {
+            run(c)?.ok()?;
         }
-    }
-    // Books that break a rule take only a change that mends one: no other
-    // command is offered, but a declaration that mends (`addable`), and
-    // what they hold is mended first.
-    if books.is_some_and(|m| !model::check(m).is_empty()) {
-        let (cmd, add) = (format!("\u{60}abo "), format!("\u{60}abo {} ", "account add"));
-        v.retain(|h| !h.contains(&cmd) || h.contains(&add));
-    }
-    // None is offered that the books would refuse.
-    if let (Some(m), Ok(today)) = (books, store::today()) {
-        v.retain(|h| !matches!(takes(m, h, today), Some(Err(_))));
-    }
-    if v.is_empty() && books.is_some_and(|m| !model::check(m).is_empty()) {
-        v.push("the books hold a problem already, which abo mends first: `abo check` says how".into());
-    }
-    v
+        match run(last)? {
+            Ok(()) => Some(vec![]),
+            Err(e) => e.downcast::<store::Refused>().ok().map(|r| r.0),
+        }
+    });
+    NI.store(asks, std::sync::atomic::Ordering::Relaxed);
+    r
 }

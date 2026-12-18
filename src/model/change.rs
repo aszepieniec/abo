@@ -58,6 +58,10 @@ pub enum Stands {
 impl Change {
     /// The change `what`, given on the books `at`.
     pub fn given(id: ChangeId, what: What, at: &At, today: Date) -> Change {
+        let what = match what {
+            What::Ops(ops) => What::Ops(lean(ops, at.books, today)),
+            w => w,
+        };
         let replaces = what.gives(at, today).map(|n| replaced(at.books, &n)).unwrap_or_default();
         Change { id, what, replaces }
     }
@@ -79,6 +83,65 @@ impl Change {
         let names: std::collections::BTreeSet<&String> = now.keys().chain(self.replaces.keys()).collect();
         Stands::Differs(names.into_iter().filter(|k| now.get(*k) != self.replaces.get(*k)).map(|k| (k.clone(), self.replaces.get(k).cloned(), now.get(k).cloned())).collect())
     }
+}
+
+/// `ops` without the fields they give the value it has in `m`: a page sends
+/// each field it shows, and changes those that were typed over. One that
+/// changes none is left as it is, and changes nothing. Of several made as
+/// one, the later are given on books not there yet: they are left too.
+pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
+    let [op] = &mut ops[..] else { return ops };
+    // Given alone, it gives the books back: it is the value they have.
+    let held = |alone: Op| apply(m, &alone, today).is_ok_and(|n| n == *m);
+    macro_rules! lean {
+        ($from:expr, $alone:expr; $($field:ident)*) => {{
+            let was = $from.clone();
+            $( if was.$field.is_some() && held($alone(Fields { $field: was.$field.clone(), ..Default::default() })) { $from.$field = None; } )*
+        }};
+    }
+    match op.clone() {
+        Op::Company { name, address, country, tax_id } => {
+            #[derive(Clone, Default)]
+            struct Fields {
+                name: Option<String>,
+                address: Option<String>,
+                country: Option<String>,
+                tax_id: Option<String>,
+            }
+            let of = |f: Fields| Op::Company { name: f.name, address: f.address, country: f.country, tax_id: f.tax_id };
+            let mut f = Fields { name, address, country, tax_id };
+            lean!(f, of; name address country tax_id);
+            if f.name.is_some() || f.address.is_some() || f.country.is_some() || f.tax_id.is_some() {
+                *op = of(f);
+            }
+        }
+        Op::PartnerEdit { id, lines, tax_id, employee, shareholder } => {
+            #[derive(Clone, Default)]
+            struct Fields {
+                lines: Option<String>,
+                tax_id: Option<String>,
+                employee: Option<bool>,
+                shareholder: Option<bool>,
+            }
+            let of = |f: Fields| Op::PartnerEdit { id: id.clone(), lines: f.lines, tax_id: f.tax_id, employee: f.employee, shareholder: f.shareholder };
+            let mut f = Fields { lines, tax_id, employee, shareholder };
+            lean!(f, of; lines tax_id employee shareholder);
+            if f.lines.is_some() || f.tax_id.is_some() || f.employee.is_some() || f.shareholder.is_some() {
+                *op = of(f);
+            }
+        }
+        Op::OptionEdit { id, new_id, change } => {
+            use super::OptionChange as Fields;
+            let of = |change: Fields| Op::OptionEdit { id: id.clone(), new_id: None, change };
+            let mut f = change;
+            lean!(f, of; kind label holder iban bic bank network address details account);
+            if new_id.is_some() || f != Fields::default() {
+                *op = Op::OptionEdit { id: id.clone(), new_id, change: f };
+            }
+        }
+        _ => {}
+    }
+    ops
 }
 
 impl What {
@@ -440,6 +503,9 @@ mod tests {
 
         // Two fields of a partner are both kept; one field changed by both is not.
         let Stands::Gives(b) = stands(&mut start(), What::Ops(vec![edit(Some("Acme\nNew Street"), None)]), edit(None, Some("DE123456789"))) else { panic!() };
+        assert_eq!((b.partners["acme"].lines.as_str(), b.partners["acme"].tax_id.as_str()), ("Acme\nNew Street", "DE123456789"));
+        // A page sends each field it shows, typed over or not.
+        let Stands::Gives(b) = stands(&mut start(), What::Ops(vec![edit(Some("Acme\nNew Street"), Some(""))]), edit(None, Some("DE123456789"))) else { panic!() };
         assert_eq!((b.partners["acme"].lines.as_str(), b.partners["acme"].tax_id.as_str()), ("Acme\nNew Street", "DE123456789"));
         let Stands::Differs(d) = stands(&mut start(), What::Ops(vec![edit(Some("Acme\nNew Street"), None)]), edit(Some("Acme\nThird Street"), None)) else { panic!() };
         assert_eq!(d[0].0, "partner acme lines");

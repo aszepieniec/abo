@@ -46,9 +46,7 @@ pub fn list(root: &Path) -> Vec<Link> {
 
 fn save(root: &Path, links: &[Link]) -> Result<()> {
     std::fs::create_dir_all(root.join(".abo"))?;
-    let tmp = root.join(".abo/export-links.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(links)?)?;
-    std::fs::rename(&tmp, root.join(FILE)).context("saving the download links")
+    crate::store::write_whole(&root.join(FILE), &serde_json::to_vec_pretty(links)?, false).context("saving the download links")
 }
 
 fn now() -> String {

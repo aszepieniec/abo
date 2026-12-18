@@ -243,6 +243,12 @@ impl Store {
     /// Make `c`, given on these books: the commit that makes it, or none
     /// where it changes nothing. These books are then the home's, with it.
     pub(crate) fn make(&mut self, mut c: Change) -> Result<Option<String>> {
+        if let Work::Ops(ops, None) = &mut c.work {
+            *ops = model::change::lean(std::mem::take(ops), &self.books, today()?);
+        }
+        if store::trying() {
+            return Ok(self.plan(&c, true, false, &mut vec![])?.and_then(|p| self.tried(p)));
+        }
         // By a setup abo does not work in; what the home holds, it is asked.
         if let (Some(why), Err(_)) = (&self.apart, home::setup(&self.root)) {
             bail!("{why}");
@@ -255,6 +261,12 @@ impl Store {
         let r = self.run(&mut c, given.as_ref().filter(|g| g.replaces_nothing).map(|_| Replaced::new()), false);
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
+        }
+        if let Ok(Some(commit)) = &r {
+            store::made(commit);
+            if !matches!(given.as_ref().map(|g| g.came.lock().unwrap_or_else(|e| e.into_inner()).clone()), Some(Came::Before { .. })) {
+                came(Came::Made(String::new()));
+            }
         }
         r
     }

@@ -36,6 +36,23 @@ pub enum Subject {
     Statement(Account, Date),
     /// What the operation was given that is missing or wrong, by its name.
     Field(&'static str),
+    /// An account named and not declared: `meant`, the one it is likely a
+    /// slip of, or the account of which it is the account in a commodity;
+    /// `under`, the one to declare before it; and whether an account can be
+    /// so named at all.
+    Undeclared { account: Account, meant: Option<Account>, under: Option<Account>, can: bool },
+    /// An account named where another is what takes it.
+    Instead(Account, Account),
+    /// An account, in this commodity.
+    In(Account, Commodity),
+    /// An account whose statement in this commodity shows the entry; and
+    /// whether the entry is a debt's payment.
+    Shown { account: Account, commodity: Commodity, paid: bool },
+    /// A VAT account of the settings, where a debt is owed.
+    Vat(Account),
+    /// Postings as they are to be written: each in place of the one to its
+    /// account given at a cost, or else beside those given.
+    Written(Vec<String>),
 }
 
 impl Violation {
@@ -913,13 +930,13 @@ pub fn check(m: &Books) -> Vec<Violation> {
     let payable_key = if c.bill.payable.is_some() { "bill.payable names" } else { "bill.payable is not set, and the payable abo takes is" };
     for (key, a) in [("invoice.receivable names", Some(&c.invoice.receivable)), (payable_key, payable.as_ref())] {
         if let Some(v) = a.and_then(|a| vats.iter().find(|v| near(a, v))) {
-            no!("I-C3", "{key} {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
+            no!(@of Subject::Vat(v.clone()), "I-C3", "{key} {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
         }
     }
     // Nor one a debt is owed on already, a payable set before.
     let standing = m.standing();
     if let Some((v, a)) = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).find_map(|d| vats.iter().find(|v| near(&d.account, v)).map(|v| (v.clone(), d.account))) {
-        no!("I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
+        no!(@of Subject::Vat(v.clone()), "I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
     }
     // No account moved: the settings follow a move (N15).
     for a in m.config_accounts() {

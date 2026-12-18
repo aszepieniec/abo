@@ -1453,8 +1453,8 @@ fn a_refusal_says_what_to_type() {
     let dir = books("hints", &[]);
     refused(&dir, &["post", "--date", "2026-03-01", "--desc", "Rent", "Expenses:Rent=1800", "Assets:Bank=-1800"], "abo account add Expenses:Rent");
     ok(&dir, &["commodity", "add", "USD", "2"]);
-    refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--currency", "USD", "--date", "2026-03-01"], "abo price add 2026-03-01 USD <price> EUR");
-    refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--vat-rate", "0", "--date", "2026-03-01"], "--vat-reason");
+    refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--currency", "USD", "--date", "2026-03-01"], "`abo price add --help`");
+    refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--vat-rate", "0", "--date", "2026-03-01"], "as --vat-reason");
     let id = entry(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=40.00", "Liabilities:Payable=-40.00"]);
     ok(&dir, &["pay", &id, "--date", "2026-03-04"]);
     refused(&dir, &["pay", &id, "--date", "2026-03-04"], "is settled already: nothing is open");
@@ -1847,7 +1847,7 @@ fn an_entry_a_statement_shows_is_not_reverted() {
     let id = entry(&dir, &["post", "--date", "2026-05-05", "--desc", "Salary", "Expenses:Salary=6000.00", "Assets:Bank=-6000.00"]);
     ok(&dir, &["record", "--date", "2026-05-31", "--balance", "-6000.00", "--all"]);
     refused(&dir, &["revert", &id], "N9");
-    refused(&dir, &["revert", &id], "abo post");
+    refused(&dir, &["revert", &id], "is put right by an entry of its own");
 }
 
 /// Reverse-charge sales went to the one income account with the rest, so a
@@ -1981,7 +1981,7 @@ fn bal_shows_each_account_in_its_own_commodity_and_the_companys() {
 fn splitting_an_account_in_use_says_how() {
     let dir = books("split", &[]);
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Float", "Assets:Bank=10.00", "Equity:Opening=-10.00"]);
-    refused(&dir, &["account", "add", "Assets:Bank:Savings"], "an account in use takes no accounts under it: declare the new one beside it");
+    refused(&dir, &["account", "add", "Assets:Bank:Savings"], "an account in use takes no accounts under it, so declare the new one beside it");
 }
 
 /// The crypto option's wallet was --address, as a company's address line is.
@@ -2007,7 +2007,7 @@ fn bal_takes_ytd_as_pl_does() {
 #[test]
 fn a_bill_without_its_debt_says_what_to_add() {
     let dir = books("bill-debt", &[]);
-    refused(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=400.00", "Assets:VAT:Input=40.00"], "a posting crediting what is owed, 'Liabilities:Payable'");
+    refused(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=400.00", "Assets:VAT:Input=40.00"], "Assets:VAT:Input=40.00 Liabilities:Payable`");
 }
 
 /// Booking to an account with accounts under it gave the hint for declaring one.
@@ -2218,7 +2218,7 @@ fn former_employees_are_listed_apart() {
     let (now, then) = said.split_once("Former employees").unwrap_or_else(|| panic!("{said}"));
     assert!(now.contains("Sam Now") && !now.contains("Alex Then") && then.contains("Alex Then"), "{said}");
     let said = ok(&dir, &["agreement", "show", "alex"]);
-    assert!(said.contains("no signed copy filed: `abo file --for alex/1"), "{said}");
+    assert!(said.contains("no signed copy filed; `abo file --help` says how, --for alex/1"), "{said}");
     // An ended agreement likewise: counted, and listed with --ended.
     let said = ok(&dir, &["agreement"]);
     assert!(!said.contains("alex  ") && said.contains("1 ended agreement; `abo agreement list --ended`"), "{said}");
@@ -3173,7 +3173,7 @@ fn a_name_in_capitals_is_no_commodity_until_declared() {
     let dir = books("capitals", &[]);
     ok(&dir, &["account", "add", "Assets:Bank:ZKB"]);
     ok(&dir, &["account", "move", "Assets:Bank:ZKB", "Assets:ZKB"]);
-    refused(&dir, &["bill", "--date", "2027-02-27", "--desc", "Migros", "Expenses:General 39", "Liabilities:Payable:CHF"], "Liabilities:Payable in place of Liabilities:Payable:CHF");
+    refused(&dir, &["bill", "--date", "2027-02-27", "--desc", "Migros", "Expenses:General 39", "Liabilities:Payable:CHF"], "'Expenses:General 39' Liabilities:Payable`");
     ok(&dir, &["commodity", "add", "CHF", "2"]);
 }
 
@@ -3241,6 +3241,20 @@ fn a_preview_is_a_pdf_whatever_its_name() {
     let out = dir.join("../p.png");
     ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--preview", out.to_str().unwrap()]);
     assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+}
+
+/// What is offered is tried first: a preview tried writes no file, and a
+/// statement tried says nothing.
+#[test]
+fn a_command_tried_leaves_no_file_and_says_nothing() {
+    let dir = books("tried-quiet", &[]);
+    let out = dir.join("../tried.pdf");
+    let o = run(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--income", "Income:Slaes", "--preview", out.to_str().unwrap()]);
+    assert!(err(&o).contains("--income Income:Sales"), "{}", err(&o));
+    assert!(!out.exists() && o.stdout.is_empty());
+    let o = run(&dir, &["record", "--account", "Assets:Bnak", "--date", "2026-03-01", "--balance", "0"]);
+    assert!(err(&o).contains("--account Assets:Bank"), "{}", err(&o));
+    assert!(o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
 }
 
 /// An invoice to a partner with another address given lost the partner's
@@ -3339,7 +3353,7 @@ fn bills_names_the_payable_as_moved() {
     std::fs::write(dir.join("../r.pdf"), "%PDF-1.4\nreceipt\n%%EOF\n").unwrap();
     ok(&dir, &["file", "../r.pdf", "--issuer", "Lidl", "--date", "2027-01-05"]);
     let said = ok(&dir, &["bills"]);
-    assert!(said.contains("Liabilities:Kreditoren` books one") && !said.contains("Liabilities:Payable`"), "{said}");
+    assert!(said.contains("crediting Liabilities:Kreditoren") && !said.contains("Liabilities:Payable"), "{said}");
 }
 
 /// A plain entry to the payable was booked, and every bill after it was
@@ -3563,10 +3577,10 @@ fn a_trial_never_runs_on_the_books_whatever_dir_is_typed() {
     let dir = books("trial-dir", &[]);
     let at = dir.to_string_lossy().to_string();
     let before = subjects(&dir);
-    let o = abo(dir.parent().unwrap(), &["post", "--dir", &at, "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(!o.status.success() && err(&o).contains("Expenses:General in place of expenses:general"), "{}", err(&o));
-    let o = abo(dir.parent().unwrap(), &["--dir", &at, "post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(err(&o).contains("Expenses:General in place of expenses:general"), "{}", err(&o));
+    let o = run(dir.parent().unwrap(), &["post", "--dir", &at, "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
+    assert!(!o.status.success() && err(&o).contains("--desc Pens 'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
+    let o = run(dir.parent().unwrap(), &["--dir", &at, "post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
+    assert!(err(&o).contains("--desc Pens 'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
     assert_eq!(subjects(&dir), before);
 }
 
@@ -3579,7 +3593,9 @@ fn a_trial_runs_no_hook() {
     let hook = dir.join(".git/hooks/post-commit");
     std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
     Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
-    refused(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"], "Expenses:General in place of");
+    // Not by `refused`, which types what is offered.
+    let o = run(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
+    assert!(!o.status.success() && err(&o).contains("'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
     assert!(!mark.exists());
 }
 
@@ -3700,7 +3716,7 @@ fn a_trial_copy_of_a_read_only_directory_is_taken_out() {
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["post", "--date", "2027-01-05", "--desc", "P", "Expenses:Genral 1", "Assets:Cash"]).current_dir(&dir).env("ABO_TODAY", TODAY).env("TMPDIR", &tmp).output().unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(err(&o).contains("Expenses:General in place of"), "{}", err(&o));
+    assert!(err(&o).contains("'Expenses:General 1' Assets:Cash`"), "{}", err(&o));
     assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
 }
 
@@ -3716,8 +3732,11 @@ fn books_kept_as_a_submodule_are_offered_what_runs() {
     git(&top.join("books"), &["config", "abo.home", "self"]);
     git(&top.join("books"), &["config", "user.name", "t"]);
     git(&top.join("books"), &["config", "user.email", "t@example.invalid"]);
-    let e = refused(&top.join("books"), &["post", "--date", "2027-01-05", "--desc", "P", "Expenses:Genral 1", "Assets:Cash"], "not declared");
-    assert!(e.contains("Expenses:General in place of"), "{e}");
+    // Not by `abo`, whose copy would share the submodule's git directory.
+    let books = top.join("books");
+    let e = err(&run(&books, &["post", "--date", "2027-01-05", "--desc", "P", "Expenses:Genral 1", "Assets:Cash"]));
+    sh(&books, &format!("ABO_TODAY={TODAY} {}", named(&e, "abo post").replacen("abo", env!("CARGO_BIN_EXE_abo"), 1)));
+    assert!(read(&books, "journal/2027.journal").contains("Expenses:General"));
 }
 
 /// abo's entry and its reversal squashed by hand into one commit: the
@@ -3773,7 +3792,7 @@ fn unrecord_is_offered_for_each_statement_from_the_one_that_shows_it() {
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-10", "--balance", "90", "1.0", "2.1"]);
     ok(&dir, &["post", "--date", "2027-01-15", "--desc", "Ink", "Expenses:General 5", "Assets:Bank"]);
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-20", "--balance", "85", "3.1"]);
-    refused(&dir, &["revert", "2"], "`abo unrecord --account Assets:Bank --commodity EUR` once for each statement from 2027-01-10 on, 2 in all");
+    refused(&dir, &["revert", "2"], "`abo unrecord --account=Assets:Bank --commodity=EUR`, then `abo unrecord --account=Assets:Bank --commodity=EUR` first, then this again");
 }
 
 /// A bill's PDF taken out and committed: said missing, with no way to put
@@ -3803,9 +3822,9 @@ fn a_vat_setting_typed_as_a_debt_account_is_offered_the_vat_account() {
     ok(&dir, &["config", "unset", "bill.payable"]);
     ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "a", "Expenses:General 10", "Liabilities:Payable"]);
     let said = refused(&dir, &["config", "set", "vat.output", "Liabilities:Payable"], "which a debt is owed on");
-    assert!(said.contains("Liabilities:VAT:Output in place of Liabilities:Payable"), "{said}");
+    assert!(said.contains("`abo config set vat.output Liabilities:VAT:Output`"), "{said}");
     let said = refused(&dir, &["config", "set", "vat.input", "Assets:Receivable"], "I-C3");
-    assert!(said.contains("Assets:VAT:Input in place of Assets:Receivable"), "{said}");
+    assert!(said.contains("`abo config set vat.input Assets:VAT:Input`"), "{said}");
     let said = refused(&dir, &["config", "set", "bill.payable", "Liabilities:VAT:Output"], "I-C3");
     assert!(!said.contains("Try:"), "{said}");
 }
@@ -8504,7 +8523,7 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
     let bill = |d: &str| vec!["bill", "--date", "2027-01-02", "--desc", d, "Expenses:General 0.01 BTC", "Liabilities:Payable"].into_iter().map(String::from).collect::<Vec<_>>();
     let run = |a: &[String]| abo(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
     let said = run(&bill("Host"));
-    assert!(err(&said).contains("`abo price add 2027-01-02 USD <price> EUR`"), "{}", err(&said));
+    assert!(err(&said).contains("of USD on 2027-01-02 or before, `abo price add --help`"), "{}", err(&said));
     ok(&dir, &["price", "add", "2027-01-02", "USD", "0.90"]);
     assert!(run(&bill("Host")).status.success());
     ok(&dir, &["invoice", "--ni", "--to", "X", "--date", "2027-01-03", "--currency", "BTC", "--item", "1|0.02|x"]);
@@ -8609,7 +8628,7 @@ fn a_branch_whose_upstream_is_gone_is_not_offered() {
     git(&h, &["branch", "-m", "master", "books"]);
     git(&c, &["fetch", "-q", "--prune"]);
     let said = checked(&c);
-    assert!(said.contains("git branch -u <remote>/<branch>") && !said.contains("git checkout"), "{said}");
+    assert!(said.contains("set it as the upstream of the branch checked out") && !said.contains("git checkout"), "{said}");
     git(&c, &["branch", "-u", "origin/books"]);
     assert!(ok(&c, &["check"]).contains("No problems"));
 }
