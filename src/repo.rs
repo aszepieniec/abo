@@ -122,8 +122,15 @@ pub fn git_path() -> &'static std::ffi::OsStr {
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
-    if let Some(said) = read_ref(dir, args) {
+    if let Some(said) = read_ref(dir, args).or_else(|| git_file(dir, args)) {
         return Ok(said);
+    }
+    if let (["config", "--get" | "--get-all", key] | ["config", key], true) = (args, ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed)) {
+        if let Some(all) = settings(dir, key) {
+            let said = if args[1] == "--get-all" { all.join("\n") } else { all.last().cloned().unwrap_or_default() };
+            anyhow::ensure!(!all.is_empty(), "git config: {key} is not set");
+            return Ok(said + "\n");
+        }
     }
     if !(ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed) && fixed(args)) {
         return git_env(dir, args, &[]);
@@ -136,6 +143,41 @@ pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     let said = git_env(dir, args, &[])?;
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, said.clone());
     Ok(said)
+}
+
+/// Every value git's settings give `key`, the one that stands last, as `git
+/// config --get-all` says them: from one list of them all, kept through a
+/// command. None, for git itself to say, where it does not list them.
+pub(crate) fn settings(dir: &Path, key: &str) -> Option<Vec<String>> {
+    // A section and a name in any case; what is between them as written.
+    let (section, name) = (key.split_once('.')?.0.to_lowercase(), key.rsplit_once('.')?.1.to_lowercase());
+    let key = format!("{section}{}{name}", &key[section.len()..key.len() - name.len()]);
+    let list = git_in(dir, &["config", "-z", "--list"]).ok()?;
+    Some(list.split_terminator('\0').filter_map(|kv| {
+        let (k, v) = kv.split_once('\n').unwrap_or((kv, ""));
+        (k == key).then(|| v.to_string())
+    }).collect())
+}
+
+/// Where git keeps `--git-path` of a name, or its `--git-dir`, where that is
+/// plain: `.git` a directory of the books' own, and nothing set elsewhere.
+/// None, for git itself to say, otherwise; and for its hooks, which a
+/// setting moves.
+fn git_file(dir: &Path, args: &[&str]) -> Option<String> {
+    let (name, absolute) = match args {
+        ["rev-parse", "--git-dir"] => (None, false),
+        ["rev-parse", "--git-path", n] => (Some(*n), false),
+        ["rev-parse", "--path-format=absolute", "--git-path", n] => (Some(*n), true),
+        _ => return None,
+    };
+    let git = dir.join(".git");
+    let own = std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) && git.join("HEAD").is_file() && !git.join("commondir").exists();
+    let moved = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE"].iter().any(|v| std::env::var_os(v).is_some());
+    if !own || moved || name.is_some_and(|n| n.starts_with("hooks")) {
+        return None;
+    }
+    let at = if absolute { git.canonicalize().ok()? } else { PathBuf::from(".git") };
+    Some(format!("{}\n", name.map_or(at.clone(), |n| at.join(n)).to_str()?))
 }
 
 /// Whether this process is one command of the command line, which keeps
@@ -152,7 +194,7 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
 fn fixed(args: &[&str]) -> bool {
     let full = |a: &str| matches!(a.len(), 40 | 64) && a.bytes().all(|b| b.is_ascii_hexdigit());
     match args {
-        ["config", "--get", _] => true,
+        ["config", "--get", _] | ["config", "-z", "--list"] => true,
         ["rev-parse", "--git-dir"] | ["rev-parse", "--git-path", _] | ["rev-parse", "--path-format=absolute", "--git-path", _] => true,
         ["rev-parse", "--short", c] => full(c),
         ["show", spec] => spec.split_once(':').is_some_and(|(c, _)| full(c)),
@@ -206,7 +248,7 @@ pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
-    if args.first().is_some_and(|a| matches!(*a, "branch" | "init" | "remote" | "checkout") || *a == "config" && args.get(1) != Some(&"--get")) {
+    if args.first().is_some_and(|a| matches!(*a, "branch" | "init" | "remote" | "checkout") || *a == "config" && !matches!(args, ["config", "--get" | "--get-all", _] | ["config", "-z", "--list"] | ["config", _])) {
         KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     let run = || git().current_dir(dir).args(args).envs(env.iter().map(|(k, v)| (k, v))).output().context("running git");
@@ -440,6 +482,7 @@ mod tests {
                 &["symbolic-ref", "-q", "HEAD"],
                 &["symbolic-ref", "-q", "--short", "HEAD"],
             ] {
+                assert!(super::git_file(&dir, args).is_none());
                 if let Some(said) = super::read_ref(&dir, args) {
                     assert_eq!(Some(said), git(args).ok(), "{args:?}");
                     n += 1;
@@ -462,6 +505,45 @@ mod tests {
         std::fs::write(dir.join(".git/refs/abo/last"), format!("{}\n", "1".repeat(40))).unwrap();
         assert!(super::read_ref(&dir, &["rev-parse", "--verify", "-q", "refs/abo/last^{commit}"]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `git_file` and `settings` say what git says: a path in git's
+    /// directory, and in a worktree's nothing; a setting given twice, with a
+    /// name between its section and its own, in another case, with a line
+    /// end in it, and one not set.
+    #[test]
+    fn paths_and_settings_read_as_git_says_them() {
+        let base = std::env::temp_dir().join(format!("abo-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("books");
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| super::git_env(dir, args, &[]);
+        git(&dir, &["init", "-q"]).unwrap();
+        let paths: [&[&str]; 5] = [
+            &["rev-parse", "--git-dir"],
+            &["rev-parse", "--git-path", "abo-changing"],
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+            &["rev-parse", "--path-format=absolute", "--git-path", "refs/heads/a/b.lock"],
+            &["rev-parse", "--path-format=absolute", "--git-path", "abo-index"],
+        ];
+        for args in paths {
+            assert_eq!(super::git_file(&dir, args), git(&dir, args).ok(), "{args:?}");
+        }
+        assert_eq!(super::git_file(&dir, &["rev-parse", "--git-path", "hooks"]), None);
+        for (k, v) in [("abo.home", "self"), ("push.pushOption", "one"), ("push.pushOption", "two"), ("branch.Some.Branch.remote", "a\nb"), ("core.autocrlf", "input")] {
+            git(&dir, &["config", "--add", k, v]).unwrap();
+        }
+        for k in ["abo.home", "Abo.HOME", "push.pushOption", "branch.Some.Branch.remote", "branch.some.branch.remote", "abo.branch", "core.autocrlf"] {
+            let all = super::settings(&dir, k).unwrap();
+            assert_eq!((!all.is_empty()).then(|| all.join("\n") + "\n"), git(&dir, &["config", "--get-all", k]).ok(), "{k}");
+            assert_eq!(all.last().map(|v| format!("{v}\n")), git(&dir, &["config", "--get", k]).ok(), "{k}");
+        }
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "One"]).unwrap();
+        git(&dir, &["worktree", "add", "-q", "../other"]).unwrap();
+        for args in paths {
+            assert_eq!(super::git_file(&base.join("other"), args), None, "{args:?}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

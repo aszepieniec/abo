@@ -291,7 +291,9 @@ pub(crate) fn bytes_of(root: &Path, from: &str, rel: &str, hash: &str) -> Option
 
 /// The log at `rev`, as its tree holds it.
 fn log_at(root: &Path, rev: &str) -> Option<String> {
-    repo::git_bytes(root, &format!("{rev}:{}", crate::log::PATH)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    // HEAD by its commit, whose log is the same all through a command.
+    let head = (rev == "HEAD").then(|| repo::head(root)).filter(|h| !h.is_empty());
+    repo::git_bytes(root, &format!("{}:{}", head.as_deref().unwrap_or(rev), crate::log::PATH)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// Whether a commit whose message is `msg` and whose log is `log` is abo's:
@@ -400,6 +402,8 @@ fn source(root: &Path, own: bool) -> Option<Source> {
             };
             (ll, h, format!("{}: {what}", crate::log::PATH))
         }
+        // Why is said only where they differ, and found only then.
+        (Some((h, l)), _) if l == head_log => (l, h, String::new()),
         (Some((h, l)), _) => {
             let c = repo::git_in(root, &["log", "-1", "--format=%h", "HEAD", "--", crate::log::PATH]).map(|c| c.trim().to_string()).unwrap_or_default();
             (l, h.clone(), format!("{}: {c}, the last commit that changed it, is not abo's: its message does not hold the log's last line, as abo's commits do; the books are the log as abo's commit {} holds it", crate::log::PATH, short(root, &h)))
@@ -1708,13 +1712,21 @@ pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
     all.into_iter().filter(|p| held.get(p) != disk.get(p)).map(String::from).collect()
 }
 
+/// core.autocrlf as the copy's git is set, among the settings a command
+/// keeps: the value before the one abo runs git with, which stands last.
+fn converting(root: &Path) -> Option<String> {
+    let mut all = repo::settings(root, "core.autocrlf")?;
+    all.pop()?;
+    Some(all.pop().unwrap_or_default().trim().to_lowercase())
+}
+
 /// What makes this copy's git write abo's files otherwise than HEAD holds
 /// them, or read them otherwise than they are: `core.autocrlf` true or
 /// input, or a `text`, `eol` or `crlf` attribute on one of them. Said with
 /// how it is turned off (MODEL §8): what, and the mend.
 pub(crate) fn converts(root: &Path) -> Option<(String, String)> {
     // As the copy's git is set, not as abo runs it.
-    let autocrlf = std::process::Command::new(repo::git_path()).current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
+    let autocrlf = converting(root).unwrap_or_else(|| std::process::Command::new(repo::git_path()).current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default());
     if ["true", "input", "yes", "on", "1"].contains(&autocrlf.as_str()) {
         return Some((format!("this copy's git converts line endings, as core.autocrlf is {autocrlf}: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"), "turn off git's conversion of line endings in the books (git config core.autocrlf false)".into()));
     }
