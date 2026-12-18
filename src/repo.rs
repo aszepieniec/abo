@@ -133,16 +133,24 @@ pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
         }
     }
     if !(ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed) && fixed(args)) {
-        return git_env(dir, args, &[]);
+        return asked(dir, args);
     }
     let key = (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     if let Some(said) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(said.clone());
     }
     // A failure is not kept: a fetch may bring the commit asked for.
-    let said = git_env(dir, args, &[])?;
+    let said = asked(dir, args)?;
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, said.clone());
     Ok(said)
+}
+
+/// `args` as git answers it: read by gix where it can be, else by git.
+fn asked(dir: &Path, args: &[&str]) -> Result<String> {
+    match crate::gixed::read(dir, args) {
+        Some(said) => Ok(String::from_utf8_lossy(&said).into_owned()),
+        None => git_env(dir, args, &[]),
+    }
 }
 
 /// Every value git's settings give `key`, the one that stands last, as `git
@@ -206,7 +214,7 @@ fn fixed(args: &[&str]) -> bool {
 /// them in, each time anew. None, for git itself to say, where they are not
 /// plain there: packed, in another directory, missing, or kept otherwise; or
 /// where a commit is asked for (`^{commit}`) and is not in a file of its own.
-fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
     let name = match args {
         ["rev-parse", "--verify", "-q", r] => r.trim_end_matches("^{commit}"),
         ["rev-parse", "HEAD"] | ["symbolic-ref", "-q", "HEAD"] | ["symbolic-ref", "-q", "--short", "HEAD"] => "HEAD",
@@ -241,6 +249,9 @@ pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
     // Kept as text, so the log alone: a document is not text.
     if spec.split_once(':').is_some_and(|(_, p)| p == crate::log::PATH) && fixed(&["show", spec]) {
         return git_in(dir, &["show", spec]).map(String::into_bytes);
+    }
+    if let Some(held) = crate::gixed::read(dir, &["show", spec]) {
+        return Ok(held);
     }
     let out = git().current_dir(dir).args(["show", spec]).output().context("running git")?;
     anyhow::ensure!(out.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&out.stderr).trim());

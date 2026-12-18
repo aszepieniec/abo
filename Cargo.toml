@@ -24,16 +24,25 @@ toml_edit = "0.22"
 unicode-general-category = "1.1.0"
 # Names under corporate/ kept in one form, NFC: a Mac writes ä as a and a mark.
 unicode-normalization = "0.1"
+# What abo only reads of git, read without starting git (src/gixed.rs). Before
+# 1.0, and given security fixes often: kept up to date.
+gix = { version = "0.91", default-features = false, features = ["sha1", "index"], optional = true }
 
 # Already built for rustyline; used directly for the key-by-key VAT method
 # list, and by tests/tty.rs for a terminal to press keys on.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["term", "signal", "fs"] }
+nix = { version = "0.31", default-features = false, features = ["term", "signal", "fs", "user"] }
 
 # The model's plans and the command line's replays (src/model/tests.rs,
 # src/cli_tests.rs), for another crate's tests: abo-web's, as a dev-dependency.
 [features]
 testkit = ["dep:proptest", "dep:test-strategy", "dep:proptest-arbitrary-interop", "dep:arbitrary", "rust_decimal/rust-fuzz", "jiff/arbitrary"]
+# Without it (--no-default-features), git is asked everything.
+default = ["gix"]
+gix = ["dep:gix"]
+# Each thing read is asked of git too, and abo stops where the two differ:
+# for running the tests by, not for use.
+gix-check = ["gix"]
 
 [dependencies.proptest]
 version = "1"

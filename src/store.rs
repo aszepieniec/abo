@@ -1691,7 +1691,7 @@ pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
     let hashed: Vec<String> = match on_disk.is_empty() {
         true => vec![],
         false => {
-            let out = (|| {
+            let out = crate::gixed::hashes(root, &on_disk).or_else(|| {
                 use std::io::Write as _;
                 let mut c = repo::git().current_dir(root).args(["hash-object", "--no-filters", "--stdin-paths"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
                 let mut stdin = c.stdin.take()?;
@@ -1700,7 +1700,7 @@ pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
                 let out = c.wait_with_output().ok()?;
                 writer.join().ok()?.ok()?;
                 out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect::<Vec<_>>())
-            })();
+            });
             // Not hashed: as git says, from its own reading.
             match out.filter(|h| h.len() == on_disk.len()) {
                 Some(h) => h,

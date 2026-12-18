@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod command;
 pub mod corporate;
+mod gixed;
 pub mod input;
 pub mod invoice;
 pub mod links;
