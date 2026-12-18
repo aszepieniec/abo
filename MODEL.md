@@ -1279,7 +1279,7 @@ not reused: those missing below were rules about a value now derived.
 ### 4.8 Configuration
 
 - **I-C1** The company has a name; no text in the configuration holds a hidden
-  character; no VAT box's query begins with `-`, as an hledger option does.
+  character.
 - **I-C2** Payment option ids are well formed; each option has what its kind
   needs (DESIGN, A4), and nothing another kind has — a cash option no IBAN — and an IBAN or BIC that is valid, in its canonical form,
   if given. No two options pay to the same IBAN, or to the same wallet on the
@@ -1657,8 +1657,7 @@ moves. What one holds again — a reversal of an entry made before the move
 puts it back — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. Moves
 made before abo kept `moved` are not in it, and those names are not
 retired. Earlier periods and statements
-keep the old names. A VAT box's query is left as written: one naming a moved
-account is set again. A price removed changes no invoice:
+keep the old names. A price removed changes no invoice:
 each holds the price it used.
 
 ### 5.2 Configuration
@@ -2673,8 +2672,6 @@ rule-version switches are gone.
 
 **Limits.** What abo does not do, and someone using it may meet:
 
-- A VAT box set as an hledger query is left as written when an account it
-  names is moved; it is set again by hand.
 - A balance sheet gives what is gained on exchange and not realised as one
   figure, and an account holding a commodity of no known cost beside another
   at its value.
