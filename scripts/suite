@@ -14,7 +14,7 @@ busy() { awk '/^cpu / { print $2 + $3 + $4 + $6 + $7 + $8 }' /proc/stat; }
 start=$(date +%s) was=$(busy)
 ok=0; taskset -c "${CORE:-5}" cargo test --release --no-fail-fast -- --test-threads 1 2>&1 | tee "$out" || ok=$?
 took=$(($(date +%s) - start)); took=$((took > 0 ? took : 1))
-others=$(awk -v b=$(($(busy) - was)) -v t=$took -v hz="$(getconf CLK_TCK)" 'BEGIN { o = b / hz / t - 1; printf "%.1f", o > 0 ? o : 0 }')
+others=$(awk -v b=$(($(busy) - was)) -v t=$took -v hz="$(getconf CLK_TCK)" 'BEGIN { o = b / hz / t - 1; printf "%.1f", (o > 0 ? o : 0) }')
 [ $ok = 0 ] || { echo "Failed, after $took s: not recorded."; exit $ok; }
 passed=$(awk '/^test result:/ { n += $4 } END { print n }' "$out")
 [ -f TIMES.md ] || printf '%s\n' '# How long the tests take' '' 'The whole suite on one core, one test at a time, written by `scripts/suite`' 'of abo. It should take 60 s at most. A `+` is a commit with changes on it.' '' '| Day | Commit | Tests | Seconds | Other cores busy | Processor |' '|---|---|---|---|---|---|' > TIMES.md
