@@ -2675,8 +2675,6 @@ rule-version switches are gone.
 
 - An account holding a commodity of no known cost beside another is on a
   balance sheet at its value.
-- The correction of an invoice ticks every payment option of the name the
-  invoice printed, two where two have one name.
 - The invoice form filled in again from another version of the agreement
   keeps the partner, the date and the period typed, and nothing else.
 - abo-web fetches the home for each page, so a page takes as long as the
