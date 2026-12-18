@@ -1092,7 +1092,7 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
         None => "Nothing to change: the books say that already.".to_string(),
         Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, ops, before)),
     })?;
-    still(s);
+    still_after(s);
     Ok(())
 }
 
@@ -1216,7 +1216,7 @@ pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: 
         (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{warned}\nCommitted {c}.", filled(&s.books, &[op], before)),
         (Some(c), ..) => format!("{}.{warned} Committed {c}.", past(what)),
     })?;
-    still(s);
+    still_after(s);
     Ok(())
 }
 
@@ -1273,9 +1273,19 @@ fn exchanged(b: &model::Books, id: usize) -> String {
         .collect()
 }
 
-/// Problems the books hold, read afresh: a change may mend one, and goes
-/// ahead on the others, which are said, so that it does so knowingly.
+/// Problems the books hold still after a change, read afresh: a change may
+/// mend one, and goes ahead on the others, which are said, so that it does
+/// so knowingly.
+fn still_after(s: &Store) {
+    say_still(s, || Store::open(&s.root).map_or(0, |now| now.problems.len()));
+}
+
+/// Problems the books hold, as a command that changes nothing read them.
 pub(crate) fn still(s: &Store) {
+    say_still(s, || s.problems.len());
+}
+
+fn say_still(s: &Store, problems: impl FnOnce() -> usize) {
     // A change abo did not make is what most needs saying: abo changes
     // nothing while it is there, though it still reports.
     if let Ok(files) = s.edited() {
@@ -1284,7 +1294,7 @@ pub(crate) fn still(s: &Store) {
             return;
         }
     }
-    let n = Store::open(&s.root).map_or(0, |now| now.problems.len());
+    let n = problems();
     if n > 0 {
         eprintln!("warning: the books hold {n} problem{}; `abo check` lists them", if n == 1 { "" } else { "s" });
     }
