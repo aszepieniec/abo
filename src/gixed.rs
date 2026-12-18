@@ -26,7 +26,7 @@ mod by_gix {
         // Of git's variables those that bear on no answer here; any other,
         // one of a git to come too, is for git to read.
         let known = |k: &str| {
-            ["GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_TRACE", "GIT_SSH", "GIT_ADVICE"].iter().any(|p| k.starts_with(p))
+            ["GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_TRACE", "GIT_SSH", "GIT_ADVICE", "GIT_HTTP_"].iter().any(|p| k.starts_with(p))
                 || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_CEILING_DIRECTORIES", "GIT_EXEC_PATH", "GIT_MERGE_AUTOEDIT", "GIT_PROMPT_DISABLED"].contains(&k)
         };
         if std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("GIT_") && !known(k))) {
