@@ -797,6 +797,8 @@ wrong and stuck findings, each verified before it is counted):
 | 23, 10bd034 | 18 | 0 (0%) | not counted | not counted |
 | 24, d660299 | 9 | 2 (22%) | not counted | not counted |
 | 25, f9a3e2f | 8, and 2 doubtful | not counted | not counted | not counted |
+| 26, 61873a8 | 7, and 2 doubtful | not counted | not counted | not counted |
+| 27, a14d60c | 9, and 3 doubtful | not counted | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -938,6 +940,69 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 27, on abo's commands and abo-web (a14d60c): found 2026-12-18
+
+abo-web at 32d48e4. The first round on changes with an id (MODEL.md §5.6)
+and offers tried first (§5.7). Each finding was made again from fresh books
+before it was counted. None is mended yet: the causes go to the user first.
+
+**abo infers what became of a change from something near it:**
+1. Wrong: "the change is not made … run the command again" is said where
+   `refs/abo/sent` could not be deleted, the disk full or read-only
+   (`home::drop_sent` ignores it). The next command sends what is recorded
+   there, and the one given again as told: booked twice.
+2. Wrong: a command given while another change waits, the line failing again,
+   is answered with the other's answer alone, "Do not give it again"
+   (`making::current`). It is neither made nor kept, and that is not said.
+3. Wrong, narrow: with a push address of its own (`git remote set-url
+   --push`), git's success there is taken for the home's (`home::push`): said
+   made, the home not holding it, and one id given twice.
+4. Doubtful: an undo or a corporate document's form sent twice, unchanged, is
+   told it "says something else now": `made_before` works the change out
+   again, where both read git's HEAD as it is now. Made once, nothing lost.
+
+**What ends a change stopped half way does not know every way one is made:**
+5. Wrong: `abo upgrade` killed between its two refs leaves abo's last commit
+   moved and HEAD not (`store::follow` records no new commit). Upgrade is then
+   refused, and `abo restore`, as offered, takes entries typed by hand out of
+   the journal; they are in git's history alone, and it names the command
+   that brings them back.
+6. Stuck: `abo upgrade` killed as git writes `abo-upgrade-index.lock` cannot
+   be run again until that file is deleted by hand.
+7. Stuck: a clone killed as git writes the lock of its copy of the home's
+   branch says the home "cannot be reached", for ever, the lock not named.
+8. Wrong, narrow: `abo upgrade` made, its files not written out for a full
+   disk, says so and ends with 1.
+
+**Advice is written apart from the rule that judges it:**
+9. Stuck: `abo undo <id>` of a change not the last offers `abo undo` in its
+   sentence, refused where the last issued an invoice. Only what is under
+   "Try:" is tried.
+
+**abo and hledger read the same text apart:**
+10. Wrong: hledger writes a large mantissa in scientific form, and abo reads
+   digits alone (`statement::decimal`): no balance sheet once a converted
+   sum passes about 10^9. `hand.rs` and the upgrade read it as an i64.
+11. Doubtful: `-p 2026-03-01-2026-03-31` leaves out its last day, where the
+   same range with `..` has it. The heading says the day it ends.
+
+**MODEL does not say:**
+12. Doubtful: `account move` of a group that holds an account in a commodity
+   with entries, beside another, is refused by I-A4, with no way out named;
+   §5.1 says a group moves with all under it and does not list this.
+
+**Held:** 19 balance sheets and 36 periods worked out apart; 1,332 commands
+in three clones over a failing line, no id or number twice; 1,054 offers
+taken; some 10,000 faulted runs, no change of an ordinary command half made.
+
+**Rough:** a web form sent while the home is away is told "The books do not
+hold together"; a bill in an undeclared commodity is also told that the
+payable has accounts under it; `abo undo` in a clone made with `--depth 1`
+says the last change opened the books; the web's reversed invoice period
+names an id not given yet; a killed `--pdf` leaves its part file beside the
+person's until the next run; `refs/abo/last` emptied by a power cut is not
+said by `abo check`.
 
 ## Swarm round 26, on abo's commands and abo-web (61873a8): found 2026-12-18
 
