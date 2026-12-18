@@ -736,6 +736,46 @@ fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #
     }
 }
 
+/// G-H2, G-H5: what one of a commodity is worth, on a day, is what hledger
+/// says by `-X`, whatever prices there are between, declared or the other
+/// way round: an entry is booked at what a report shows it at.
+#[proptest(cases = 48)]
+fn prices_are_worked_out_as_hledger_does(#[strategy(proptest::collection::vec((0usize..6, 1usize..6, 1i8..28, 1i64..5000), 0..14))] drawn: Vec<(usize, usize, i8, i64)>) {
+    const ALL: [&str; 6] = ["EUR", "AAA", "BTC", "CHF", "USD", "ZZZ"];
+    let mut m = fresh();
+    for (of, by, d, q) in drawn {
+        let to = ALL[(of + by) % ALL.len()];
+        m.prices.insert((ALL[of].into(), Date::constant(2026, 1, d)), Amount { quantity: Decimal::new(q, 2), commodity: to.into() });
+    }
+    let mut text: String = m.prices.iter().map(|((c, d), p)| format!("P {d} {c} {} {}\n", p.quantity, p.commodity)).collect();
+    // Beside the six, an account for each, holding enough that hledger's
+    // digits tell.
+    for c in &ALL[1..] {
+        text += &format!("2026-01-28 x\n    a:{c}    1000.00000000 {c}\n    b:{c}\n");
+    }
+    let path = std::env::temp_dir().join(format!("abo-prices-{}.journal", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    for day in ["2026-01-10", "2026-01-28"] {
+        let d: Date = day.parse().unwrap();
+        // As of `d`: the prices by then alone, at the entry's own day.
+        let o = Command::new("hledger").arg("-f").arg(&path).args(["bal", "^a:", "-N", "--flat", "-O", "csv", "--layout=bare", &format!("--value={day},EUR")]).output().unwrap();
+        prop_assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let said = String::from_utf8(o.stdout).unwrap();
+        for c in &ALL[1..] {
+            let row = said.lines().find(|l| l.starts_with(&format!("\"a:{c}\""))).unwrap_or_default().replace('"', "");
+            let cells: Vec<&str> = row.split(',').collect();
+            let theirs = (cells.get(1) == Some(&"EUR")).then(|| cells[2].parse::<Decimal>().unwrap());
+            let ours = m.rate(c, d).map(|r| r * Decimal::ONE_THOUSAND);
+            let near = match (ours, theirs) {
+                (Some(a), Some(b)) => (a - b).abs() <= (b.abs() * Decimal::new(1, 6)).max(Decimal::new(1, 2)),
+                (a, b) => a.is_none() && b.is_none_or(|b| b.is_zero()),
+            };
+            prop_assert!(near, "{c} on {d}: {ours:?}, hledger {theirs:?}\n{:?}", m.prices);
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// §2.3: an entry never changes once added — neither what it holds nor what
 /// follows from it: its postings and its number.
 #[proptest]

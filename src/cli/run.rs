@@ -1571,6 +1571,9 @@ pub(crate) fn hints(r: &store::Refused, books: Option<&model::Books>) -> Vec<Str
                 // As the refusal says them: `no price of USD in EUR on or before 2026-03-01`.
                 let after = |w: &str| x.what.split(w).nth(1).and_then(|r| r.split([' ', ':']).next()).map(str::to_string);
                 let (home, date) = (after(&format!("no price of {c} in ")).unwrap_or("<company currency>".into()), after("on or before ").unwrap_or("<date>".into()));
+                // Priced that day in another, with no price: that one.
+                let c = after(", nor of ").map_or(c.clone(), |c| c.trim_end_matches(',').to_string());
+                let date = date.trim_end_matches(',');
                 format!("`abo price add {date} {c} <price> {home}`")
             }
             ("I-I1", Subject::Field("reason")) => "--vat-reason '<why no VAT is charged>'".into(),

@@ -1270,20 +1270,71 @@ impl Books {
         self.accounts.iter().filter(|b| b.len() > a.len() && b.starts_with(a) && b.as_bytes()[a.len()] == b':').all(|b| self.is_commodity(&b[a.len() + 1..]))
     }
 
-    /// One `c` in the company's currency on `d`: the latest price on or
-    /// before it, of `c` in that currency, or of that currency in `c`.
-    // ponytail: direct prices only, as abo declares them; none through a third commodity
+    /// One `c` in the company's currency on `d` (`price`).
     pub fn rate(&self, c: &str, d: Date) -> Option<Decimal> {
-        let home = &self.config.company.currency;
+        self.price(c, d).map(|(_, r)| r)
+    }
+
+    /// One `c` in the company's currency on `d`, and the day of the oldest
+    /// price it is worked out from: the latest price of each commodity in
+    /// another on or before `d`, multiplied along the fewest that lead from
+    /// `c` to that currency. Those declared first; where none of them do, a
+    /// price of the one in the other also as the other in the one. As
+    /// hledger values by `-X`, so that an entry is booked at what a report
+    /// shows (MODEL.md §2.2).
+    pub fn price(&self, c: &str, d: Date) -> Option<(Date, Decimal)> {
+        let home = self.config.company.currency.as_str();
         if c == home {
-            return Some(Decimal::ONE);
+            return Some((d, Decimal::ONE));
         }
-        let latest = |of: &str, to: &str| self.prices.range((of.to_string(), Date::MIN)..=(of.to_string(), d)).rev().find(|(_, a)| a.commodity == to).map(|(k, a)| (k.1, a.quantity));
-        match (latest(c, home), latest(home, c).filter(|(_, q)| !q.is_zero())) {
-            (Some((x, q)), Some((y, _))) if x >= y => Some(q),
-            (_, Some((_, q))) => Some(Decimal::ONE / q),
-            (direct, None) => direct.map(|(_, q)| q),
+        // ponytail: every price read at each call; keep the latest by day if books hold very many
+        let mut latest: BTreeMap<(&str, &str), (Date, Decimal)> = BTreeMap::new();
+        for ((of, day), p) in self.prices.iter().filter(|((_, day), _)| *day <= d) {
+            latest.insert((of, &p.commodity), (*day, p.quantity));
         }
+        if let Some(p) = latest.get(&(c, home)) {
+            return Some(*p);
+        }
+        let mut edges: Vec<(&str, &str, Date, Decimal)> = latest.iter().map(|((of, to), (day, q))| (*of, *to, *day, *q)).collect();
+        let declared = edges.len();
+        edges.extend(latest.iter().filter(|(_, (_, q))| !q.is_zero()).map(|((of, to), (day, q))| (*to, *of, *day, Decimal::ONE / *q)));
+        // Fewest first, those of one length in the order of their prices.
+        let along = |edges: &[(&str, &str, Date, Decimal)]| {
+            let mut seen = BTreeSet::from([c]);
+            let mut ends = vec![(c, d, Decimal::ONE)];
+            while !ends.is_empty() {
+                let mut next = vec![];
+                for (at, day, r) in ends {
+                    for (_, to, of, q) in edges.iter().filter(|e| e.0 == at) {
+                        let Some(r) = r.checked_mul(*q) else { continue };
+                        let on = day.min(*of);
+                        if *to == home {
+                            return Some((on, r));
+                        }
+                        if seen.insert(*to) {
+                            next.push((*to, on, r));
+                        }
+                    }
+                }
+                ends = next;
+            }
+            None
+        };
+        along(&edges[..declared]).or_else(|| along(&edges))
+    }
+
+    /// Of a commodity with no price in the company's currency on `d`, the
+    /// one to price in it: itself, or, where it has a price that day, which
+    /// there is one of, what that is in, and so on.
+    pub fn unpriced_in(&self, c: &str, d: Date) -> Commodity {
+        let (mut at, mut seen) = (c.to_string(), BTreeSet::new());
+        while let Some(p) = self.prices.get(&(at.clone(), d)) {
+            if !seen.insert(at.clone()) {
+                return c.to_string();
+            }
+            at = p.commodity.clone();
+        }
+        at
     }
 
     /// `p`, booked on `d`, in the company's currency: as it is, in it; at

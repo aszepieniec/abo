@@ -230,7 +230,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let new_head = made?;
     crate::store::follow(&root, &old_head, &new_head, || {
         let refs = format!("start\nupdate HEAD {new_head} {old_head}\nupdate {LAST} {new_head}\nprepare\ncommit\n");
-        repo::git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes()).map(drop)
+        repo::git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes()).map(drop).or_else(|e| if repo::head(&root) == new_head { Ok(()) } else { Err(e) })
     })?;
     let mut said = vec![];
     if !inbox.is_empty() {
@@ -242,7 +242,8 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         };
         said.push(format!("{HAND}: {what}, written there; {then}; committed with the upgrade, and by abo never again"));
     }
-    let commit = repo::git_in(&root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
+    // It is made: git failing to shorten its name says nothing of it.
+    let commit = repo::git_in(&root, &["rev-parse", "--short", "HEAD"]).map_or_else(|_| new_head[..7].to_string(), |c| c.trim().to_string());
     Ok((commit, said))
 }
 

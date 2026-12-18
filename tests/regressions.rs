@@ -7614,7 +7614,7 @@ fn killing(at: &Path, n: usize, after: bool, all: bool) -> PathBuf {
     let (before, done) = if after { (String::new(), format!("[ $n = {n} ] && {{ '{real}' \"$@\"; {kill}; }}")) } else { (format!("[ $n = {n} ] && {kill}"), String::new()) };
     // Calls of abo's own alone: not those git, or a hook in the home, makes.
     // Each is a line in `n`, quoted, so that a message's lines are one.
-    let text = format!("#!/bin/bash\n[ -n \"$ABO_KILLED\" ] && exec '{real}' \"$@\"\nexport ABO_KILLED=1\nprintf '%q ' \"$@\" >> '{c}'; echo >> '{c}'; n=$(wc -l < '{c}')\n{before}\n{done}\nexec '{real}' \"$@\"\n", c = count.display());
+    let text = format!("#!/bin/bash\n[ -n \"$ABO_KILLED\" ] && exec '{real}' \"$@\"\nexport ABO_KILLED=1\nprintf -v call '%q ' \"$@\"; echo \"$call\" >> '{c}'\nread n 2>/dev/null < '{c}.at' || n=0; n=$((n + 1)); echo $n > '{c}.at'\n{before}\n{done}\nexec '{real}' \"$@\"\n", c = count.display());
     std::fs::write(bin.join("git"), text).unwrap();
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
@@ -8367,4 +8367,118 @@ fn a_paid_invoice_reverted_offers_no_credit_yet() {
     ok(&dir, &["pay", "1", "--date", "2027-01-04", "--amount", "40"]);
     let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "revert the payment first");
     assert!(!said.contains("`abo credit "), "{said}");
+}
+
+/// One call of git that failed as HEAD was brought forward was taken for
+/// "the last commit does not hold this file", and the file was deleted.
+/// Each call of git is failed, one at a time: no file the last commit holds
+/// is gone, once the next abo has ended what was begun.
+#[cfg(unix)]
+#[test]
+fn git_failing_takes_no_file_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let failing = |dir: &Path, n: usize| {
+        let bin = dir.with_extension("bin");
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        let text = format!("#!/bin/bash\n[ -n \"$IN\" ] && PATH=\"${{PATH#*:}}\" exec git \"$@\"\nexport IN=1\nread n 2>/dev/null < '{c}' || n=0; n=$((n + 1)); echo $n > '{c}'; [ $n = {n} ] && {{ echo 'fatal: unable to create thread' >&2; exit 128; }}\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", c = bin.join("n").display());
+        std::fs::write(bin.join("git"), text).unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    };
+    let cp = |from: &Path, to: &Path| {
+        let _ = std::fs::remove_dir_all(to);
+        assert!(Command::new("cp").arg("-a").arg(from).arg(to).status().unwrap().success());
+    };
+    // A clone behind its home, and books from before the log, with an entry
+    // typed by hand.
+    let h = bare_home(&books("r25-fail", &["--vat", "none"]));
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    for d in ["One", "Two"] {
+        post(&b, d);
+    }
+    let old = books("r25-fail-old", &["--vat", "none"]);
+    post(&old, "Old");
+    before_log(&old, |t| t);
+    let j = read(&old, "journal/2027.journal") + "\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n";
+    std::fs::write(old.join("journal/2027.journal"), j).unwrap();
+    git(&old, &["commit", "-qam", "By hand"]);
+    for (of, args) in [(&a, &["account", "add", "Expenses:New"][..]), (&old, &["upgrade"])] {
+        for n in 1.. {
+            let dir = of.with_extension("try");
+            cp(of, &dir);
+            // A clone's home is copied with it: each try its own.
+            if of == &a {
+                let home = of.with_extension("tryhome");
+                cp(&h, &home);
+                git(&dir, &["remote", "set-url", "origin", home.to_str().unwrap()]);
+            }
+            let bin = failing(&dir, n);
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+            let calls: usize = read(&bin, "n").trim().parse().unwrap();
+            // The next abo ends it.
+            abo(&dir, &["check"]);
+            let gone = git_out(&dir, &["ls-files", "--deleted"]);
+            assert_eq!(gone, "", "{args:?}, git call {n} failed: {}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+            // Made, the upgrade says so, whatever git did after.
+            if args == ["upgrade"] && dir.join("abo.log").exists() && git_out(&dir, &["log", "-1", "--format=%s"]) != git_out(of, &["log", "-1", "--format=%s"]) && !dir.join(".git/abo-changing").exists() {
+                assert!(o.status.success() || err(&o).contains("it is made"), "git call {n}: {}", err(&o));
+            }
+            if calls < n {
+                assert!(o.status.success(), "{args:?}: {}", err(&o));
+                break;
+            }
+        }
+    }
+}
+
+/// abo killed once the home took its change: the next said "it is taken
+/// back", and the change was given again.
+#[cfg(unix)]
+#[test]
+fn a_change_the_home_took_is_not_said_taken_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = bare_home(&books("r25-sent", &["--vat", "none"]));
+    let a = clone_of(&h, "a", false);
+    let bin = h.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("git"), "#!/bin/bash\nPATH=\"${PATH#*:}\"\ncase \" $* \" in *\" push \"*) git \"$@\"; kill -9 $PPID; exit;; esac\nexec git \"$@\"\n").unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let args = ["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"];
+    assert!(!Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&a).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap().status.success());
+    let next = abo(&a, &["entries"]);
+    assert!(next.status.success() && err(&next).contains("\"Book Mine\"") && err(&next).contains("`abo check` says whether it is made") && !err(&next).contains("taken back"), "{}", err(&next));
+    refused(&a, &args, "\"Book Mine\" is made");
+    assert_eq!(read(&a, "abo.log").matches("--desc=Mine").count(), 1);
+}
+
+/// A price of a commodity in a third was used by the balance sheet and by no
+/// entry: a bill in it was refused for want of a price.
+#[test]
+fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
+    let dir = books("r25-chain", &["--vat", "none"]);
+    for (c, p) in [("BTC", "8"), ("USD", "2")] {
+        ok(&dir, &["commodity", "add", c, p]);
+    }
+    ok(&dir, &["price", "add", "2027-01-02", "BTC", "60000", "USD"]);
+    // With no price of the dollar, it is the one asked for, as the day's
+    // price of BTC is there.
+    let bill = |d: &str| vec!["bill", "--date", "2027-01-02", "--desc", d, "Expenses:General 0.01 BTC", "Liabilities:Payable"].into_iter().map(String::from).collect::<Vec<_>>();
+    let run = |a: &[String]| abo(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
+    let said = run(&bill("Host"));
+    assert!(err(&said).contains("`abo price add 2027-01-02 USD <price> EUR`"), "{}", err(&said));
+    ok(&dir, &["price", "add", "2027-01-02", "USD", "0.90"]);
+    assert!(run(&bill("Host")).status.success());
+    ok(&dir, &["invoice", "--ni", "--to", "X", "--date", "2027-01-03", "--currency", "BTC", "--item", "1|0.02|x"]);
+    let pl = ok(&dir, &["pl", "-p", "2027"]);
+    assert!(pl.contains("540.00 EUR") && pl.contains("080.00 EUR"), "{pl}");
+    let bs = ok(&dir, &["bs", "2027-01-05"]);
+    assert!(bs.lines().find(|l| l.contains("should be nil")).unwrap().trim_end().ends_with(" 0.00 EUR"), "{bs}");
+    // A bill and an invoice keep the price they were booked at; a plain
+    // entry is at its day's, which stays while the entry does.
+    ok(&dir, &["post", "--date", "2027-01-04", "--desc", "Fee", "Expenses:General 0.01 BTC", "Assets:Bank"]);
+    refused(&dir, &["price", "remove", "2027-01-02", "USD"], "N14");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }

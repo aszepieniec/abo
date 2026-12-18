@@ -755,7 +755,10 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         "I-E4" => {
             let home = &m.config.company.currency;
             match op {
-                Op::Invoice { commodity, date, .. } => vec![format!("no price of {commodity} in {home} on or before {date}: an invoice in {commodity} is booked in {home}, at the latest price on or before its date")],
+                Op::Invoice { commodity, date, .. } => vec![format!("no price of {commodity} in {home} on or before {date}{}: an invoice in {commodity} is booked in {home}, at the latest price on or before its date", match m.unpriced_in(commodity, *date) {
+                    c if c == *commodity => String::new(),
+                    c => format!(", nor of {c}, which it is priced in"),
+                })],
                 _ => vec![],
             }
         }

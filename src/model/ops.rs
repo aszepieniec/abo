@@ -261,9 +261,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // Booked in the company's currency, at the latest price on or
             // before its date; with none, I-E4 refuses it.
             let home = (commodity != c.company.currency)
-                .then(|| m.prices.range((commodity.clone(), Date::MIN)..=(commodity.clone(), date)).rev().find(|(_, p)| p.commodity == c.company.currency))
+                .then(|| m.price(&commodity, date))
                 .flatten()
-                .map(|((_, d), p)| Price { date: *d, price: p.clone() });
+                .map(|(on, q)| Price { date: on, price: Amount { quantity: round(q, 8), commodity: c.company.currency.clone() } })
+                .filter(|p| !p.price.quantity.is_zero());
             let output = match (&c.vat, &vat) {
                 (Vat::Effective { output, .. }, InvoiceVat::Charged { .. }) => Some(output.clone()),
                 _ => None,
@@ -1555,9 +1556,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if let Some((r, d, p)) = n.unpriced().into_iter().find(|(r, _, p)| !before.contains(r) && !gone.contains(&r.entry) && n.commodities.contains_key(&p.amount.commodity)) {
             let (c, home) = (&p.amount.commodity, &n.config.company.currency);
             let amount = grouped(p.amount.quantity, n.places(c), c, " ");
+            let set = n.unpriced_in(c, d);
+            let of = if set == *c { String::new() } else { format!(", nor of {set}, which it is priced in") };
             match op {
                 Op::PriceRemove { .. } => no!("N14", "{} posts {amount} {c} to {} on {d}, valued in {home} at this price; it stays while that does, or another is set on or before {d}", name(m, r.entry), p.account),
-                _ => no!("N14", "{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}; set one first, `abo price add {d} {c} <price> {home}`", n.base_of(&p.account)),
+                _ => no!("N14", "{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}{of}; set one first, `abo price add {d} {set} <price> {home}`", n.base_of(&p.account)),
             }
         }
     }

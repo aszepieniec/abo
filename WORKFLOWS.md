@@ -796,6 +796,7 @@ wrong and stuck findings, each verified before it is counted):
 | 22, c172b38 | 8 | 7 (88%) | 1 | 6 |
 | 23, 10bd034 | 18 | 0 (0%) | not counted | not counted |
 | 24, d660299 | 9 | 2 (22%) | not counted | not counted |
+| 25, f9a3e2f | 8, and 2 doubtful | not counted | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -943,8 +944,9 @@ None changes what the books hold. Recorded here, to mend together:
 abo-web at 4dbb3c5. Held: 40 random histories of 2505 steps, the reports
 checked after each change; 141 changes from four clones over a line that
 failed at random, none lost or made twice; 40 kills of abo-web within a form;
-374 commands abo offered, on books with every default moved. Tester 4's part,
-interruptions, is to be added. Those mended are in r25's tests.
+374 commands abo offered, on books with every default moved; some 16,000
+interruptions, none of which left a change half made but by 4. The tests of
+what is mended are in `tests/regressions.rs`, round 25.
 
 **abo values what an entry holds by the day of each posting, where exchanges
 take an entry reverted and its reversal as though neither were:**
@@ -962,22 +964,36 @@ it has not seen** (round 24's finding 1, in a terminal):
    rm` in a clone behind its home took in a teammate's change unsaid. Not
    made now, on books brought forward by the same command.
 
+**abo takes git failing for git's answer:**
+4. Wrong: one `git cat-file` that failed as HEAD was brought forward was read
+   as "the last commit does not hold this file", and the file was taken out:
+   a journal, or the person's hand journal at `abo upgrade`, which nothing
+   then put back. Any failure now stops there, for the next abo to end.
+   `abo upgrade`, made, also said git's error alone where git failed after.
+
 **On their own:**
-4. Wrong: one change made in two clones under one name in one second is one
+5. Wrong: stopped once the home took its change, abo said "it is taken back"
+   in the clone. It says to ask `abo check`.
+6. Wrong: one change made in two clones under one name in one second is one
    commit, and both said theirs was booked. Found by reading what the push
    says; not seen again in six tries.
-5. Wrong: a file of books taken in by abo-web moved the branch without
+7. Wrong: a file of books taken in by abo-web moved the branch without
    asking the home, and on a branch that is not the books'. It goes as every
    change does (`Store::update`).
-6. Stuck: a price offered for a commodity not declared, which takes none.
-7. Doubtful: a form sent again after its change was undone said "Booked".
+8. Stuck: a price offered for a commodity not declared, which takes none.
+9. Doubtful: a form sent again after its change was undone said "Booked".
    It goes to the Log.
-8. Doubtful: a paid invoice reverted offered `abo credit`, refused while the
+10. Doubtful: a paid invoice reverted offered `abo credit`, refused while the
    payment stands.
 
 **Found by a saved random case, the same day:** a partner's blank name,
 refused before the model was asked, hid the model's other reasons. The model
 refuses it.
+
+**Doubtful, not mended:** abo alone killed, its git moving HEAD later than
+the next abo waits (MODEL §10, Limits). **Stuck, not mended, a known limit:**
+a ref or the index left empty by the machine stopping is git's to mend, and
+abo says git's error alone.
 
 **Rough, not mended:** a balance sheet at 9999-12-31, and a text
 of 120,000 characters, give another program's error; `abo reconcile` names no

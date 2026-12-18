@@ -413,7 +413,11 @@ pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
     // An abo stopped half way through a change, which held the books till
     // then: the change is taken back before anything reads them.
     if crate::store::recover_killed(root)? {
-        eprintln!("abo was stopped half way through a change; it is taken back, and the books are as the last commit has them");
+        // Sent to the home already, or as it was stopped: the home says.
+        match crate::home::sent(root) {
+            Some(what) => eprintln!("abo was stopped as it sent a change, {what}, to the books' home, and these books do not hold it: `abo check` says whether it is made; do not give it again before"),
+            None => eprintln!("abo was stopped half way through a change; it is taken back, and the books are as the last commit has them"),
+        }
     }
     Ok(f)
 }

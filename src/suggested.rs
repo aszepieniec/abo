@@ -36,7 +36,7 @@ pub fn fill(command: &str) -> String {
                 "name" => "Current",
                 "kind" => "cash",
                 "of" | "went" | "w" => "Assets:Bank",
-                "c" | "commodity" | "0" => "USD",
+                "c" | "set" | "commodity" | "0" => "USD",
                 "places" => "2",
                 "date" | "d" | "its day" | "the day it was booked" => "2026-01-31",
                 "price" | "amount" | "what was paid" | "balance" => "10.00",

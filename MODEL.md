@@ -138,6 +138,15 @@ as a commodity of its own, not as USD or EUR. `Places` is the digits after the p
 60000.00 EUR` says that on that date one BTC was worth 60000.00 EUR; hledger
 reads it to value amounts in another commodity.
 
+What one of a commodity is worth in the company's currency on a day is
+worked out from the latest price of each commodity in another on or before
+it: multiplied along the fewest that lead there, through other commodities
+where none is in that currency itself, BTC in USD and USD in EUR say; of two
+ways as short, the first by the commodities' codes. A price of the currency
+in the commodity, read the other way round, counts only where no declared
+prices lead there. This is hledger's `-X`, so an entry is booked at what a
+report shows (`Books::price`).
+
 The hierarchy of accounts is not stored: it is what the set of paths already
 says.
 
@@ -177,7 +186,8 @@ balance is the sum of its own and its children's — which is how hledger's
 reports roll accounts up.
 
 Prices are read by an invoice in another commodity, which states its VAT in
-the company's currency at the latest price on or before its date, and keeps that price. A price says what a
+the company's currency at the latest price on or before its date, and keeps that price, with the day of
+the oldest it is worked out from. A price says what a
 commodity was worth; what one was exchanged for in an entry is a posting's
 cost (§2.3).
 
@@ -906,7 +916,7 @@ not in the books.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-H1 | hledger reads the journal without error, checking its accounts, commodities, balance, date order and balance assertions | I-A1, I-K0, I-K1, I-D1, I-E0, I-E1, I-E2, I-S3, §7 | `hledger_agrees` |
-| G-H2 | hledger reads every entry, account, commodity and price exactly as abo holds it: date, description, tags, account, amount, cost | I-A0, I-K0, I-K3, I-D1, I-E0, §7 | `hledger_reads_entries_as_written`, `hledger_reads_declarations`, `hledger_reads_these_characters`, `any_text_the_rules_allow_survives`, `extremes_survive_hledger` |
+| G-H2 | hledger reads every entry, account, commodity and price exactly as abo holds it: date, description, tags, account, amount, cost | I-A0, I-K0, I-K3, I-D1, I-E0, §7 | `hledger_reads_entries_as_written`, `hledger_reads_declarations`, `hledger_reads_these_characters`, `any_text_the_rules_allow_survives`, `extremes_survive_hledger`, `prices_are_worked_out_as_hledger_does` |
 | G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
 | G-H5 | The balance sheet comes out nil, whatever the books hold: an exchange at a cost is equity's conversion, and an entry reverted leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back` |
@@ -1560,7 +1570,12 @@ books (`repo::lock`) ends the change:
 - where HEAD is the commit recorded, the change was not made: each path is
   as it was before — a file moved aside put back, what was made where there
   was none taken out — with git's index and abo's last commit as they were,
-  and abo says on stderr that it took the change back.
+  and abo says on stderr that it took the change back; or, in a clone, where
+  `refs/abo/sent` holds its commit, that `abo check` says whether the home
+  took it (§8).
+
+Git failing as a change is ended ends it no further: the record stays, and
+the next abo ends it. No file is taken out because git did not answer.
 
 The locks on refs, and on the index, which a git killed with abo leaves are
 taken out with it, where they are of the change recorded. Stopped as it ends
@@ -2658,8 +2673,6 @@ rule-version switches are gone.
 
 **Limits.** What abo does not do, and someone using it may meet:
 
-- A price is of a commodity in the company's currency: abo works none out
-  through a third commodity.
 - A VAT box set as an hledger query is left as written when an account it
   names is moved; it is set again by hand.
 - A balance sheet gives what is gained on exchange and not realised as one
@@ -2674,6 +2687,9 @@ rule-version switches are gone.
   shows the books without waiting for it.
 - A form takes 32 MB, and a file of the books opened in the browser 1 GiB;
   a download is made in memory, whole.
+- abo alone killed with SIGKILL, and a git it had started moving HEAD more
+  than a tenth of a second later: the next abo has taken the change back by
+  then. `abo check` says so, and `abo restore` mends it.
 - A form sent twice, with abo-web started anew between the two, goes to the
   Log the second time; the form for a download link then makes a second link.
 

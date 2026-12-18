@@ -252,6 +252,11 @@ fn what(root: &Path, c: &str) -> String {
     format!("\"{}\"", git(root, &["log", "-1", "--format=%s", c]).unwrap_or_default())
 }
 
+/// The change sent to the home and not settled, in words, if there is one.
+pub(crate) fn sent(root: &Path) -> Option<String> {
+    rev(root, SENT).map(|c| what(root, &c))
+}
+
 /// How a change never settled is given up: the home, refusing it in no words
 /// abo knows, would hold every change after it up.
 const GIVE_UP: &str = "where the home will never take it, `git update-ref -d refs/abo/sent` gives it up, and it is not made";

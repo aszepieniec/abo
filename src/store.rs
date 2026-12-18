@@ -2417,6 +2417,17 @@ fn aside_of(root: &Path, i: usize, rel: &str) -> Option<PathBuf> {
     [root.join(".abo/aside").join(i.to_string()), at.with_file_name(format!(".{name}.abo-aside-{i}~"))].into_iter().find(|a| std::fs::symlink_metadata(a).is_ok())
 }
 
+/// Those of `paths` the last commit holds. Git failing is an error, never
+/// taken for a file it does not hold, which would be taken out.
+fn in_head(root: &Path, paths: &[String]) -> Result<std::collections::BTreeSet<String>> {
+    if paths.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut args = vec!["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    Ok(repo::git_in(root, &args)?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+}
+
 /// The change recorded by `begin` ended: taken back where HEAD is the commit
 /// it began on, else what was left of it done; nothing recorded, nothing
 /// done. Taken back, each file is as it was: what was moved aside put back,
@@ -2439,6 +2450,7 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
     let before = refs.clone().count() == 1;
     let (head, last, new) = (refs.next().flatten().unwrap_or_default(), refs.next().flatten(), refs.next().flatten());
     let now = head_of(root);
+    anyhow::ensure!(!now.is_empty() || head.is_empty() || kind == "opened", "git does not say which commit the books are at, so a change stopped half way is left as it is for the next abo to end");
     if kind == "opened" {
         // The books are there, in `.git`: their files written out of it.
         repo::git_in(root, &["checkout-index", "-q", "-a", "-f"])?;
@@ -2474,7 +2486,8 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
             let _ = repo::git_in(root, &["revert", "--abort"]).or_else(|_| repo::git_in(root, &["revert", "--quit"]));
         }
         if kind == "forward" || undone {
-            let held: Vec<&str> = paths.iter().map(String::as_str).filter(|p| repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{p}")]).is_ok()).collect();
+            let held = in_head(root, &paths)?;
+            let held: Vec<&str> = paths.iter().map(String::as_str).filter(|p| held.contains(*p)).collect();
             // What goes before what comes: a file may take a directory's place.
             for p in paths.iter().filter(|p| !held.contains(&p.as_str())) {
                 let _ = std::fs::remove_file(root.join(p));
@@ -2497,7 +2510,8 @@ pub(crate) fn recover(root: &Path) -> Result<bool> {
         // directory, deepest first; then what was there, in its place at once.
         let mut made = made;
         if before && kind == "put" {
-            made.extend(paths.iter().enumerate().filter(|(i, p)| aside_of(root, *i, p).is_none() && repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{p}")]).is_err()).map(|(_, p)| p.clone()));
+            let held = in_head(root, &paths)?;
+            made.extend(paths.iter().enumerate().filter(|(i, p)| aside_of(root, *i, p).is_none() && !held.contains(*p)).map(|(_, p)| p.clone()));
         }
         made.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
         for d in made.iter().map(|d| root.join(d)) {
