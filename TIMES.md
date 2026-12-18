@@ -1,0 +1,8 @@
+# How long the tests take
+
+The whole suite on one core, one test at a time, written by `scripts/suite`
+of abo. It should take 60 s at most. A `+` is a commit with changes on it.
+
+| Day | Commit | Tests | Seconds | Other cores busy | Processor |
+|---|---|---|---|---|---|
+| 2026-12-18 | 2e920f3 | 595 | 450 | 0.0 | 12th Gen Intel(R) Core(TM) i9-12900K |
