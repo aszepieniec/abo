@@ -117,7 +117,8 @@ pub fn git() -> Command {
 /// PATH before it, half a millisecond on a long one.
 pub fn git_path() -> &'static std::ffi::OsStr {
     static AT: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
-    AT.get_or_init(|| crate::found("git").map_or_else(|| "git".into(), PathBuf::into_os_string))
+    // By its whole path alone: git is run in the books, not here.
+    AT.get_or_init(|| crate::found("git").filter(|p| p.is_absolute()).map_or_else(|| "git".into(), PathBuf::into_os_string))
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
@@ -128,19 +129,20 @@ pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
         return git_env(dir, args, &[]);
     }
     let key = (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-    if let Some(r) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return r.clone().map_err(anyhow::Error::msg);
+    if let Some(said) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(said.clone());
     }
-    let r = git_env(dir, args, &[]);
-    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, r.as_ref().map(String::clone).map_err(|e| format!("{e:#}")));
-    r
+    // A failure is not kept: a fetch may bring the commit asked for.
+    let said = git_env(dir, args, &[])?;
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, said.clone());
+    Ok(said)
 }
 
 /// Whether this process is one command of the command line, which keeps
 /// git's answers of `fixed`. A server runs on while they change.
 pub(crate) static ONE_COMMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-type Kept = std::collections::BTreeMap<(PathBuf, Vec<String>), std::result::Result<String, String>>;
+type Kept = std::collections::BTreeMap<(PathBuf, Vec<String>), String>;
 
 /// git's answers of `fixed`, kept till a git that may change one is run.
 static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
@@ -148,19 +150,20 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
 /// Whether git answers `args` the same all through a command: a setting, a
 /// path in git's directory, or what a commit named in full holds.
 fn fixed(args: &[&str]) -> bool {
-    let full = |a: &str| a.len() >= 40 && a.bytes().take(40).all(|b| b.is_ascii_hexdigit());
+    let full = |a: &str| matches!(a.len(), 40 | 64) && a.bytes().all(|b| b.is_ascii_hexdigit());
     match args {
         ["config", "--get", _] => true,
         ["rev-parse", "--git-dir"] | ["rev-parse", "--git-path", _] | ["rev-parse", "--path-format=absolute", "--git-path", _] => true,
-        ["rev-parse", "--short", c] => full(c) && c.len() == 40,
-        ["show", spec] => full(spec) && spec.as_bytes().get(40) == Some(&b':'),
+        ["rev-parse", "--short", c] => full(c),
+        ["show", spec] => spec.split_once(':').is_some_and(|(c, _)| full(c)),
         _ => false,
     }
 }
 
 /// What git says of HEAD and abo's own refs, read from the files it keeps
 /// them in, each time anew. None, for git itself to say, where they are not
-/// plain there: packed, in another directory, missing, or kept otherwise.
+/// plain there: packed, in another directory, missing, or kept otherwise; or
+/// where a commit is asked for (`^{commit}`) and is not in a file of its own.
 fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
     let name = match args {
         ["rev-parse", "--verify", "-q", r] => r.trim_end_matches("^{commit}"),
@@ -183,14 +186,18 @@ fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
     } else if args[0] == "symbolic-ref" {
         return None;
     }
-    (matches!(held.len(), 40 | 64) && held.bytes().all(|b| b.is_ascii_hexdigit())).then(|| held + "\n")
+    if !matches!(held.len(), 40 | 64) || !held.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let there = || std::fs::metadata(git.join("objects").join(&held[..2]).join(&held[2..])).is_ok_and(|m| m.is_file() && m.len() > 0);
+    (!args.iter().any(|a| a.ends_with("^{commit}")) || there()).then(|| held.clone() + "\n")
 }
 
 /// What git holds at `spec`, `HEAD~1:corporate/x.pdf`, as bytes, as it holds
 /// them: a document is not text.
 pub fn git_bytes(dir: &Path, spec: &str) -> Result<Vec<u8>> {
-    // Kept as text, so only what is text.
-    if spec.ends_with(crate::log::PATH) && fixed(&["show", spec]) {
+    // Kept as text, so the log alone: a document is not text.
+    if spec.split_once(':').is_some_and(|(_, p)| p == crate::log::PATH) && fixed(&["show", spec]) {
         return git_in(dir, &["show", spec]).map(String::into_bytes);
     }
     let out = git().current_dir(dir).args(["show", spec]).output().context("running git")?;
@@ -414,6 +421,49 @@ impl Drop for Unstopped {
 
 #[cfg(test)]
 mod tests {
+    /// `read_ref` says what git says, or leaves it to git: on a branch with
+    /// no commit, with one, detached, packed, and where a ref's commit is gone.
+    #[test]
+    fn refs_read_as_git_says_them() {
+        let dir = std::env::temp_dir().join(format!("abo-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| super::git_env(&dir, args, &[]);
+        let alike = |read: usize| {
+            let mut n = 0;
+            for args in [
+                &["rev-parse", "HEAD"][..],
+                &["rev-parse", "--verify", "-q", "HEAD"],
+                &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+                &["rev-parse", "--verify", "-q", "refs/abo/last"],
+                &["rev-parse", "--verify", "-q", "refs/abo/last^{commit}"],
+                &["symbolic-ref", "-q", "HEAD"],
+                &["symbolic-ref", "-q", "--short", "HEAD"],
+            ] {
+                if let Some(said) = super::read_ref(&dir, args) {
+                    assert_eq!(Some(said), git(args).ok(), "{args:?}");
+                    n += 1;
+                }
+            }
+            assert_eq!(n, read);
+        };
+        git(&["init", "-q", "-b", "some/branch"]).unwrap();
+        alike(2);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "One"]).unwrap();
+        git(&["update-ref", "refs/abo/last", "HEAD"]).unwrap();
+        alike(7);
+        git(&["checkout", "-q", "--detach"]).unwrap();
+        alike(5);
+        git(&["checkout", "-q", "some/branch"]).unwrap();
+        git(&["pack-refs", "--all"]).unwrap();
+        alike(2);
+        // A ref whose commit a power cut lost: there, and no commit.
+        std::fs::create_dir_all(dir.join(".git/refs/abo")).unwrap();
+        std::fs::write(dir.join(".git/refs/abo/last"), format!("{}\n", "1".repeat(40))).unwrap();
+        assert!(super::read_ref(&dir, &["rev-parse", "--verify", "-q", "refs/abo/last^{commit}"]).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn slug() {
         assert_eq!(super::slug("Smith & Sons, LLC"), "smith-sons-llc");

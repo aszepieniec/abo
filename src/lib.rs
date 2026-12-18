@@ -87,7 +87,11 @@ fn installed(name: &str) -> bool {
 /// Where `name` is on PATH, the first a run of it would find.
 pub(crate) fn found(name: &str) -> Option<std::path::PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|f| f.is_file())
+    #[cfg(unix)]
+    let runs = |m: &std::fs::Metadata| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = |_: &std::fs::Metadata| true;
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && runs(&m)))
 }
 
 /// Fails on a missing required program; returns the optional ones that are
