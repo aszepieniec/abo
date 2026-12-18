@@ -48,6 +48,12 @@ an invoice, recording a payment, reverting, undoing — is an operation, and
 nothing else changes it. The corporate commands change only `corporate/`,
 which is outside the state (§10).
 
+**A change** is an operation given once: an id, the operation, and the books
+it was given on (§5.6). The log holds each id at most once.
+
+**A refusal** is a rule and the values that break it; **an offer** is a
+list of commands the books take (§5.7).
+
 **Each fact is held once.** A field of the state is one of two things:
 
 - an *input*: something said from outside that nothing else in the state
@@ -1033,7 +1039,7 @@ does, and that the books do not depend on the tree.
 | G-O3 | A declaration is removed exactly when nothing uses it, an account's when it has no account under it too, and nothing is declared under an account posted to but its accounts in commodities | I-A1, I-A2 | `an_account_is_removable_iff_unused`, `a_commodity_is_removable_iff_unused`, `declaring_under_a_posted_account_is_refused` |
 | G-O4 | A configuration key reads back as set; a key that names nothing is refused | I-C1, I-C2, I-C3, §5.2 | `a_key_set_reads_back`, `unknown_keys_are_refused` |
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
-| G-O6 | Changes sent at once are each made, one after another | §5 | `changes_at_once_are_each_made` |
+| G-O6 | Changes given at once, in one copy or several, are each made once or refused, one after another, whatever pushes are lost, late or sent again; what abo says became of one is so | §5.6 | `changes_at_once_are_each_made`, `a_change_is_in_the_log_once_or_refused` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
 | G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that replaying the log gives the state the live run gave, and the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
@@ -1043,7 +1049,9 @@ does, and that the books do not depend on the tree.
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
-| G-O16 | Every command abo suggests, in a message or its help, is written in backticks and reads as a command abo takes, its blanks filled in; one with no blank, offered in a refusal or a problem, is taken by the books it is offered for, each after those named before it | §5 | `every_command_abo_suggests_reads`, `what_a_refusal_offers_is_taken`, `what_a_refusal_offers_is_taken_whatever_was_moved` |
+| G-O16 | Every command abo offers is complete, with no blank; the books take each, after those named before it, and the last is the command refused, as given or with one value replaced, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a refusal's sentence | §5.7 | `every_command_abo_suggests_reads`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back` |
+| G-O18 | Each mend named for a setup abo refuses, run as written, leaves a setup abo takes | §8 | `the_mend_of_a_setup_mends_it` |
+| G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after | §5 | `killed_whole`, `a_change_made_is_never_said_to_have_failed` |
 | G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but for what follows an entry made before the move; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
 ### Whoever uses the pages
@@ -1055,9 +1063,9 @@ operations, each logged as the command that makes the same change.
 |---|---|---|---|
 | G-W1 | A form does what its operation does in the model: taken exactly when the model takes it, and then the files say the model's state; refused, the page names the model's rules, and nothing changes | §5 | `abo-web::the_web_is_the_model` |
 | G-W2 | Every page answers, whatever the books hold: none fails | §5 | `abo-web::every_page_answers` |
-| G-W3 | A form sent twice is done once, abo-web started anew between the two or not: the commit it makes names it, in a trailer `Form:` (§5.4) | §5 | `abo-web::a_form_sent_twice_changes_once`, `abo-web::a_form_sent_again_after_a_restart_is_made_once` |
+| G-W3 | A form sent twice is one change, abo-web started anew between the two or not: the change's id is the form's (§5.6) | §5.6 | `abo-web::a_form_sent_twice_changes_once`, `abo-web::a_form_sent_again_after_a_restart_is_made_once` |
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
-| G-W5 | What a form shows is its fields as its page fills them in, its words, and what its page says it acts on; a form with no field to fill in and nothing said of what it acts on shows its whole page. A form sent changes the books only where the same page, made as it is sent, holds a form that shows the same; else nothing changes, and the page says so. What else a list offers, the day, and notices are no part of what a form shows. Undo names the commit it takes back instead. One sent by a script that read no page is not compared | §5 | `abo-web::every_form_is_stamped_and_stands_while_what_it_shows_does`, `abo-web::a_form_on_what_has_changed_since_makes_nothing` |
+| G-W5 | A form is a change given on the books its page showed: it is made on the books as they are only where it replaces there what it would have replaced on those (§5.6) | §5.6 | `abo-web::every_form_names_the_books_it_shows`, `abo-web::a_form_on_what_has_changed_since_makes_nothing` |
 
 ### Messages, and checks of this document
 
@@ -1571,8 +1579,7 @@ books (`repo::lock`) ends the change:
   as it was before — a file moved aside put back, what was made where there
   was none taken out — with git's index and abo's last commit as they were,
   and abo says on stderr that it took the change back; or, in a clone, where
-  `refs/abo/sent` holds its commit, that `abo check` says whether the home
-  took it (§8).
+  `refs/abo/sent` holds its commit, that the change waits (§5.6).
 
 Git failing as a change is ended ends it no further: the record stays, and
 the next abo ends it. No file is taken out because git did not answer.
@@ -1584,9 +1591,15 @@ fails, a hook refusing it say, is taken back the same way at once. Where git's
 index is held by a git that is not abo's, the error names
 `.git/index.lock`, and the next abo tries again.
 
-git's index is never written in place: abo writes a copy, `abo-index` or
-`abo-staging` in `.git`, and renames it. A PDF written where the person
-names it is written beside and renamed. The tests kill abo at each git
+**Every file abo writes** is written beside its place, whole, and renamed
+into it, by one function: the books' files, git's index (`abo-index` or
+`abo-staging` in `.git`), the hook of a home, a PDF where the person names
+it. So a write stopped half way leaves the old file.
+
+**After the instant** nothing is a failure of the change. What abo then
+reads or writes, to word its answer or to end the change, can fail; abo says
+that the change is made, and then what failed.
+ The tests kill abo at each git
 command of a change, before it and after it, and look at what the next abo
 finds (`killed_whole`, in `tests/regressions.rs`); a command of git that
 only reads leaves the same before it and after it, and is killed before it.
@@ -1779,7 +1792,11 @@ the states after and before the last operation, `undo(after, before)`:
   did not send: undo takes it back, and, being the last operation, no
   invoice abo issued came after it.
 
-In the books, `abo undo` appends the line `abo undo` to the log. Replay
+`abo undo` is given with the id of the change it takes back, the last of the
+books it is given on, and is defined only where that change is the last. Given
+twice, or on books that have changed since, it takes back nothing else.
+
+In the books, it appends the line `abo undo <id>` to the log. Replay
 makes of it `undo(after, before)`, where `after` is the state the line
 above it left and `before` the state before that line. The line above may
 itself be an undo: undo of an undo is redo of what it took back, allowed
@@ -1797,7 +1814,7 @@ restore` appends no line (§8), so an undo right after one is refused.
 
 The log is the file `abo.log` at the books' root. Each change abo makes
 appends one line at its end, in the commit that makes the change; no line is
-changed or taken out after. A line is seven fields, separated by tabs:
+changed or taken out after. A line is eight fields, separated by tabs:
 
 | Field | What it holds |
 |---|---|
@@ -1807,7 +1824,11 @@ changed or taken out after. A line is seven fields, separated by tabs:
 | user | the gateway's user, where the change came through it; else empty |
 | before | the first 16 hex digits of the SHA-256 of the line above, without its newline; `-` on the first line |
 | file | the SHA-256 of the one file the line writes beside the state — a document filed, an invoice's or a credit note's PDF, the opening (§9) — else empty |
+| id | the change's id (§5.6) |
 | command | the command, as `command::shell` writes it, a newline in a word written `\n` |
+
+A line of seven fields, without the id, was written before changes had ids,
+and is read as a change of no id.
 
 **The command is written resolved**: every value the operation took that
 the CLI or a form read from the books or the day — a date, a default, a
@@ -1840,9 +1861,7 @@ holds one is not abo's (§8).
 **The commit.** Every commit abo makes appends one line to the log, or none
 where it changes no state (`abo restore`); its message is a subject, a blank
 line, and the command of the line it appends, the same text; then the
-gateway's user, where there is one, as git's trailer `Gateway-User:`, and
-the form of abo-web's that made it, as the trailer `Form:`: the form's
-one-time token, and a hash of what was sent with it.
+gateway's user, where there is one, as git's trailer `Gateway-User:`.
 `abo restore`'s message holds `abo restore`, then the line `The log's last
 line:` and the command of the log's last line. One function writes an
 operation as its command, another as its commit's subject; both the line
@@ -1954,6 +1973,132 @@ the invoice form under it, filled in from the template of the version in
 force today. Each invoice has **Issue again**, the form filled in from it.
 
 ---
+
+### 5.6 A change
+
+A **change** is a triple `c = (id, op, m₀)`:
+
+- `id`, 128 bits drawn at random, once: by a command as it is read, by a
+  page for each form it shows;
+- `op`, an operation, or several made as one (§5.4), written resolved: each
+  value not typed is read from `m₀`, and a field given the value it has in
+  `m₀` is left out;
+- `m₀`, the **books it is given on**: for a command, those its copy holds as
+  the command is read, before anything is fetched; for a form, those its
+  page showed.
+
+The state has **parts**: each entry; each statement; each account,
+commodity, price, document, payment option, comment; each field of a
+partner and of the configuration; each agreement; and, outside the state,
+each file under `corporate/` (§10). `R(op, m)`, what `op` **replaces** on
+`m`, is the set of the parts of `m` that `op` takes out or gives another
+value, each with the value it has in `m`. It is read off `m` and `op(m)`,
+by one function for every operation.
+
+`c` **applies** to books `m` where
+
+1. the log of `m` holds no line of `id`;
+2. `op` is defined on `m`; and
+3. `R(op, m) = R(op, m₀)`.
+
+It then gives `op(m)`, and its line, with its `id`, is the log's next. The id
+of an entry, the number of an invoice and its PDF are functions of `m`, made
+as the change is applied, and no part of `c`.
+
+Where 1 fails, the change is **made**: the log says so, and what it holds
+beside the id is compared with `op`: another operation under the id is
+refused. Where 2 fails, the change is refused with the operation's own
+violations. Where 3 fails it is refused with the parts that differ, each as
+it was in `m₀` and as it is in `m`.
+
+What follows, with no rule of its own:
+
+| Given | What the definition gives |
+|---|---|
+| A form sent twice | 1 fails the second time: made, and one line |
+| A form sent again with other fields | 1 fails and `op` differs: refused |
+| `abo undo` after a teammate's change | `op` names the change it takes back, not the last of `m`: 2 fails |
+| `abo unrecord` after a teammate's statement | `R` holds another statement: 3 fails |
+| `abo write-off 4`, 100.00 open in `m₀`, 400.00 in `m` | the amount is read from `m₀`: 100.00 is written off |
+| `abo pay 4` of 100.00, 40.00 paid by a teammate since | more than is open: 2 fails (I-P1) |
+| An address changed on a page, the tax number by a teammate | `op` holds the address alone, `R` the old address: both are made |
+| One address changed by both | `R` differs: 3 fails for the second |
+| A directory shown empty, removed, a document put in it since | `R` holds the document: 3 fails |
+| A bill beside a teammate's, another one | `R` is empty on both: made, with the next id |
+
+**Making it.** Books have one **home** (§8): the repository itself, or the bare
+one a clone follows. Let `t` be the books at the home's last commit. To make
+`c`:
+
+1. Read `t`. Where a commit of `c` on `t` is recorded already, go to 3 with
+   it: it was applied, and is not judged again. Where `c` does not apply to
+   `t`, `c` is **ended**: made, or refused.
+2. Commit `op(t)` on `t`'s commit. In a clone, record the commit as
+   `refs/abo/sent`.
+3. Move the home's branch from `t`'s commit to it: by the transaction of §5
+   in books that are their own home; by a push in a clone.
+   - Moved: `c` is made.
+   - Not moved, as the branch is no longer at `t`: go to 1.
+   - Refused for another reason, and every push of `c` so far answered: `c`
+     is refused, with the home's reason.
+   - Else, where an answer was not heard: `c` **waits**.
+
+A change that waits is kept in `refs/abo/sent`: `id` and `op` are the last
+line of that commit's log, the files it brings are in its tree, and its
+parent stands for `m₀`, as `R` was the same on it. The next command that
+changes the books, and the next page abo-web makes, takes the waiting change
+through the steps above before anything else, says what became of it, and goes
+on with its own. A command is refused while one waits and the home cannot be
+reached. No one is asked to give a command again to make a change that waits,
+and abo says so as it starts to wait: given again, it is another change,
+with another id.
+
+**It is made once at most.** The home's branch only moves forward (§8), from a
+commit to one after it. A commit of `c` on `t` is taken only while the branch
+is at `t`. If one is taken, every later `t` has `id` in its log, and 1 ends
+`c`. If the branch has moved on without it, that commit is never taken,
+however late it arrives. So of all the commits made for `c`, one at most is in
+the home's history; and a refusal by 2 or 3 is final, as it can come only
+where the branch has moved from where `c` was sent.
+
+**Stopped.** In books that are their own home a change never waits, as moving
+the branch is the instant itself: stopped before it, the change is not made
+(§5). In a clone, stopped before its commit is recorded, the same; stopped
+after, the change waits, sent or not. A waiting change is not withdrawn: it may be in the home
+already. It is made, and then undone. Where the home is gone for good, `git
+update-ref -d refs/abo/sent` drops it.
+
+`abo check` says whether a change waits, and makes nothing. `abo restore` and
+`abo upgrade` are no changes: done again, they change nothing more.
+
+### 5.7 A refusal, and what abo offers
+
+A **refusal** of `op` on `m` is a list of pairs: a rule, by its number, and
+the values that break it, as data — accounts, amounts, dates, entries by id.
+Its sentence is written from the pair, by the command line and by the pages
+each in its own words. No code reads a sentence.
+
+An **offer** is a list of commands `o₁ … oₙ`, with no blank in any, such that
+each is defined on the books the one before leaves, the first on `m`; and
+`oₙ` is
+
+- for a refusal, the command refused, as given or with one value replaced;
+- for a problem (§8), any command, after which the problem is gone.
+
+A rule may name candidates, from its values. Each is applied, in memory, and
+only an offer, so defined, is shown: `oₙ` too where a value is replaced, and
+`o₁ … oₙ₋₁`, "first", where it is the command as given. Where no candidate is an
+offer, the refusal is said alone, with its rule.
+
+| Refused | Shown after it |
+|---|---|
+| a posting to `Expenses:Genral` | the command with `Expenses:General` |
+| a posting in USD to an account holding EUR | `abo account add Assets:Bank:USD`, first |
+| `abo revert` of an entry a statement shows | `abo unrecord …`, first, where the statement is not in a closed period; else nothing |
+| a posting in a commodity not declared | nothing to run: its number of places is known to the person alone |
+
+Where a value is wanted that only the person knows, the refusal says which,
+and names the help of the command that takes it, `abo commodity add --help`.
 
 ## 6. What changes for workflows
 
@@ -2406,58 +2551,31 @@ So `git config abo.home self` is named to no clone of a bare home of
 abo's. `abo check` reads the home as a change does (step 1 below): a setup
 refused, or a home it cannot reach, is its first problem.
 
-A **change**, any command that commits, from the command line or the
-pages, is made in a clone so:
-1. abo reads the home's HEAD and `refs/abo/home` (`git ls-remote`), and
-   fetches the home's branch. Where the home cannot be reached, or is not
-   a bare home of abo's holding the branch the clone follows, the change
-   is refused.
-2. Where HEAD is the home's last commit, the change is made on it. Where
-   HEAD is behind it, abo brings HEAD forward to it, as a fast-forward,
-   and reads the books again; a command that goes by what the books hold,
-   not by what is typed (`abo unrecord`, `abo record --all`, `abo pay` and
-   `abo write-off` with no amount, `abo corporate rm` and `mv`), is then not
-   made, and is to be given again once they are looked at, as is `abo undo`;
-   a change not committed that git
-   would write over refuses the change, naming its files. Where HEAD holds
-   a commit the home does not, the change is refused, with the mend below.
-3. abo makes the change's commit in git's store alone, moves no ref of the
-   clone but `refs/abo/sent`, which names the commit, and pushes the commit
-   to the home's branch. The home takes it, and HEAD is moved to it; or
-   refuses it, and the change is not made, with the reason git gives. From
-   the record's writing (§5) until HEAD is moved, abo ignores Ctrl-C and the
-   signals a terminal or a shutdown sends.
-4. Where the push fails and no answer of the home was heard, the line
-   dropped say, the home's last commit says what became of the change. It is
-   **made** where that commit is the change's or comes after it; **not made**
-   where it is another than the one the change was made on, and does not come
-   after the change, as the home then takes the change no more; and **open**
-   where it is still the one the change was made on, as the push may yet
-   arrive. Open, the same commit is sent again: however often it arrives,
-   the home takes it once; refused, that says nothing of the first push, and
-   the home's last commit is read again. Where it stays open, abo says that
-   it is not known whether the change is made, and not to give the command
-   again;
-   `refs/abo/sent` keeps the commit, and the next command that changes the
-   books, or the next page, does this step again for it, says what became of
-   it, and makes no other change. `git update-ref -d refs/abo/sent` gives
-   the change up, where the home is gone for good.
+A change is made as §5.6 says. In a clone, what that takes of git is:
 
-A **read** in a clone by abo-web does steps 1, 2 and 4 first: each page
-shows the books as the home holds them. Where the home cannot be reached, or
-HEAD is not brought forward, the books are shown as the clone holds them,
-the reason said first, and take no change. The other
-commands that only read, `abo entries` say, read the clone as it is and
+1. **The home's last commit** is read by `git ls-remote`, with
+   `refs/abo/home`, and the home's branch fetched. Where the home cannot be
+   reached, or is not a bare home of abo's holding the branch the clone
+   follows, nothing is sent, and the change is refused.
+2. **HEAD is brought forward** to it, as a fast-forward, where it is behind. A
+   change not committed that git would write over refuses the change, naming
+   its files. Where HEAD holds a commit the home does not, the change is
+   refused, with the mend below.
+3. **The commit** is made in git's store alone, and no ref of the clone is
+   moved but `refs/abo/sent`, until the home takes it; HEAD is then moved to
+   it. From the record's writing (§5) until HEAD is moved, abo ignores Ctrl-C
+   and the signals a terminal or a shutdown sends.
+
+A **read** in a clone by abo-web does 1 and 2 first, and takes a waiting
+change through §5.6: each page shows the books as the home holds them. Where
+the home cannot be reached, or HEAD is not brought forward, the books are
+shown as the clone holds them, the reason said first, and take no change. The
+other commands that only read, `abo entries` say, read the clone as it is and
 fetch nothing.
 
-`abo check` in a clone does step 1, and brings nothing forward: it fails
-where HEAD is not the home's last commit, and where the home cannot be
-reached, and says which. Behind the home, it says by how many commits; after
-a push whose answer was not heard, whether the change is made.
-
-A change is of the books as they were read for it. Where HEAD has moved
-since, or step 2 moves it, the change is not made, and is to be made again:
-its ids, its numbers and the files it writes are of books gone by.
+`abo check` in a clone does 1, and brings nothing forward: it fails where HEAD
+is not the home's last commit, where the home cannot be reached, and where a
+change waits, and says which; behind the home, by how many commits.
 
 **The books' branch** is the branch recorded, in books that are their own
 home, and the branch the home holds, in a clone. On another branch abo
@@ -2466,8 +2584,7 @@ no form, and says why on each page.
 
 Books that are their own home fetch and push nothing; where their branch
 has an upstream, a change reads whether it holds `refs/abo/home`, and
-where it cannot be reached, goes on. `abo undo` brought
-forward takes nothing back, and names the change that is now the last.
+where it cannot be reached, goes on.
 
 **What a home takes.** A repository abo installs its hook in runs `abo
 receive` before each push (`pre-receive`). Books that are their own home
@@ -2687,8 +2804,10 @@ rule-version switches are gone.
 - abo alone killed with SIGKILL, and a git it had started moving HEAD more
   than a tenth of a second later: the next abo has taken the change back by
   then. `abo check` says so, and `abo restore` mends it.
-- A form sent twice, with abo-web started anew between the two, goes to the
-  Log the second time; the form for a download link then makes a second link.
+- The form for a download link, which changes no books, sent twice makes a
+  second link.
+- A command given twice is two changes. Only a bill is held to be the same as
+  one booked already (N8).
 
 ---
 
