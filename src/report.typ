@@ -39,13 +39,13 @@
     stroke: none,
     column-gutter: 1.2em,
     inset: (x: 0pt, y: 3.5pt),
-    align: (left, left, right),
-    ..s.lines.map(l => (
-      [#l.label],
+    align: (left, right),
+    ..s.lines.map(l => (l,) + l.at("parts", default: ()).map(p => p + (part: true))).flatten().map(l => (
+      if l.at("part", default: false) [#h(1em)#l.label] else [#l.label],
       if l.at("home", default: ()).len() > 0 [#money(l.amounts) (#money(l.home))] else { money(l.amounts) },
     )).flatten(),
     ..if s.total.len() > 0 {
-      (table.hline(stroke: 0.5pt), [], [Total], text(weight: "bold", money(s.total)))
+      (table.hline(stroke: 0.5pt), [Total], text(weight: "bold", money(s.total)))
     } else { () },
   )
   #v(0.7cm)

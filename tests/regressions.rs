@@ -8482,3 +8482,38 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
     refused(&dir, &["price", "remove", "2027-01-02", "USD"], "N14");
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+/// What is held gained 5000 on BTC and lost 1000 on USD: said as 4000 alone.
+/// Each commodity's part is under the sum; and where they come to nought,
+/// the line and its parts are there all the same.
+#[test]
+fn what_is_not_realised_is_said_by_commodity() {
+    let dir = books("not-realised-by-commodity", &["--vat", "none"]);
+    for (c, places) in [("BTC", "8"), ("USD", "2")] {
+        ok(&dir, &["commodity", "add", c, places]);
+        ok(&dir, &["account", "add", &format!("Assets:Bank:{c}")]);
+    }
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Capital", "Assets:Bank 100000 EUR", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Buy BTC", "Assets:Bank:BTC 0.1 BTC @@ 5000 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Buy USD", "Assets:Bank:USD 10000 USD @@ 9000 EUR", "Assets:Bank"]);
+    ok(&dir, &["price", "add", "2026-06-01", "BTC", "100000 EUR"]);
+    ok(&dir, &["price", "add", "2026-06-01", "USD", "0.80 EUR"]);
+    ok(&dir, &["price", "add", "2026-07-01", "USD", "0.40 EUR"]);
+    let read = |day: &str| {
+        let bs = ok(&dir, &["bs", day]);
+        assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
+        let lines: Vec<String> = bs.lines().skip_while(|l| !l.contains("not realised")).take(3).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        lines.join("; ")
+    };
+    assert_eq!(read("2026-06-30"), "Exchange differences not realised 4 000.00 EUR; BTC 5 000.00 EUR; USD -1 000.00 EUR");
+    assert_eq!(read("2026-07-31"), "Exchange differences not realised 0.00 EUR; BTC 5 000.00 EUR; USD -5 000.00 EUR");
+    // On the PDF too; and its total beside the word, not on a row of its own.
+    if Command::new("typst").arg("--version").output().is_err() || Command::new("pdftotext").arg("-v").output().is_err() {
+        return;
+    }
+    let pdf = dir.join("../bs.pdf");
+    ok(&dir, &["bs", "2026-06-30", "--pdf", pdf.to_str().unwrap()]);
+    let o = Command::new("pdftotext").args(["-layout", pdf.to_str().unwrap(), "-"]).output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; ");
+    assert!(text.contains("not realised 4 000.00 EUR; BTC 5 000.00 EUR; USD -1 000.00 EUR; Total 104 000.00 EUR"), "{text}");
+}

@@ -1071,6 +1071,9 @@ pub(crate) fn statement(
             }
             for l in &section.lines {
                 out += &format!("  {:<49} {:>16}\n", l.label, l.shown());
+                for p in &l.parts {
+                    out += &format!("    {:<47} {:>16}\n", p.label, p.shown());
+                }
             }
             if !section.total.is_empty() {
                 out += &format!("  {:<49} {:>16}\n", "", money(&section.total));

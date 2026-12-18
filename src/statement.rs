@@ -19,11 +19,14 @@ pub struct Line {
     /// latest price, or at cost where there is no price.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub home: Vec<Amount>,
+    /// What it is the sum of, where that is said under it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Line>,
 }
 
 impl Line {
     pub fn new(label: impl Into<String>, amounts: Vec<Amount>) -> Line {
-        Line { label: label.into(), amounts, home: vec![] }
+        Line { label: label.into(), amounts, home: vec![], parts: vec![] }
     }
 
     /// Its figures as a person reads them: `2565.00 USD (2385.45 EUR)`.
@@ -176,13 +179,14 @@ pub fn valued(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, Bag
     Ok(reread(s, query, extra)?.0)
 }
 
-/// `valued`, and what is held or owed at a price comes to not realised:
+/// `valued`, and what is held or owed at a price comes to not realised, by
+/// the commodity held or owed, in the company's currency:
 /// each such line's value less its cost, the one price its line is at
 /// found once, for both (MODEL.md §5.2). Its cost abo's share of its lots',
 /// moved by as much as hledger's cost of it, `-B`, differs from abo's
 /// reading of its postings' costs: where hledger reads an entry at another
 /// cost, the difference is of hledger's cost (MODEL.md §8).
-fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, Bag)>, Decimal)> {
+fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, Bag)>, Bag)> {
     let home = s.books.config.company.currency.clone();
     let with = |more: &[&str]| -> Result<BTreeMap<String, Bag>> {
         let mut args: Vec<&str> = extra.to_vec();
@@ -287,7 +291,7 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
         let home_of = |m: &BTreeMap<String, Bag>| m.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default();
         (home_of(&at_cost) - home_of(&own)) - (home_of(&read_cost) - home_of(&read))
     };
-    let mut open = Decimal::ZERO;
+    let mut open = Bag::new();
     // Of those, income, expenses and equity at what they cost, else at the
     // price of their day, as abo values its own.
     let then = format!("--value=then,{home}");
@@ -298,7 +302,11 @@ fn reread(s: &Store, query: &str, extra: &[&str]) -> Result<(Vec<(String, Bag, B
             let valued = match crate::model::class(a) {
                 "Assets" | "Liabilities" if priced(a) => {
                     if let Some(cost) = lots_cost(a, bag) {
-                        open += at_price.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default() - cost - reread(a);
+                        // An account of abo's holds one commodity alone (N12).
+                        // ponytail: one holding several is under all their codes; a price for each would part them
+                        let of: Vec<&str> = bag.iter().filter(|(c, q)| **c != home && !q.is_zero()).map(|(c, _)| c.as_str()).collect();
+                        let of = if of.is_empty() { home.clone() } else { of.join(", ") };
+                        *open.entry(of).or_default() += at_price.get(a).and_then(|b| b.get(&home)).copied().unwrap_or_default() - cost - reread(a);
                     }
                     at_price.get(a).cloned()
                 }
@@ -631,12 +639,15 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     let home = s.books.config.company.currency.clone();
     // Each line at a price less its cost, of hledger's cost where it reads
     // an entry at another (`reread`).
-    if !crate::model::round(open, s.books.places(&home)).is_zero() {
-        let bag: Bag = [(home.clone(), open)].into();
-        add(&mut equity_total, &bag, Decimal::ONE);
-        equity.lines.push(Line::new(NOT_REALISED, amounts(&s.books, &bag)));
-    } else {
-        *equity_total.entry(home.clone()).or_default() += open;
+    let in_home = |q: Decimal| amounts(&s.books, &[(home.clone(), q)].into());
+    let nil = |q: Decimal| crate::model::round(q, s.books.places(&home)).is_zero();
+    let total: Decimal = open.values().sum();
+    *equity_total.entry(home.clone()).or_default() += total;
+    // Each commodity's under it: a gain on one and a loss on another may come
+    // to nought, and are said all the same.
+    let parts: Vec<Line> = open.iter().filter(|(_, q)| !nil(**q)).map(|(c, q)| Line::new(c, in_home(*q))).collect();
+    if !nil(total) || !parts.is_empty() {
+        equity.lines.push(Line { parts, ..Line::new(NOT_REALISED, in_home(total)) });
     }
 
     // Profit that has not been closed into equity is still equity. Without

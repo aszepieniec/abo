@@ -1695,7 +1695,8 @@ holding less than nought of a commodity, more given out than it held.
 What a commodity given out fetched less what it cost is an exchange
 difference realised: income on the P&L, part of net income on the balance
 sheet. What is held or owed still, at the latest price less its cost, is
-the balance sheet's exchange differences not realised; with no price, it
+the balance sheet's exchange differences not realised, one sum with each
+commodity's part of it under it; with no price, it
 is at its cost. Income, expenses and equity in another commodity are at
 what they cost, or the price of their day, as they were booked; on an
 entry reverted and what reverts it, at what the entry was booked at, on
@@ -2672,9 +2673,8 @@ rule-version switches are gone.
 
 **Limits.** What abo does not do, and someone using it may meet:
 
-- A balance sheet gives what is gained on exchange and not realised as one
-  figure, and an account holding a commodity of no known cost beside another
-  at its value.
+- An account holding a commodity of no known cost beside another is on a
+  balance sheet at its value.
 - The correction of an invoice ticks every payment option of the name the
   invoice printed, two where two have one name.
 - The invoice form filled in again from another version of the agreement
