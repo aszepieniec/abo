@@ -52,9 +52,8 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Cmd::Init { .. } => None,
         _ => repo::books_root(&here).ok().flatten().map(|root| repo::lock(&root, true)).transpose()?,
     };
-    // A change is made on the home's last commit (MODEL.md §8): fetched,
-    // and brought forward to it, before the books are read for it.
     let reads = matches!(cli.cmd, Cmd::Init { .. } | Cmd::Check | Cmd::Log { .. } | Cmd::Balance { .. } | Cmd::Pl { .. } | Cmd::Bs { .. } | Cmd::Invoices { .. } | Cmd::Bills { .. } | Cmd::Entries { .. } | Cmd::Comments { .. } | Cmd::Register { .. });
+    let mut clone = None;
     if !reads {
         if let Some(root) = repo::books_root(&here).ok().flatten() {
             // `abo upgrade` makes books that follow no home their own (§8).
@@ -62,24 +61,26 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 let branch = repo::git_in(&root, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
                 crate::home::own(&root, branch.as_deref().map(str::trim));
             }
-            // `abo upgrade` reads no home: it refuses a clone, naming the
-            // home, which a clone made its own home is then upgraded for.
-            if !matches!(cli.cmd, Cmd::Upgrade) {
-                // What is changed, or how much, is what the books say: the
-                // last statement, all that is open, all a directory holds.
-                // `abo undo` says so itself, naming what it would take back.
-                let by_the_books = match &cli.cmd {
-                    Cmd::Unrecord { .. } | Cmd::Pay { amount: None, .. } | Cmd::WriteOff { amount: None, .. } | Cmd::Record { all: true, .. } => true,
-                    Cmd::Corporate { change } => matches!(change, Some(CorporateCmd::Rm { .. } | CorporateCmd::Mv { .. })),
-                    _ => false,
-                };
-                crate::home::synced(&root, by_the_books)?;
-            } else if crate::home::is_own(&root) {
+            if matches!(cli.cmd, Cmd::Upgrade) && crate::home::is_own(&root) {
                 crate::home::setup(&root).map_err(anyhow::Error::msg)?;
+            }
+            if !matches!(cli.cmd, Cmd::Upgrade) && !crate::home::is_own(&root) {
+                clone = Some((repo::head(&root), root));
             }
         }
     }
 
+    let r = act(cli, here);
+    if let (Some((head, root)), Err(e)) = (clone, &r) {
+        if !e.is::<crate::home::NotTaken>() {
+            crate::making::behind(&root, &head);
+        }
+    }
+    r
+}
+
+/// The command itself, the books held.
+fn act(cli: Cli, here: PathBuf) -> Result<()> {
     match cli.cmd {
         Cmd::Init { name, flags } => {
             // `abo init Test LLC` is one name, its words one space apart.
@@ -689,9 +690,12 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                     .join("\n")
             })
         }
-        Cmd::Undo => {
+        Cmd::Undo { change } => {
             let mut s = Store::open(&here)?;
-            let commit = s.undo()?;
+            let commit = match &change {
+                Some(name) => s.undo_of(name)?,
+                None => s.undo()?,
+            };
             // As the log says it now: its last line's.
             let said = s.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
@@ -1092,8 +1096,8 @@ pub(crate) fn statement(
 /// Operations as one change logged as one command (`Store::change_as`),
 /// each said as done.
 pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)], argv: Vec<String>, json: bool) -> Result<()> {
-    let before = s.books.entries.len();
     let (commit, what) = s.change_as(ops, also, argv)?;
+    let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     // The entries it made: the first as `entry`, as a change of one says it.
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
     let warnings = commit.as_ref().map(|_| cautions(&s.books, ops, entries.last().copied())).unwrap_or_default();
@@ -1210,8 +1214,8 @@ fn pdf(src: Option<&std::path::Path>, date: model::Date, number: &str, of: model
 }
 
 pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: bool) -> Result<()> {
-    let before = s.books.entries.len();
     let commit = s.change(op, also)?;
+    let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     // As the log has it, which is the commit's subject.
     let what = s.whats().last().cloned().unwrap_or_default();
     let what = what.as_str();
@@ -1403,13 +1407,11 @@ fn currency_meant(s: &Store) -> Option<String> {
 fn mending(s: &Store) -> String {
     // The books' setup, or how they stand to their home: abo changes
     // nothing until it is mended, as the first problem says.
-    if let Some(why) = s.apart() {
-        // Merely behind, the next change brings them forward itself.
-        // As a change sent and not settled: the next change settles it.
-        if why.starts_with("these books are behind") || why.contains(", is not settled: ") {
-            return "To mend them: as it says".into();
-        }
+    if s.apart().is_some() {
         return "To mend them, first:\n  the first, as it says: abo makes no change until then".into();
+    }
+    if s.behind && s.problems.len() == 1 {
+        return "To mend them: as it says".into();
     }
     // Changes abo did not make come first: abo changes nothing while they
     // are there, so no abo command is a way out of them.
@@ -1423,7 +1425,7 @@ fn mending(s: &Store) -> String {
     }
     let mut how: Vec<String> = vec![];
     let broken = model::check(&s.books);
-    let mut by_hand = s.problems.len();
+    let mut by_hand = s.problems.len() - usize::from(s.behind);
     // The receivable or payable a VAT account, as a setting says: set to
     // another, of its kind and no VAT account, where that runs; what it
     // breaks besides, an invoice's postings to both, is mended with it.

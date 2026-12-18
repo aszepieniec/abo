@@ -185,7 +185,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         bail!("{OPENING} is there already; move it out of the books first");
     }
     let what = "Give the books a log";
-    let msg = crate::store::message(what, &[(&argv, what)]);
+    let msg = crate::store::message(what, &argv, repo::user().as_deref());
     // The commit made in git's store alone, the hand journal in it, then
     // HEAD and abo's last commit moved to it at once: stopped before, the
     // books are as they were; after, the commit holds the whole upgrade.

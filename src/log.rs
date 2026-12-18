@@ -28,6 +28,12 @@ pub struct Line {
     pub command: String,
 }
 
+/// Whether the command of these words is an undo: of the change above it, by
+/// its name, or, in a line from before ids, by none.
+pub fn undoes(argv: &[String]) -> bool {
+    argv.len() <= 2 && argv.first().is_some_and(|a| a == "undo")
+}
+
 /// An id for a change, drawn at random: 128 bits, as 32 hex digits.
 pub fn drawn() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
@@ -60,6 +66,12 @@ impl Line {
     /// The command's words, `abo` left off.
     pub fn argv(&self) -> Option<Vec<String>> {
         crate::command::unshell(&self.command)
+    }
+
+    /// What an undo of it names it by: its id; a line from before ids, its
+    /// hash, as the line below it holds.
+    pub fn name(&self) -> String {
+        self.id.clone().unwrap_or_else(|| hash(&self.text()))
     }
 
     /// Who wrote it and when, as a comment it adds is signed.
@@ -207,23 +219,22 @@ impl Replayed {
             false => format!("Open the books for {}", books.config.company.name),
         };
         let mut r = Replayed { books, before: None, whats: vec![what], read: 1, stopped: None };
-        r.on(&lines[1..], 1);
+        r.on(&lines, 1);
         if r.stopped.is_none() {
             r.stopped = stopped;
         }
         Ok(r)
     }
 
-    /// `lines`, the log's from its line `from` (from 0), applied in turn,
-    /// up to the first that cannot be.
+    /// The log's `lines` from its line `from` (from 0) on applied in turn, up
+    /// to the first that cannot be.
     pub fn on(&mut self, lines: &[Line], from: usize) {
-        for (k, l) in lines.iter().enumerate() {
-            let i = from + k;
+        for (i, l) in lines.iter().enumerate().skip(from) {
             let at = |e: String| format!("{PATH}:{}: {e}", i + 1);
             // The state before this line is kept where the next line takes
             // it back, and for the last: what an undo of it goes back to.
-            let keep = lines.get(k + 1).is_none_or(|n| n.argv().is_some_and(|a| a == ["undo"]));
-            match self.step(l, keep) {
+            let keep = lines.get(i + 1).is_none_or(|n| n.argv().is_some_and(|a| undoes(&a)));
+            match self.step(l, &lines[i - 1], keep) {
                 Ok(()) => self.read = i + 1,
                 Err(e) => {
                     self.stopped = Some(at(e));
@@ -233,10 +244,14 @@ impl Replayed {
         }
     }
 
-    /// Line `l` applied: its operations, or, an undo, `undo(after, before)`.
-    fn step(&mut self, l: &Line, keep: bool) -> Result<(), String> {
+    /// Line `l`, below `above`, applied: its operations, or, an undo,
+    /// `undo(after, before)`.
+    fn step(&mut self, l: &Line, above: &Line, keep: bool) -> Result<(), String> {
         let argv = l.argv().ok_or("not a command")?;
-        if argv == ["undo"] {
+        if undoes(&argv) {
+            if argv.get(1).is_some_and(|n| *n != above.name()) {
+                return Err("an undo of a change that is not the one above it".into());
+            }
             let back = self.before.take().ok_or("an undo with no change above it to take back")?;
             let n = model::undo(&self.books, &back)?;
             // Undo of this undo: the state it took back.

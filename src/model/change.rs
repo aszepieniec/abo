@@ -302,10 +302,7 @@ mod tests {
                     continue;
                 }
                 Event::Next { copy } => (copy.index(3), None),
-                Event::Again { which } if given.is_empty() => {
-                    let _ = which;
-                    continue;
-                }
+                Event::Again { .. } if given.is_empty() => continue,
                 Event::Again { which } => {
                     let (copy, c) = &given[which.index(given.len())];
                     (*copy, Some(c.clone()))

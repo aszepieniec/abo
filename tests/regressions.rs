@@ -7694,16 +7694,16 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
         let mut c = abo(&dir, &["check"]);
         // A clone stopped once its home took the change is behind it:
         // said so, with the change, and the mend named brings it in.
-        if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains(", is not settled: ") {
+        if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains("whose answer was not heard, waits") {
             let said = String::from_utf8_lossy(&c.stdout).into_owned();
             assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
             assert_eq!(log(&dir), was, "{at}: check changed the books");
             git(&dir, &["pull", "-q", "--ff-only", "origin", "master"]);
             c = abo(&dir, &["check"]);
         }
-        // Killed once sent, before its answer: not settled, said so,
-        // and settled by the next change, below.
-        let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains(", is not settled: ");
+        // Killed once sent, before its answer: it waits, said so, and the
+        // next change makes it first, below.
+        let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains("whose answer was not heard, waits");
         if unsettled {
             assert!(err(&c).contains("the books hold 1 problem") && String::from_utf8_lossy(&c.stdout).contains("To mend them: as it says"), "{at}\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
         } else {
@@ -7714,23 +7714,16 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
         assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
         if o.status.success() {
             assert_eq!(now, was + 1, "{at}: said made");
-        } else if !all && !err(&o).contains("is made") && !err(&o).contains("not known") {
+        } else if !all && !err(&o).contains("is made") && !err(&o).contains("waits") {
             assert_eq!(now, was, "{at}: said not made");
         }
         for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
             assert!(!dir.join(f).exists(), "{at}: {f} left");
         }
-        // Not settled, the next change says what became of the one
-        // sent, and does nothing else: given again, it is made.
-        if unsettled {
-            let n = abo(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-            assert!(!n.status.success() && (err(&n).contains("is made") || err(&n).contains("not made")), "{at}: {}", err(&n));
-        }
         ok(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-        // Not settled, the change sent is made first, or not: one line
-        // more or two.
+        // The change that waits is made first: two lines more.
         let then = log(&dir);
-        assert!(then == now + 1 || unsettled && then == was + 2, "{at}: {now} lines, then {then}");
+        assert!(then == now + 1 && !unsettled || unsettled && then == was + 2, "{at}: {now} lines, then {then}");
         if unsettled {
             let c = abo(&dir, &["check"]);
             assert!(c.status.success(), "{at}: not settled by the next change\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
@@ -7856,15 +7849,12 @@ fn a_change_the_home_took_unheard_is_not_made_twice() {
     let refs: usize = String::from_utf8_lossy(&refs.stdout).trim().parse().unwrap();
     std::fs::write(&cut, refs.to_string()).unwrap();
     let args = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
-    let said = refused(&c, &args, "whether it took the change is not known");
-    assert!(!said.contains("Run the command again"), "{said}");
+    let said = refused(&c, &args, "was not heard to take \"Book Rent\"");
+    assert!(said.contains("Do not give it again") && !said.contains("un the command again"), "{said}");
     std::fs::remove_file(&cut).unwrap();
-    // Given again all the same: it is made already, and said so.
-    refused(&c, &args, "\"Book Rent\" is made");
+    let next = abo(&c, &["account", "add", "Expenses:Car"]);
+    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, whose answer was not heard then, is made"), "{}", err(&next));
     assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 1);
-    // Once more on purpose: made.
-    ok(&c, &args);
-    assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 2);
 }
 
 /// Closed through a day to come, the books took nothing of today's, and the
@@ -8053,74 +8043,103 @@ fn a_push_lost_is_sent_again() {
     assert!(ok(&c, &["check"]).contains("No problems"));
 }
 
-/// The home not holding a change yet was taken for its not being made: the
-/// push landed late, and the command given again was booked twice.
-#[cfg(unix)]
+/// A push whose answer is not heard may yet land: the change waits, is said
+/// neither made nor not made, and is made once (abo's swarm round 24).
 #[test]
 fn a_push_that_lands_late_is_made_once() {
     let (h, c, lost) = over_a_bad_line("r24-late");
     std::fs::write(&lost, "").unwrap();
-    let said = refused(&c, &RENT, "whether it took the change is not known");
-    assert!(!said.contains("is not made"), "{said}");
-    // Neither check nor a command says it is not made while it may be.
+    let said = refused(&c, &RENT, "waits");
+    assert!(!said.contains("\"Book Rent\" is not made"), "{said}");
     let said = checked(&c);
-    assert!(said.contains("not settled") && said.contains("Book Rent"), "{said}");
-    refused(&c, &["post", "--date", "2027-02-01", "--desc", "Typo", "Expenses:Generl 1", "Assets:Bank"], "not settled");
+    assert!(said.contains("waits") && said.contains("Book Rent"), "{said}");
+    // Nor is another change made before it.
+    refused(&c, &["account", "add", "Expenses:Car"], "waits");
     // The push lands now.
     git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
     std::fs::remove_file(&lost).unwrap();
-    refused(&c, &RENT, "\"Book Rent\" is made");
+    let next = abo(&c, &["account", "add", "Expenses:Car"]);
+    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, whose answer was not heard then, is made"), "{}", err(&next));
     assert_eq!(rents(&h), 1);
     assert!(ok(&c, &["check"]).contains("No problems"));
+    // Typed again, it is another.
     ok(&c, &RENT);
     assert_eq!(rents(&h), 2);
 }
 
-/// What a change came to is said once the home is heard again, whatever was
-/// done in between; check was silent on it behind the home, and after a pull.
-#[cfg(unix)]
+/// A change whose answer was not heard is made by the next command, on the
+/// books as their home then holds them, or refused for what it would replace
+/// there, and which is said (MODEL.md §5.6).
 #[test]
 fn what_became_of_a_change_not_heard_is_said() {
     let (h, c, lost) = over_a_bad_line("r24-fate");
     let other = clone_of(&h, "other", false);
-    let unheard = || {
+    ok(&c, &["account", "add", "Expenses:Car"]);
+    ok(&c, &["partner", "add", "acme", "--name", "Acme", "--address", "Old Road 1"]);
+    let unheard = |args: &[&str]| {
         std::fs::write(&lost, "").unwrap();
-        refused(&c, &RENT, "not known");
+        refused(&c, args, "waits");
         std::fs::remove_file(&lost).unwrap();
     };
-    // The home moved on without it: never to be taken.
-    unheard();
+    let next = |what: &str| {
+        let o = abo(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"]);
+        assert!(o.status.success() && err(&o).contains(what), "{what}: {}", err(&o));
+        assert!(ok(&c, &["check"]).contains("No problems"));
+    };
+    // Where the home never moved; where it moved on without it.
+    unheard(&RENT);
+    next("\"Book Rent\", given before, whose answer was not heard then, is made: ");
+    assert_eq!(rents(&h), 1);
+    unheard(&RENT);
     post(&other, "One");
     let said = checked(&c);
-    assert!(said.contains("behind their home") && said.contains("\"Book Rent\" is not made"), "{said}");
-    // Said, it is settled: given again, it is made.
-    ok(&c, &RENT);
-    assert_eq!(rents(&h), 1);
-    // As much where the next command, or a check after a pull, says it.
-    for pulled in [false, true] {
-        unheard();
-        post(&other, "Two");
-        if pulled {
-            git(&c, &["pull", "-q", "--ff-only"]);
-            let said = checked(&c);
-            assert!(said.contains("\"Book Rent\" is not made") && said.contains("No problems"), "{said}");
-        } else {
-            refused(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"], "\"Book Rent\" is not made");
-        }
-        assert_eq!(rents(&h), 1);
-    }
+    assert!(said.contains("\"Book Rent\"") && said.contains("waits"), "{said}");
+    next("\"Book Rent\", given before, whose answer was not heard then, is made now");
+    assert_eq!(rents(&h), 2);
     // Made, and pulled before anything said so.
-    unheard();
+    unheard(&RENT);
     git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
     git(&c, &["pull", "-q", "--ff-only"]);
     let said = checked(&c);
-    assert!(said.contains("\"Book Rent\" is made") && said.contains("No problems"), "{said}");
+    assert!(said.contains("\"Book Rent\"") && said.contains("is made") && said.contains("No problems"), "{said}");
     assert!(!checked(&c).contains("Book Rent"));
-    // Sent again by the next command, where the home never moved.
-    unheard();
-    refused(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"], "\"Book Rent\" is made");
     assert_eq!(rents(&h), 3);
-    assert!(ok(&c, &["check"]).contains("No problems"));
+    // What can no longer be, and what would replace another's: not made.
+    unheard(&["account", "remove", "Expenses:Car"]);
+    ok(&other, &["post", "--date", "2027-01-05", "--desc", "Taxi", "Expenses:Car 1", "Assets:Bank"]);
+    next("given before, is not made: ");
+    unheard(&["partner", "edit", "acme", "--address", "Mine 2"]);
+    ok(&other, &["partner", "edit", "acme", "--address", "Theirs 3"]);
+    next("given before, is not made: the books changed since this was given, in what it replaces");
+    assert!(ok(&c, &["partner", "list", "--json"]).contains("Theirs 3"));
+}
+
+/// Whatever the change brings, its files come with it as it is made later:
+/// an invoice with the number and the PDF it then has, a scan, a corporate
+/// document.
+#[test]
+fn a_change_that_waits_is_made_with_its_files() {
+    let (h, c, lost) = over_a_bad_line("waits-files");
+    let other = clone_of(&h, "other", false);
+    let scan = h.with_extension("pdf");
+    std::fs::write(&scan, "%PDF-1.4\nscan\n%%EOF\n").unwrap();
+    let scan = scan.to_str().unwrap();
+    let invoice = ["invoice", "--to", "C", "--item", "1|10.00|x", "--date", "2027-01-05"];
+    let scanned = format!("--scan={scan}");
+    for args in [&invoice[..], &["bill", "--date", "2027-01-06", "--desc", "Chair", "--issuer", "Shop", &scanned, "Expenses:General 7", "Liabilities:Payable"], &["corporate", "add", scan, "corporate"], &["corporate", "mkdir", "corporate/minutes"]] {
+        std::fs::write(&lost, "").unwrap();
+        refused(&c, args, "waits");
+        std::fs::remove_file(&lost).unwrap();
+        // Another's, of the number the first would have had.
+        ok(&other, &["invoice", "--to", "D", "--item", "1|20.00|y", "--date", "2027-01-05"]);
+        let lines = read(&other, "abo.log").lines().count();
+        let o = abo(&c, &["post", "--date", "2027-01-07", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"]);
+        assert!(o.status.success() && err(&o).contains("is made now"), "{args:?}: {}", err(&o));
+        assert_eq!(read(&c, "abo.log").lines().count(), lines + 2, "{args:?}");
+        assert!(ok(&c, &["check"]).contains("No problems"), "{args:?}");
+    }
+    assert!(c.join(format!("corporate/{}", Path::new(scan).file_name().unwrap().to_str().unwrap())).is_file());
+    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
 }
 
 /// A home that refuses for good, by a hook here or a line it never opens,
@@ -8266,34 +8285,49 @@ fn an_undo_not_made_names_what_is_now_the_last_change() {
         let (a, b, down) = dropping(&format!("r25-undo-{check}"));
         post(&a, "Wrong");
         std::fs::write(&down, "").unwrap();
-        refused(&a, &["undo"], "is not known");
+        refused(&a, &["undo"], "waits");
         std::fs::remove_file(&down).unwrap();
         post(&b, "Theirs");
-        let said = if check { checked(&a) } else { refused(&a, &["undo"], "is not made") };
-        assert!(said.contains("\"Take back: Book Wrong\" is not made") && said.contains("the last \"Book Theirs\""), "{said}");
+        if check {
+            assert!(checked(&a).contains("waits"));
+        }
+        let next = abo(&a, &["account", "add", "Expenses:Car"]);
+        let said = err(&next);
+        assert!(next.status.success() && said.contains("\"Take back: Book Wrong\", given before, is not made") && said.contains("is now \"Book Theirs\""), "{said}");
+        assert!(read(&a, "journal/2027.journal").contains("Theirs"));
     }
 }
 
-/// A command that goes by what the books hold was made on a teammate's
-/// change nobody here had seen: a write-off of 400.00 where 100.00 was open.
+/// A change is made beside another's that the clone has not seen, whatever
+/// it reads from the books; and refused, naming it, where it would replace
+/// what the other put there (MODEL.md §5.6).
 #[test]
-fn what_goes_by_the_books_is_not_made_on_books_unseen() {
+fn a_change_is_made_beside_anothers_and_replaces_none_unseen() {
     let seed = books("r25-unseen", &["--vat", "none"]);
     ok(&seed, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 400", "Liabilities:Payable"]);
     ok(&seed, &["corporate", "mkdir", "corporate/old"]);
     let h = bare_home(&seed);
     let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    for args in [&["write-off", "1", "--to", "Expenses:General"][..], &["pay", "1"], &["unrecord"], &["record", "--all", "--balance", "0"], &["corporate", "rm", "corporate/old"], &["corporate", "mv", "corporate/old", "corporate/new"]] {
+    for args in [&["write-off", "1", "--to", "Expenses:General"][..], &["corporate", "mv", "corporate/old", "corporate/new"], &["account", "add", "Expenses:Car"]] {
         post(&b, "Theirs");
         let lines = read(&b, "abo.log").lines().count();
-        let said = refused(&a, args, "not made");
-        assert!(said.contains("brought forward") && said.contains("the last \"Book Theirs\""), "{args:?}: {said}");
+        ok(&a, args);
+        assert_eq!(read(&a, "abo.log").lines().count(), lines + 1, "{args:?}");
+    }
+    ok(&a, &["record", "--account", "Assets:Cash", "--date", "2027-01-31", "--balance", "0"]);
+    let note = seed.with_extension("txt");
+    std::fs::write(&note, "x").unwrap();
+    // Each read on the books as they were before the other's.
+    let (one, two) = (clone_of(&h, "one", false), clone_of(&h, "two", false));
+    post(&b, "Theirs");
+    ok(&b, &["record", "--account", "Assets:Cash", "--date", "2027-02-28", "--balance", "0"]);
+    ok(&b, &["corporate", "add", note.to_str().unwrap(), "corporate/new"]);
+    let lines = read(&b, "abo.log").lines().count();
+    for (a, args, what) in [(one, &["corporate", "rm", "corporate/new"][..], ".txt"), (two, &["unrecord", "--account", "Assets:Cash"], "2027-02-28")] {
+        let said = refused(&a, args, "the books changed since this was given");
+        assert!(said.contains(what), "{args:?}: {said}");
         assert_eq!(read(&a, "abo.log").lines().count(), lines, "{args:?}");
     }
-    // Seen, it is made; and one that says all itself is made at once.
-    ok(&a, &["write-off", "1", "--to", "Expenses:General"]);
-    post(&b, "Theirs");
-    ok(&a, &["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"]);
 }
 
 /// Two copies under one name made one change in one second: one commit, which
@@ -8449,9 +8483,11 @@ fn a_change_the_home_took_is_not_said_taken_back() {
     let args = ["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"];
     assert!(!Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&a).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap().status.success());
     let next = abo(&a, &["entries"]);
-    assert!(next.status.success() && err(&next).contains("\"Book Mine\"") && err(&next).contains("`abo check` says whether it is made") && !err(&next).contains("taken back"), "{}", err(&next));
-    refused(&a, &args, "\"Book Mine\" is made");
-    assert_eq!(read(&a, "abo.log").matches("--desc=Mine").count(), 1);
+    assert!(next.status.success() && !err(&next).contains("taken back"), "{}", err(&next));
+    // The next change says it is made. Typed again, it is another (§5.6).
+    let next = abo(&a, &args);
+    assert!(next.status.success() && err(&next).contains("\"Book Mine\", given before, whose answer was not heard then, is made"), "{}", err(&next));
+    assert_eq!(read(&a, "abo.log").matches("--desc=Mine").count(), 2);
 }
 
 /// A price of a commodity in a third was used by the balance sheet and by no
@@ -8550,16 +8586,16 @@ fn an_invoice_like_another_takes_the_moved_account_and_the_rate_charged() {
 fn a_second_push_refused_does_not_settle_the_first() {
     let (h, c, lost) = over_a_bad_line("r26-refused");
     std::fs::write(&lost, "").unwrap();
-    refused(&c, &RENT, "not known");
+    refused(&c, &RENT, "waits");
     std::fs::remove_file(&lost).unwrap();
     // The home's branch is held, by the first push say.
     let lock = h.join("refs/heads/master.lock");
     std::fs::write(&lock, "").unwrap();
-    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not settled");
+    let said = refused(&c, &["account", "add", "Expenses:Car"], "waits");
     assert!(!said.contains("\"Book Rent\" is not made"), "{said}");
     std::fs::remove_file(&lock).unwrap();
     git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
-    refused(&c, &RENT, "\"Book Rent\" is made");
+    ok(&c, &["account", "add", "Expenses:Car"]);
     assert_eq!(rents(&h), 1);
     assert!(ok(&c, &["check"]).contains("No problems"));
 }

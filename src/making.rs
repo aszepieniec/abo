@@ -1,0 +1,424 @@
+//! The making of a change (MODEL.md §5.6). Given on the books `Store` was
+//! read with, it is made on those their home holds last, or refused for what
+//! it would replace there; where the home is not heard to answer, it waits,
+//! and the next change or page takes it up here first (`current`).
+
+use crate::home::{self, NotTaken, Told};
+use crate::log::{self, Line};
+use crate::model::{self, change::replaced, change::Replaced, Books, Op};
+use crate::repo::{self, Came, Stamp};
+use crate::store::{self, today, Store};
+use anyhow::{bail, Context as _, Result};
+use std::path::Path;
+
+/// What a change does.
+#[derive(Clone, Debug)]
+pub(crate) enum Work {
+    /// Operations made as one; and, of several, the one command that makes
+    /// them all, which says them anew on other books: a payment of the bill
+    /// before it by the id that has there.
+    Ops(Vec<Op>, Option<Vec<String>>),
+    /// The change of this name (`Line::name`) taken back.
+    Undo(String),
+    /// A command under `corporate/`, outside the state.
+    Corporate(Vec<String>),
+}
+
+/// Whose name a change is made under, and when.
+#[derive(Clone, Debug)]
+pub(crate) struct Who {
+    pub stamp: Stamp,
+    /// The gateway's user, where it came through one.
+    pub user: Option<String>,
+}
+
+impl Who {
+    pub fn now(root: &Path) -> Result<Who> {
+        Ok(Who { stamp: Stamp::now(root)?, user: repo::USER.try_with(Clone::clone).ok() })
+    }
+}
+
+/// A change as given.
+#[derive(Clone, Debug)]
+pub(crate) struct Change {
+    pub id: String,
+    pub work: Work,
+    /// The files it brings: a document, found by its hash; under
+    /// `corporate/`, each by its name.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// None where it is made now, by whoever runs this.
+    pub who: Option<Who>,
+}
+
+/// What a change comes to on some books, worked out and not yet made.
+pub(crate) struct Plan {
+    pub after: Books,
+    pub argv: Vec<String>,
+    /// The line's file field.
+    pub file: Option<String>,
+    /// What each operation did, in turn; the commit's subject is all of it.
+    pub whats: Vec<String>,
+    pub puts: Vec<(String, Vec<u8>)>,
+    pub gone: Vec<String>,
+    pub exec: Vec<String>,
+}
+
+/// A change refused, as it would replace other things than it was given on.
+#[derive(Debug)]
+pub struct Differs(Vec<(String, Option<String>, Option<String>)>);
+
+impl std::fmt::Display for Differs {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the books changed since this was given, in what it replaces, and it is not made:")?;
+        for (part, was, is) in &self.0 {
+            // Only a value a person reads as it stands is shown.
+            let plain = |v: &Option<String>| match v {
+                None => Some("not there".to_string()),
+                Some(v) if !v.is_empty() && v.chars().count() < 80 && !v.contains(['{', '(', '\n']) => Some(v.clone()),
+                _ => None,
+            };
+            let part = part.strip_prefix("config.").unwrap_or(part);
+            match (plain(was), plain(is)) {
+                (Some(a), Some(b)) => write!(f, "\n  {part}: {a} then, {b} now")?,
+                (_, Some(b)) if is.is_none() => write!(f, "\n  {part}: {b} now")?,
+                (Some(a), _) if was.is_none() => write!(f, "\n  {part}: {a} then")?,
+                _ => write!(f, "\n  {part}: not as it was")?,
+            }
+        }
+        write!(f, "\nLook at them as they are now, and give it again if it is still what is meant")
+    }
+}
+
+impl std::error::Error for Differs {}
+
+/// Whether `e` is the change's own refusal, final, and not a failure of this
+/// computer's, which another try may get past.
+fn ended(e: &anyhow::Error) -> bool {
+    e.is::<store::Refused>() || e.is::<Differs>() || e.is::<crate::input::NotFound>() || matches!(e.downcast_ref(), Some(NotTaken::Refused(_)))
+}
+
+impl Change {
+    /// A change given now, by whoever runs this.
+    pub fn new(work: Work, files: Vec<(String, Vec<u8>)>) -> Result<Change> {
+        Ok(Change { id: store::change_id()?, work, files, who: None })
+    }
+
+    /// The change whose commit `c` is, read back; none where it is no change
+    /// of the log's: abo's files written again, a file of books taken in.
+    fn read(root: &Path, c: &str, parent: &Store) -> Result<Option<Change>> {
+        let Some(text) = store::log_at(root, c) else { return Ok(None) };
+        let Some(raw) = text.strip_prefix(parent.log_text()).and_then(|l| l.strip_suffix('\n')).filter(|l| !l.is_empty() && !l.contains('\n')) else { return Ok(None) };
+        let Some(Line { id: Some(id), file, user, command, .. }) = Line::read(raw) else { return Ok(None) };
+        let line = Line::read(raw).and_then(|l| l.writer()).context("the waiting change's line of the log names no writer")?;
+        let argv = crate::command::unshell(&command).context("the waiting change's line of the log holds no command")?;
+        let who = Who { stamp: Stamp { name: line.name, email: line.email, time: line.time, tz: line.tz }, user: Some(user).filter(|u| !u.is_empty()) };
+        // Each file its commit brings, as its tree holds it.
+        let brought = repo::git_in(root, &["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--diff-filter=AM", "-r", "-z", c])?;
+        let mut files = vec![];
+        for p in brought.split('\0').filter(|p| ["bills/", "contracts/", "invoices/", "corporate/"].iter().any(|d| p.starts_with(d)) && !p.ends_with("/index")) {
+            files.push((p.to_string(), repo::git_bytes(root, &format!("{c}:{p}"))?));
+        }
+        let work = match argv.first().map(String::as_str) {
+            Some("undo") => Work::Undo(argv.get(1).cloned().unwrap_or_default()),
+            Some("corporate") => {
+                // By its name, as `corporate add` is given each.
+                for (p, _) in &mut files {
+                    *p = p.rsplit('/').next().unwrap_or_default().to_string();
+                }
+                files.retain(|(n, _)| argv.get(1).is_some_and(|w| w == "add") && argv.iter().any(|a| a.rsplit('/').next() == Some(n)));
+                Work::Corporate(argv)
+            }
+            _ => {
+                let ops = crate::command::ops(&argv, &parent.books, Some(file.as_str()).filter(|f| !f.is_empty())).map_err(anyhow::Error::msg)?;
+                let one = (ops.len() > 1).then_some(argv);
+                Work::Ops(ops, one)
+            }
+        };
+        Ok(Some(Change { id, work, files, who: Some(who) }))
+    }
+
+    /// Written out for books other than those it was given on: each value
+    /// it took from them without naming it, named.
+    fn resolved(&mut self, on: &Store, p: &Plan) {
+        if let Work::Ops(ops, None) = &mut self.work {
+            if let Ok(named) = crate::command::ops(&p.argv, &on.books, p.file.as_deref()) {
+                *ops = named;
+            }
+        }
+    }
+}
+
+/// `op` with its PDF's hash, where it has one to be made.
+fn with_pdf(op: &Op, hash: &str) -> Option<Op> {
+    let mut op = op.clone();
+    match &mut op {
+        Op::Invoice { pdf, .. } | Op::Credit { pdf, .. } => *pdf = hash.into(),
+        _ => return None,
+    }
+    Some(op)
+}
+
+impl Store {
+    /// `c` worked out on these books, refused where its operation is. None
+    /// where it changes nothing. `made`: to be made, with its files; else
+    /// what it replaces is all that is wanted.
+    fn plan(&self, c: &Change, given_here: bool, made: bool, warnings: &mut Vec<String>) -> Result<Option<Plan>> {
+        let (ops, one) = match &c.work {
+            Work::Corporate(argv) => return crate::corporate::plan(self, argv, &c.files, made).map(Some),
+            Work::Undo(name) => return self.plan_undo(name).map(Some),
+            Work::Ops(ops, Some(argv)) if !given_here => {
+                let file = log::file_of(&ops.iter().collect::<Vec<_>>());
+                (crate::command::ops(argv, &self.books, file.as_deref()).map_err(anyhow::Error::msg)?, Some(argv))
+            }
+            Work::Ops(ops, one) => (ops.clone(), one.as_ref()),
+        };
+        let (mut n, mut whats, mut done) = (self.books.clone(), vec![], vec![]);
+        let mut puts: Vec<(String, Vec<u8>)> = vec![];
+        for op in &ops {
+            let mut op = op.clone();
+            let mut next = model::apply(&n, &op, today()?).map_err(|v| self.held(v))?;
+            self.mends(&next)?;
+            // Its number is known, so that its PDF is made, and its hash.
+            if let Some(blank) = with_pdf(&op, &"0".repeat(64)).filter(|_| made) {
+                let trial = model::apply(&n, &blank, today()?).map_err(|v| self.held(v))?;
+                let id = trial.entries.len();
+                let number = trial.number_text(id).context("what was issued is not numbered")?;
+                let (bytes, seeded, warned) = crate::invoice::pdf_of(&self.root, &trial, id)?;
+                warnings.extend(warned);
+                op = with_pdf(&op, &store::sha256(&bytes)).unwrap_or(op);
+                next = model::apply(&n, &op, today()?).map_err(|v| self.held(v))?;
+                puts.push((model::invoice_path(&number, "pdf"), bytes));
+                // abo's own template, where the books held none, committed with it.
+                puts.extend(seeded.map(|(t, src)| (t.to_string(), src.as_bytes().to_vec())));
+            }
+            whats.push(crate::command::subject(&op, &n, &next));
+            n = next;
+            done.push(op);
+        }
+        // A document the books after hold, and these do not, or elsewhere:
+        // written where they have it; one they no longer have there, gone.
+        let mut gone = vec![];
+        for (h, d) in &n.documents {
+            let path = d.path(h);
+            if made && self.books.documents.get(h).is_none_or(|was| was.path(h) != path) {
+                let bytes = c.files.iter().find(|(_, b)| store::sha256(b) == *h).map(|(_, b)| b.clone());
+                let moved = || self.books.documents.get(h).and_then(|was| store::bytes_of(&self.root, "", &was.path(h), h));
+                puts.push((path.clone(), bytes.or_else(moved).with_context(|| format!("{path}: its bytes are not given, and the books do not hold them"))?));
+            }
+        }
+        for (h, d) in &self.books.documents {
+            if n.documents.get(h).is_none_or(|e| e.path(h) != d.path(h)) {
+                gone.push(d.path(h));
+            }
+        }
+        if n == self.books && puts.is_empty() && gone.is_empty() {
+            return Ok(None);
+        }
+        let argv = match (one, &done[..]) {
+            (Some(argv), _) => argv.clone(),
+            (None, [op]) => crate::command::argv(op, &self.books),
+            _ => bail!("several operations, and no command that makes them all; this is a bug in abo"),
+        };
+        let file = log::file_of(&done.iter().collect::<Vec<_>>());
+        Ok(Some(Plan { after: n, argv, file, whats, puts, gone, exec: vec![] }))
+    }
+
+    /// `R(op, m)`: what `p` takes out of these books, or gives another value.
+    fn replaces(&self, p: &Plan) -> Replaced {
+        let mut r = replaced(&self.books, &p.after);
+        let at = self.at();
+        let outside = |f: &String| !store::ours(f) && !f.starts_with("templates/");
+        for f in p.gone.iter().chain(p.puts.iter().map(|(f, _)| f)).filter(|f| outside(f)) {
+            // Where it goes is part of what it does; a `.keep` is not.
+            let blob = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{at}:{f}")]).map(|b| b.trim().to_string()).ok();
+            match blob {
+                Some(b) => drop(r.insert(f.clone(), b)),
+                None if f.ends_with("/.keep") => {}
+                None => drop(r.insert(f.clone(), String::new())),
+            }
+        }
+        r
+    }
+
+    /// Make `c`, given on these books: the commit that makes it, or none
+    /// where it changes nothing. These books are then the home's, with it.
+    pub(crate) fn make(&mut self, mut c: Change) -> Result<Option<String>> {
+        // By a setup abo does not work in; what the home holds, it is asked.
+        if let (Some(why), Err(_)) = (&self.apart, home::setup(&self.root)) {
+            bail!("{why}");
+        }
+        self.apart = None;
+        current(&self.root)?.into_iter().for_each(|t| store::note(t.said));
+        let given = repo::given(&c.id);
+        let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
+        came(Came::Judged);
+        let r = self.run(&mut c, given.as_ref().filter(|g| g.replaces_nothing).map(|_| Replaced::new()), false);
+        if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
+            came(Came::Differs(d.to_string()));
+        }
+        r
+    }
+
+    /// The steps of §5.6, till `c` is made, refused, or waits. `replaces`:
+    /// what it replaced where it was given, where that is not here.
+    /// `waiting`: it may have been sent before, and is not given up for
+    /// what is wrong on this computer.
+    fn run(&mut self, c: &mut Change, mut replaces: Option<Replaced>, waiting: bool) -> Result<Option<String>> {
+        let give_up = |root: &Path, e: anyhow::Error| {
+            if !e.is::<NotTaken>() && (!waiting || ended(&e)) {
+                home::drop_sent(root);
+            }
+            e
+        };
+        // ponytail: a home that moves at each of fifty tries is said so; a
+        // lock on it, if books are ever that busy.
+        for tries in 0..50 {
+            // The home is as it was seen just now, the first time.
+            if tries > 0 {
+                if let Some(seen) = home::look(&self.root)? {
+                    seen.forward(&self.root)?;
+                }
+            }
+            if repo::head(&self.root) != self.at() {
+                if replaces.is_none() {
+                    replaces = Some(match self.plan(c, true, false, &mut vec![]) {
+                        Ok(Some(p)) => {
+                            c.resolved(self, &p);
+                            self.replaces(&p)
+                        }
+                        // Not defined there, or nothing to change: it replaces nothing.
+                        _ => Replaced::new(),
+                    });
+                }
+                *self = Store::open(&self.root)?;
+                if let Some(why) = &self.apart {
+                    bail!("{why}");
+                }
+            }
+            if let Some(k) = self.line_of(&c.id) {
+                home::drop_sent(&self.root);
+                return self.made_before(c, k).map(Some);
+            }
+            let mut warnings = vec![];
+            let r = self.changeable().and_then(|()| self.plan(c, replaces.is_none(), true, &mut warnings));
+            let Some(p) = r.map_err(|e| give_up(&self.root, e))? else {
+                home::drop_sent(&self.root);
+                return Ok(None);
+            };
+            if let Some(was) = &replaces {
+                let is = self.replaces(&p);
+                if is != *was {
+                    let parts: std::collections::BTreeSet<&String> = was.keys().chain(is.keys()).filter(|k| was.get(*k) != is.get(*k)).collect();
+                    let differs = Differs(parts.into_iter().map(|k| (k.clone(), was.get(k).cloned(), is.get(k).cloned())).collect());
+                    return Err(give_up(&self.root, differs.into()));
+                }
+            }
+            let who = match &c.who {
+                Some(w) => w.clone(),
+                None => Who::now(&self.root)?,
+            };
+            match self.write(p, &c.id, &who) {
+                Err(e) if matches!(e.downcast_ref(), Some(NotTaken::Moved)) => continue,
+                Err(e) => return Err(give_up(&self.root, e)),
+                Ok(commit) => {
+                    self.warned = warnings;
+                    return Ok(commit);
+                }
+            }
+        }
+        home::drop_sent(&self.root);
+        bail!("the books' home took another's change each of the fifty times this one was made for it; it is not made")
+    }
+
+    /// The log holds `c`, at its line `k` (from 0): made, where that line is
+    /// of the same operation, its commit; and these books as it left them.
+    fn made_before(&mut self, c: &Change, k: usize) -> Result<String> {
+        let (lines, _) = log::read(self.log_text());
+        let last = k + 1 == lines.len();
+        let commit = self.commits(k + 1, k + 1).pop().unwrap_or_default();
+        let before = self.as_of_line(k)?;
+        let same = match before.plan(c, false, false, &mut vec![]) {
+            Ok(Some(p)) => lines[k].argv().as_deref() == Some(&p.argv[..]) && (p.file.is_none() || with_file(c) || p.file.as_deref() == Some(lines[k].file.as_str())),
+            _ => false,
+        };
+        if !same {
+            return Err(store::Refused(vec![model::Violation::new("OP", "this form was sent before, and what it said then was made; it says something else now, of which nothing is made. The Log shows what was made, and undoes the last change; to make another, open the form again".into())]).into());
+        }
+        if let Some(g) = repo::given(&c.id) {
+            *g.came.lock().unwrap_or_else(|e| e.into_inner()) = Came::Before { last };
+        }
+        if !last {
+            *self = self.as_of_line(k + 1)?;
+        }
+        Ok(commit)
+    }
+}
+
+/// Whether `c` has a PDF made for it, whose hash is not given.
+fn with_file(c: &Change) -> bool {
+    matches!(&c.work, Work::Ops(ops, _) if ops.iter().any(|o| matches!(o, Op::Invoice { .. } | Op::Credit { .. })))
+}
+
+/// The books at `root` as their home holds them: a change that waits taken
+/// through §5.6 first, then HEAD brought forward. What became of it, said.
+/// Refused where the home is not reached, or the change waits still.
+pub fn current(root: &Path) -> Result<Vec<Told>> {
+    let mut told = vec![];
+    let Some(mut seen) = home::look(root)? else { return Ok(told) };
+    let Some(c) = seen.waits.clone() else {
+        seen.forward(root)?;
+        return Ok(told);
+    };
+    let what = home::what(root, &c);
+    let made = seen.again(root, &c)?;
+    seen.forward(root)?;
+    if made {
+        told.push(Told { made, said: format!("{what}, given before, whose answer was not heard then, is made: the books' home holds it") });
+        return Ok(told);
+    }
+    // The home moved on without it, and takes that commit no more.
+    let mut s = Store::open(root)?;
+    let parent = s.as_of(&format!("{c}^"))?;
+    let Some(mut change) = Change::read(root, &c, &parent)? else {
+        home::drop_sent(root);
+        told.push(Told { made, said: format!("{what}, given before, is not made: the books' home moved on without it. It changed nothing the books say; give it again if it is still wanted") });
+        return Ok(told);
+    };
+    let was = match parent.plan(&change, true, false, &mut vec![]) {
+        Ok(Some(p)) => parent.replaces(&p),
+        _ => Replaced::new(),
+    };
+    told.push(match s.run(&mut change, Some(was), true) {
+        Ok(_) => Told { made: true, said: format!("{what}, given before, whose answer was not heard then, is made now, on the books as their home holds them") },
+        Err(e) if ended(&e) => Told { made: false, said: format!("{what}, given before, is not made: {e:#}") },
+        Err(e) => return Err(e.context(format!("{what}, given before, waits still"))),
+    });
+    Ok(told)
+}
+
+/// After a command was refused in a clone: the books at `root`, whose HEAD
+/// was `head` as it was read, brought forward to their home, as what it
+/// names may be a change of another's; and that said.
+pub(crate) fn behind(root: &Path, head: &str) {
+    // Ignored: the refusal stands, and says why.
+    let told = current(root).unwrap_or_default();
+    told.into_iter().for_each(|t| store::note(t.said));
+    let now = repo::head(root);
+    if now != head {
+        let n = repo::git_in(root, &["rev-list", "--count", &format!("{head}..{now}")]).unwrap_or_default();
+        let n = n.trim();
+        store::note(format!("these books were behind their home by {n} change{}, the last {}, and hold them now: the command was read on the books as they were before", if n == "1" { "" } else { "s" }, home::what(root, &now)));
+    }
+}
+
+/// The books brought forward to their home before a page reads them, a
+/// change that waits made first: what there is to say of it, if anything.
+pub fn pull(root: &Path) -> Option<home::Pulled> {
+    match current(root) {
+        Ok(told) => {
+            let made = told.iter().all(|t| t.made);
+            (!told.is_empty()).then(|| home::Pulled::Settled(Told { made, said: told.into_iter().map(|t| t.said).collect::<Vec<_>>().join(". ") }))
+        }
+        Err(e) => Some(home::Pulled::Apart(format!("{e:#}"))),
+    }
+}

@@ -4,8 +4,9 @@
 //! as one commit, logged as the command that makes it again.
 
 use crate::repo;
+use crate::making::{Change, Plan, Work};
 use crate::store::{self, Store};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
@@ -143,8 +144,8 @@ type Paths = std::collections::BTreeSet<String>;
 /// Files with their sizes, links, files executable, git repositories.
 type Entries = (BTreeMap<String, u64>, Paths, Paths, Paths);
 
-fn entries(root: &Path) -> Result<Entries> {
-    let out = repo::git_in(root, &["ls-tree", "-r", "-l", "-z", "HEAD", "--", ROOT])?;
+fn entries(root: &Path, at: &str) -> Result<Entries> {
+    let out = repo::git_in(root, &["ls-tree", "-r", "-l", "-z", at, "--", ROOT])?;
     let (mut files, mut links, mut exec, mut repos) = (BTreeMap::new(), Paths::new(), Paths::new(), Paths::new());
     for l in out.split('\0') {
         let Some((meta, path)) = l.split_once('\t') else { continue };
@@ -168,7 +169,7 @@ fn entries(root: &Path) -> Result<Entries> {
 
 /// The files of the tree as the last commit holds it, with their sizes.
 pub fn files(root: &Path) -> Result<BTreeMap<String, u64>> {
-    Ok(entries(root)?.0)
+    Ok(entries(root, "HEAD")?.0)
 }
 
 /// Whether some name of `path` under `corporate/` is one abo would not
@@ -245,7 +246,7 @@ pub fn read(root: &Path, path: &str) -> Result<Vec<u8>> {
     if path.split('/').any(|n| n.starts_with('.')) || !files(root)?.contains_key(path) {
         return Err(crate::input::not_found(format!("there is no {}", crate::model::answer::printed(path))));
     }
-    Ok(blobs(root, &[path.to_string()])?.remove(0))
+    Ok(blobs(root, "HEAD", &[path.to_string()])?.remove(0))
 }
 
 /// The tree, and what each command reads of it.
@@ -262,8 +263,9 @@ struct Tree {
 }
 
 impl Tree {
-    fn read(root: &Path) -> Result<Tree> {
-        let (files, links, exec, repos) = entries(root)?;
+    /// As commit `at` holds it.
+    fn read(root: &Path, at: &str) -> Result<Tree> {
+        let (files, links, exec, repos) = entries(root, at)?;
         let dirs = files.keys().chain(&links).chain(&repos).flat_map(|p| Path::new(p).ancestors().skip(1).map(|d| d.to_string_lossy().into_owned()).take_while(|d| !d.is_empty()).collect::<Vec<_>>()).collect();
         Ok(Tree { files, links, exec, dirs, repos })
     }
@@ -316,7 +318,7 @@ impl Tree {
 /// What a command writes: files put and removed, and the `.keep` of every
 /// directory it needs, each new one made.
 #[derive(Default)]
-struct Change {
+struct Writes {
     puts: Vec<(String, Vec<u8>)>,
     removes: Vec<String>,
     /// What `mv` or `rm` takes away: files, and directories with all under them.
@@ -325,7 +327,7 @@ struct Change {
     exec: Vec<String>,
 }
 
-impl Change {
+impl Writes {
     /// Each directory from `corporate/` down to `dir` (names under it), made
     /// where it is not, with its `.keep`; refused where a file is there.
     fn dirs(&mut self, t: &Tree, dir: &[String]) -> Result<()> {
@@ -382,9 +384,8 @@ fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
     Ok(())
 }
 
-fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Result<String> {
-    s.changeable()?;
-    let t = Tree::read(&s.root)?;
+/// The change that writes `c` on the tree `t` (MODEL.md §5.6).
+fn planned(s: &Store, t: &Tree, mut c: Writes, subject: String, argv: Vec<String>, made: bool) -> Result<Plan> {
     // Every directory there is after the change holds `.keep` (MODEL.md
     // §10): one `mv` brings, and one made by hand without it that the
     // change is in, too.
@@ -485,32 +486,54 @@ fn commit(s: &mut Store, mut c: Change, subject: &str, argv: Vec<String>) -> Res
         if let Some(e) = t.repo(p) {
             return Err(e);
         }
-        clear(&s.root, p, &t)?;
-    }
-    let mut paths: Vec<String> = c.puts.iter().map(|(p, _)| p.clone()).chain(c.removes.iter().cloned()).collect();
-    paths.sort();
-    paths.dedup();
-    let puts: Vec<(&str, &[u8])> = c.puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
-    let commit = s.commit_logged(&paths, &puts, &c.removes, &c.exec, subject, &argv)?;
-    if commit.is_empty() {
-        anyhow::bail!("git committed nothing of it: is a directory on the way a git repository of its own?");
-    }
-    // A directory emptied on disk goes too; one a file not committed is
-    // in stays.
-    for p in &c.removes {
-        let mut at = Path::new(p).parent();
-        while let Some(d) = at.filter(|d| *d != Path::new(ROOT)) {
-            if std::fs::remove_dir(s.root.join(d)).is_err() {
-                break;
-            }
-            at = d.parent();
+        if made {
+            clear(&s.root, p, t)?;
         }
     }
-    // Made: read as it left the books, where they read.
-    if let Ok(now) = Store::open(&s.root) {
-        *s = now;
+    Ok(Plan { after: s.books.clone(), argv, file: None, whats: vec![subject], puts: c.puts, gone: c.removes, exec: c.exec })
+}
+
+/// The command `argv`, given the files `files` by their names, worked out
+/// on the books `s`: its change made by `Store::make`.
+pub(crate) fn plan(s: &Store, argv: &[String], files: &[(String, Vec<u8>)], made: bool) -> Result<Plan> {
+    let t = Tree::read(&s.root, &s.at())?;
+    let words: Vec<String> = argv.iter().skip(2).skip_while(|w| *w == "--").cloned().collect();
+    match (argv.get(1).map(String::as_str), words.split_last()) {
+        // Each file is named in the log at its place; its bytes are given.
+        (Some("add"), Some((dir, _))) => plan_add(s, &t, files, dir, made),
+        (Some("mkdir"), Some((dir, _))) => plan_mkdir(s, &t, dir, made),
+        (Some("mv"), Some((to, from))) => plan_mv(s, &t, from, to, made),
+        (Some("rm"), Some(_)) => plan_rm(s, &t, &words, made),
+        _ => anyhow::bail!("{} is no corporate change", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())),
     }
-    Ok(commit)
+}
+
+fn make(s: &mut Store, verb: &str, words: Vec<String>, files: Vec<(String, Vec<u8>)>) -> Result<String> {
+    let argv = ["corporate", verb, "--"].iter().map(|w| w.to_string()).chain(words).collect();
+    s.make(Change::new(Work::Corporate(argv), files)?)?.context("git committed nothing of it: is a directory on the way a git repository of its own?")
+}
+
+/// `abo corporate add`: each file, by its name and bytes, into `dir`.
+pub fn add(s: &mut Store, given: &[(String, Vec<u8>)], dir: &str) -> Result<String> {
+    make(s, "add", vec![dir.into()], given.to_vec())
+}
+
+/// `abo corporate mkdir`.
+pub fn mkdir(s: &mut Store, dir: &str) -> Result<String> {
+    make(s, "mkdir", vec![dir.into()], vec![])
+}
+
+/// `abo corporate mv`: each of `from` into `to`, if it is a directory, ends
+/// with `/`, or more than one is moved; else the one renamed `to`. One
+/// commit, however many.
+pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
+    make(s, "mv", from.iter().cloned().chain([to.to_string()]).collect(), vec![])
+}
+
+/// `abo corporate rm`: each file, or directory with all it holds. One
+/// commit, however many.
+pub fn rm(s: &mut Store, paths: &[String]) -> Result<String> {
+    make(s, "rm", paths.to_vec(), vec![])
 }
 
 /// What a corporate command did, from its words as the log holds them
@@ -529,13 +552,11 @@ pub fn subject(argv: &[String]) -> String {
     }
 }
 
-/// `abo corporate add`: each file, by its name and bytes, into `dir`.
-pub fn add(s: &mut Store, given: &[(String, Vec<u8>)], dir: &str) -> Result<String> {
-    let t = Tree::read(&s.root)?;
+fn plan_add(s: &Store, t: &Tree, given: &[(String, Vec<u8>)], dir: &str, made: bool) -> Result<Plan> {
     let mut d = names(dir)?;
-    spelled(&t, &mut d);
-    let mut c = Change::default();
-    c.dirs(&t, &d)?;
+    spelled(t, &mut d);
+    let mut c = Writes::default();
+    c.dirs(t, &d)?;
     let at = join(&d);
     let mut argv = vec!["corporate".into(), "add".into(), "--".into()];
     let given: Vec<(String, &Vec<u8>)> = given.iter().map(|(n, b)| (nfc(n), b)).collect();
@@ -558,21 +579,19 @@ pub fn add(s: &mut Store, given: &[(String, Vec<u8>)], dir: &str) -> Result<Stri
         [_] => format!("Add {}", argv[3]),
         _ => format!("Add {} corporate documents to {at}", given.len()),
     };
-    commit(s, c, &subject, argv)
+    planned(s, t, c, subject, argv, made)
 }
 
-/// `abo corporate mkdir`.
-pub fn mkdir(s: &mut Store, dir: &str) -> Result<String> {
-    let t = Tree::read(&s.root)?;
+fn plan_mkdir(s: &Store, t: &Tree, dir: &str, made: bool) -> Result<Plan> {
     let mut d = names(dir)?;
-    spelled(&t, &mut d);
+    spelled(t, &mut d);
     let at = join(&d);
     if d.is_empty() || t.is_dir(&at) || t.is_file(&at) {
         return Err(refused(format!("{at} is there already")));
     }
-    let mut c = Change::default();
-    c.dirs(&t, &d)?;
-    commit(s, c, &format!("Make the directory {at}"), vec!["corporate".into(), "mkdir".into(), "--".into(), at])
+    let mut c = Writes::default();
+    c.dirs(t, &d)?;
+    planned(s, t, c, format!("Make the directory {at}"), vec!["corporate".into(), "mkdir".into(), "--".into(), at], made)
 }
 
 /// `names`, each directory among them that the tree holds written another
@@ -598,12 +617,8 @@ fn said(paths: &[String]) -> String {
     }
 }
 
-/// `abo corporate mv`: each of `from` into `to`, if it is a directory, ends
-/// with `/`, or more than one is moved; else the one renamed `to`. One
-/// commit, however many.
-pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
-    let t = Tree::read(&s.root)?;
-    let srcs = from.iter().map(|f| there(&t, f, "moved").map_err(|e| uncommitted(&s.root, f, "moves", e))).collect::<Result<Vec<_>>>()?;
+fn plan_mv(s: &Store, t: &Tree, from: &[String], to: &str, made: bool) -> Result<Plan> {
+    let srcs = from.iter().map(|f| there(t, f, "moved").map_err(|e| uncommitted(&s.root, f, "moves", e))).collect::<Result<Vec<_>>>()?;
     if let Some(keep) = srcs.iter().find(|p| !t.is_dir(p) && p.rsplit('/').next().is_some_and(|n| folded(n) == folded(KEEP))) {
         let dir = keep.rsplit_once('/').unwrap().0;
         return Err(refused(format!("{keep} keeps its directory, and goes only with it: move {dir} instead")));
@@ -616,7 +631,7 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
     }
     let mut d = names(to)?;
     let mut whole = d.clone();
-    spelled(&t, &mut whole);
+    spelled(t, &mut whole);
     if raw.starts_with("corporate/") && t.is_dir(raw) {
         whole = raw.split('/').skip(1).map(String::from).collect();
     }
@@ -626,7 +641,7 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
     if into {
         d = whole;
     } else if let Some((_, parent)) = d.split_last_mut() {
-        spelled(&t, parent);
+        spelled(t, parent);
     }
     let given = join(&d);
     for (i, src) in srcs.iter().enumerate() {
@@ -634,7 +649,7 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
             return Err(refused(if src == other { format!("{src} is given twice") } else { format!("{src} is in {other}, which is moved too") }));
         }
     }
-    let mut c = Change::default();
+    let mut c = Writes::default();
     let mut dsts: Vec<(String, &String)> = vec![];
     for src in &srcs {
         let mut d = d.clone();
@@ -653,7 +668,7 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
             return Err(refused(format!("{src} is not moved into itself")));
         }
         let (parent, last) = d.split_at(d.len() - 1);
-        c.dirs(&t, parent)?;
+        c.dirs(t, parent)?;
         if let Some(other) = t.taken_but(&join(parent), &last[0], src) {
             return Err(clash(&dst, &other));
         }
@@ -685,7 +700,7 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
         }
         let under = t.under(src);
         // As the last commit holds them, not as a filter on checkout wrote them.
-        let blobs = blobs(&s.root, &under)?;
+        let blobs = blobs(&s.root, &s.at(), &under)?;
         // Of two keeps alike, `.keep` itself is the one carried; two that
         // differ are two files, which would be one name.
         let mut keeps: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
@@ -726,16 +741,13 @@ pub fn mv(s: &mut Store, from: &[String], to: &str) -> Result<String> {
     let mut argv: Vec<String> = vec!["corporate".into(), "mv".into(), "--".into()];
     argv.extend(srcs);
     argv.push(to);
-    commit(s, c, &subject, argv)
+    planned(s, t, c, subject, argv, made)
 }
 
-/// `abo corporate rm`: each file, or directory with all it holds. One
-/// commit, however many.
-pub fn rm(s: &mut Store, paths: &[String]) -> Result<String> {
-    let t = Tree::read(&s.root)?;
+fn plan_rm(s: &Store, t: &Tree, paths: &[String], made: bool) -> Result<Plan> {
     let mut ats: Vec<String> = vec![];
     for p in paths {
-        let at = there(&t, p, "removed").map_err(|e| uncommitted(&s.root, p, "takes out", e))?;
+        let at = there(t, p, "removed").map_err(|e| uncommitted(&s.root, p, "takes out", e))?;
         if let Some((dir, _)) = at.rsplit_once('/').filter(|(d, n)| {
             // One of two in other capitals may go: the other keeps it.
             let other = t.files.keys().any(|o| *o != at && o.rsplit_once('/').is_some_and(|(od, on)| od == *d && folded(on) == folded(KEEP)));
@@ -755,25 +767,25 @@ pub fn rm(s: &mut Store, paths: &[String]) -> Result<String> {
     let mut removes: Vec<String> = ats.iter().flat_map(|a| t.under(a)).collect();
     removes.sort();
     removes.dedup();
-    let c = Change { puts: vec![], removes, gone: ats.clone(), exec: vec![] };
+    let c = Writes { puts: vec![], removes, gone: ats.clone(), exec: vec![] };
     let subject = format!("Remove {}", said(&ats));
     let mut argv: Vec<String> = vec!["corporate".into(), "rm".into(), "--".into()];
     argv.extend(ats);
-    commit(s, c, &subject, argv)
+    planned(s, t, c, subject, argv, made)
 }
 
-/// The bytes of each of `paths` as the last commit holds them, read by one
+/// The bytes of each of `paths` as commit `at` holds them, read by one
 /// `git cat-file --batch`, not one git a file: a directory of thousands
 /// moved. Its requests are a line each, so no path may hold a newline,
 /// which no name abo gives does.
-fn blobs(root: &Path, paths: &[String]) -> Result<Vec<Vec<u8>>> {
+fn blobs(root: &Path, at: &str, paths: &[String]) -> Result<Vec<Vec<u8>>> {
     use std::io::Write as _;
     if let Some(p) = paths.iter().find(|p| p.contains('\n')) {
         anyhow::bail!("{}: a name with a newline, which abo does not move: take it out with git", crate::model::answer::printed(p));
     }
     let mut child = crate::repo::git().current_dir(root).args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().unwrap();
-    let asked: String = paths.iter().map(|p| format!("HEAD:{p}\n")).collect();
+    let asked: String = paths.iter().map(|p| format!("{at}:{p}\n")).collect();
     let writer = std::thread::spawn(move || stdin.write_all(asked.as_bytes()));
     let out = child.wait_with_output()?;
     writer.join().map_err(|_| anyhow::anyhow!("git cat-file: writing to it failed"))??;

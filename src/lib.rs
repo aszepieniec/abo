@@ -11,6 +11,7 @@ pub mod links;
 pub mod hand;
 pub mod home;
 pub mod log;
+pub mod making;
 pub mod model;
 pub mod pdf;
 pub mod questions;
@@ -143,7 +144,7 @@ pub fn cli_main() -> std::process::ExitCode {
     let dir = cli.dir.clone().or_else(|| std::env::current_dir().ok());
     let r = cli::run(cli);
     // A commit not abo's written over: said, whatever the command.
-    for o in store::overwritten() {
+    for o in store::notes() {
         eprintln!("warning: {}", model::answer::printed(&o));
     }
     match r {

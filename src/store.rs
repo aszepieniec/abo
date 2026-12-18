@@ -3,6 +3,7 @@
 //! it, and committed with the line of the log that says what made it.
 
 use crate::model::{self, Books, Files, Op, Violation};
+use crate::making::{Change, Plan, Who, Work};
 use crate::repo::{self, Stamp};
 use anyhow::{bail, Context as _, Result};
 use sha2::{Digest as _, Sha256};
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// Who wrote a comment, and when: its line of the log's writer (§2.10).
 pub use crate::model::Writer as Written;
 
+#[derive(Clone)]
 pub struct Store {
     pub root: PathBuf,
     /// The state: the replay of the log (MODEL.md §5.4).
@@ -21,12 +23,16 @@ pub struct Store {
     log: Log,
     /// abo's files whose text on disk is not as `render` writes it.
     differ: Vec<String>,
-    /// Whether this change is on the home's last commit already (`home::sync`).
-    synced: std::cell::Cell<bool>,
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so; with its mend (MODEL.md §8).
     pub(crate) apart: Option<String>,
-    taken: Option<crate::home::Told>,
+    /// Whether the first of `problems` is one the next change mends of
+    /// itself: the books behind their home, or a change that waits.
+    pub behind: bool,
+    told: Option<crate::home::Told>,
+    did: Vec<String>,
+    /// What to warn of in the PDF the last change made.
+    pub(crate) warned: Vec<String>,
     /// HEAD as the books were read from it, or as abo's change since left it.
     at: std::cell::RefCell<String>,
 }
@@ -111,9 +117,9 @@ fn amiss(kind: AmissKind, text: String) -> anyhow::Error {
 
 /// The id of the change being made: the form's that gives it, else drawn.
 pub(crate) fn change_id() -> Result<String> {
-    match repo::CHANGE.try_with(Clone::clone) {
-        Ok(id) => Ok(id),
-        Err(_) => crate::log::drawn().context("no id could be drawn for the change"),
+    match repo::GIVEN.try_with(|g| g.id.clone()) {
+        Ok(id) if !id.is_empty() => Ok(id),
+        _ => crate::log::drawn().context("no id could be drawn for the change"),
     }
 }
 
@@ -252,7 +258,7 @@ fn replayed(root: &Path, from: &str, text: &str) -> std::result::Result<crate::l
     let mut r = match from.and_then(|c| {
         let books = model::parse(&c.files).ok()?;
         // The state before its last line, wanted only where an undo follows.
-        let before = match lines.get(c.lines).is_some_and(|l| l.argv().is_some_and(|a| a == ["undo"])) {
+        let before = match lines.get(c.lines).is_some_and(|l| l.argv().is_some_and(|a| crate::log::undoes(&a))) {
             true => Some(model::parse(c.before.as_ref()?).ok()?),
             false => c.before.as_ref().and_then(|f| model::parse(f).ok()),
         };
@@ -261,7 +267,7 @@ fn replayed(root: &Path, from: &str, text: &str) -> std::result::Result<crate::l
         Some(mut r) if r.read <= lines.len() => {
             let n = r.read;
             cached_lines = Some(n);
-            r.on(&lines[n..], n);
+            r.on(&lines, n);
             if r.stopped.is_none() {
                 r.stopped = stopped;
             }
@@ -298,7 +304,7 @@ pub(crate) fn bytes_of(root: &Path, from: &str, rel: &str, hash: &str) -> Option
 }
 
 /// The log at `rev`, as its tree holds it.
-fn log_at(root: &Path, rev: &str) -> Option<String> {
+pub(crate) fn log_at(root: &Path, rev: &str) -> Option<String> {
     // HEAD by its commit, whose log is the same all through a command.
     let head = (rev == "HEAD").then(|| repo::head(root)).filter(|h| !h.is_empty());
     repo::git_bytes(root, &format!("{}:{}", head.as_deref().unwrap_or(rev), crate::log::PATH)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -568,13 +574,12 @@ impl Store {
         if let Some((what, mend)) = converts(&root) {
             problems.push(format!("{what}; {mend}"));
         }
-        Ok(Store { root, books, problems, log, differ, synced: Default::default(), apart, taken: None, at: head.into() })
+        Ok(Store { root, books, problems, log, differ, apart, behind: false, told: None, did: vec![], warned: vec![], at: head.into() })
     }
 
     /// The books as their home was found before they were read
-    /// (`home::pull`, `home::compared`): not reached, or taking no change of theirs, said first
-    /// of what is wrong. Either way no change is made of this reading: one
-    /// the home turns out to have taken may be the one being given again.
+    /// (`making::pull`, `home::compared`): not reached, or taking no change of theirs, said first
+    /// of what is wrong.
     pub fn found(mut self, pulled: Option<crate::home::Pulled>) -> Store {
         match pulled {
             Some(crate::home::Pulled::Apart(why)) => {
@@ -584,7 +589,11 @@ impl Store {
                 }
                 self.apart = Some(why);
             }
-            Some(crate::home::Pulled::Settled(told)) => self.taken = Some(told),
+            Some(crate::home::Pulled::Behind(why)) => {
+                self.behind = true;
+                self.problems.insert(0, why);
+            }
+            Some(crate::home::Pulled::Settled(told)) => self.told = Some(told),
             None => {}
         }
         self
@@ -592,7 +601,7 @@ impl Store {
 
     /// What became of a change whose answer their home was not heard to give.
     pub fn taken(&self) -> Option<&crate::home::Told> {
-        self.taken.as_ref()
+        self.told.as_ref()
     }
 
     /// The entries of the hand journal, each with what abo says of it: the
@@ -623,22 +632,7 @@ impl Store {
     /// Refused, nothing is written. None where the change changes nothing:
     /// no commit, no line.
     pub fn change(&mut self, op: &Op, also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
-        self.ready()?;
-        self.changeable()?;
-        let n = model::apply(&self.books, op, today()?).map_err(|v| self.held(v))?;
-        self.mends(&n)?;
-        let argv = crate::command::argv(op, &self.books);
-        let what = crate::command::subject(op, &self.books, &n);
-        let what = what.as_str();
-        let removed: Vec<String> = match op {
-            Op::Unfile { sha256 } => self.books.documents.get(sha256).map(|d| d.path(sha256)).into_iter().collect(),
-            // An agreement removed takes its signed copies with it.
-            Op::AgreementRemove { id } => self.books.documents.iter().filter(|(_, d)| d.version().is_some_and(|(a, _)| a == id)).map(|(h, d)| d.path(h)).collect(),
-            // A document filed anew under another path, as an invoice
-            // booked again with its date or number put right: moved.
-            _ => self.books.documents.iter().filter(|(h, d)| n.documents.get(*h).is_some_and(|e| e.path(h) != d.path(h))).map(|(h, d)| d.path(h)).collect(),
-        };
-        self.write(n, also, &removed, what, argv, Some(crate::log::file_of(&[op])))
+        self.make(Change::new(Work::Ops(vec![op.clone()], None), also.to_vec())?)
     }
 
     /// Operations as one change, logged as the one command `argv` that makes
@@ -646,23 +640,70 @@ impl Store {
     /// one undo takes back (G-O8): a bill paid when it came, a bill filed
     /// with its scan. With what each operation did, in turn.
     pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
-        self.ready()?;
-        self.changeable()?;
-        let mut n = self.books.clone();
-        let mut whats: Vec<String> = vec![];
-        for op in ops {
-            let next = model::apply(&n, op, today()?).map_err(|v| self.held(v))?;
-            self.mends(&next)?;
-            whats.push(crate::command::subject(op, &n, &next));
-            n = next;
+        if ops.is_empty() {
+            return Ok((None, vec![]));
         }
-        if whats.is_empty() {
-            return Ok((None, whats));
+        let commit = self.make(Change::new(Work::Ops(ops.iter().map(|o| (*o).clone()).collect(), Some(one)), also.to_vec())?)?;
+        Ok((commit, self.did.clone()))
+    }
+
+    /// What each operation of the last change made did, in turn.
+    pub fn did(&self) -> &[String] {
+        &self.did
+    }
+
+    pub fn warned(&self) -> &[String] {
+        &self.warned
+    }
+
+    /// How many entries the books held before the last change made.
+    pub fn entries_before(&self) -> usize {
+        self.log.before.as_ref().map_or(0, |b| b.entries.len())
+    }
+
+    /// The commit these books were read from, or left at by abo's change.
+    pub(crate) fn at(&self) -> String {
+        self.at.borrow().clone()
+    }
+
+    pub(crate) fn log_text(&self) -> &str {
+        &self.log.text
+    }
+
+    /// The line of the log, from 0, that holds the change `id`.
+    pub(crate) fn line_of(&self, id: &str) -> Option<usize> {
+        self.log.text.lines().position(|l| crate::log::Line::read(l).is_some_and(|l| l.id.as_deref() == Some(id)))
+    }
+
+    /// These books as they were at commit `c`: the state and the log it
+    /// holds, for a change given on them (MODEL.md §5.6). What is wrong in
+    /// them is said as they are now.
+    pub fn as_of(&self, c: &str) -> Result<Store> {
+        let c = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{c}^{{commit}}")]).map(|h| h.trim().to_string()).with_context(|| format!("the books hold no commit {c}"))?;
+        if c == self.at() {
+            return Ok(self.clone());
         }
-        // The commit's subject says all.
-        let subject = crate::log::joined(&whats);
-        let commit = self.write_lines(n, also, &[], &subject, vec![], &subject, one, Some(crate::log::file_of(ops)))?;
-        Ok((commit, whats))
+        let text = log_at(&self.root, &c).filter(|l| self.log.text.starts_with(l.as_str())).with_context(|| format!("the books' log does not extend that of commit {c}"))?;
+        let s = self.as_read(text)?;
+        s.at.replace(c);
+        Ok(s)
+    }
+
+    /// These books as the first `n` lines of their log make them.
+    pub(crate) fn as_of_line(&self, n: usize) -> Result<Store> {
+        self.as_read(self.log.text.split_inclusive('\n').take(n).collect())
+    }
+
+    fn as_read(&self, text: String) -> Result<Store> {
+        let opening = |h: &str| bytes_of(&self.root, &self.log.source.from, OPENING, h);
+        let r = crate::log::Replayed::of(&text, &opening).map_err(anyhow::Error::msg)?;
+        if let Some(e) = r.stopped {
+            bail!("{e}");
+        }
+        let mut s = self.clone();
+        s.books = r.books;
+        s.log = Log { text, whats: r.whats, before: r.before, ..s.log };
+        Ok(s)
     }
 
     /// Whether the books may be changed: not while the log does not read,
@@ -809,7 +850,7 @@ impl Store {
         // abo's that changes the log does (§8).
         let last = crate::log::read(&text).0.last().map(|l| l.command.clone()).unwrap_or_default();
         let restore = crate::command::shell(&["restore"]);
-        let msg = message(what, &[(&argv, what)]).replacen(&format!("{restore}\n"), &format!("{restore}\nThe log's last line:\n{last}\n"), 1);
+        let msg = message(what, &argv, repo::user().as_deref()).replacen(&format!("{restore}\n"), &format!("{restore}\nThe log's last line:\n{last}\n"), 1);
         let commit = match paths.is_empty() {
             // The log taken as it stands, every file as abo writes it
             // already: a commit of abo's that holds its last line.
@@ -916,7 +957,7 @@ impl Store {
     /// A refusal for violations the books held already, each of them, is
     /// said as theirs, as `mends` says it, not as the change's: a partner
     /// added is not what holds a number too large.
-    fn held(&self, v: Vec<model::Violation>) -> anyhow::Error {
+    pub(crate) fn held(&self, v: Vec<model::Violation>) -> anyhow::Error {
         let before = model::check(&self.books);
         if !v.is_empty() && v.iter().all(|x| before.iter().any(|b| b.code == x.code && b.what == x.what)) {
             if let Err(e) = self.mends(&self.books) {
@@ -951,27 +992,18 @@ impl Store {
         edited(&self.root)
     }
 
-    /// `n` written and committed; with a line of the log, `log`, holding
-    /// the file it gives, unless none.
-    fn write(&mut self, n: Books, also: &[(String, Vec<u8>)], removed: &[String], what: &str, argv: Vec<String>, log: Option<Option<String>>) -> Result<Option<String>> {
-        self.write_lines(n, also, removed, what, vec![], what, argv, log)
-    }
-
-    /// `write`, committed as `subject`, with lines of the message before the
-    /// change's own. Every file of abo's is written whole, as `render` writes
+    /// `p` written and committed, with its line of the log, by `who`, as the
+    /// change `id`. Every file of abo's is written whole, as `render` writes
     /// it: one not so on disk is written again with the change (§8).
-    #[allow(clippy::too_many_arguments)]
-    fn write_lines(&mut self, mut n: Books, also: &[(String, Vec<u8>)], removed: &[String], subject: &str, before: Vec<(Vec<String>, String)>, what: &str, argv: Vec<String>, log: Option<Option<String>>) -> Result<Option<String>> {
-        // A change that changes nothing in the state: no commit, no line.
-        if n == self.books && also.is_empty() && removed.is_empty() {
-            return Ok(None);
-        }
+    pub(crate) fn write(&mut self, p: Plan, id: &str, who: &Who) -> Result<Option<String>> {
+        let Plan { after: mut n, argv, file, whats, puts: also, gone: removed, exec } = p;
+        let Who { stamp, user } = who;
         // A comment added is signed with the line's writer (MODEL.md §2.10).
-        let stamp = Stamp::now(&self.root);
         for (_, c) in n.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !self.books.comments.contains_key(id)) {
-            let stamp = stamp.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            c.by = Some(Written { name: stamp.name.clone(), email: stamp.email.clone(), user: repo::USER.try_with(Clone::clone).ok(), time: stamp.time, tz: stamp.tz.clone() });
+            c.by = Some(Written { name: stamp.name.clone(), email: stamp.email.clone(), user: user.clone(), time: stamp.time, tz: stamp.tz.clone() });
         }
+        // The commit's subject says all it did.
+        let subject = crate::log::joined(&whats);
         let new = model::render(&n);
         let on_disk = text_files(&self.root)?;
         let mut paths: Vec<String> = new.iter().filter(|(k, v)| on_disk.get(*k) != Some(v)).map(|(k, _)| k.clone()).collect();
@@ -985,43 +1017,37 @@ impl Store {
         // abo's to take out; one gone already, and not tracked, has nothing
         // to commit, and git would refuse its name.
         let tracked: std::collections::BTreeSet<String> = repo::git_in(&self.root, &["ls-files", "-z"])?.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
-        let put = |p: &str| new.contains_key(p) || also.iter().any(|(q, _)| q == p);
-        if let Some(p) = paths.iter().find(|p| !put(p) && !tracked.contains(*p) && self.root.join(p).exists()) {
+        let written: std::collections::BTreeSet<&String> = new.keys().chain(also.iter().map(|(p, _)| p)).collect();
+        if let Some(p) = paths.iter().find(|p| !written.contains(p) && !tracked.contains(*p) && self.root.join(p).exists()) {
             bail!("{p} is a file git does not track, where this change takes one out: abo takes out no file it did not commit, so move it out of the books first");
         }
-        paths.retain(|p| put(p) || tracked.contains(p) || self.root.join(p).exists());
+        paths.retain(|p| written.contains(p) || tracked.contains(p) || self.root.join(p).exists());
         // Nor is one written over: a document or a PDF put where a file git
         // does not track already lies, other than it, would lose it.
         let in_way = |p: &str, b: &[u8]| self.root.join(p).exists() && std::fs::read(self.root.join(p)).map_or(true, |was| was != b);
         if let Some((p, _)) = also.iter().find(|(p, b)| !tracked.contains(p) && in_way(p, b)) {
             bail!("{p} is a file git does not track, where this change writes one: abo writes over no file it did not commit, so move it out of the books first");
         }
-        let over = self.over(&paths, &new, also);
-        let stamp = stamp?;
+        let over = self.over(&paths, &new, &also);
         // Its line of the log, from the command its message holds: the one
         // value both are written from (MODEL.md §5.4).
-        let logged = match log {
-            Some(file) => Some(self.log_line(&stamp, file.as_deref(), &argv)?),
-            None => None,
-        };
+        let log = crate::log::appended(&self.log.text, stamp, user.as_deref(), file.as_deref(), id, &argv).map_err(anyhow::Error::msg)?;
         let mut puts: Vec<(&str, &[u8])> = new.iter().filter(|(k, _)| paths.contains(k)).map(|(k, v)| (k.as_str(), v.as_bytes())).collect();
         puts.extend(also.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
-        if let Some(l) = &logged {
-            puts.push((crate::log::PATH, l.as_bytes()));
-            paths.push(crate::log::PATH.into());
+        puts.push((crate::log::PATH, log.as_bytes()));
+        paths.push(crate::log::PATH.into());
+        let removes: Vec<String> = gone.into_iter().chain(removed).collect();
+        let commit = self.commit_as(true, stamp, &paths, &puts, &removes, &exec, &message(&subject, &argv, user.as_deref()))?;
+        if commit.is_empty() {
+            return Ok(None);
         }
-        let mut changes: Vec<(&[String], &str)> = before.iter().map(|(a, w)| (a.as_slice(), w.as_str())).collect();
-        changes.push((&argv, what));
-        let commit = self.commit_as(logged.is_some(), &stamp, &paths, &puts, &gone.iter().chain(removed).cloned().collect::<Vec<_>>(), &[], &message(subject, &changes))?;
-        let was = std::mem::replace(&mut self.books, n);
-        if let Some(l) = logged {
-            self.log.before = Some(was);
-            self.log.text = l;
-            self.log.whats.push(subject.to_string());
-        }
+        self.log.before = Some(std::mem::replace(&mut self.books, n));
+        self.log.text = log;
+        self.log.whats.push(subject);
+        self.did = whats;
         self.differ.clear();
-        OVER.with(|o| *o.borrow_mut() = over);
-        Ok((!commit.is_empty()).then_some(commit))
+        over.into_iter().for_each(note);
+        Ok(Some(commit))
     }
 
     /// Each of `paths` whose committed bytes are not abo's, that a change
@@ -1031,7 +1057,7 @@ impl Store {
         let old = model::render(&self.books);
         let named: std::collections::BTreeMap<String, String> = hashed(&self.log.text, &self.books).into_iter().collect();
         let mut said = vec![];
-        for p in paths.iter().filter(|p| *p != crate::log::PATH) {
+        for p in paths.iter().filter(|p| ours(p) && *p != crate::log::PATH) {
             let Ok(held) = repo::git_bytes(&self.root, &format!("HEAD:{p}")) else { continue };
             let abos = match old.get(p) {
                 Some(t) => t.as_bytes() == held,
@@ -1070,51 +1096,28 @@ impl Store {
         self.commit_as(false, &Stamp::now(&self.root)?, paths, puts, removes, exec, msg)
     }
 
-    /// The books on their home's last commit, before a change (MODEL.md
-    /// §8): brought forward to it, and read again, where they were behind.
-    /// How many commits they were brought forward by.
-    fn home(&mut self) -> Result<usize> {
-        if self.synced.get() {
-            return Ok(0);
-        }
-        if let Some(n) = crate::home::taken(&self.root) {
-            self.synced.set(true);
-            return Ok(n);
-        }
-        let n = match crate::home::sync(&self.root)? {
-            crate::home::Synced::Forward(n) => {
-                *self = Store::open(&self.root)?;
-                n
-            }
-            crate::home::Synced::Settled(t) => bail!("{}", t.said),
-            _ => 0,
-        };
-        self.synced.set(true);
-        Ok(n)
-    }
-
-    /// As `home`, for a change whose books were read already: where they
-    /// moved on since, brought forward or changed by another, it is not
-    /// made, as its numbers, ids and files are of books gone by.
-    fn ready(&self) -> Result<()> {
-        if let Some(why) = self.apart.as_ref().or(self.taken.as_ref().map(|t| &t.said)) {
+    /// The books on their home's last commit, a change that waits made
+    /// first, for what is no change of the log's: files written again, a
+    /// file of books taken in (MODEL.md §5.6, §8).
+    fn home(&mut self) -> Result<()> {
+        if let (Some(why), Err(_)) = (&self.apart, crate::home::setup(&self.root)) {
             bail!("{why}");
         }
-        if *self.at.borrow() != head_of(&self.root) {
-            bail!("the books changed since they were read for this change, which is not made: do it again, on them as they are now");
+        crate::making::current(&self.root)?.into_iter().for_each(|t| note(t.said));
+        if self.at() != head_of(&self.root) {
+            *self = Store::open(&self.root)?;
         }
-        free(&self.root)?;
-        if self.synced.get() || crate::home::taken(&self.root).is_some() {
-            self.synced.set(true);
-            return Ok(());
-        }
-        match crate::home::sync(&self.root)? {
-            crate::home::Synced::Forward(n) => bail!("the books' home held {n} change{} these books did not, and they are brought forward to it now; this change is not made: do it again, on them as they are now", if n == 1 { "" } else { "s" }),
-            crate::home::Synced::Settled(t) => bail!("{}", t.said),
-            _ => {}
-        }
-        self.synced.set(true);
         Ok(())
+    }
+
+    /// Whether a commit can be made here: on the commit these books were
+    /// read from, and with git's index free.
+    fn ready(&self) -> Result<()> {
+        if let Some(why) = &self.apart {
+            bail!("{why}");
+        }
+        anyhow::ensure!(self.at() == head_of(&self.root), "the books' last commit changed as abo made this change, which is not made: another program moved it");
+        free(&self.root)
     }
 
     /// A commit that changes no file, with `msg`: `abo restore`'s, where the
@@ -1131,27 +1134,6 @@ impl Store {
         let commit = r?;
         self.at.replace(head_of(&self.root));
         Ok(commit)
-    }
-
-    /// The log on disk with the line of `argv` appended, made by `stamp`,
-    /// writing `file` beside the state.
-    fn log_line(&self, stamp: &Stamp, file: Option<&str>, argv: &[String]) -> Result<String> {
-        crate::log::appended(&self.log.text, stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), file, &change_id()?, argv).map_err(anyhow::Error::msg)
-    }
-
-    /// `commit` of a change outside the state, under `corporate/`, with its
-    /// line of the log, `argv`, which its message holds too after `subject`.
-    pub(crate) fn commit_logged(&self, paths: &[String], puts: &[(&str, &[u8])], removes: &[String], exec: &[String], subject: &str, argv: &[String]) -> Result<String> {
-        if let Some(why) = &self.log.broken {
-            return Err(amiss(AmissKind::Problems, why.clone()));
-        }
-        let stamp = Stamp::now(&self.root)?;
-        let log = self.log_line(&stamp, None, argv)?;
-        let mut paths = paths.to_vec();
-        paths.push(crate::log::PATH.into());
-        let mut puts = puts.to_vec();
-        puts.push((crate::log::PATH, log.as_bytes()));
-        self.commit_as(true, &stamp, &paths, &puts, removes, exec, &message(subject, &[(argv, subject)]))
     }
 
     /// `commit`, signed with `stamp`; with a `line` added to the log, or not.
@@ -1423,35 +1405,36 @@ impl Store {
     }
 
     /// Take back the last change: only while it is abo's last, and the files
-    /// are as it left them. Undo of an undo is redo. Its line of the log,
-    /// `abo undo`, replays as `undo(after, before)`; every other file it
-    /// wrote, as `git revert` writes it (MODEL.md §5.3).
+    /// are as it left them. Undo of an undo is redo. It names the change it
+    /// takes back, so that it takes back no other (MODEL.md §5.3, §5.6).
     pub fn undo(&mut self) -> Result<String> {
-        let argv = vec!["undo".to_string()];
-        // On the home's last commit: brought forward, the last change is
-        // another than the one meant, and is said.
-        if self.home()? > 0 {
-            let last = self.log.whats.last().cloned().unwrap_or_default();
-            let who = crate::log::read(&self.log.text).0.last().map(|l| format!("{} <{}>", l.name, l.email)).unwrap_or_default();
-            bail!("the books' home held changes these books did not, and they are brought forward to it: its last change is \"{last}\", by {who}. `abo undo` takes back the last change; run it again if that is the one to take back");
+        let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
+        self.undo_of(&last.name())
+    }
+
+    /// Take back the change of this name, while it is the last.
+    pub fn undo_of(&mut self, name: &str) -> Result<String> {
+        self.make(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")
+    }
+
+    /// The undo of the change `name`, worked out: abo's files from the state
+    /// it gives; every other file the change wrote, as the commit before it
+    /// holds it.
+    pub(crate) fn plan_undo(&self, name: &str) -> Result<Plan> {
+        let refused = |why: String| anyhow::Error::from(Refused(vec![Violation::new("OP", why)]));
+        let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
+        if last.name() != name {
+            let what = self.log.whats.last().cloned().unwrap_or_default();
+            return Err(refused(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone. `abo undo` takes back that one, if it is the one to take back", last.name, last.email)));
         }
         if let Some(why) = self.undo_refused()? {
-            bail!(why);
+            return Err(refused(why));
         }
         let before = self.log.before.clone().context("the last line of the log has nothing before it to go back to")?;
-        let undone = model::undo(&self.books, &before).map_err(anyhow::Error::msg)?;
-        let stamp = Stamp::now(&self.root)?;
-        let what = crate::log::undone(self.log.whats.last().map(String::as_str).unwrap_or_default());
+        let after = model::undo(&self.books, &before).map_err(refused)?;
         let touched: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
-        // abo's files from the state undo gives: those it writes, and those
-        // the state before it wrote and it does not. Every other file the
-        // change wrote, as the commit before it holds it.
-        let new = model::render(&undone);
-        let old = model::render(&self.books);
-        let log = self.log_line(&stamp, None, &argv)?;
-        let mut puts: Vec<(String, Vec<u8>)> = new.iter().filter(|(k, v)| std::fs::read(self.root.join(k)).ok().as_deref() != Some(v.as_bytes())).map(|(k, v)| (k.clone(), v.as_bytes().to_vec())).collect();
-        let mut gone: Vec<String> = old.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
-        let mut exec = vec![];
+        let (new, old) = (model::render(&after), model::render(&self.books));
+        let (mut puts, mut gone, mut exec) = (vec![], vec![], vec![]);
         for p in touched.iter().filter(|p| !new.contains_key(*p) && !old.contains_key(*p) && *p != crate::log::PATH) {
             match repo::git_bytes(&self.root, &format!("HEAD~1:{p}")) {
                 Ok(b) => {
@@ -1463,15 +1446,8 @@ impl Store {
                 Err(_) => gone.push(p.clone()),
             }
         }
-        gone.retain(|p| self.root.join(p).exists() || repo::git_in(&self.root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]).is_ok());
-        puts.push((crate::log::PATH.into(), log.into_bytes()));
-        let mut paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).chain(gone.iter().cloned()).collect();
-        paths.sort();
-        paths.dedup();
-        let puts: Vec<(&str, &[u8])> = puts.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
-        let commit = self.commit_as(true, &stamp, &paths, &puts, &gone, &exec, &message(&what, &[(&argv, &what)]))?;
-        *self = Store::open(&self.root)?;
-        Ok(commit)
+        let whats = vec![crate::log::undone(self.log.whats.last().map(String::as_str).unwrap_or_default())];
+        Ok(Plan { after, argv: vec!["undo".into(), name.into()], file: None, whats, puts, gone, exec })
     }
 
     /// The log's lines, oldest first, each as JSON: its number, when, who,
@@ -1860,21 +1836,14 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
 /// Where it holds more than one, each command has a comment before it that
 /// says what it did. Subject and comments are put on one line first, so
 /// that no text typed into them makes a line of its own.
-pub(crate) fn message(subject: &str, changes: &[(&[String], &str)]) -> String {
+pub(crate) fn message(subject: &str, argv: &[String], user: Option<&str>) -> String {
     let one = |t: &str| t.replace(['\n', '\r'], " ");
     let mut m = format!("{}\n\n", one(subject));
-    for (argv, what) in changes {
-        if changes.len() > 1 {
-            m += &format!("# {}\n", one(what));
-        }
-        m += &format!("{}\n", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()));
-    }
+    m += &format!("{}\n", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()));
     // Whom the gateway says made it, as git's trailers are written: last,
-    // after a blank line; and the form of abo-web's it was made by. The log
-    // reads no command in them.
-    let said = [("Gateway-User", repo::USER.try_with(Clone::clone)), ("Form", repo::FORM.try_with(Clone::clone))];
-    for (i, (k, v)) in said.iter().filter_map(|(k, v)| Some((k, v.as_ref().ok()?))).enumerate() {
-        m += &format!("{}{k}: {}\n", if i == 0 { "\n" } else { "" }, one(v));
+    // after a blank line. The log reads no command in it.
+    if let Some(u) = user {
+        m += &format!("\nGateway-User: {}\n", one(u));
     }
     m
 }
@@ -1933,10 +1902,15 @@ thread_local! {
     static OVER: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
 }
 
-/// What the last change made on this thread wrote over that a commit not
-/// abo's held, each with what it held; taken once.
-pub fn overwritten() -> Vec<String> {
+/// What is to be said beside what a command or a form did: what became of a
+/// change that waited; what a change wrote over that a commit not abo's held;
+/// what failed after one was made. Taken once.
+pub fn notes() -> Vec<String> {
     OVER.with(|o| std::mem::take(&mut *o.borrow_mut()))
+}
+
+pub(crate) fn note(said: String) {
+    OVER.with(|o| o.borrow_mut().push(said));
 }
 
 /// abo's last commit, kept where git keeps a branch, in `.git` alone: HEAD
@@ -1970,7 +1944,7 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
     let msg = lines.join("\n") + "\n";
     let c = repo::git_env(root, &["commit-tree", tree, "-p", head, "-m", &msg], &stamp.env())?.trim().to_string();
     record(&Began { new: Some(c.clone()), ..Began::at(root, head) })?;
-    let sent = crate::home::send(root, &c)?;
+    let sent = crate::home::send(root, &c, false)?;
     let mut refs = String::from("start\n");
     if crate::home::is_own(root) {
         refs += &format!("update {LAST} {c}\n");
@@ -1983,10 +1957,11 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
     let moved = repo::git_input(root, &["update-ref", "-m", &format!("commit: {}", lines.first().copied().unwrap_or_default()), "--stdin"], &[], refs.as_bytes());
     // A git stopped once it had moved them says it failed: HEAD says.
     if let Err(e) = moved.map(drop).or_else(|e| if head_of(root) == c { Ok(()) } else { Err(e) }) {
-        return Err(match sent {
-            true => e.context("the books' home took the change, and it is made; these books could not follow it, and the next abo brings them forward to it"),
-            false => e,
-        });
+        if !sent {
+            return Err(e);
+        }
+        // Made, all the same (MODEL.md §5): the next abo follows the home.
+        note(format!("the books' home took the change, and it is made; these books could not follow it yet ({e:#}), and the next command that changes them brings them forward to it"));
     }
     // Ignored: the commit is made, and git ignores this hook's answer too.
     let _ = repo::git_in(root, &["hook", "run", "--ignore-missing", "post-commit"]);
@@ -2131,13 +2106,13 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         }
         let stamp = Stamp::now(dir).map_err(|_| NoIdentity)?;
         // The log's first line, which opens the books (MODEL.md §5.4).
-        let log = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), None, &change_id()?, &argv).map_err(anyhow::Error::msg)?;
+        let log = crate::log::appended("", &stamp, repo::user().as_deref(), None, &change_id()?, &argv).map_err(anyhow::Error::msg)?;
         put(dir, crate::log::PATH, log.as_bytes())?;
         repo::git_in(dir, &["add", "-A"])?;
         // Added though a .gitignore names `*.log`.
         repo::git_in(dir, &["add", "--force", "--", crate::log::PATH])?;
         let what = format!("Open the books for {}", b.config.company.name);
-        repo::git_env(dir, &["commit", "-q", "-m", &message(&what, &[(&argv, &what)])], &stamp.env())?;
+        repo::git_env(dir, &["commit", "-q", "-m", &message(&what, &argv, repo::user().as_deref())], &stamp.env())?;
         // New books are their own home (MODEL.md §8).
         crate::home::own(dir, Some("master"));
         repo::git_in(dir, &["update-ref", LAST, "HEAD"])?;
@@ -2278,9 +2253,9 @@ impl Store {
     /// nothing here is lost, and then checked as any books are. Anything
     /// else changes nothing.
     pub fn update(&mut self, bundle: &Path) -> Result<Update> {
-        self.changeable()?;
         // As any change: on the books' branch, at the home's last commit.
-        self.ready()?;
+        self.home()?;
+        self.changeable()?;
         let git = |args: &[&str]| repo::git_in(&self.root, args);
         let fetched = format!("+HEAD:{IMPORTED}");
         git(&["fetch", "-q", "--no-tags", "--", &bundle.display().to_string(), &fetched]).map_err(|_| anyhow::anyhow!("the file is not a copy of books, as Download the books makes one; books are brought up to date only from such a file"))?;
@@ -2307,10 +2282,10 @@ impl Store {
         let who = Stamp::now(&self.root).map_err(|_| NoIdentity)?;
         import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
         // The home first, as every change (MODEL.md §8).
-        let sent = crate::home::send(&self.root, &new)?;
+        let sent = crate::home::send(&self.root, &new, false)?;
         forward(&self.root, &head, &new)?;
         if sent {
-            repo::git_in(&self.root, &["update-ref", "-d", "refs/abo/sent"])?;
+            crate::home::drop_sent(&self.root);
         }
         *self = Store::open(&self.root)?;
         Ok(Update::Newer(n))

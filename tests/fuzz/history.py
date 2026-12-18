@@ -361,6 +361,8 @@ class Fuzz:
                     b = subprocess.run(['git', 'show', f"{l['commit']}:{pth}"], cwd=s.books, capture_output=True).stdout
                     d = os.path.join(again_parent, f"c-{n}-{i}"); os.makedirs(d)
                     doc = os.path.join(d, pth.rsplit('/', 1)[1]); open(doc, 'wb').write(b); argv[i] = doc
+            # run again, the change it takes back has another id: the last one
+            if argv[0] == 'undo': argv = argv[:1]
             p = run(again, argv, env=env)
             if p.returncode != 0:
                 s.note(f'replay line {n} {argv!r} failed: {p.stderr[:400]}'); return False

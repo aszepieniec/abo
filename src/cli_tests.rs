@@ -1196,6 +1196,10 @@ pub fn replayed(books: &Path, day: Date) -> Result<(Dir, PathBuf), String> {
                 *p = doc.display().to_string();
             }
         }
+        // Run again, the change it takes back has another id: the last one.
+        if argv[0] == "undo" {
+            argv.truncate(1);
+        }
         // As its line's date: a comment is signed with it (G-O8).
         let o = abo_env(&again, day, &argv, &[("GIT_AUTHOR_DATE", l["date"].as_str().unwrap().to_string())]);
         if !o.ok {

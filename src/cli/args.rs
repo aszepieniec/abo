@@ -903,7 +903,11 @@ pub(crate) enum Cmd {
     },
     /// Take back abo's last change, while nothing has happened since; again,
     /// and it is made again.
-    Undo,
+    Undo {
+        /// The change to take back, by its id in abo.log, while it is the
+        /// last; the last, unless given.
+        change: Option<String>,
+    },
     /// Write abo's files again from the log, and put back each document as
     /// abo's commits hold it, where they differ from it on disk. It adds no
     /// line to the log (MODEL.md §8).

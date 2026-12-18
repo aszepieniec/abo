@@ -480,7 +480,9 @@ fn undo_and_revert() {
     assert!(journal().contains("Coffee") && !journal().contains("Paper"), "{}", journal());
     // the undo is a change too, and undone it makes the booking again
     let log: serde_json::Value = json(&dir, &["log"]);
-    assert_eq!(log.as_array().unwrap().last().unwrap()["argv"], serde_json::json!(["undo"]));
+    // It names the change it takes back, by its id (MODEL.md §5.6).
+    let last = log.as_array().unwrap().last().unwrap()["argv"].as_array().unwrap().clone();
+    assert!(last.len() == 2 && last[0] == "undo" && last[1].as_str().unwrap().len() == 32, "{last:?}");
     let o = abo(&dir, &["undo"], "");
     assert!(o.status.success(), "undoing the undo failed: {}", err(&o));
     assert!(journal().contains("Coffee") && journal().contains("Paper"), "{}", journal());

@@ -118,7 +118,9 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
         }
         Op::WriteOff { debt: d, date, to, amount, credit, document } => {
             a = vec![s("write-off"), flag("to", to), flag("date", date)];
-            a.extend(amount.iter().map(|q| flag("amount", q)));
+            // All that is open, where no amount is given: on these books.
+            let all = m.open(*d, &m.standing());
+            a.push(flag("amount", &amount.unwrap_or(all)));
             if *credit {
                 a.push(s("--credit"));
             }

@@ -3,7 +3,7 @@
 //! here: typst lays out, and every figure is formatted here, once.
 
 use crate::model::{self, grouped, Op};
-use crate::store::{sha256, today, Refused, Store};
+use crate::store::{today, Refused, Store};
 use crate::views::{invoices, Amount, Issued};
 use anyhow::{bail, Context as _, Result};
 use rust_decimal::Decimal;
@@ -242,22 +242,14 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
     Ok(number)
 }
 
-/// Issue an invoice or a credit note: `op` with its PDF's hash. Tried
-/// first, for its number; its PDF made; then committed with it.
+/// Issue an invoice or a credit note: its number and its PDF made as the
+/// change is (`Store::make`).
 pub fn issue(s: &mut Store, op: impl Fn(String) -> Op) -> Result<Issued> {
-    s.changeable()?;
-    let trial = model::apply(&s.books, &op("0".repeat(64)), today()?).map_err(Refused)?;
-    s.mends(&trial)?;
-    let id = trial.entries.len();
-    let number = trial.number_text(id).context("what was issued is not numbered")?;
-    let (bytes, seeded, warnings) = pdf_of(&s.root, &trial, id)?;
-    let pdf = model::invoice_path(&number, "pdf");
-    let mut also = vec![(pdf.clone(), bytes.clone())];
-    // abo's own template, where the books held none, committed with it.
-    also.extend(seeded.map(|(t, src)| (t.to_string(), src.as_bytes().to_vec())));
-    let commit = s.change(&op(sha256(&bytes)), &also)?.unwrap_or_default();
+    let commit = s.change(&op("0".repeat(64)), &[])?.unwrap_or_default();
+    let id = s.books.entries.len();
+    let number = s.books.number_text(id).context("what was issued is not numbered")?;
     let total = invoices(&s.books, today()?).into_iter().find(|i| i.entry == id).map(|r| r.total).unwrap_or_else(|| Amount::new(&s.books, Decimal::ZERO, &s.books.config.company.currency));
-    Ok(Issued { entry: id, number, pdf, total, commit, warnings })
+    Ok(Issued { entry: id, pdf: model::invoice_path(&number, "pdf"), number, total, commit, warnings: s.warned().to_vec() })
 }
 
 #[cfg(test)]

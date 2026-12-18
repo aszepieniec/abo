@@ -10,6 +10,7 @@ use std::process::Command;
 /// line in the log. The same command under the same stamp makes the same
 /// commits, so GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL and GIT_AUTHOR_DATE set
 /// from a log line replay it exactly.
+#[derive(Clone, Debug)]
 pub struct Stamp {
     pub name: String,
     pub email: String,
@@ -59,25 +60,43 @@ tokio::task_local! {
     /// its users, where their names and emails may not be. Each commit made
     /// for them says it, as a trailer `Gateway-User:`.
     pub static USER: String;
-    /// The form of abo-web's a change is made by: its one-time token and a
-    /// hash of what it said, a blank between. Each commit made for it says
-    /// it, as a trailer `Form:`, so that the form sent again, after a
-    /// restart say, is known to have made it (`form_made`).
-    pub static FORM: String;
-    /// The id of the change being made (MODEL.md §5.6), where what gave it
-    /// drew it: a form, as its page was made.
-    pub static CHANGE: String;
+    /// The change a form of abo-web's gives.
+    pub static GIVEN: std::sync::Arc<Given>;
 }
 
-/// What the form whose token is `token` said, as a hash, where a commit of
-/// HEAD's history was made by it.
-pub fn form_made(root: &Path, token: &str) -> Option<String> {
-    if token.is_empty() || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
-    }
-    let line = format!("Form: {token} ");
-    let msg = git_in(root, &["log", "-1", "--format=%B", "--fixed-strings", &format!("--grep={line}"), "HEAD", "--"]).ok()?;
-    msg.lines().rev().find_map(|l| l.strip_prefix(&line)).map(String::from)
+/// A change given by a form (MODEL.md §5.6).
+#[derive(Debug, Default)]
+pub struct Given {
+    /// Its id, drawn as the form's page was made.
+    pub id: String,
+    /// Read on later books than its page showed, as on those it was none:
+    /// it is made where it replaces nothing.
+    pub replaces_nothing: bool,
+    /// What became of it.
+    pub came: std::sync::Mutex<Came>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Came {
+    /// Refused as the form was read, before it was a change; or no change.
+    #[default]
+    Unread,
+    /// Judged by `Store::make`, which said what became of it.
+    Judged,
+    /// Refused, as it would replace other things than its page showed: which.
+    Differs(String),
+    /// Made before, by the same form: as the log's last change, or not.
+    Before { last: bool },
+}
+
+/// The form's change `id`, where one is being made.
+pub(crate) fn given(id: &str) -> Option<std::sync::Arc<Given>> {
+    GIVEN.try_with(Clone::clone).ok().filter(|g| g.id == id)
+}
+
+/// The gateway's name for whoever a change is made for, where there is one.
+pub fn user() -> Option<String> {
+    USER.try_with(Clone::clone).ok()
 }
 
 /// The commit the books are at; blank where there is none.

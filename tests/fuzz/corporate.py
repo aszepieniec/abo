@@ -774,6 +774,8 @@ class Seq:
                     f = os.path.join(d, p.rsplit("/", 1)[1])
                     with open(f, "wb") as fh: fh.write(data)
                     argv[i] = f
+            # run again, the change it takes back has another id: the last one
+            if argv[0] == "undo": argv = argv[:1]
             rc, o2, e2 = sh([ABO] + argv, again)
             if rc != 0:
                 self.issues.append(("replay-failed", argv, e2[-300:])); return
