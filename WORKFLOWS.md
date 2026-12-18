@@ -970,6 +970,16 @@ round 24's "the home not holding a commit yet", in its last place):
 5. Stuck: the home's branch renamed and the old one pruned in the clone, the
    branch HEAD is on already was offered to check out.
 
+**Not mended, the foundations being reconsidered first** (the user,
+2026-12-18); reported by the tester of interruptions, whose some 15,000
+faulted runs left no change half made in the books:
+6. Wrong: `abo receive --install` writes its hook in place. Stopped or out of
+   disk as it rewrites one, it leaves it empty: the repository is still
+   marked a home, takes a forced push, and an id is given twice.
+7. Wrong, narrow: `abo undo` and `abo corporate` read the books again after
+   the commit to word their answer, and where that read fails say its error
+   alone. The undo given again puts the entry back.
+
 **Doubtful, not mended:** what became of a change not heard of is said once,
 to whichever terminal asks first, and not to the one that made it. abo
 killed just after HEAD moved leaves the change made, and the next abo does
