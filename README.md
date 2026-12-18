@@ -30,6 +30,9 @@ cd abo
 cargo build --release
 ```
 
+What abo only reads of git is read by `gix`, a library; `cargo build --release
+--no-default-features` leaves it out, and `git` is asked everything.
+
 ## Use
 
 ```sh
