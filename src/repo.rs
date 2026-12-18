@@ -90,6 +90,9 @@ fn author_env() -> Vec<(&'static str, String)> {
     env
 }
 
+/// The settings `git` fixes.
+pub(crate) const FIXED: [&str; 8] = ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true", "core.autocrlf=false"];
+
 /// git, with the settings abo reads its output and writes its messages by
 /// fixed, whatever the user's config says: no colour, no signatures in the
 /// log, `#` the comment character, so that a line of a message abo
@@ -101,7 +104,7 @@ pub fn git() -> Command {
     // index.lock to write back what it learned: a page read while a change
     // commits would make that change fail. A write takes its locks still.
     c.env("GIT_OPTIONAL_LOCKS", "0");
-    for kv in ["color.ui=never", "color.diff=never", "color.status=never", "log.showSignature=false", "core.commentChar=#", "core.commentString=#", "core.quotePath=true", "core.autocrlf=false"] {
+    for kv in FIXED {
         c.args(["-c", kv]);
     }
     // On a copy of the books, tried: no hook of theirs run, nothing signed.
@@ -125,7 +128,7 @@ pub fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     if let Some(said) = read_ref(dir, args).or_else(|| git_file(dir, args)) {
         return Ok(said);
     }
-    if let (["config", "--get" | "--get-all", key] | ["config", key], true) = (args, ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed)) {
+    if let ["config", "--get" | "--get-all", key] | ["config", key] = args {
         if let Some(all) = settings(dir, key) {
             let said = if args[1] == "--get-all" { all.join("\n") } else { all.last().cloned().unwrap_or_default() };
             anyhow::ensure!(!all.is_empty(), "git config: {key} is not set");
@@ -169,8 +172,8 @@ pub(crate) fn settings(dir: &Path, key: &str) -> Option<Vec<String>> {
 
 /// Where git keeps `--git-path` of a name, or its `--git-dir`, where that is
 /// plain: `.git` a directory of the books' own, and nothing set elsewhere.
-/// None, for git itself to say, otherwise; and for its hooks, which a
-/// setting moves.
+/// None, for git itself to say, otherwise; and for its hooks where a
+/// setting moves them.
 fn git_file(dir: &Path, args: &[&str]) -> Option<String> {
     let (name, absolute) = match args {
         ["rev-parse", "--git-dir"] => (None, false),
@@ -181,7 +184,8 @@ fn git_file(dir: &Path, args: &[&str]) -> Option<String> {
     let git = dir.join(".git");
     let own = std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) && git.join("HEAD").is_file() && !git.join("commondir").exists();
     let moved = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE"].iter().any(|v| std::env::var_os(v).is_some());
-    if !own || moved || name.is_some_and(|n| n.starts_with("hooks")) {
+    let hooks = name.is_some_and(|n| n.starts_with("hooks"));
+    if !own || moved || hooks && settings(dir, "core.hooksPath").is_none_or(|s| !s.is_empty()) {
         return None;
     }
     let at = if absolute { git.canonicalize().ok()? } else { PathBuf::from(".git") };
@@ -544,7 +548,11 @@ mod tests {
         for args in paths {
             assert_eq!(super::git_file(&dir, args), git(&dir, args).ok(), "{args:?}");
         }
-        assert_eq!(super::git_file(&dir, &["rev-parse", "--git-path", "hooks"]), None);
+        let hooks = ["rev-parse", "--git-path", "hooks"];
+        assert_eq!(super::git_file(&dir, &hooks), git(&dir, &hooks).ok());
+        git(&dir, &["config", "core.hooksPath", "elsewhere"]).unwrap();
+        assert_eq!(super::git_file(&dir, &hooks), None);
+        git(&dir, &["config", "--unset", "core.hooksPath"]).unwrap();
         for (k, v) in [("abo.home", "self"), ("push.pushOption", "one"), ("push.pushOption", "two"), ("branch.Some.Branch.remote", "a\nb"), ("core.autocrlf", "input")] {
             git(&dir, &["config", "--add", k, v]).unwrap();
         }

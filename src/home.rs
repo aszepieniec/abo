@@ -51,9 +51,19 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     repo::git_in(root, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// The ref that holds the upstream of the branch HEAD is on, if it has one.
+fn upstream(root: &Path) -> Option<String> {
+    // None set for the branch: none, without git asked.
+    let b = git(root, &["symbolic-ref", "-q", "--short", "HEAD"]);
+    if b.and_then(|b| repo::settings(root, &format!("branch.{b}.merge"))).is_some_and(|m| m.is_empty()) {
+        return None;
+    }
+    git(root, &["rev-parse", "--symbolic-full-name", "@{u}"])
+}
+
 /// The upstream of the branch HEAD is on, if it has one.
 pub fn of(root: &Path) -> Option<Home> {
-    let tracking = git(root, &["rev-parse", "--symbolic-full-name", "@{u}"])?;
+    let tracking = upstream(root)?;
     let b = git(root, &["symbolic-ref", "-q", "--short", "HEAD"])?;
     let remote = git(root, &["config", &format!("branch.{b}.remote")])?;
     let branch = git(root, &["config", &format!("branch.{b}.merge")])?;
@@ -71,7 +81,7 @@ pub fn of(root: &Path) -> Option<Home> {
 pub fn is_own(root: &Path) -> bool {
     match git(root, &["config", "--get", KEY]) {
         Some(v) => v == "self",
-        None => git(root, &["rev-parse", "--symbolic-full-name", "@{u}"]).is_none() && rev(root, crate::store::LAST).is_some(),
+        None => upstream(root).is_none() && rev(root, crate::store::LAST).is_some(),
     }
 }
 

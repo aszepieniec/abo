@@ -88,6 +88,30 @@ mod by_gix {
                 let mut held = entry.object().ok().filter(|o| o.kind == gix::object::Kind::Blob)?;
                 Some(std::mem::take(&mut held.data))
             }
+            ["config", "-z", "--list"] => settings(dir),
+            ["--literal-pathspecs", "check-attr", "-z", "text", "eol", "crlf", "--", files @ ..] if files.iter().all(|f| path(&f.replace([':', '*', '?', '[', '\\'], "_"))) => {
+                let repo = plain(dir)?;
+                unattributed(&repo, dir, files.iter().map(|f| f.as_bytes()))?;
+                Some(files.iter().flat_map(|f| ["text", "eol", "crlf"].map(|a| format!("{f}\0{a}\0unspecified\0"))).collect::<String>().into_bytes())
+            }
+            ["status", "--porcelain", "-z", untracked @ ("--untracked-files=no" | "--untracked-files=all"), "--", paths @ ..] if !paths.is_empty() && paths.iter().all(|p| path(p)) => {
+                unchanged(dir, paths, untracked.ends_with("all"))?;
+                Some(vec![])
+            }
+            ["diff-tree", "--name-only", "-r", "-z", old, new] => {
+                let repo = plain(dir)?;
+                differing(&repo, root(&repo, dir, old)?, root(&repo, dir, new)?)
+            }
+            // What the last commit changed: of a merge, and of the first, git
+            // says nothing.
+            ["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"] => {
+                let repo = plain(dir)?;
+                let c = commit(&repo, dir, "HEAD")?;
+                let up: Vec<_> = c.parent_ids().map(|p| p.detach()).collect();
+                let [up] = up[..] else { return Some(vec![]) };
+                let up = repo.find_commit(up).ok()?.tree_id().ok()?.detach();
+                differing(&repo, up, c.tree_id().ok()?.detach())
+            }
             ["ls-files", "-z"] => files(dir, &[]),
             ["ls-files", "-z", "--", paths @ ..] if paths.iter().all(|p| path(p)) => files(dir, paths),
             ["ls-tree", "-r", "-z", rev, "--", paths @ ..] if paths.iter().all(|p| path(p)) => {
@@ -149,6 +173,27 @@ mod by_gix {
     fn tree(dir: &Path, rev: &str, paths: &[&str]) -> Option<Vec<Entry>> {
         let repo = plain(dir)?;
         let root = commit(&repo, dir, rev)?.tree_id().ok()?.detach();
+        held(&repo, root, paths)
+    }
+
+    /// The tree `rev` names: a commit's, or itself one.
+    fn root(repo: &gix::Repository, dir: &Path, rev: &str) -> Option<gix::ObjectId> {
+        match commit(repo, dir, rev) {
+            Some(c) => Some(c.tree_id().ok()?.detach()),
+            None => Some(repo.find_tree(gix::ObjectId::from_hex(rev.as_bytes()).ok()?).ok()?.id),
+        }
+    }
+
+    /// The files two trees hold otherwise than each other, NUL after each.
+    fn differing(repo: &gix::Repository, old: gix::ObjectId, new: gix::ObjectId) -> Option<Vec<u8>> {
+        use std::collections::BTreeSet;
+        let (old, new): (BTreeSet<Entry>, BTreeSet<Entry>) = (held(repo, old, &[])?.into_iter().collect(), held(repo, new, &[])?.into_iter().collect());
+        let paths: BTreeSet<&[u8]> = old.symmetric_difference(&new).map(|e| e.0.as_slice()).collect();
+        Some(paths.into_iter().flat_map(|p| p.iter().copied().chain([0])).collect())
+    }
+
+    /// The files tree `root` holds under `paths`, as `tree` gives them.
+    fn held(repo: &gix::Repository, root: gix::ObjectId, paths: &[&str]) -> Option<Vec<Entry>> {
         let mut out = vec![];
         let mut todo = vec![(vec![], root)];
         while let Some((at, id)) = todo.pop() {
@@ -173,27 +218,164 @@ mod by_gix {
 
     /// `hash-object --no-filters` of each of `files`.
     pub fn hashes(dir: &Path, files: &[&str]) -> Option<Vec<String>> {
-        use std::io::Read as _;
         plain(dir)?;
-        let one = |p: &&str| -> Option<String> {
-            let mut f = std::fs::File::open(dir.join(p)).ok()?;
-            let long = f.metadata().ok()?.len();
-            let mut h = gix::hash::hasher(gix::hash::Kind::Sha1);
-            h.update(format!("blob {long}\0").as_bytes());
-            let (mut read, mut part) = (0, vec![0; 1 << 16]);
-            loop {
-                match f.read(&mut part).ok()? {
-                    0 => break,
-                    n => {
-                        h.update(&part[..n]);
-                        read += n as u64;
-                    }
+        files.iter().map(|p| hash(&dir.join(p)).map(|id| id.to_string())).collect()
+    }
+
+    /// The name git gives a file's bytes as they are.
+    fn hash(file: &Path) -> Option<gix::ObjectId> {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open(file).ok()?;
+        let long = f.metadata().ok()?.len();
+        let mut h = gix::hash::hasher(gix::hash::Kind::Sha1);
+        h.update(format!("blob {long}\0").as_bytes());
+        let (mut read, mut part) = (0, vec![0; 1 << 16]);
+        loop {
+            match f.read(&mut part).ok()? {
+                0 => break,
+                n => {
+                    h.update(&part[..n]);
+                    read += n as u64;
                 }
             }
-            // Written to meanwhile: for git to read.
-            (read == long).then(|| h.try_finalize().ok().map(|id| id.to_string())).flatten()
-        };
-        files.iter().map(one).collect()
+        }
+        // Written to meanwhile: for git to read.
+        (read == long).then(|| h.try_finalize().ok()).flatten()
+    }
+
+    /// Where git keeps what is set for the whole machine and for this user:
+    /// `/etc`, and the directories that hold `git/config` and `.gitconfig`.
+    /// None where the git abo runs may keep the first elsewhere.
+    fn outside() -> Option<(&'static Path, std::path::PathBuf, std::path::PathBuf)> {
+        if !cfg!(target_os = "linux") || crate::repo::git_path() != "/usr/bin/git" || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("GIT_CONFIG"))) {
+            return None;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+        Some((Path::new("/etc"), xdg.join("git"), home))
+    }
+
+    /// Every setting git has here, as `config -z --list` writes them, with
+    /// those abo gives it last. None where one file names another.
+    fn settings(dir: &Path) -> Option<Vec<u8>> {
+        if std::env::var_os("ABO_TRYING").is_some() {
+            return None;
+        }
+        plain(dir)?;
+        let (etc, xdg, home) = outside()?;
+        let mut out = vec![];
+        for file in [etc.join("gitconfig"), xdg.join("config"), home.join(".gitconfig"), dir.join(".git/config")] {
+            let text = match std::fs::read(&file) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            let held = gix::config::File::from_bytes_no_includes(&text, gix::config::file::Metadata::api(), Default::default()).ok()?;
+            for s in held.sections() {
+                let (header, body) = (s.header(), s.body());
+                let section = header.name().to_string().to_lowercase();
+                // `[a.b]`, the old way to write a name between; a copy's own file.
+                if header.is_legacy() || section.starts_with("include") || section == "extensions" {
+                    return None;
+                }
+                let between = header.subsection_name().map(|n| n.to_vec());
+                let names: Vec<String> = body.value_names().collect();
+                for (i, n) in names.iter().enumerate() {
+                    let alike = |m: &&String| m.eq_ignore_ascii_case(n);
+                    let values = body.values(n);
+                    // One given with no value reads as an empty one, and git
+                    // tells the two apart.
+                    if values.len() != names.iter().filter(alike).count() || values.iter().any(|v| v.is_empty()) {
+                        return None;
+                    }
+                    out.extend(section.bytes().chain([b'.']));
+                    if let Some(b) = &between {
+                        out.extend(b.iter().copied().chain([b'.']));
+                    }
+                    out.extend(n.to_lowercase().bytes().chain([b'\n']));
+                    out.extend(values[names[..i].iter().filter(alike).count()].iter().copied().chain([0]));
+                }
+            }
+        }
+        for kv in crate::repo::FIXED {
+            let (k, v) = kv.split_once('=')?;
+            out.extend(format!("{}\n{v}\0", k.to_lowercase()).bytes());
+        }
+        Some(out)
+    }
+
+    /// Nothing gives any of `files` an attribute: no file of them is there.
+    fn unattributed<'a>(repo: &gix::Repository, dir: &Path, files: impl Iterator<Item = &'a [u8]>) -> Option<()> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let there = |p: std::path::PathBuf| p.symlink_metadata().is_ok();
+        let (etc, xdg, _) = outside()?;
+        let set = settings(dir)?;
+        if set.split(|b| *b == 0).any(|s| s.starts_with(b"core.attributesfile\n") || s.starts_with(b"attr.")) || there(etc.join("gitattributes")) || there(xdg.join("attributes")) || there(dir.join(".git/info/attributes")) {
+            return None;
+        }
+        // One in the index alone is read too.
+        let index = repo.open_index().ok().filter(|i| !i.is_sparse())?;
+        if index.entries().iter().any(|e| e.path(&index).ends_with(b".gitattributes")) {
+            return None;
+        }
+        let within: std::collections::BTreeSet<&Path> = files.flat_map(|f| Path::new(std::ffi::OsStr::from_bytes(f)).ancestors().skip(1)).collect();
+        within.into_iter().all(|d| !there(dir.join(d).join(".gitattributes"))).then_some(())
+    }
+
+    /// Nothing under `paths` differs between HEAD, the index and the disk,
+    /// nor, where `all`, is there a file besides. None wherever something
+    /// does, or may: what, is for git to say.
+    fn unchanged(dir: &Path, paths: &[&str], all: bool) -> Option<()> {
+        use gix::index::entry::{Flags, Stat};
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let repo = plain(dir)?;
+        if settings(dir)?.split(|b| *b == 0).any(|s| [&b"core.filemode\nfalse"[..], b"core.filemode\nno", b"core.filemode\n0", b"core.filemode\noff", b"core.filemode\n\0"].contains(&s)) {
+            return None;
+        }
+        let index = repo.open_index().ok().filter(|i| !i.is_sparse())?;
+        let staged: Vec<(&[u8], _)> = index.entries().iter().map(|e| (AsRef::<[u8]>::as_ref(e.path(&index)), e)).filter(|(p, _)| under(paths, p)).collect();
+        let head = tree(dir, "HEAD", paths)?;
+        if staged.len() != head.len() || !staged.iter().zip(&head).all(|((p, e), (q, mode, _, id))| *p == &q[..] && e.mode.bits() == *mode && e.id == *id) {
+            return None;
+        }
+        unattributed(&repo, dir, staged.iter().map(|(p, _)| *p))?;
+        let on_disk = |p: &[u8]| dir.join(std::ffi::OsStr::from_bytes(p));
+        // As git's own stat: one written since the index was, or as it was,
+        // is read; and one whose stat git kept less of.
+        let by = gix::index::entry::stat::Options { trust_ctime: true, check_stat: true, use_nsec: true, use_stdev: false };
+        for (p, e) in &staged {
+            if e.flags.intersects(Flags::STAGE_MASK | Flags::ASSUME_VALID | Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE) {
+                return None;
+            }
+            let file = on_disk(p);
+            let m = std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file())?;
+            if e.mode.bits() != if m.mode() & 0o100 != 0 { 0o100755 } else { 0o100644 } {
+                return None;
+            }
+            let now = Stat::from_fs(&gix::index::fs::Metadata::from_path_no_follow(&file).ok()?).ok()?;
+            if (!e.stat.matches(&now, by) || e.stat.is_racy(index.timestamp(), by)) && hash(&file)? != e.id {
+                return None;
+            }
+        }
+        if all {
+            let known: std::collections::BTreeSet<&[u8]> = staged.iter().map(|(p, _)| *p).collect();
+            let mut todo: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+            while let Some(p) = todo.pop() {
+                let at = on_disk(&p);
+                match std::fs::symlink_metadata(&at) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(m) if m.is_dir() => {
+                        for e in std::fs::read_dir(&at).ok()? {
+                            todo.push([&p[..], b"/", e.ok()?.file_name().as_bytes()].concat());
+                        }
+                    }
+                    Ok(_) if known.contains(&p[..]) => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(())
     }
 
     pub fn read(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -225,6 +407,16 @@ mod tests {
         let mut ask = |a: &[&str]| asked.push(a.iter().map(|s| s.to_string()).collect());
         ask(&["ls-files", "-z"]);
         ask(&[&["ls-files", "-z", "--"][..], &some].concat());
+        ask(&["config", "-z", "--list"]);
+        ask(&["--literal-pathspecs", "check-attr", "-z", "text", "eol", "crlf", "--", "a.txt", "journal/2026/x", "bills/ä b.pdf", "none"]);
+        for u in ["no", "all"] {
+            ask(&["status", "--porcelain", "-z", &format!("--untracked-files={u}"), "--", "bills", "a.txt", "journal", "none"]);
+            ask(&["status", "--porcelain", "-z", &format!("--untracked-files={u}"), "--", "a.txt", "journal.x"]);
+        }
+        let up = String::from_utf8(git(&["rev-parse", "-q", "--verify", "HEAD~1"]).stdout).unwrap().trim().to_string();
+        let tree = String::from_utf8(git(&["rev-parse", "HEAD^{tree}"]).stdout).unwrap().trim().to_string();
+        ask(&["diff-tree", "--name-only", "-r", "-z", &up, &tree]);
+        ask(&["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"]);
         for rev in ["HEAD", &head, "HEAD~1", "none"] {
             for paths in [&some[..], &[]] {
                 ask(&[&["ls-tree", "-r", "-z", rev, "--"][..], paths].concat());
@@ -315,6 +507,66 @@ mod tests {
         git(&["rm", "-q", "journal/2026/x"]);
         assert!(alike(&dir) >= 12);
         git(&["reset", "-q", "--hard"]);
+        // Nothing changed: said of every file, then of all but what differs,
+        // an edit as long as what was there, made in the same instant, too.
+        let status = |u: &str| super::read(&dir, &["status", "--porcelain", "-z", &format!("--untracked-files={u}"), "--", "bills", "a.txt", "journal"]);
+        let clean = |a: bool| {
+            alike(&dir);
+            assert_eq!((status("no"), status("all")), if a { (Some(vec![]), Some(vec![])) } else { (None, None) });
+        };
+        clean(true);
+        let held = std::fs::read(dir.join("a.txt")).unwrap();
+        write("a.txt", &held.iter().map(|b| b ^ 1).collect::<Vec<_>>());
+        clean(false);
+        write("a.txt", &held);
+        clean(true);
+        let mode = |m: u32| std::fs::set_permissions(dir.join("a.txt"), std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+        let was = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("a.txt")).unwrap().permissions());
+        mode(was ^ 0o100);
+        clean(false);
+        mode(was);
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        clean(false);
+        write("a.txt", b"staged");
+        git(&["add", "a.txt"]);
+        clean(false);
+        git(&["reset", "-q", "--hard"]);
+        git(&["update-index", "--assume-unchanged", "a.txt"]);
+        clean(false);
+        git(&["update-index", "--no-assume-unchanged", "a.txt"]);
+        write("bills/new", b"not tracked");
+        alike(&dir);
+        assert_eq!((status("no"), status("all")), (Some(vec![]), None));
+        std::fs::remove_file(dir.join("bills/new")).unwrap();
+        std::fs::create_dir_all(dir.join("bills/empty")).unwrap();
+        clean(true);
+        // Attributes, wherever given, are git's to read.
+        for at in [".gitattributes", "journal/2026/.gitattributes", ".git/info/attributes"] {
+            write(at, b"* text eol=crlf\n");
+            alike(&dir);
+            assert!(super::read(&dir, &["--literal-pathspecs", "check-attr", "-z", "text", "eol", "crlf", "--", "journal/2026/x"]).is_none() && status("no").is_none(), "{at}");
+            std::fs::remove_file(dir.join(at)).unwrap();
+        }
+        // Settings as they come: given twice, a name between in its own
+        // case, quoted, over two lines; and one with no value, or of another
+        // file's, not read by gix.
+        let plain = std::fs::read(dir.join(".git/config")).unwrap();
+        let list = |more: &str| {
+            write(".git/config", &[&plain[..], more.as_bytes()].concat());
+            alike(&dir);
+            super::read(&dir, &["config", "-z", "--list"]).is_some()
+        };
+        // Where this computer's own settings let gix read any.
+        if list("") {
+            assert!(list("[Push]\n\tpushOption = one\n\tPushOption = two\n[branch \"Some.B\\\"r\"]\n\tmerge = \"a # b\" c ; said\n\tx = a\\tb\\\n  more\n[push]\n\tpushoption = three\n"));
+            for odd in ["[a]\n\tb\n", "[a]\n\tb =\n", "[a]\n\tb\n\tb = 1\n", "[a.B]\n\tc = 1\n", "[include]\n\tpath = other\n", "[includeIf \"gitdir:/\"]\n\tpath = other\n"] {
+                assert!(!list(odd), "{odd}");
+            }
+        }
+        write(".git/config", &plain);
+        git(&["config", "core.fileMode", "false"]);
+        clean(false);
+        git(&["config", "core.fileMode", "true"]);
         // Packed, refs and all: HEAD's commit by its name at least.
         git(&["gc", "-q"]);
         assert!(alike(&dir) >= 8);
