@@ -1,0 +1,17 @@
+#!/bin/bash
+# The whole test suite of the repository it is run in, abo's or abo-web's, on
+# one core, one test at a time; its time goes to TIMES.md there. Built first:
+# building is not in the time. Another program at work on the core (CORE,
+# 5 by default) makes the figure worse.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+out=$(mktemp); trap 'rm -f "$out"' EXIT
+cargo test --release -j "${JOBS:-4}" --no-run
+start=$(date +%s)
+ok=0; taskset -c "${CORE:-5}" cargo test --release --no-fail-fast -- --test-threads 1 2>&1 | tee "$out" || ok=$?
+took=$(($(date +%s) - start))
+[ $ok = 0 ] || { echo "Failed, after $took s: not recorded."; exit $ok; }
+passed=$(awk '/^test result:/ { n += $4 } END { print n }' "$out")
+[ -f TIMES.md ] || printf '%s\n' '# How long the tests take' '' 'The whole suite on one core, one test at a time, written by `scripts/suite`' 'of abo. It should take 60 s at most. A `+` is a commit with changes on it.' '' '| Day | Commit | Tests | Seconds | Processor |' '|---|---|---|---|---|' > TIMES.md
+commit=$(git rev-parse --short HEAD)$([ -z "$(git status --porcelain -- . ':!TIMES.md')" ] || echo +)
+echo "| $(date +%F) | $commit | $passed | $took | $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1) |" | tee -a TIMES.md

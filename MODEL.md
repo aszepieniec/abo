@@ -1573,8 +1573,8 @@ git's index is never written in place: abo writes a copy, `abo-index` or
 `abo-staging` in `.git`, and renames it. A PDF written where the person
 names it is written beside and renamed. The tests kill abo at each git
 command of a change, before it and after it, and look at what the next abo
-finds (`killed_whole`, in `tests/regressions.rs`; every one with
-`ABO_KILL_ALL` set).
+finds (`killed_whole`, in `tests/regressions.rs`); a command of git that
+only reads leaves the same before it and after it, and is killed before it.
 
 **A read** is a page abo-web shows, from reading the books to the page
 made. It holds the books' lock shared (`repo::read_hold`), so that no change
@@ -2703,8 +2703,9 @@ against the state it meets — an index picks among the debts, entries,
 documents and accounts there are — so that proptest shrinks a failing plan by
 dropping and simplifying steps, and what is left still means something. Values
 are mostly what a person would enter, and now and then whatever `arbitrary`
-makes of a decimal, a date or a string. Failing plans proptest found are kept
-in `proptest-regressions/`, and run first every time. `PROPTEST_CASES` sets how
+makes of a decimal, a date or a string. Failing plans proptest found on the
+model are kept in `proptest-regressions/`, and run first every time; one found
+on the commands is made a regression test. `PROPTEST_CASES` sets how
 many plans each property draws; 256 by default, and 48 for hledger's.
 
 The commands are tested the same way, through the binary

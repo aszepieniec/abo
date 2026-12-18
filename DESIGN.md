@@ -152,7 +152,9 @@ public: `model::tests`, the plans, and `cli_tests`, which replays them
 through an `abo` built beside the test.
 
 The tests are run with `cargo test --no-fail-fast`: without the flag cargo
-stops at the first test binary that fails and never runs `tests/`. Two in
+stops at the first test binary that fails and never runs `tests/`. There is
+one suite, and nothing of it is left to a switch. `scripts/suite` runs it on
+one core and writes its time to `TIMES.md`: 60 s at most is what is wanted. Two in
 `src/model/tests.rs`, `every_rule_is_checked` and `every_guarantee_is_tested`,
 hold MODEL.md and the code to each other: a rule or a guarantee written
 ahead of the code fails them until it is built.

@@ -7613,16 +7613,51 @@ fn killing(at: &Path, n: usize, after: bool, all: bool) -> PathBuf {
     let (real, count, kill) = (real.trim(), bin.join("n"), if all { "kill -9 $PPID $$" } else { "kill -9 $$" });
     let (before, done) = if after { (String::new(), format!("[ $n = {n} ] && {{ '{real}' \"$@\"; {kill}; }}")) } else { (format!("[ $n = {n} ] && {kill}"), String::new()) };
     // Calls of abo's own alone: not those git, or a hook in the home, makes.
-    let text = format!("#!/bin/bash\n[ -n \"$ABO_KILLED\" ] && exec '{real}' \"$@\"\nexport ABO_KILLED=1\nn=$(($(cat '{c}' 2>/dev/null || echo 0) + 1)); echo $n > '{c}'\n{before}\n{done}\nexec '{real}' \"$@\"\n", c = count.display());
+    // Each is a line in `n`, quoted, so that a message's lines are one.
+    let text = format!("#!/bin/bash\n[ -n \"$ABO_KILLED\" ] && exec '{real}' \"$@\"\nexport ABO_KILLED=1\nprintf '%q ' \"$@\" >> '{c}'; echo >> '{c}'; n=$(wc -l < '{c}')\n{before}\n{done}\nexec '{real}' \"$@\"\n", c = count.display());
     std::fs::write(bin.join("git"), text).unwrap();
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
 }
 
-/// Every 9th call of git, as all take ten minutes; all with ABO_KILL_ALL set:
-/// run so after a change to how abo commits.
-fn every() -> usize {
-    if std::env::var_os("ABO_KILL_ALL").is_some() { 1 } else { 9 }
+/// Whether a call of git, as `killing` writes one down, changes nothing.
+/// One not known here is taken to change something.
+fn only_reads(call: &str) -> bool {
+    let mut w = call.split_whitespace();
+    while let Some(x) = w.next() {
+        match x {
+            "-c" | "-C" => drop(w.next()),
+            "config" => return w.any(|x| x == "--list" || x == "--get"),
+            "cat-file" | "check-attr" | "for-each-ref" | "log" | "ls-files" | "ls-tree" | "merge-base" | "rev-list" | "rev-parse" | "show" => return true,
+            _ if x.starts_with('-') => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `run` once for each moment a command can be killed at: before each call
+/// of git, with abo and git alone; and after it too, where the call changes
+/// something, as one that only reads leaves the same before and after. `run`
+/// is given the call's number, whether after, and whether abo too, and gives
+/// back the calls made, until there is none of that number.
+#[cfg(unix)]
+fn at_every_git(mut run: impl FnMut(usize, bool, bool) -> Vec<String>) {
+    for n in 1.. {
+        let calls = run(n, false, true);
+        let Some(call) = calls.get(n - 1) else { break };
+        run(n, false, false);
+        if !only_reads(call) {
+            run(n, true, true);
+            run(n, true, false);
+        }
+    }
+}
+
+/// The calls of git `killing` wrote down.
+#[cfg(unix)]
+fn calls(bin: &Path) -> Vec<String> {
+    std::fs::read_to_string(bin.join("n")).unwrap().lines().map(String::from).collect()
 }
 
 /// `args` given in a copy of the books `of`, once for each call of git it
@@ -7641,75 +7676,73 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
     let home = of.with_extension("git");
     let log = |d: &Path| read(d, "abo.log").lines().count();
     let was = log(of);
-    for (after, all) in [(false, true), (true, true), (false, false), (true, false)] {
-        for n in (1..).step_by(every()) {
-            let dir = base.join("books");
-            cp(&dir);
-            if home.exists() {
-                let h = base.join("home.git");
-                let _ = std::fs::remove_dir_all(&h);
-                assert!(Command::new("cp").arg("-a").arg(&home).arg(&h).status().unwrap().success());
-                git(&dir, &["remote", "set-url", "origin", h.to_str().unwrap()]);
-            }
-            let bin = killing(&dir, n, after, all);
-            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
-            let calls: usize = std::fs::read_to_string(bin.join("n")).unwrap().trim().parse().unwrap();
-            let at = format!("{name}, {} git call {n}{}: {}", if after { "after" } else { "before" }, if all { "" } else { ", git alone" }, err(&o));
-            // The next abo, reading and changing.
-            let mut c = abo(&dir, &["check"]);
-            // A clone stopped once its home took the change is behind it:
-            // said so, with the change, and the mend named brings it in.
-            if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains(", is not settled: ") {
-                let said = String::from_utf8_lossy(&c.stdout).into_owned();
-                assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
-                assert_eq!(log(&dir), was, "{at}: check changed the books");
-                git(&dir, &["pull", "-q", "--ff-only", "origin", "master"]);
-                c = abo(&dir, &["check"]);
-            }
-            // Killed once sent, before its answer: not settled, said so,
-            // and settled by the next change, below.
-            let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains(", is not settled: ");
-            if unsettled {
-                assert!(err(&c).contains("the books hold 1 problem") && String::from_utf8_lossy(&c.stdout).contains("To mend them: as it says"), "{at}\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
-            } else {
-                assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
-            }
-            assert_eq!(git_out(&dir, &["status", "--porcelain", "--ignored=no"]), "", "{at}");
-            let now = log(&dir);
-            assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
-            if o.status.success() {
-                assert_eq!(now, was + 1, "{at}: said made");
-            } else if !all && !err(&o).contains("is made") && !err(&o).contains("not known") {
-                assert_eq!(now, was, "{at}: said not made");
-            }
-            for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
-                assert!(!dir.join(f).exists(), "{at}: {f} left");
-            }
-            // Not settled, the next change says what became of the one
-            // sent, and does nothing else: given again, it is made.
-            if unsettled {
-                let n = abo(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-                assert!(!n.status.success() && (err(&n).contains("is made") || err(&n).contains("not made")), "{at}: {}", err(&n));
-            }
-            ok(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-            // Not settled, the change sent is made first, or not: one line
-            // more or two.
-            let then = log(&dir);
-            assert!(then == now + 1 || unsettled && then == was + 2, "{at}: {now} lines, then {then}");
-            if unsettled {
-                let c = abo(&dir, &["check"]);
-                assert!(c.status.success(), "{at}: not settled by the next change\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
-            }
-            if home.exists() {
-                assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&base.join("home.git"), &["rev-parse", "HEAD"]), "{at}");
-            }
-            if calls < n {
-                assert!(o.status.success(), "{at}");
-                break;
-            }
+    at_every_git(|n, after, all| {
+        let dir = base.join("books");
+        cp(&dir);
+        if home.exists() {
+            let h = base.join("home.git");
+            let _ = std::fs::remove_dir_all(&h);
+            assert!(Command::new("cp").arg("-a").arg(&home).arg(&h).status().unwrap().success());
+            git(&dir, &["remote", "set-url", "origin", h.to_str().unwrap()]);
         }
-    }
+        let bin = killing(&dir, n, after, all);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+        let calls = calls(&bin);
+        let at = format!("{name}, {} git call {n}{}: {}", if after { "after" } else { "before" }, if all { "" } else { ", git alone" }, err(&o));
+        // The next abo, reading and changing.
+        let mut c = abo(&dir, &["check"]);
+        // A clone stopped once its home took the change is behind it:
+        // said so, with the change, and the mend named brings it in.
+        if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains(", is not settled: ") {
+            let said = String::from_utf8_lossy(&c.stdout).into_owned();
+            assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
+            assert_eq!(log(&dir), was, "{at}: check changed the books");
+            git(&dir, &["pull", "-q", "--ff-only", "origin", "master"]);
+            c = abo(&dir, &["check"]);
+        }
+        // Killed once sent, before its answer: not settled, said so,
+        // and settled by the next change, below.
+        let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains(", is not settled: ");
+        if unsettled {
+            assert!(err(&c).contains("the books hold 1 problem") && String::from_utf8_lossy(&c.stdout).contains("To mend them: as it says"), "{at}\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+        } else {
+            assert!(c.status.success(), "{at}\n--\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+        }
+        assert_eq!(git_out(&dir, &["status", "--porcelain", "--ignored=no"]), "", "{at}");
+        let now = log(&dir);
+        assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
+        if o.status.success() {
+            assert_eq!(now, was + 1, "{at}: said made");
+        } else if !all && !err(&o).contains("is made") && !err(&o).contains("not known") {
+            assert_eq!(now, was, "{at}: said not made");
+        }
+        for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
+            assert!(!dir.join(f).exists(), "{at}: {f} left");
+        }
+        // Not settled, the next change says what became of the one
+        // sent, and does nothing else: given again, it is made.
+        if unsettled {
+            let n = abo(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
+            assert!(!n.status.success() && (err(&n).contains("is made") || err(&n).contains("not made")), "{at}: {}", err(&n));
+        }
+        ok(&dir, &["post", "--date", "2027-01-20", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
+        // Not settled, the change sent is made first, or not: one line
+        // more or two.
+        let then = log(&dir);
+        assert!(then == now + 1 || unsettled && then == was + 2, "{at}: {now} lines, then {then}");
+        if unsettled {
+            let c = abo(&dir, &["check"]);
+            assert!(c.status.success(), "{at}: not settled by the next change\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
+        }
+        if home.exists() {
+            assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&base.join("home.git"), &["rev-parse", "HEAD"]), "{at}");
+        }
+        if calls.len() < n {
+            assert!(o.status.success(), "{at}");
+        }
+        calls
+    });
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -7779,28 +7812,24 @@ fn a_change_in_a_clone_is_killed_whole() {
 fn init_is_killed_whole() {
     let base = std::env::temp_dir().join(format!("abo-r23-init-{}", std::process::id()));
     let args = ["init", "Acme", "--currency", "EUR", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"];
-    for (after, all) in [(false, true), (true, true), (false, false), (true, false)] {
-        for n in (1..).step_by(every()) {
-            let _ = std::fs::remove_dir_all(&base);
-            let dir = base.join("b");
-            std::fs::create_dir_all(&dir).unwrap();
-            let bin = killing(&dir, n, after, all);
-            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
-            let calls: usize = std::fs::read_to_string(bin.join("n")).unwrap().trim().parse().unwrap();
-            if !dir.join(".git").exists() {
-                assert!(!o.status.success());
-                ok(&dir, &args);
-            }
-            assert!(ok(&dir, &["check"]).contains("No problems"), "git call {n}: {}", err(&o));
-            assert_eq!(git_out(&dir, &["status", "--porcelain"]), "", "git call {n}");
-            assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".abo-new")));
-            post(&dir, "First");
-            if calls < n {
-                break;
-            }
+    at_every_git(|n, after, all| {
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = killing(&dir, n, after, all);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+        let calls = calls(&bin);
+        if !dir.join(".git").exists() {
+            assert!(!o.status.success());
+            ok(&dir, &args);
         }
-    }
+        assert!(ok(&dir, &["check"]).contains("No problems"), "git call {n}: {}", err(&o));
+        assert_eq!(git_out(&dir, &["status", "--porcelain"]), "", "git call {n}");
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".abo-new")));
+        post(&dir, "First");
+        calls
+    });
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -7881,6 +7910,8 @@ fn a_partner_needs_a_name() {
     refused(&dir, &["partner", "add", "acme", "--name", " ", "--address", "1 High Street", "--ni"], "name");
     ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
     refused(&dir, &["partner", "edit", "acme", "--name", " ", "--address", "1 High Street"], "name");
+    // A partner that is not there is what is wrong, not the name.
+    refused(&dir, &["partner", "edit", "nobody", "--name", ""], "no partner nobody");
 }
 
 /// A bill reverted, booked again under its number, and its reversal then

@@ -20,13 +20,11 @@ use test_strategy::{proptest, Arbitrary};
 /// times, so PROPTEST_CASES, sized for the model, is not taken here.
 fn cases(n: u32) -> ProptestConfig {
     let mut c = ProptestConfig::with_cases(std::env::var("ABO_CLI_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(n));
-    // proptest runs each seed saved for this file in every test of it, not
-    // only in the one it failed: some 37 more cases for each, most of the
-    // time these took. Run and saved with ABO_CLI_SEEDS set; a failure
-    // prints its input either way, to be made a regression test.
-    if std::env::var_os("ABO_CLI_SEEDS").is_none() {
-        c.failure_persistence = None;
-    }
+    // No seeds are saved: proptest runs each saved for a file in every test
+    // of it, not only in the one it failed, and a seed means another input
+    // once a strategy changes. A failure prints its input, to be made a
+    // regression test.
+    c.failure_persistence = None;
     c
 }
 
@@ -339,8 +337,9 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                 // yyyy-mm-dd: it is refused as unreadable, before the model.
                 let unreadable = theirs.is_empty() && model::tests::has_unwritable_date(&argv.join(" ")) && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| e.contains("yyyy-mm-dd")));
                 // A blank partner's name, refused before the model, which
-                // would take the address for it, naming the model's rule.
-                let named = theirs.is_empty() && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| ours.iter().all(|c| e.starts_with(&format!("{c} (")))));
+                // would take the address for it: whatever else the model
+                // refuses, the name's rule is said first.
+                let named = theirs.is_empty() && o.json.as_ref().is_some_and(|j| j["error"].as_str().is_some_and(|e| e.starts_with("I-T1 (")));
                 let asked = asked || unreadable || named;
                 prop_assert!(asked || theirs == ours, "{:?}: rules {:?} where the model {:?}: {}", argv, theirs, ours, o.stderr);
                 prop_assert_eq!((head(&books), store::text_files(&books).unwrap()), before, "{:?} was refused and changed something", argv);

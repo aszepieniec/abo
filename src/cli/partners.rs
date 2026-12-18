@@ -39,8 +39,13 @@ pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Re
             if details.given() || employee.is_some() || shareholder.is_some() || ni() {
                 let lines = (details.name.is_some() || !details.address.is_empty()).then(|| {
                     let address = if details.address.is_empty() { address.to_string() } else { details.address.join("\n") };
-                    joined(details.name.as_deref().unwrap_or(name), &address)
-}).transpose()?;
+                    // Of a partner there is none of, the model says so, not
+                    // that a name is blank.
+                    match p {
+                        Some(_) => joined(details.name.as_deref().unwrap_or(name), &address),
+                        None => Ok(address),
+                    }
+                }).transpose()?;
                 Op::PartnerEdit { id, lines, tax_id: details.tax_id.clone(), employee, shareholder }
             } else {
                 // Refused as the model refuses it, before any question.
@@ -65,7 +70,6 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
     .transpose()
 }
 
-/// A name, then an address's lines.
 /// A name and an address as a partner's lines: the first the name, which no
 /// line of the address takes the place of.
 pub(crate) fn joined(name: &str, address: &str) -> Result<String> {
