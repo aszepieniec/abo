@@ -1651,6 +1651,7 @@ rearrangement is confirmed: a move each, in the order made. What each refuses is
 | `account move` of an account moved already | it went where its mark says; that one moves on; but what it holds again, a reversal's, is moved to where it went |
 | `account move` of `Income:ExchangeGains` or `Expenses:ExchangeLosses` | abo books exchange differences to them by name |
 | `account move` onto its own name | there is nothing to move |
+| `account move` of an account above both its account in a commodity, which stays, and others | it would stay too, marked moved to one that takes no postings (I-A4); each account under it moves by itself |
 
 There is no edit, and no rename in place. An account's name is in every
 posting to it, and entries never change; a commodity's places are in every
@@ -2045,7 +2046,9 @@ one a clone follows. Let `t` be the books at the home's last commit. To make
    - Moved: `c` is made.
    - Not moved, as the branch is no longer at `t`: go to 1.
    - Refused for another reason, and every push of `c` so far answered: `c`
-     is refused, with the home's reason.
+     is refused, with the home's reason, once `refs/abo/sent` is gone.
+     Where git pushes to another address than it fetches the home from, its
+     push taken there is no answer of the home's: the home's last commit is.
    - Else, where an answer was not heard: `c` **waits**.
 
 A change that waits is kept in `refs/abo/sent`: `id` and `op` are the last
@@ -2054,7 +2057,7 @@ parent stands for `m₀`, as `R` was the same on it. The next command that
 changes the books, and the next page abo-web makes, takes the waiting change
 through the steps above before anything else, says what became of it, and goes
 on with its own. A command is refused while one waits and the home cannot be
-reached. No one is asked to give a command again to make a change that waits,
+reached, and is said to be neither made nor kept. No one is asked to give a command again to make a change that waits,
 and abo says so as it starts to wait: given again, it is another change,
 with another id.
 
@@ -2094,7 +2097,9 @@ each is defined on the books the one before leaves, the first on `m`; and
 A rule may name candidates, from its values. Each is applied, in memory, and
 only an offer, so defined, is shown: `oₙ` too where a value is replaced, and
 `o₁ … oₙ₋₁`, "first", where it is the command as given. Where no candidate is an
-offer, the refusal is said alone, with its rule.
+offer, the refusal is said alone, with its rule. Its sentence holds no
+command, with its words, that changes the books: such a command is a
+candidate.
 
 | Refused | Shown after it |
 |---|---|
@@ -2741,6 +2746,8 @@ rule-version switches are gone.
 
 ## 10. What the model does not cover
 
+- **A disk that is full or cannot be written, and a git that is killed,** are
+  no cases abo supports. What abo does of either is no guarantee.
 - **Templates** (`templates/*.typ`) are the company's, edited by hand, and not
   part of the state. An invoice's content and its PDF's hash are.
 - **Corporate documents** (`corporate/…`) — the articles, a registry extract,

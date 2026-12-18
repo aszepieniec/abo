@@ -773,7 +773,10 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 }
                 // Removed by its whole id alone: the start of one may name another than meant.
                 Some(PaymentCmd::Remove { id }) if !options.contains_key(&id) && find(&id).is_ok_and(|k| k != id) => {
-                    bail!("there is no payment option {id}: {} is, and an option is removed by its whole id: `abo payment-options remove {0}`", find(&id)?)
+                    let k = find(&id)?;
+                    let what = format!("there is no payment option {id}: {k} is, and an option is removed by its whole id");
+                    let of = model::Subject::Do(vec![["payment-options", "remove", &k].iter().map(|w| w.to_string()).collect()]);
+                    return Err(store::Refused(vec![model::Violation { of, ..model::Violation::new("OP", what) }]).into());
                 }
                 Some(PaymentCmd::Remove { id }) => Some(Op::OptionRemove { id }),
             };
@@ -977,7 +980,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 bail!("the books hold a change abo did not make");
             }
             // What holds undo up is said here too: check and undo agree.
-            let undo = s.git_holds_undo_up()?.into_iter().chain(exchange_notes(&s.books)).reduce(|a, b| format!("{a}\n{b}"));
+            let undo = s.git_holds_undo_up()?.into_iter().chain(exchange_notes(&s)).reduce(|a, b| format!("{a}\n{b}"));
             // The hand journal's entries, each with its command: no problem.
             let hand: Vec<String> = match s.hand() {
                 Ok(es) => es.into_iter().map(|e| e.said).collect(),
@@ -1238,25 +1241,30 @@ pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: 
 /// Exchange gains and losses payments booked before abo booked them, each
 /// said with the commands that book it: its payments taken back, and paid
 /// again, at what they cost.
-fn exchange_notes(b: &model::Books) -> Vec<String> {
+fn exchange_notes(s: &Store) -> Vec<String> {
+    let b = &s.books;
     b.exchange_unbooked()
         .into_iter()
         .map(|(debt, pays, took, difference)| {
             let what = if difference.quantity > rust_decimal::Decimal::ZERO { "loss" } else { "gain" };
             let id = b.number_text(debt).unwrap_or_else(|| debt.to_string());
-            let reverts: Vec<String> = pays.iter().map(|(p, ..)| format!("`abo revert {p}`")).collect();
-            let again: Vec<String> = pays.iter().map(|(_, a, k, from)| format!("`abo pay {id} --amount {} --cost '{} {}' --from {from}`", a.quantity, k.quantity, k.commodity)).collect();
+            let reverts = pays.iter().map(|(p, ..)| vec!["revert".to_string(), p.to_string()]);
+            let again = pays.iter().map(|(_, a, k, from)| ["pay", &id, "--amount", &a.quantity.to_string(), "--cost", &format!("{} {}", k.quantity, k.commodity), "--from", from].iter().map(|w| w.to_string()).collect());
+            let all: Vec<Vec<String>> = reverts.chain(again).collect();
+            // Tried, as whatever else is offered: a period closed, say, takes none.
+            let books = match tried(s, &all) {
+                Some(v) if v.is_empty() => format!(" To book it: {}.", super::offer::said(&all, &[])),
+                _ => String::new(),
+            };
             format!(
-                "Note: {} was paid at {} {} where its share of what it was booked at is {} {}: an exchange {what} of {} {}, booked nowhere. {}, then {}, books it.",
+                "Note: {} was paid at {} {} where its share of what it was booked at is {} {}: an exchange {what} of {} {}, booked nowhere.{books}",
                 model::name(b, debt),
                 took.quantity,
                 took.commodity,
                 took.quantity + difference.quantity * b.debt(debt).map_or(rust_decimal::Decimal::ONE, |d| d.sign),
                 took.commodity,
                 difference.quantity.abs(),
-                difference.commodity,
-                reverts.join(", "),
-                again.join(", ")
+                difference.commodity
             )
         })
         .collect()

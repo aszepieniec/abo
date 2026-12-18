@@ -560,7 +560,7 @@ fn read_otherwise(root: &Path, files: &Files, books: &Noted, stopped: &mut Optio
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
         }
-        serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())
+        crate::statement::hledger_json(&o.stdout).map_err(|e| e.to_string())
     };
     let print = |main: &Path| print_as(main, &[]);
     // A file included twice is said on its own, and refuses reports: what
@@ -600,7 +600,7 @@ fn read_otherwise(root: &Path, files: &Files, books: &Noted, stopped: &mut Optio
     let ours = ours.ok()?;
     let amount = |a: &serde_json::Value| -> Option<(rust_decimal::Decimal, String)> {
         let q = &a["aquantity"];
-        let d = rust_decimal::Decimal::try_from_i128_with_scale(q["decimalMantissa"].as_i64()? as i128, q["decimalPlaces"].as_u64()? as u32).ok()?;
+        let d = crate::statement::decimal(q).ok()?;
         Some((d.normalize(), a["acommodity"].as_str()?.to_string()))
     };
     let key = |t: &serde_json::Value| -> String {
@@ -696,7 +696,7 @@ fn hledger_entries(root: &Path, files: &Files) -> std::result::Result<serde_json
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
         }
-        let mut v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())?;
+        let mut v: serde_json::Value = crate::statement::hledger_json(&o.stdout).map_err(|e| e.to_string())?;
         let prefixes: Vec<String> = [Some(dir.clone()), std::fs::canonicalize(&dir).ok()].into_iter().flatten().map(|d| format!("{}/", d.display())).collect();
         for t in v.as_array_mut().into_iter().flatten() {
             for at in t["tsourcepos"].as_array_mut().into_iter().flatten() {

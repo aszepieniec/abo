@@ -1140,7 +1140,7 @@ impl Store {
         if let (Some(why), Err(_)) = (&self.apart, crate::home::setup(&self.root)) {
             bail!("{why}");
         }
-        crate::making::current(&self.root)?.into_iter().for_each(|t| note(t.said));
+        crate::making::before_this(&self.root, "")?;
         if self.at() != head_of(&self.root) {
             *self = Store::open(&self.root)?;
         }
@@ -1466,25 +1466,35 @@ impl Store {
     /// it gives; every other file the change wrote, as the commit before it
     /// holds it.
     pub(crate) fn plan_undo(&self, name: &str) -> Result<Plan> {
-        let refused = |why: String| anyhow::Error::from(Refused(vec![Violation::new("OP", why)]));
+        let refused_for = |why: String, of: model::Subject| anyhow::Error::from(Refused(vec![Violation { of, ..Violation::new("OP", why) }]));
+        let refused = |why: String| refused_for(why, model::Subject::None);
+        let instead = |words: &[&str]| model::Subject::Do(vec![words.iter().map(|w| w.to_string()).collect()]);
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
         if last.name() != name {
             let what = self.log.whats.last().cloned().unwrap_or_default();
-            return Err(refused(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone. `abo undo` takes back that one, if it is the one to take back", last.name, last.email)));
+            return Err(refused_for(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone", last.name, last.email), instead(&["undo"])));
         }
-        if let Some(why) = self.undo_refused()? {
-            return Err(refused(why));
+        // An invoice issued is cancelled, whatever else holds the undo up.
+        let issued = self.books.number_text(self.books.entries.len()).filter(|_| matches!(self.books.entries.last().map(|e| &e.kind), Some(model::Kind::Invoice { .. })));
+        let after = self.log.before.as_ref().map(|b| model::undo(&self.books, b)).transpose().map_err(|why| refused_for(why, issued.map_or(model::Subject::None, |n| instead(&["credit", &n]))))?;
+        // Of these books as they were, where it was made before: made, it
+        // was not refused.
+        let at = self.at();
+        if at == head_of(&self.root) {
+            if let Some(why) = self.undo_refused()? {
+                return Err(refused(why));
+            }
         }
-        let before = self.log.before.clone().context("the last line of the log has nothing before it to go back to")?;
-        let after = model::undo(&self.books, &before).map_err(refused)?;
-        let touched: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+        let after = after.context("the last line of the log has nothing before it to go back to")?;
+        let was = format!("{at}~1");
+        let touched: Vec<String> = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", &at])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
         let (new, old) = (model::render(&after), model::render(&self.books));
         let (mut puts, mut gone, mut exec) = (vec![], vec![], vec![]);
         for p in touched.iter().filter(|p| !new.contains_key(*p) && !old.contains_key(*p) && *p != crate::log::PATH) {
-            match repo::git_bytes(&self.root, &format!("HEAD~1:{p}")) {
+            match repo::git_bytes(&self.root, &format!("{was}:{p}")) {
                 Ok(b) => {
                     puts.push((p.clone(), b));
-                    if repo::git_in(&self.root, &["--literal-pathspecs", "ls-tree", "HEAD~1", "--", p])?.starts_with("100755") {
+                    if repo::git_in(&self.root, &["--literal-pathspecs", "ls-tree", &was, "--", p])?.starts_with("100755") {
                         exec.push(p.clone());
                     }
                 }
@@ -1991,7 +2001,7 @@ pub(crate) fn note(said: String) {
 }
 
 /// A change is made, and abo could not end it: the next one does.
-fn unfinished(e: &anyhow::Error) {
+pub(crate) fn unfinished(e: &anyhow::Error) {
     note(format!("the change is made; what abo does after it failed ({e:#}), and the next abo command does it"));
 }
 
@@ -2075,7 +2085,7 @@ fn head_of(root: &Path) -> String {
 
 /// A file of abo's in git's directory taken out, with the lock a git killed
 /// over it left: abo's alone, and one abo at a time holds the books.
-fn cleared(p: &Path) {
+pub(crate) fn cleared(p: &Path) {
     let _ = std::fs::remove_file(p);
     let mut lock = p.as_os_str().to_owned();
     lock.push(".lock");
@@ -2149,19 +2159,20 @@ pub(crate) fn forward(root: &Path, old: &str, new: &str) -> Result<()> {
         let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
         repo::git_env(root, &["read-tree", "-n", "-m", "-u", old, new], env).map(drop)
     })?;
-    follow(root, old, new, || {
+    follow(root, old, new, false, || {
         repo::git_in(root, &["update-ref", "-m", "abo: brought forward", "HEAD", new, old]).map(drop).or_else(|e| if head_of(root) == new { Ok(()) } else { Err(e) })
     })
 }
 
-/// HEAD moved by `refs` from `old` to `new`, then the files that differ
-/// between them written as `new` holds them, recorded first: stopped
-/// anywhere, `recover` writes them as HEAD, moved or not, holds them.
-pub(crate) fn follow(root: &Path, old: &str, new: &str, refs: impl FnOnce() -> Result<()>) -> Result<()> {
+/// HEAD moved by `refs` from `old` to `new`, and with `last` abo's last
+/// commit, then the files that differ between them written as `new` holds
+/// them, recorded first: stopped anywhere, `recover` writes them as HEAD,
+/// moved or not, holds them, and puts the two refs together.
+pub(crate) fn follow(root: &Path, old: &str, new: &str, last: bool, refs: impl FnOnce() -> Result<()>) -> Result<()> {
     free(root)?;
     let paths: Vec<String> = repo::git_in(root, &["diff-tree", "--name-only", "--no-renames", "-r", "-z", old, new])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
     let _held = repo::Unstopped::new();
-    begin(root, "forward", &Began::at(root, old), &paths, &[])?;
+    begin(root, "forward", &Began { new: last.then(|| new.into()), ..Began::at(root, old) }, &paths, &[])?;
     let r = refs();
     match (r, recover(root)) {
         (Ok(()), Err(e)) => Err(e.context("it is made, and the files it changes could not be written out yet: the next abo does that, once what stops it is mended")),

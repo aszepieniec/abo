@@ -716,7 +716,8 @@ several people changing the books through them at once, and books that are
 their own home, with no clone. Of git, only what setting these up takes.
 
 **Out of scope:** files in the books edited by hand, the hand journal, and
-git commands that rewrite, merge, branch or commit in the books. One tester
+git commands that rewrite, merge, branch or commit in the books; a disk that
+is full or read-only, and a git that is killed (the user, 2026-12-18). One tester
 checks one thing of these: an edit by hand of a file abo writes is said by
 `abo check`, changes no report, and is undone by `abo restore`. Anything
 else found there is recorded as rough.
@@ -945,7 +946,9 @@ None changes what the books hold. Recorded here, to mend together:
 
 abo-web at 32d48e4. The first round on changes with an id (MODEL.md §5.6)
 and offers tried first (§5.7). Each finding was made again from fresh books
-before it was counted. None is mended yet: the causes go to the user first.
+before it was counted. The user agreed to a change for each cause, and that
+a full disk is too far-fetched to be a case abo supports (2026-12-18): 1
+was found with one, and 8 needs one.
 
 **abo infers what became of a change from something near it:**
 1. Wrong: "the change is not made … run the command again" is said where
@@ -991,6 +994,25 @@ before it was counted. None is mended yet: the causes go to the user first.
 12. Doubtful: `account move` of a group that holds an account in a commodity
    with entries, beside another, is refused by I-A4, with no way out named;
    §5.1 says a group moves with all under it and does not list this.
+
+**Mended**, each first made again by a test of its own:
+- 1 to 4: what became of a change is said from its id and the home's log.
+  "Not made" is said once nothing is left that may send it; a command given
+  while another waits is said to be neither made nor kept; a push taken at
+  another address than the home's is looked up at the home; a form sent
+  again is compared on the books its change was made on, git's files too.
+- 5 to 8: `abo upgrade` records the commit its two refs move to, as every
+  change does, so that they are put together, and takes out a lock left on
+  its index; what fails once the upgrade is made is a warning. 7 is not
+  mended: it takes a git that is killed, which abo need not support (the
+  user, 2026-12-18).
+- 9: no sentence holds a command, with its words, that changes the books
+  (`every_command_abo_suggests_reads` refuses one): it is a candidate, and is
+  shown under "Try:" where it is taken.
+- 10 and 11: one reader of hledger's amounts, every digit kept; a range typed
+  `a-b` holds its last day, and one whose end has no year is refused.
+- 12: refused still, by the user's word, saying why, with the moves that do
+  it under "Try:".
 
 **Held:** 19 balance sheets and 36 periods worked out apart; 1,332 commands
 in three clones over a failing line, no id or number twice; 1,054 offers

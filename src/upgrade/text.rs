@@ -1083,7 +1083,7 @@ pub type Hledger<'a> = &'a dyn Fn() -> Result<serde_json::Value, String>;
 /// An amount in hledger's JSON.
 fn json_amount(a: &serde_json::Value) -> Option<Amount> {
     let q = &a["aquantity"];
-    let quantity = Decimal::try_from_i128_with_scale(q["decimalMantissa"].as_i64()? as i128, q["decimalPlaces"].as_u64()? as u32).ok()?;
+    let quantity = crate::statement::decimal(q).ok()?;
     Some(Amount { quantity, commodity: a["acommodity"].as_str()?.into() })
 }
 

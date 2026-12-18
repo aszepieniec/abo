@@ -1476,6 +1476,14 @@ fn every_command_abo_suggests_reads() {
                     wrong.push(format!("{at}: `{}` has a blank", &c[1]));
                 }
                 let typed = crate::suggested::fill(&c[1]);
+                // One that changes the books, whole, stands nowhere in a
+                // sentence: it is offered by its words, once tried (G-O16).
+                // But for those no trial can make: a home's own, git's.
+                let w: Vec<&str> = typed.split(' ').collect();
+                let reads = ["check", "log", "balance", "pl", "bs", "invoices", "bills", "entries", "comments", "register", "reconcile", "receive", "git"].contains(w.get(1).unwrap_or(&"")) || w.get(2) == Some(&"list");
+                if !help && w[0] == "abo" && !reads && !typed.contains("--help") && !crate::suggested::named(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>()) {
+                    wrong.push(format!("{at}: `{}` is offered in a sentence, untried: give the refusal its words, `Subject::Do` or `First`", &c[1]));
+                }
                 let argv = match crate::suggested::words(&typed) {
                     Some(a) => a,
                     None => {

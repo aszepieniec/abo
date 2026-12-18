@@ -8661,3 +8661,195 @@ fn a_reversal_refused_offers_what_is_taken() {
     ok(&dir, &["post", "--desc", "T undone", "Assets:Till -5 USD", "Income:Other"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
+
+// ---- swarm round 27: one place says what became of a change ----
+
+/// abo run in `dir` with `script` in git's place, which finds the git there
+/// is on the rest of its PATH.
+#[cfg(unix)]
+fn with_git(dir: &Path, script: &str, args: &[&str]) -> Output {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("git"), format!("#!/bin/bash\nPATH=\"${{PATH#*:}}\"\n{script}\nexec git \"$@\"\n")).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(dir).env("ABO_TODAY", TODAY).env("PATH", path).stdin(Stdio::null()).output().unwrap()
+}
+
+/// A command given while another change waits, the line failing again, was
+/// answered for the other alone: neither made nor kept, and not said.
+#[cfg(unix)]
+#[test]
+fn a_command_refused_while_another_waits_says_it_is_not_made() {
+    let (h, c, lost) = over_a_bad_line("r27-waits");
+    std::fs::write(&lost, "").unwrap();
+    refused(&c, &RENT, "waits");
+    let said = refused(&c, &["account", "add", "Expenses:Car"], "this command is not made");
+    assert!(said.contains("\"Book Rent\"") && said.contains("run it again"), "{said}");
+    std::fs::remove_file(&lost).unwrap();
+    ok(&c, &["account", "add", "Expenses:Car"]);
+    assert_eq!((rents(&h), log_len(&h.with_extension("c"))), (1, 3));
+}
+
+/// Pushed to another place than the home, a change was said made, and the
+/// home never held it.
+#[test]
+fn a_change_pushed_elsewhere_is_not_made() {
+    let h = bare_home(&books("r27-elsewhere", &["--vat", "none"]));
+    let (c, other) = (clone_of(&h, "c", false), clone_of(&h, "other", true));
+    git(&c, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
+    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not made");
+    assert!(said.contains(other.to_str().unwrap()), "{said}");
+    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
+    git(&c, &["config", "--unset", "remote.origin.pushurl"]);
+    ok(&c, &["account", "add", "Expenses:Car"]);
+    // The home's by another address: made.
+    git(&c, &["remote", "set-url", "--push", "origin", &format!("file://{}", h.display())]);
+    ok(&c, &["account", "add", "Expenses:Boat"]);
+    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
+}
+
+/// "Not made, run the command again" is said where nothing is left that
+/// may send the change: given again, it was booked twice.
+#[cfg(unix)]
+#[test]
+fn what_is_still_to_be_sent_is_not_said_not_made() {
+    let h = bare_home(&books("r27-kept", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    let o = with_git(&c, "case \" $* \" in *\" push \"*) echo 'remote: no' >&2; printf '!\\tx:y\\t[remote rejected] (no)\\n'; exit 1;; *\" -d refs/abo/sent\"*) exit 1;; esac", &RENT);
+    assert!(!o.status.success() && err(&o).contains("waits") && !err(&o).contains("run the command again"), "{}", err(&o));
+    ok(&c, &["account", "add", "Expenses:Car"]);
+    assert_eq!(rents(&h), 1);
+}
+
+/// Books as an abo before the log kept them, with an entry typed by hand.
+#[cfg(unix)]
+fn before_the_log(name: &str) -> PathBuf {
+    let dir = books(name, &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Expenses:Car"]);
+    logless(&dir);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
+    git(&dir, &["add", "abo.toml"]);
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let msg = format!("{}\n: abo-tree {} {}", git_out(&dir, &["log", "-1", "--format=%B"]).trim(), git_out(&dir, &["write-tree"]).trim(), git_out(&dir, &["rev-parse", "-q", "--verify", "HEAD~1"]).trim());
+    git(&dir, &["commit", "-q", "--amend", "-m", msg.trim()]);
+    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
+    std::fs::write(dir.join("journal/2027.journal"), "2027-01-21 Taxi\n    Expenses:General   15.00 EUR\n    Assets:Bank\n").unwrap();
+    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include 2027.journal\n").unwrap();
+    git(&dir, &["add", "journal"]);
+    by_hand(&dir, "taxi");
+    dir
+}
+
+/// `abo upgrade` killed between the two refs it moves was refused ever
+/// after, and `abo restore`, as offered, took the entries typed by hand
+/// out; killed as git wrote its index, it could not be run again.
+#[cfg(unix)]
+#[test]
+fn an_upgrade_killed_is_run_again() {
+    for (how, git_does) in [
+        ("last moved", "case \" $* \" in *\" --stdin \"*) if [[ \" $* \" == *\" update-ref \"* ]]; then new=$(sed -n 's/^update HEAD \\([0-9a-f]*\\).*/\\1/p'); git update-ref refs/abo/last $new; touch .git/HEAD.lock; kill -9 $PPID; exit 1; fi;; esac"),
+        ("HEAD moved", "case \" $* \" in *\" --stdin \"*) if [[ \" $* \" == *\" update-ref \"* ]]; then new=$(sed -n 's/^update HEAD \\([0-9a-f]*\\).*/\\1/p'); git update-ref HEAD $new; kill -9 $PPID; exit 1; fi;; esac"),
+        ("index", "case \" $* \" in *\" read-tree HEAD \"*) touch .git/abo-upgrade-index.lock; kill -9 $PPID; exit 1;; esac"),
+    ] {
+        let dir = before_the_log(&format!("r27-upgrade-{}", how.replace(' ', "-")));
+        // As git is called, the subcommand last but its own words.
+        let o = with_git(&dir, &git_does.replace(" --stdin \"*", " --stdin\"*").replace("\" $* \" in *\" read-tree HEAD \"*", "\" $*\" in *\" read-tree HEAD\"*"), &["upgrade"]);
+        assert!(o.status.code().is_none(), "{how}: not killed: {}", err(&o));
+        if how != "HEAD moved" {
+            ok(&dir, &["upgrade"]);
+        }
+        assert!(ok(&dir, &["check"]).contains("--desc=Taxi"), "{how}");
+        assert!(read(&dir, "journal/hand.journal").contains("2027-01-21 Taxi"), "{how}");
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"]), "{how}");
+    }
+}
+
+/// Made, and a step after it failed: said made, with a warning, and not as
+/// an upgrade that failed.
+#[cfg(unix)]
+#[test]
+fn an_upgrade_made_is_not_said_to_have_failed() {
+    let dir = before_the_log("r27-upgrade-made");
+    let o = with_git(&dir, "case \" $* \" in *\" checkout-index \"*) echo 'killed' >&2; exit 1;; esac", &["upgrade"]);
+    assert!(o.status.success() && err(&o).contains("the change is made"), "{}", err(&o));
+    assert!(ok(&dir, &["check"]).contains("--desc=Taxi"));
+}
+
+/// A command to run instead stands under "Try:", and is taken: `abo undo`
+/// stood in a sentence, and was refused of an invoice.
+#[test]
+fn an_undo_of_what_is_not_the_last_offers_what_is_taken() {
+    let dir = books("r27-undo", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Expenses:Car"]);
+    let name = read(&dir, "abo.log").lines().last().unwrap().split('\t').nth(4).unwrap().to_string();
+    ok(&dir, &["account", "add", "Expenses:Boat"]);
+    let o = run(&dir, &["undo", &name]);
+    let said = err(&o);
+    assert!(!o.status.success() && said.contains("Try:\n  `abo undo`"), "{name}: {said}");
+    invoice(&dir, "2027-0001", "2027-03-01", "100");
+    let said = err(&run(&dir, &["undo", &name]));
+    assert!(!said.contains("`abo undo`"), "{said}");
+    // Of the invoice itself: the credit note that cancels it.
+    assert!(err(&run(&dir, &["undo"])).contains("Try:\n  `abo credit 2027-0001`"));
+}
+
+/// No balance sheet once hledger wrote a sum's digits in scientific form,
+/// past some 10^9 of 10 places.
+#[test]
+fn a_great_sum_is_read_whole() {
+    let base = std::env::temp_dir().join(format!("abo-reg-r27-great-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = made(&base, "b");
+    ok(&dir, &["init", "Great", "--currency", "IDR", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"]);
+    for a in [&["commodity", "add", "USD", "2"][..], &["commodity", "add", "BTC", "8"], &["price", "add", "2026-01-01", "USD", "16789.1234"], &["price", "add", "2026-01-01", "BTC", "61234.56 USD"], &["account", "add", "Assets:Wallet"]] {
+        ok(&dir, a);
+    }
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Coins", "Assets:Wallet 1.12345678 BTC", "Equity:Opening"]);
+    // 1.12345678 × 61234.56 × 16789.1234 = 1154997338.4036…
+    let said = ok(&dir, &["bs", "2026-12-31"]).replace(['\u{202f}', ' ', ','], "");
+    let exact = rust_decimal::Decimal::from_str_exact("1.12345678").unwrap() * rust_decimal::Decimal::from_str_exact("61234.56").unwrap() * rust_decimal::Decimal::from_str_exact("16789.1234").unwrap();
+    assert!(said.contains(&format!("{}IDR", exact.round_dp(2))), "{exact}: {said}");
+}
+
+/// A range typed with a hyphen left out its last day, unsaid but for the
+/// heading, where one with `..` holds it.
+#[test]
+fn a_range_holds_its_last_day_however_it_is_typed() {
+    let dir = books("r27-range", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-03-31", "--desc", "Last", "Expenses:General 10", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-04-01", "--desc", "After", "Expenses:General 5", "Assets:Bank"]);
+    let first = |p: &str| ok(&dir, &["pl", "-p", p]).lines().nth(1).unwrap_or_default().rsplit('(').next().unwrap().to_string();
+    for p in ["2026-03-01..2026-03-31", "2026-03-01-2026-03-31", "2026/03/01-2026/03/31", "20260301-20260331", "2026-03-2026-03", "from 2026-03-01-2026-03-31", "2026-03-01to2026-03-31", "2026-03-01 - 2026-03-31"] {
+        assert_eq!(first(p), "2026-03-01 to 2026-03-31)", "{p}");
+        assert!(ok(&dir, &["pl", "-p", p]).contains("10.00"), "{p}");
+    }
+    assert_eq!(first("2026-2027"), "2026-01-01 to 2027-12-31)");
+    assert_eq!(first("2026-03"), "2026-03-01 to 2026-03-31)");
+    assert_eq!(first("2026-03-31"), "2026-03-31 to 2026-03-31)");
+    // An end without its year: not guessed.
+    refused(&dir, &["pl", "-p", "2026-03-01-03-31"], "2026-03-01..2026-03-31");
+}
+
+/// A group with an account in a commodity beside another: refused, as it
+/// was, and now with why, and the moves that do it.
+#[test]
+fn a_group_not_moved_whole_is_moved_by_its_accounts() {
+    let dir = books("r27-group", &["--vat", "none"]);
+    for a in [&["commodity", "add", "USD", "2"][..], &["account", "add", "Assets:Wise"], &["account", "add", "Assets:Wise:USD"], &["account", "add", "Assets:Wise:Pot"], &["price", "add", "2026-01-01", "USD", "0.9"]] {
+        ok(&dir, a);
+    }
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "a", "Assets:Wise:USD 5 USD", "Equity:Opening -5 USD"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "b", "Assets:Wise:Pot 5 EUR", "Equity:Opening"]);
+    let said = refused(&dir, &["account", "move", "Assets:Wise", "Assets:Neu"], "move each account under it by itself");
+    assert!(!said.contains("marked moved"), "{said}");
+    let line = said.split("Try:\n").nth(1).unwrap_or_else(|| panic!("{said}")).lines().next().unwrap().to_string();
+    let offered: Vec<String> = line.split('`').skip(1).step_by(2).map(String::from).collect();
+    assert!(offered.len() >= 3, "{said}");
+    for c in offered {
+        ok(&dir, &c.split(' ').skip(1).collect::<Vec<_>>());
+    }
+    let held = ok(&dir, &["balance"]);
+    assert!(held.contains("Assets:Neu:USD") && held.contains("Assets:Neu:Pot") && !held.contains("Assets:Wise"), "{held}");
+}

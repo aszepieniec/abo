@@ -171,6 +171,41 @@ fn given_postings(op: &Op) -> Option<&[Posting]> {
 }
 
 
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|w| w.to_string()).collect()
+}
+
+/// The payable set, declared first where no liability is there to be it.
+fn payable_set(m: &Books) -> Subject {
+    let a = m.payable_usual();
+    let declare = a.is_none().then(|| words(&["account", "add", &m.payable_to_declare()]));
+    let set = words(&["config", "set", "bill.payable", &a.unwrap_or_else(|| m.payable_to_declare().into())]);
+    Subject::First(declare.into_iter().chain([set]).collect())
+}
+
+/// The commands that do what `op` was meant to, or let it be done, where it
+/// cannot be made as asked: each is tried before it is offered.
+pub(super) fn meant(m: &Books, op: &Op) -> Subject {
+    let Op::AccountMove { from, to, date } = op else { return Subject::None };
+    let step = |from: &str, to: &str| crate::command::argv(&Op::AccountMove { from: from.into(), to: to.into(), date: *date }, m);
+    // Moved before, and holding a balance again: there it goes.
+    if let Some(went) = m.moved_to(from) {
+        return Subject::Do(vec![step(from, &went)]);
+    }
+    let under = |a: &str| a.strip_prefix(from.as_str()).is_some_and(|r| r.starts_with(':'));
+    let again = m.balances().into_iter().filter(|((a, _), q)| !q.is_zero() && under(a)).map(|((a, _), _)| m.base_of(&a).to_string()).find_map(|a| m.moved_to(&a).map(|w| (a, w)));
+    if let Some((a, went)) = again {
+        return Subject::First(vec![step(&a, &went)]);
+    }
+    // Each account next under it, by itself.
+    let next: std::collections::BTreeSet<&str> = m.accounts.iter().filter(|a| under(a) && !m.moved.contains_key(*a)).map(|a| a[from.len() + 1..].split(':').next().unwrap_or_default()).collect();
+    if next.is_empty() {
+        return Subject::None;
+    }
+    let declare = (!m.accounts.contains(to)).then(|| words(&["account", "add", to]));
+    Subject::Do(declare.into_iter().chain(next.iter().map(|x| step(&format!("{from}:{x}"), &format!("{to}:{x}")))).collect())
+}
+
 /// The violations `apply` found, said of `op` and of the books `m` before
 /// it; `n` is the state it would have made. Those `check` finds in `m`
 /// already are not of the operation, and are kept as they are.
@@ -249,6 +284,12 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
         }
         // Said one for one, each keeps what it is of, for whoever words it again.
         let of: Vec<Subject> = match (code, op) {
+            // An invoice is cancelled by a credit note; a bill paid when it
+            // came needs a payable set.
+            ("I-R1", Op::Revert { entry, .. }) if matches!(m.entry(*entry).map(|e| &e.kind), Some(Kind::Invoice { .. })) => {
+                vec![Subject::Do(vec![words(&["credit", &m.number_text(*entry).unwrap_or_default()])]); said.len()]
+            }
+            ("I-B2", Op::Bill { .. }) if m.payable().is_none() => vec![payable_set(m); said.len()],
             // What is missing is the commodity's price, or the reason.
             ("I-E4", Op::Invoice { commodity, .. }) => vec![Subject::Commodity(commodity.clone()); said.len()],
             // A removal refused for what is in use is of nothing to declare.
@@ -930,9 +971,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             // The payable; else a liability declared; else one to declare.
             let such = match m.payable().or_else(|| m.payable_usual()) {
                 // No payable set: a bill paid when it came waits for one.
-                Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs, `abo config set bill.payable {a}`"),
+                Some(a) if m.payable().is_none() => format!("{a}; no payable is set, which a bill paid when it came needs"),
                 Some(a) => a,
-                None => format!("{0}, declared first, `abo account add {0}`", m.payable_to_declare()),
+                None => format!("{}, declared first", m.payable_to_declare()),
             };
             // The payable credited in more than one posting: one, with all it owes.
             if let Op::Bill { postings, .. } = op {
@@ -1034,9 +1075,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                     Some(Kind::Invoice { .. }) => {
                         // Paid, it is not credited yet either: what is to be
                         // reverted first is said below (I-R3).
-                        let paid = (1..=m.entries.len()).any(|id| m.standing()[id] && m.entries[id - 1].kind.names() == Some(*entry));
-                        let how = if paid { String::new() } else { format!(", `abo credit {}`", m.number_text(*entry).unwrap_or_default()) };
-                        v.push(format!("{} cannot be reverted: an invoice is cancelled by a credit note{how}", name(m, *entry)))
+                        v.push(format!("{} cannot be reverted: an invoice is cancelled by a credit note", name(m, *entry)))
                     }
                     Some(Kind::CreditNote { .. }) => v.push(format!("{} cannot be reverted: a credit note stands", name(m, *entry))),
                     _ => {}

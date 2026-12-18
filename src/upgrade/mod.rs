@@ -201,7 +201,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let gone: Vec<String> = crate::store::text_files(&root)?.into_keys().filter(|k| !new.contains_key(k)).collect();
     let old_head = repo::git_in(&root, &["rev-parse", "HEAD"])?.trim().to_string();
     let index = repo::git_in(&root, &["rev-parse", "--path-format=absolute", "--git-path", "abo-upgrade-index"])?.trim().to_string();
-    let _ = std::fs::remove_file(&index);
+    crate::store::cleared(std::path::Path::new(&index));
     let made = (|| -> Result<String> {
         let env = [("GIT_INDEX_FILE", index.clone())];
         repo::git_env(&root, &["read-tree", "HEAD"], &env)?;
@@ -226,12 +226,17 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         })?;
         Ok(commit)
     })();
-    let _ = std::fs::remove_file(&index);
+    crate::store::cleared(std::path::Path::new(&index));
     let new_head = made?;
-    crate::store::follow(&root, &old_head, &new_head, || {
+    let moved = crate::store::follow(&root, &old_head, &new_head, true, || {
         let refs = format!("start\nupdate HEAD {new_head} {old_head}\nupdate {LAST} {new_head}\nprepare\ncommit\n");
         repo::git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes()).map(drop).or_else(|e| if repo::head(&root) == new_head { Ok(()) } else { Err(e) })
-    })?;
+    });
+    match moved {
+        // Made: what is left, the next abo does.
+        Err(e) if repo::head(&root) == new_head => crate::store::unfinished(&e),
+        r => r?,
+    }
     let mut said = vec![];
     if !inbox.is_empty() {
         let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));

@@ -254,7 +254,7 @@ impl Store {
             bail!("{why}");
         }
         self.apart = None;
-        current(&self.root)?.into_iter().for_each(|t| store::note(t.said));
+        before_this(&self.root, &c.id)?;
         let given = repo::given(&c.id);
         let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
         came(Came::Judged);
@@ -348,9 +348,11 @@ impl Store {
         let (lines, _) = log::read(self.log_text());
         let last = k + 1 == lines.len();
         let commit = self.commits(k + 1, k + 1).pop().unwrap_or_default();
-        let before = self.as_of_line(k)?;
+        let before = self.as_of(&format!("{commit}^"))?;
+        // The files it wrote, whose bytes its line does not hold.
+        let wrote = |p: &Plan| !matches!(c.work, Work::Corporate(_)) || p.puts.iter().all(|(f, b)| repo::git_bytes(&self.root, &format!("{commit}:{f}")).is_ok_and(|was| was == *b));
         let same = match before.plan(c, false, false, &mut vec![]) {
-            Ok(Some(p)) => lines[k].argv().as_deref() == Some(&p.argv[..]) && (p.file.is_none() || with_file(c) || p.file.as_deref() == Some(lines[k].file.as_str())),
+            Ok(Some(p)) => lines[k].argv().as_deref() == Some(&p.argv[..]) && wrote(&p) && (p.file.is_none() || with_file(c) || p.file.as_deref() == Some(lines[k].file.as_str())),
             _ => false,
         };
         if !same {
@@ -369,6 +371,16 @@ impl Store {
 /// Whether `c` has a PDF made for it, whose hash is not given.
 fn with_file(c: &Change) -> bool {
     matches!(&c.work, Work::Ops(ops, _) if ops.iter().any(|o| matches!(o, Op::Invoice { .. } | Op::Credit { .. })))
+}
+
+/// `current`, before the change `id` is made: what became of one that waited
+/// is noted. That one waiting still, `id`, another, is said not to be made.
+pub(crate) fn before_this(root: &Path, id: &str) -> Result<()> {
+    match current(root) {
+        Ok(told) => Ok(told.into_iter().for_each(|t| store::note(t.said))),
+        Err(e) if home::waits(root).is_some_and(|w| w != id) => Err(e.context("this command is not made, nor kept: run it again once the change given before it, which waits, is made")),
+        Err(e) => Err(e),
+    }
 }
 
 /// The books at `root` as their home holds them: a change that waits taken

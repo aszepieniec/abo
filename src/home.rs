@@ -256,11 +256,24 @@ pub(crate) fn sent(root: &Path) -> Option<String> {
 }
 
 /// The change that waits given up: it is known not to be taken, or made.
-pub(crate) fn drop_sent(root: &Path) {
-    if rev(root, SENT).is_some() {
-        // Ignored: left there, the next command finds what became of it.
-        let _ = repo::git_in(root, &["update-ref", "-d", SENT]);
-    }
+/// False where it is there still, and the next command finds what became
+/// of it: nothing is said not made then that may yet be sent.
+pub(crate) fn drop_sent(root: &Path) -> bool {
+    rev(root, SENT).is_none() || repo::git_in(root, &["update-ref", "-d", SENT]).is_ok()
+}
+
+/// The id of the change that waits, if one does.
+pub(crate) fn waits(root: &Path) -> Option<String> {
+    let log = crate::store::log_at(root, &rev(root, SENT)?)?;
+    Some(crate::log::Line::read(log.lines().last()?)?.name())
+}
+
+/// Where git pushes for the home, if that is another address than it
+/// fetches the home from: what is taken there, the home may not hold.
+fn elsewhere(root: &Path, h: &Home) -> Option<String> {
+    let url = |a: &[&str]| repo::git_in(root, &[&["remote", "get-url"][..], a, &["--", &h.remote]].concat()).map(|u| u.trim().to_string()).ok();
+    let (to, home) = (url(&["--push"])?, url(&[])?);
+    (to != home).then(|| format!("git pushes to {to}, and not to the home: `git remote set-url --push {} {}` has it push there", h.remote, crate::command::quoted(&home)))
 }
 
 /// How a change that waits is given up: the home, refusing it in no words
@@ -474,9 +487,11 @@ pub(crate) fn send(root: &Path, c: &str, before: bool) -> Result<bool> {
     // would be made here alone.
     let h = of(root).context("abo could not read which home these books have, so the change is not made; run the command again")?;
     repo::git_in(root, &["update-ref", SENT, c])?;
-    let refused = |said: String| {
-        drop_sent(root);
-        Err(NotTaken::Refused(said).into())
+    let waits = |said: String| Err(NotTaken::Waits(format!("the books' home, {}, was not heard to take {}: {said}. The change waits, and is kept here: the next command that changes the books, or page of abo-web's, makes it first, once the home is reached, and says what became of it. Do not give it again; {GIVE_UP}", h.named(), what(root, c))).into());
+    // Not made, where nothing is left that may send it.
+    let refused = |said: String, then: &str| match drop_sent(root) {
+        true => Err(NotTaken::Refused(format!("the books' home, {}, {said}; the change is not made. {then}", h.named())).into()),
+        false => waits(said),
     };
     let spec = format!("+{}:{}", h.branch, h.tracking);
     let mut unheard = before;
@@ -484,8 +499,11 @@ pub(crate) fn send(root: &Path, c: &str, before: bool) -> Result<bool> {
     loop {
         tries += 1;
         let (said, mut again) = match push(root, &h, c) {
-            Pushed::Taken | Pushed::Held => return Ok(true),
-            Pushed::Unsent(said) if !unheard => return refused(format!("the books' home, {}, was not reached to send the change: {said}; the change is not made. Run the command again once it is", h.named())),
+            Pushed::Taken | Pushed::Held => match elsewhere(root, &h) {
+                None => return Ok(true),
+                Some(said) => (said, false),
+            },
+            Pushed::Unsent(said) if !unheard => return refused(format!("was not reached to send the change: {said}"), "Run the command again once it is"),
             // Another push being taken, whose lock it holds a moment.
             Pushed::Refused(said) => (said.clone(), said.contains("lock") && tries < 20),
             Pushed::Unsent(said) => (said, false),
@@ -508,9 +526,9 @@ pub(crate) fn send(root: &Path, c: &str, before: bool) -> Result<bool> {
             continue;
         }
         if !unheard {
-            return refused(format!("the books' home, {}, did not take the change: {said}; the change is not made. What refused it is to be mended first; then run the command again", h.named()));
+            return refused(format!("did not take the change: {said}"), "What refused it is to be mended first; then run the command again");
         }
-        return Err(NotTaken::Waits(format!("the books' home, {}, was not heard to take {}: {said}. The change waits, and is kept here: the next command that changes the books, or page of abo-web's, makes it first, once the home is reached, and says what became of it. Do not give it again; {GIVE_UP}", h.named(), what(root, c))).into());
+        return waits(said);
     }
 }
 

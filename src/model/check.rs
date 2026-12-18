@@ -53,6 +53,11 @@ pub enum Subject {
     /// Postings as they are to be written: each in place of the one to its
     /// account given at a cost, or else beside those given.
     Written(Vec<String>),
+    /// Commands, each its words, that do in turn what was meant, in place
+    /// of the one refused.
+    Do(Vec<Vec<String>>),
+    /// Commands to run in turn before the one refused.
+    First(Vec<Vec<String>>),
 }
 
 impl Violation {

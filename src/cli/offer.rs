@@ -27,7 +27,8 @@ pub(crate) fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: im
     // steps from the command as typed.
     let mut todo = std::collections::VecDeque::from([(vec![typed.to_vec()], v.to_vec())]);
     while let Some((offer, v)) = todo.pop_front() {
-        for next in v.iter().flat_map(|x| candidates(m, &offer, x)) {
+        // Whole: commands that do it between them, of which none is spare.
+        for (next, whole) in v.iter().flat_map(|x| candidates(m, &offer, x).into_iter().map(move |c| (c, matches!(x.of, Subject::Do(_))))) {
             if left == 0 || found.len() >= SHOWN {
                 return found;
             }
@@ -37,12 +38,13 @@ pub(crate) fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: im
             left -= 1;
             match taken(&next) {
                 Some(v) if v.is_empty() => {
-                    let least = least(next, &mut taken);
+                    let least = if whole { next } else { least(next, &mut taken) };
                     if !found.contains(&least) {
                         found.push(least);
                     }
                 }
-                Some(v) => todo.push_back((next, v)),
+                Some(v) if !whole => todo.push_back((next, v)),
+                Some(_) => {}
                 None => {}
             }
         }
@@ -75,6 +77,8 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
         (words != *last).then(|| with(words))
     };
     match (x.code, &x.of) {
+        (_, Subject::Do(commands)) => vec![[before, &commands[..]].concat()],
+        (_, Subject::First(commands)) => vec![[before, &commands[..], &offer[offer.len() - 1..]].concat()],
         ("I-A1", Subject::Undeclared { account, meant, under, can }) => {
             let declare = [under.as_ref(), can.then_some(account)];
             meant.iter().filter_map(|to| instead(account, to)).chain(declare.into_iter().flatten().map(|a| first(Op::AccountAdd(a.clone())))).collect()

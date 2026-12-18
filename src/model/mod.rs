@@ -2136,10 +2136,10 @@ impl Books {
                 // liability declared already where there is one.
                 None => {
                     return Err(match self.payable_usual() {
-                        Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: `abo config set bill.payable {a}`, or the liability it is owed on"),
+                        Some(a) => format!("a bill paid when it came is owed on the payable, then paid from the money account, and no payable is set: {a}, say, or the liability it is owed on"),
                         None => {
                             let a = self.payable_to_declare();
-                            format!("a bill paid when it came is owed on the payable, then paid from the money account, and no liability is declared to be it: `abo account add {a}`, then `abo config set bill.payable {a}`")
+                            format!("a bill paid when it came is owed on the payable, then paid from the money account, and no liability is declared to be it: {a}, say")
                         }
                     });
                 }

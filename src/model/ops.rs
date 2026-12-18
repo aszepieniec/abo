@@ -96,7 +96,7 @@ pub struct InvoiceMore {
 }
 
 pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
-    let n = build(m, op).map_err(|what| vec![Violation::new("OP", what)])?;
+    let n = build(m, op).map_err(|what| vec![Violation { of: explain::meant(m, op), ..Violation::new("OP", what) }])?;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
     let before = check(m);
@@ -490,7 +490,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                     return Err(format!("{from} was moved to {went} already: move {went}, if it is to move on"));
                 }
                 if to != *went {
-                    return Err(format!("{from} was moved to {went}, and what it holds again goes there too: `abo account move {from} {went}`"));
+                    return Err(format!("{from} was moved to {went}, and what it holds again goes there too"));
                 }
             }
             // An account in a commodity is its account's: it moves with it.
@@ -511,7 +511,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if let Some((a, w)) = stranded {
                 let a = m.base_of(&a).to_string();
                 let w = m.moved_to(&a).unwrap_or(w);
-                return Err(format!("{a} under it was moved to {w}, and holds a balance again: `abo account move {a} {w}` carries it there first"));
+                return Err(format!("{a} under it was moved to {w}, and holds a balance again: it is moved there first"));
             }
             if moved.is_empty() {
                 return Err(match m.accounts.iter().any(|a| under(a, &from)) {
@@ -581,6 +581,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let in_commodity = |a: &str| posted.iter().any(|p| p.strip_prefix(a).and_then(|r| r.strip_prefix(':')).is_some_and(|c| n.commodities.contains_key(c)));
             for a in moved.iter().filter(|a| !posted.contains(*a) && !in_commodity(a)) {
                 n.accounts.remove(a);
+            }
+            // One that stays names where it went, which takes postings (I-A4):
+            // not so a group above both its account in a commodity and others.
+            if let Some(a) = moved.iter().find(|a| n.accounts.contains(*a) && !posted.contains(*a) && !n.postable(&new(a))) {
+                return Err(format!("{a} has an account in a commodity under it that stays, beside other accounts, and an account that takes no postings is not where one moves: move each account under it by itself"));
             }
             // A mark on one retired before follows where it went (I-A4).
             for went in n.moved.values_mut().filter(|w| moved.contains(*w)) {
@@ -703,8 +708,8 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
     for id in before.entries.len() + 1..=after.entries.len() {
         let number = after.number_text(id).unwrap_or_default();
         match after.entry(id).map(|e| &e.kind) {
-            Some(Kind::Invoice { .. }) => return Err(format!("the last change issued invoice {number}, which may be with the customer already; an issued invoice is not taken back, but cancelled by a credit note: `abo credit {number}`")),
-            Some(Kind::CreditNote { .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again, with `abo invoice`")),
+            Some(Kind::Invoice { .. }) => return Err(format!("the last change issued invoice {number}, which may be with the customer already; an issued invoice is not taken back, but cancelled by a credit note")),
+            Some(Kind::CreditNote { .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again, `abo invoice --help`")),
             _ => {}
         }
     }

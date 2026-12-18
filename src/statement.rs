@@ -139,7 +139,7 @@ pub fn balances(s: &Store, query: &str, extra: &[&str]) -> Result<Vec<(String, B
     }
     args.extend_from_slice(extra);
     let out = s.hledger(&args)?;
-    let v: Value = serde_json::from_str(&out).context("reading hledger balance")?;
+    let v = hledger_json(out.as_bytes()).context("reading hledger balance")?;
     let rows = v.get(0).and_then(Value::as_array).context("no rows in balance report")?;
 
     let mut result = Vec::new();
@@ -433,10 +433,16 @@ pub fn hledger_period(period: &str) -> Result<String> {
         let today = crate::store::today()?;
         return Ok(format!("from {}-01-01 to {}", today.year(), today.tomorrow()?));
     }
-    // A range: `a..b`, `a to b`, `from a to b`, `a - b`; either end may be left open.
-    let split = period.split_once("..").or_else(|| period.rfind(" to ").map(|i| (&period[..i], &period[i + 4..]))).or_else(|| period.split_once(" - "));
-    let split = split.or_else(|| period.strip_prefix("to ").map(|b| ("", b)));
-    let Some((a, b)) = split else { return Ok(period.to_string()) };
+    // A range: `a..b`, `a to b`, `from a to b`, `a-b`; either end may be left open.
+    let split = period.split_once("..").or_else(|| period.rfind(" to ").map(|i| (&period[..i], &period[i + 4..]))).or_else(|| hyphened(period));
+    let split = split.or_else(|| ["to ", "until "].iter().find_map(|w| period.strip_prefix(w)).map(|b| ("", b)));
+    let Some((a, b)) = split else {
+        // hledger would read it as a range, and leave its last day out.
+        if period.get(..10).is_some_and(|d| crate::model::ymd(d).is_some()) && period.len() > 10 {
+            bail!("{period:?} does not say its two ends in full: write them so, `2026-03-01..2026-03-31`");
+        }
+        return Ok(period.to_string());
+    };
     let a = a.trim();
     let a = if a == "from" { "" } else { a.strip_prefix("from ").unwrap_or(a).trim() };
     let b = b.trim();
@@ -468,6 +474,18 @@ pub fn hledger_period(period: &str) -> Result<String> {
         (Some(f), None) => format!("from {f}"),
         (None, Some(t)) => format!("to {t}"),
         (None, None) => String::new(),
+    })
+}
+
+/// The two ends of a range typed `a-b` or `atob`, spaces or none, as hledger
+/// takes them: each begins with a year, or each with a month's name. The
+/// hyphen of `2026-03` is in one date, as what follows it is no year.
+fn hyphened(period: &str) -> Option<(&str, &str)> {
+    let year = |s: &str| s.len() >= 4 && s.bytes().take(4).all(|b| b.is_ascii_digit());
+    let month = |s: &str| ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].iter().any(|m| s.to_lowercase().starts_with(m));
+    ["-", "to"].iter().flat_map(|by| period.match_indices(by)).map(|(i, by)| (period[..i].trim_end(), period[i + by.len()..].trim_start())).find(|(a, b)| {
+        let a = a.strip_prefix("from ").unwrap_or(a).trim_start();
+        year(a) && (year(b) || b.is_empty()) || month(a) && month(b)
     })
 }
 
@@ -754,9 +772,33 @@ fn for_typst(st: &Statement) -> Value {
 
 const BUILTIN_REL: &str = ".abo/report.typ";
 
-/// An amount as hledger's JSON gives it: a mantissa and its places.
-fn decimal(q: &Value) -> Result<Decimal> {
-    let mantissa: i128 = q["decimalMantissa"].to_string().parse().context("amount has no mantissa")?;
-    let places = q["decimalPlaces"].as_u64().context("amount has no scale")? as u32;
-    Decimal::try_from_i128_with_scale(mantissa, places).context("an amount past what a decimal holds")
+/// hledger's JSON read, every digit kept: past some 10^19 it writes an
+/// amount's mantissa in scientific form, `1.1549975129229375506e19`, which
+/// serde_json would read as a float; it is read as text, for `decimal`.
+pub(crate) fn hledger_json(out: &[u8]) -> serde_json::Result<Value> {
+    const KEY: &str = "\"decimalMantissa\":";
+    let text = String::from_utf8_lossy(out);
+    let mut parts = text.split(KEY);
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        let (n, rest) = p.split_at(p.find([',', '}']).unwrap_or(p.len()));
+        kept += KEY;
+        kept += &if n.contains(['e', 'E']) { format!("\"{}\"", n.trim()) } else { n.to_string() };
+        kept += rest;
+    }
+    serde_json::from_str(&kept)
+}
+
+/// An amount as `hledger_json` gives it, a mantissa and its places: the one
+/// reader of it.
+pub(crate) fn decimal(q: &Value) -> Result<Decimal> {
+    let mantissa = match &q["decimalMantissa"] {
+        Value::String(s) => s.to_lowercase(),
+        Value::Number(n) => n.to_string(),
+        _ => bail!("amount has no mantissa"),
+    };
+    let places = q["decimalPlaces"].as_i64().context("amount has no scale")?;
+    let (digits, power) = mantissa.split_once('e').unwrap_or((&mantissa, "0"));
+    let power: i64 = power.parse().context("amount has no mantissa")?;
+    Decimal::from_scientific(&format!("{digits}e{}", power - places)).context("an amount past what a decimal holds")
 }

@@ -353,8 +353,9 @@ impl Writes {
 /// Refused, as `path` is to go where `other` is.
 fn clash(path: &str, other: &str) -> anyhow::Error {
     if path == other {
-        let rm = crate::command::shell(&["corporate", "rm", "--", other]);
-        refused(format!("{other} is there already: `{rm}` takes it out, to put another in its place"))
+        let rm = ["corporate", "rm", "--", other].iter().map(|w| w.to_string()).collect();
+        let what = format!("{other} is there already: it is taken out first, to put another in its place");
+        store::Refused(vec![crate::model::Violation { of: crate::model::Subject::First(vec![rm]), ..crate::model::Violation::new("OP", what) }]).into()
     } else {
         refused(format!("{path}: {other} is there already, and two names in a directory may not differ only in case, or in how a letter is written"))
     }

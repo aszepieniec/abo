@@ -88,7 +88,7 @@ pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
         }
         .map_err(|e| format!("{}: hledger cannot be run: {e}", crate::store::HAND))?;
         if o.status.success() {
-            break serde_json::from_slice(&o.stdout).map_err(|e| format!("{}: {e}", crate::store::HAND))?;
+            break crate::statement::hledger_json(&o.stdout).map_err(|e| format!("{}: {e}", crate::store::HAND))?;
         }
         // Read from its text, it is named `-`: named by its path again.
         let err = String::from_utf8_lossy(&o.stderr).replacen("Error: -:", &format!("Error: {}:", path.display()), 1);
@@ -361,7 +361,7 @@ fn postings(m: &Books, t: &serde_json::Value) -> Result<(model::Date, Vec<Postin
 
 fn json_amount(a: &serde_json::Value) -> Option<Amount> {
     let q = &a["aquantity"];
-    let quantity = Decimal::try_from_i128_with_scale(q["decimalMantissa"].as_i64()? as i128, q["decimalPlaces"].as_u64()? as u32).ok()?;
+    let quantity = crate::statement::decimal(q).ok()?;
     Some(Amount { quantity: quantity.normalize(), commodity: a["acommodity"].as_str()?.into() })
 }
 
