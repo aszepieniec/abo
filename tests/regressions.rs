@@ -5523,6 +5523,84 @@ fn exchange_differences(dir: &Path) -> (Option<String>, Option<String>) {
     (line(ok(dir, &["pl"]), "differences realised"), line(ok(dir, &["bs", "2027-12-31"]), "not realised"))
 }
 
+/// Books a case is tried on: in a directory, each command run by abo, its
+/// reports read; or in memory, each command read as the log's are and made
+/// on the model, with no git and no hledger, thousands of times faster.
+/// What is the model's alone is tried so, case by case, and one case of each
+/// kind by abo too.
+enum Tried {
+    Run(PathBuf),
+    Made(abo::model::Books),
+}
+
+impl Tried {
+    /// New books, as `books` opens them: by abo where `run`, else in memory.
+    fn new(name: &str, run: bool) -> Tried {
+        let dir = books(name, &[]);
+        if run {
+            return Tried::Run(dir);
+        }
+        let (m, problems) = abo::log::replay(&read(&dir, "abo.log")).unwrap();
+        assert_eq!(problems, vec![]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        Tried::Made(m)
+    }
+
+    fn ok(&mut self, args: &[&str]) {
+        let m = match self {
+            Tried::Run(dir) => return drop(ok(dir, args)),
+            Tried::Made(m) => m,
+        };
+        let mut argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        // As `abo pay` fills it in: the log's command names it.
+        if args[0] == "pay" {
+            if !args.contains(&"--from") {
+                argv.extend(["--from".into(), m.paid_from()]);
+            }
+            if !args.contains(&"--amount") {
+                argv.extend(["--amount".into(), m.open(args[1].parse().unwrap(), &m.standing()).to_string()]);
+            }
+        }
+        for op in abo::command::ops(&argv, m, None).unwrap() {
+            *m = abo::model::apply(m, &op, TODAY.parse().unwrap()).unwrap_or_else(|v| panic!("{args:?}: {v:?}"));
+        }
+    }
+
+    /// As `exchange_differences`; in memory, by the model's own sums, of the
+    /// same days: `abo pl` through today's year, `abo bs` through 2027.
+    fn differences(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Tried::Run(dir) => exchange_differences(dir),
+            Tried::Made(m) => {
+                let end = Some("2027-12-31".parse().unwrap());
+                let said = |q| Some(abo::model::round(q, 2)).filter(|q| !q.is_zero()).map(|q| format!("{q:.2}"));
+                (said(m.realised(None, end)), said(m.not_realised(end)))
+            }
+        }
+    }
+
+    fn payable_of(&self, id: usize) -> String {
+        match self {
+            Tried::Run(dir) => payable_in(&read(dir, "journal/2027.journal"), id),
+            Tried::Made(m) => payable_in(&abo::model::render(m)["journal/2027.journal"], id),
+        }
+    }
+
+    /// No problem in the books; those in a directory are taken away.
+    fn sound(&self) {
+        match self {
+            Tried::Run(dir) => assert!(ok(dir, &["check"]).contains("No problems")),
+            Tried::Made(m) => assert_eq!(abo::model::check(m), vec![]),
+        }
+    }
+
+    fn done(self) {
+        if let Tried::Run(dir) = self {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+}
+
 /// Reverting an earlier part of a foreign debt settled in parts realised
 /// the cent between its share and the last part's: of 3 USD booked at
 /// 2.00 EUR, paid in parts of 1 USD at 0.67, 0.67 and 0.66, the first
@@ -5547,39 +5625,40 @@ fn a_part_reverted_gives_back_the_share_it_took() {
         ("2.00", false, &[5], Some("-0.46"), "-0.24"),
     ];
     for (i, (cost, at_cost, reverted, realised_then, not_realised)) in cases.into_iter().enumerate() {
-        let dir = books(&format!("r11-revert-part-{i}"), &[]);
-        ok(&dir, &["commodity", "add", "USD", "2"]);
-        ok(&dir, &["account", "add", "Income:ExchangeGains"]);
-        ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
-        ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+        // By abo, one paid at a cost and one in dollars.
+        let mut dir = Tried::new(&format!("r11-revert-part-{i}"), matches!(i, 0 | 5));
+        dir.ok(&["commodity", "add", "USD", "2"]);
+        dir.ok(&["account", "add", "Income:ExchangeGains"]);
+        dir.ok(&["account", "add", "Expenses:ExchangeLosses"]);
+        dir.ok(&["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
         if !at_cost {
-            ok(&dir, &["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Bank 10 USD @@ 9.00 EUR", "Equity:Opening"]);
+            dir.ok(&["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Bank 10 USD @@ 9.00 EUR", "Equity:Opening"]);
         }
         let bill = if at_cost { "1" } else { "2" };
-        ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "T", &format!("Expenses:General 3.00 USD @@ {cost} EUR"), &format!("Liabilities:Payable -3.00 USD @@ {cost} EUR")]);
+        dir.ok(&["bill", "--date", "2027-02-01", "--desc", "T", &format!("Expenses:General 3.00 USD @@ {cost} EUR"), &format!("Liabilities:Payable -3.00 USD @@ {cost} EUR")]);
         for day in ["02", "03", "04"] {
             match at_cost {
-                true => ok(&dir, &["pay", bill, "--amount", "1", "--cost", "0.90 EUR", "--date", &format!("2027-02-{day}")]),
-                false => ok(&dir, &["pay", bill, "--amount", "1", "--from", "Assets:Bank", "--date", &format!("2027-02-{day}")]),
+                true => dir.ok(&["pay", bill, "--amount", "1", "--cost", "0.90 EUR", "--date", &format!("2027-02-{day}")]),
+                false => dir.ok(&["pay", bill, "--amount", "1", "--from", "Assets:Bank", "--date", &format!("2027-02-{day}")]),
             };
         }
-        let realised_before = exchange_differences(&dir).0;
+        let realised_before = dir.differences().0;
         for r in reverted {
-            ok(&dir, &["revert", &r.to_string(), "--date", "2027-02-05"]);
+            dir.ok(&["revert", &r.to_string(), "--date", "2027-02-05"]);
         }
-        let (realised, not) = exchange_differences(&dir);
+        let (realised, not) = dir.differences();
         assert_eq!(realised.as_deref(), realised_then, "case {i}: the reversal realises nothing on the debt's side");
         assert_eq!(not.unwrap_or_default(), not_realised, "case {i}");
-        assert!(ok(&dir, &["check"]).contains("No problems"));
+        dir.sound();
         // What is left paid off: the debt's cost all given back.
         if !not_realised.is_empty() {
             match at_cost {
-                true => ok(&dir, &["pay", bill, "--cost", "0.90 EUR", "--date", "2027-02-06"]),
-                false => ok(&dir, &["pay", bill, "--from", "Assets:Bank", "--date", "2027-02-06"]),
+                true => dir.ok(&["pay", bill, "--cost", "0.90 EUR", "--date", "2027-02-06"]),
+                false => dir.ok(&["pay", bill, "--from", "Assets:Bank", "--date", "2027-02-06"]),
             };
-            assert_eq!(exchange_differences(&dir), (realised_before.clone(), None), "case {i}");
+            assert_eq!(dir.differences(), (realised_before.clone(), None), "case {i}");
         }
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        dir.done();
     }
 }
 
@@ -5702,8 +5781,7 @@ fn an_untracked_file_is_not_committed_never_restored() {
 // ---- found by the careless-user swarm on 7dd58a5 (round 12): money ----
 
 /// The posting of entry `id` to the payable, its words one space apart.
-fn payable_of(dir: &Path, id: usize) -> String {
-    let journal = read(dir, "journal/2027.journal");
+fn payable_in(journal: &str, id: usize) -> String {
     let block = journal.split("\n\n").find(|b| b.lines().any(|l| l.trim() == format!("; id: {id}"))).unwrap_or_else(|| panic!("no entry {id}: {journal}"));
     block.lines().find(|l| l.contains("Liabilities:Payable")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
@@ -5741,29 +5819,30 @@ fn a_part_made_again_takes_no_more_than_is_left() {
     ];
     for (i, (steps, at_cost, in_usd)) in cases.into_iter().enumerate() {
         for usd in [false, true] {
-            let dir = books(&format!("r12-made-again-{i}-{usd}"), &[]);
-            ok(&dir, &["commodity", "add", "USD", "2"]);
-            ok(&dir, &["account", "add", "Income:ExchangeGains"]);
-            ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
-            ok(&dir, &["account", "add", "Assets:Dollars"]);
-            ok(&dir, &["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Dollars 10 USD @@ 10.00 EUR", "Equity:Opening"]);
-            ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "T", "Expenses:General 3.00 USD @@ 2.00 EUR", "Liabilities:Payable -3.00 USD @@ 2.00 EUR"]);
+            // By abo, the swarm's own.
+            let mut dir = Tried::new(&format!("r12-made-again-{i}-{usd}"), i == 0);
+            dir.ok(&["commodity", "add", "USD", "2"]);
+            dir.ok(&["account", "add", "Income:ExchangeGains"]);
+            dir.ok(&["account", "add", "Expenses:ExchangeLosses"]);
+            dir.ok(&["account", "add", "Assets:Dollars"]);
+            dir.ok(&["post", "--date", "2027-01-10", "--desc", "dollars", "Assets:Dollars 10 USD @@ 10.00 EUR", "Equity:Opening"]);
+            dir.ok(&["bill", "--date", "2027-02-01", "--desc", "T", "Expenses:General 3.00 USD @@ 2.00 EUR", "Liabilities:Payable -3.00 USD @@ 2.00 EUR"]);
             for (n, step) in steps.iter().enumerate() {
                 let date = format!("2027-02-{:02}", n + 2);
                 match *step {
-                    "p" if usd => ok(&dir, &["pay", "2", "--amount", "1", "--from", "Assets:Dollars", "--date", &date]),
-                    "p" => ok(&dir, &["pay", "2", "--amount", "1", "--cost", "1 EUR", "--date", &date]),
-                    "C" => ok(&dir, &["pay", "2", "--cost", "1 EUR", "--date", &date]),
-                    r => ok(&dir, &["revert", &r[1..], "--date", &date]),
+                    "p" if usd => dir.ok(&["pay", "2", "--amount", "1", "--from", "Assets:Dollars", "--date", &date]),
+                    "p" => dir.ok(&["pay", "2", "--amount", "1", "--cost", "1 EUR", "--date", &date]),
+                    "C" => dir.ok(&["pay", "2", "--cost", "1 EUR", "--date", &date]),
+                    r => dir.ok(&["revert", &r[1..], "--date", &date]),
                 };
             }
             for (id, posting) in if usd { in_usd } else { at_cost } {
-                assert_eq!(payable_of(&dir, *id), format!("Liabilities:Payable:USD {posting}"), "case {i}, in USD {usd}: entry {id}");
+                assert_eq!(dir.payable_of(*id), format!("Liabilities:Payable:USD {posting}"), "case {i}, in USD {usd}: entry {id}");
             }
             // Settled: the debt's cost all given back, nothing realised on
             // its side; in USD, what the dollars cost, 1.00 EUR each, less
             // the shares, 2.00 EUR, less what the rest paid at a cost took.
-            let (realised, not) = exchange_differences(&dir);
+            let (realised, not) = dir.differences();
             assert_eq!(not, None, "case {i}, in USD {usd}");
             let expected = match (usd, steps.last() == Some(&"C")) {
                 (false, _) => None,
@@ -5771,8 +5850,8 @@ fn a_part_made_again_takes_no_more_than_is_left() {
                 (true, true) => Some(if i == 1 { "-0.67" } else { "-0.66" }),
             };
             assert_eq!(realised.as_deref(), expected, "case {i}, in USD {usd}");
-            assert!(ok(&dir, &["check"]).contains("No problems"), "case {i}, in USD {usd}");
-            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+            dir.sound();
+            dir.done();
         }
     }
 }
