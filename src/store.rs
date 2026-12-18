@@ -109,6 +109,14 @@ fn amiss(kind: AmissKind, text: String) -> anyhow::Error {
     anyhow::Error::new(Amiss { kind, text })
 }
 
+/// The id of the change being made: the form's that gives it, else drawn.
+pub(crate) fn change_id() -> Result<String> {
+    match repo::CHANGE.try_with(Clone::clone) {
+        Ok(id) => Ok(id),
+        Err(_) => crate::log::drawn().context("no id could be drawn for the change"),
+    }
+}
+
 /// The day a change is made: today, or ABO_TODAY, for tests and replays.
 pub fn today() -> Result<model::Date> {
     match std::env::var("ABO_TODAY") {
@@ -1128,7 +1136,7 @@ impl Store {
     /// The log on disk with the line of `argv` appended, made by `stamp`,
     /// writing `file` beside the state.
     fn log_line(&self, stamp: &Stamp, file: Option<&str>, argv: &[String]) -> Result<String> {
-        crate::log::appended(&self.log.text, stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), file, argv).map_err(anyhow::Error::msg)
+        crate::log::appended(&self.log.text, stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), file, &change_id()?, argv).map_err(anyhow::Error::msg)
     }
 
     /// `commit` of a change outside the state, under `corporate/`, with its
@@ -2123,7 +2131,7 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         }
         let stamp = Stamp::now(dir).map_err(|_| NoIdentity)?;
         // The log's first line, which opens the books (MODEL.md §5.4).
-        let log = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), None, &argv).map_err(anyhow::Error::msg)?;
+        let log = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), None, &change_id()?, &argv).map_err(anyhow::Error::msg)?;
         put(dir, crate::log::PATH, log.as_bytes())?;
         repo::git_in(dir, &["add", "-A"])?;
         // Added though a .gitignore names `*.log`.

@@ -64,6 +64,9 @@ tokio::task_local! {
     /// it, as a trailer `Form:`, so that the form sent again, after a
     /// restart say, is known to have made it (`form_made`).
     pub static FORM: String;
+    /// The id of the change being made (MODEL.md §5.6), where what gave it
+    /// drew it: a form, as its page was made.
+    pub static CHANGE: String;
 }
 
 /// What the form whose token is `token` said, as a hash, where a commit of

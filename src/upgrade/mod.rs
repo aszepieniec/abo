@@ -177,7 +177,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     let state = model::parse(&opening).map_err(|e| anyhow::anyhow!("the opening does not read back: {}; this is a bug in abo", e.join("; ")))?;
     let stamp = repo::Stamp::now(&root)?;
     let argv = vec!["init".to_string(), format!("--from={OPENING}")];
-    let log_text = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), Some(&crate::store::sha256(json.as_bytes())), &argv).map_err(anyhow::Error::msg)?;
+    let log_text = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), Some(&crate::store::sha256(json.as_bytes())), &crate::store::change_id()?, &argv).map_err(anyhow::Error::msg)?;
     if !inbox.is_empty() && root.join(HAND).exists() {
         bail!("{HAND} is there already; move it out of the books first");
     }

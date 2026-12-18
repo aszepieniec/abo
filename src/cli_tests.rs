@@ -1996,7 +1996,7 @@ fn old_logs_replay_as_made() {
     assert_eq!(model::render(&m), files);
     let (_parent, books) = opened();
     let text = std::fs::read_to_string(books.join("abo.log")).unwrap();
-    let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, None, &args(&["frobnicate", "--all"])).unwrap();
+    let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, None, &crate::log::drawn().unwrap(), &args(&["frobnicate", "--all"])).unwrap();
     std::fs::write(books.join("abo.log"), &newer).unwrap();
     // Committed as that abo commits it: its message holds the line.
     crate::repo::git_in(&books, &["commit", "-q", "-am", "Frobnicate\n\nabo frobnicate --all"]).unwrap();

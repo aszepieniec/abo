@@ -8,7 +8,8 @@ use sha2::{Digest as _, Sha256};
 /// Where the log is, from the books' root.
 pub const PATH: &str = "abo.log";
 
-/// A line of the log: seven fields, separated by tabs.
+/// A line of the log: eight fields, separated by tabs; seven, without the
+/// id, where it was written before changes had ids.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// The commit's author date, `2026-11-04T09:12:05+01:00`.
@@ -21,21 +22,39 @@ pub struct Line {
     pub before: String,
     /// The SHA-256 of the one file the line writes beside the state, else empty.
     pub file: String,
+    /// The change's id (MODEL.md §5.6), as `drawn` writes one.
+    pub id: Option<String>,
     /// The command, as `command::shell` writes it.
     pub command: String,
+}
+
+/// An id for a change, drawn at random: 128 bits, as 32 hex digits.
+pub fn drawn() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether `id` is written as one.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl Line {
     /// The line as the log holds it, without its newline.
     pub fn text(&self) -> String {
-        [&self.date, &self.name, &self.email, &self.user, &self.before, &self.file, &self.command].map(String::as_str).join("\t")
+        [&self.date, &self.name, &self.email, &self.user, &self.before, &self.file].into_iter().chain(&self.id).chain([&self.command]).map(String::as_str).collect::<Vec<_>>().join("\t")
     }
 
-    /// A line of the log, read back: None for one that is not seven fields.
+    /// A line of the log, read back: None for one that is not its fields.
     pub fn read(text: &str) -> Option<Line> {
         let f: Vec<&str> = text.split('\t').collect();
-        let [date, name, email, user, before, file, command] = f[..] else { return None };
-        Some(Line { date: date.into(), name: name.into(), email: email.into(), user: user.into(), before: before.into(), file: file.into(), command: command.into() })
+        let (date, name, email, user, before, file, id, command) = match f[..] {
+            [date, name, email, user, before, file, id, command] if is_id(id) => (date, name, email, user, before, file, Some(id.to_string()), command),
+            [date, name, email, user, before, file, command] => (date, name, email, user, before, file, None, command),
+            _ => return None,
+        };
+        Some(Line { date: date.into(), name: name.into(), email: email.into(), user: user.into(), before: before.into(), file: file.into(), id, command: command.into() })
     }
 
     /// The command's words, `abo` left off.
@@ -76,18 +95,23 @@ pub fn lines(text: &str) -> Result<Vec<Line>, String> {
 }
 
 /// The lines of the log that read, oldest first, up to the first that does
-/// not: one not seven fields, or out of the hash chain; and what is said of
+/// not: one not a line's fields, of an id a line above holds, or out of the
+/// hash chain; and what is said of
 /// that one, at its number (MODEL.md §8).
 pub fn read(text: &str) -> (Vec<Line>, Option<String>) {
     let mut out: Vec<Line> = vec![];
     let mut above: Option<&str> = None;
+    let mut ids = std::collections::BTreeSet::new();
     for (i, raw) in text.lines().enumerate() {
         let Some(l) = Line::read(raw) else {
-            return (out, Some(format!("{PATH}:{}: not a line of the log: seven fields, separated by tabs", i + 1)));
+            return (out, Some(format!("{PATH}:{}: not a line of the log: eight fields, separated by tabs, or seven, as before changes had ids", i + 1)));
         };
         let want = above.map_or_else(|| "-".to_string(), hash);
         if l.before != want {
             return (out, Some(format!("{PATH}:{}: does not follow the line above it: it holds {}, where that line's hash is {want}", i + 1, l.before)));
+        }
+        if let Some(id) = l.id.clone().filter(|id| !ids.insert(id.clone())) {
+            return (out, Some(format!("{PATH}:{}: the change {id} is in the log already: a change is made once", i + 1)));
         }
         above = Some(raw);
         out.push(l);
@@ -95,9 +119,9 @@ pub fn read(text: &str) -> (Vec<Line>, Option<String>) {
     (out, None)
 }
 
-/// The log `text` with a line appended: `command` made by `stamp`, through
+/// The log `text` with a line appended: the change `id`, made by `stamp`, through
 /// the gateway's `user` where there is one, writing the file `file`.
-pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, file: Option<&str>, argv: &[String]) -> Result<String, String> {
+pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, file: Option<&str>, id: &str, argv: &[String]) -> Result<String, String> {
     let user = user.unwrap_or_default();
     // No field can hold a tab or a newline: the line would not read back.
     if let Some(bad) = [&stamp.name, &stamp.email, user].into_iter().find(|v| v.contains(['\t', '\n', '\r'])) {
@@ -111,6 +135,7 @@ pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, file
         user: user.to_string(),
         before,
         file: file.unwrap_or_default().to_string(),
+        id: Some(id.to_string()),
         command: crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
     };
     let mut out = text.to_string();
@@ -295,8 +320,8 @@ mod tests {
     #[test]
     fn a_line_reads_back_and_holds_the_hash_of_the_one_above() {
         let stamp = crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_762_243_925, tz: "+0100".into() };
-        let one = appended("", &stamp, None, None, &["init".into(), "Test".into()]).unwrap();
-        let two = appended(&one, &stamp, Some("ann"), Some("ab"), &["post".into(), "--desc=a b".into()]).unwrap();
+        let one = appended("", &stamp, None, None, &drawn().unwrap(), &["init".into(), "Test".into()]).unwrap();
+        let two = appended(&one, &stamp, Some("ann"), Some("ab"), &drawn().unwrap(), &["post".into(), "--desc=a b".into()]).unwrap();
         let l = lines(&two).unwrap();
         assert_eq!(l[0].before, "-");
         assert_eq!(l[0].date, "2025-11-04T09:12:05+01:00");
@@ -309,8 +334,16 @@ mod tests {
         let swapped: String = two.lines().rev().map(|l| format!("{l}\n")).collect();
         assert!(lines(&swapped).is_err());
         assert!(lines(&two.replacen("Test", "Tesd", 1)).is_err());
+        // An id is in the log once; a line from before ids has none.
+        let id = l[1].id.clone().unwrap();
+        let twice = appended(&two, &stamp, None, None, &id, &["undo".into()]).unwrap();
+        let (read_, stopped) = read(&twice);
+        assert!(read_.len() == 2 && stopped.is_some_and(|e| e.contains("in the log already")));
+        let old = Line { id: None, ..l[0].clone() }.text();
+        assert_eq!((old.split('\t').count(), Line::read(&old).unwrap().id), (7, None));
+        assert!(Line::read(&l[1].text().replace(&id, "1234")).is_none());
         let tabbed = crate::repo::Stamp { name: "A\tB".into(), ..stamp };
-        assert!(appended("", &tabbed, None, None, &["undo".into()]).is_err());
+        assert!(appended("", &tabbed, None, None, &drawn().unwrap(), &["undo".into()]).is_err());
     }
 
     /// Replay's cost, on a log of `ABO_REPLAY_LINES` lines (5 000 unless
@@ -322,7 +355,7 @@ mod tests {
         let n: usize = std::env::var("ABO_REPLAY_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
         let stamp = crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_735_689_600, tz: "+0100".into() };
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let mut log = appended("", &stamp, None, None, &w(&["init", "Test", "LLC", "--currency", "EUR", "--vat", "none"])).unwrap();
+        let mut log = appended("", &stamp, None, None, &drawn().unwrap(), &w(&["init", "Test", "LLC", "--currency", "EUR", "--vat", "none"])).unwrap();
         let start: model::Date = "2020-01-01".parse().unwrap();
         let (mut entries, mut bills, mut last_bill) = (0usize, vec![], None);
         for i in 1..n {
@@ -349,7 +382,7 @@ mod tests {
                     (w(&["post", &date, &format!("--desc=Coffee {i}"), "--", "Expenses:General  3.20 EUR", "Assets:Cash  -3.20 EUR"]), None)
                 }
             };
-            log = appended(&log, &stamp, None, file.as_deref(), &argv).unwrap();
+            log = appended(&log, &stamp, None, file.as_deref(), &drawn().unwrap(), &argv).unwrap();
         }
         let t = std::time::Instant::now();
         let (m, v) = replay(&log).unwrap();
