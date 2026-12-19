@@ -805,7 +805,11 @@ fn closed_periods_stay_closed(#[strategy(plan())] plan: Vec<Step>) {
             for (_, _, p) in b.all_postings().into_iter().filter(|(_, d, _)| *d <= c) {
                 *balances.entry((p.account, p.amount.commodity)).or_default() += p.amount.quantity;
             }
-            format!("{entries:?}{statements:?}{prices:?}{balances:?}")
+            // Not those a reverted entry left, which may be booked again later.
+            let standing = m.standing();
+            let kept = m.documents.iter().filter(|(_, d)| d.date <= c && d.entry().or(d.invoice()).is_some_and(|of| standing[of]));
+            let documents: Vec<_> = kept.map(|(h, _)| (h, b.documents.get(h).map(|d| d.date))).collect();
+            format!("{entries:?}{statements:?}{prices:?}{balances:?}{documents:?}")
         };
         prop_assert_eq!(through(m), through(n));
         Ok(())
@@ -1030,6 +1034,7 @@ fn nothing_is_dated_after_today(#[strategy(plan())] plan: Vec<Step>) {
             prop_assert!(n.entries[m.entries.len()..].iter().all(|e| e.date <= today));
             prop_assert!(n.statements.keys().filter(|k| !m.statements.contains_key(*k)).all(|k| k.2 <= today));
             prop_assert!(n.prices.keys().filter(|k| !m.prices.contains_key(*k)).all(|k| k.1 <= today));
+            prop_assert!(n.documents.iter().filter(|(h, d)| m.documents.get(*h) != Some(*d)).all(|(_, d)| d.date <= today));
         }
         Ok(())
     })?;

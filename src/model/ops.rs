@@ -1177,6 +1177,38 @@ pub fn bill_number_key(n: &str) -> String {
 /// How many days apart two bills owing the same are taken for one (N8).
 pub const BILL_WEEK: i32 = 7;
 
+/// The days of what `n` holds that `m` does not, or otherwise, which are not
+/// after today (N1); and with them those of what it holds no more, none in a
+/// closed period (N2). Read off the books, whatever the operation: one that
+/// adds a dated thing cannot leave its day out, nor can a part added to the
+/// books, named here or not compiled.
+fn days(m: &Books, n: &Books) -> (BTreeSet<Date>, BTreeSet<Date>) {
+    fn parts<'a, K: Ord, V: PartialEq>(m: &'a BTreeMap<K, V>, n: &'a BTreeMap<K, V>) -> (Vec<(&'a K, &'a V)>, Vec<(&'a K, &'a V)>) {
+        (n.iter().filter(|(k, v)| m.get(k) != Some(v)).collect(), m.iter().filter(|(k, _)| !n.contains_key(k)).collect())
+    }
+    // What has no day of its own: a comment's is its line's, an agreement's
+    // days are terms agreed on, and any day may be one.
+    let Books { prices, entries, statements, documents, config: _, accounts: _, commodities: _, partners: _, agreements: _, comments: _, moved: _, holdings: _ } = n;
+    let (mut dated, mut touched) = (BTreeSet::new(), BTreeSet::new());
+    for (i, e) in entries.iter().enumerate().filter(|(i, e)| !m.entries.get(*i).is_some_and(|x| std::sync::Arc::ptr_eq(x, e) || x == *e)) {
+        dated.insert(e.date);
+        touched.extend(m.entries.get(i).map(|x| x.date));
+    }
+    let (new, gone) = parts(&m.prices, prices);
+    dated.extend(new.iter().map(|(k, _)| k.1));
+    touched.extend(gone.iter().map(|(k, _)| k.1));
+    let (new, gone) = parts(&m.statements, statements);
+    dated.extend(new.iter().map(|(k, _)| k.2));
+    touched.extend(gone.iter().map(|(k, _)| k.2));
+    touched.extend(&dated);
+    // An agreement's document changes no figure. One filed already and
+    // booked again goes by its new day alone: its entry was reverted.
+    let (new, gone) = parts(&m.documents, documents);
+    dated.extend(new.iter().map(|(_, d)| d.date));
+    touched.extend(new.iter().chain(&gone).filter(|(_, d)| d.version().is_none()).map(|(_, d)| d.date));
+    (dated, touched)
+}
+
 /// N1 to N6; N5 is now the invariant I-P3. Said of the operation already:
 /// `explain` leaves them as they are.
 fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
@@ -1228,30 +1260,10 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             }
         }
     }
-    let mut dated: Vec<Date> = added.map(|e| e.date).into_iter().collect();
-    let mut touched: Vec<Date> = dated.clone();
-    match op {
-        Op::Record { date, .. } => {
-            dated.push(*date);
-            touched.push(*date);
-        }
-        Op::File { date, of, .. } => {
-            dated.push(*date);
-            // An agreement's document changes no figure.
-            if !matches!(of, Some(Of::Version(..))) {
-                touched.push(*date);
-            }
-        }
-        Op::Unfile { sha256 } => touched.extend(m.documents.get(sha256).map(|d| d.date)),
-        Op::PriceAdd { date, .. } => {
-            dated.push(*date);
-            touched.push(*date);
-        }
-        Op::PriceRemove { date, .. } => touched.push(*date),
-        // A move at nought books no entry, and is dated all the same.
-        Op::AccountMove { date, .. } if added.is_none() => dated.push(*date),
-        Op::Unrecord { .. } => touched.extend(m.statements.keys().filter(|k| !n.statements.contains_key(*k)).map(|k| k.2)),
-        _ => {}
+    let (mut dated, touched) = days(m, n);
+    // A move at nought books no entry, and is dated all the same.
+    if let Op::AccountMove { date, .. } = op {
+        dated.insert(*date);
     }
     for d in dated {
         if d > today {

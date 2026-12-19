@@ -1350,6 +1350,11 @@ These hold of each change when it is made, not of the state: they need the
 day it is made, or the configuration in force then, and the state remembers
 neither for an entry made long ago.
 
+The days N1 and N2 are asked of are read off the two states, whatever the
+operation: the day of each entry, statement, price and document the new
+state holds and the old does not, or holds otherwise; and for N2 the day of
+each the new state holds no more. An agreement's document has none for N2.
+
 - **N1** No entry, statement, document or price is dated after the day it is
   added. `closed_through` is set to no day after the day it is set, unless
   the operation says that such a day is meant (`--after-today`): until that
