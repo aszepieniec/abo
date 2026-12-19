@@ -13,7 +13,7 @@ use std::path::PathBuf;
     name = "abo",
     version,
     about = "accountant back office",
-    after_help = "abo commits every change it makes. While the books' files hold a change it did not make (a file edited by hand, say), abo changes nothing, not even to mend what that change breaks: its commit would take the change in as abo's own. Take the change out with git restore, or commit it yourself; `abo check` says which files, and what they break."
+    after_help = "abo commits every change it makes, and reads the books from its commits: a file of abo's edited by hand changes nothing they say. `abo check` notes it, and `abo restore`, or the next change, writes it again and keeps the edited one under .abo/aside/."
 )]
 pub(crate) struct Cli {
     /// Machine-readable output. This is the API schema.
@@ -908,9 +908,9 @@ pub(crate) enum Cmd {
         /// last; the last, unless given.
         change: Option<String>,
     },
-    /// Write abo's files again from the log, and put back each document as
-    /// abo's commits hold it, where they differ from it on disk. It adds no
-    /// line to the log (MODEL.md §8).
+    /// Write the files on disk again as the books hold them, and put the
+    /// books' branch back where abo left it. What was edited by hand is kept
+    /// aside, said where. It makes no commit (MODEL.md §8).
     Restore,
     /// Give books an abo before the log kept their log, once (MODEL.md §9).
     Upgrade {
@@ -1069,9 +1069,8 @@ pub(crate) enum Cmd {
         change: Option<PriceCmd>,
     },
     /// What is wrong with the books, by file and line, and how each is
-    /// mended. A change abo did not make (a file edited by hand) is mended
-    /// first: while it is there abo changes nothing, so it is taken out or
-    /// committed by hand before any abo command mends the rest.
+    /// mended. A file of abo's edited by hand is noted, and is no problem of
+    /// the books: they are read from abo's commits.
     Check,
     /// hledger register, of these books: `abo register Expenses:Hosting --period 2026`.
     /// `abo entries` finds an entry's id.

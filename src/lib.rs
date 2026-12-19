@@ -5,6 +5,7 @@ pub mod cli;
 pub mod figures;
 pub mod command;
 pub mod corporate;
+pub mod files;
 mod gixed;
 pub mod input;
 pub mod invoice;
@@ -146,7 +147,7 @@ pub fn cli_main() -> std::process::ExitCode {
     let named = cli.dir.clone();
     let dir = named.clone().or_else(|| std::env::current_dir().ok());
     let r = cli::run(cli);
-    // A commit not abo's written over: said, whatever the command.
+    // What became of the files on disk: said, whatever the command.
     for o in store::notes() {
         eprintln!("warning: {}", model::answer::printed(&o));
     }

@@ -228,23 +228,14 @@ pub fn upgrade(dir: &Path, change_closed: bool) -> Result<(String, Vec<String>)>
         repo::git_input(&root, &["update-index", "--index-info"], &env, info.as_bytes())?;
         let tree = repo::git_env(&root, &["write-tree"], &env)?;
         let commit = repo::git_env(&root, &["commit-tree", tree.trim(), "-p", &old_head, "-m", &msg], &stamp.env())?.trim().to_string();
-        // What writing the files out would meet, before anything moves.
-        // Books copied with `cp -a` hold files git's index has not seen as
-        // they are: refreshed, read-tree takes them as unchanged.
-        crate::store::in_copy(&root, false, |env| {
-            // Ignored: not refreshed, a file only looks changed, and read-tree says so.
-            let _ = repo::git_env(&root, &["update-index", "-q", "--refresh"], env);
-            repo::git_env(&root, &["read-tree", "-n", "-m", "-u", &old_head, &commit], env).map(drop)
-        })?;
         Ok(commit)
     })();
     crate::store::cleared(std::path::Path::new(&index));
     let new_head = made?;
-    match crate::store::follow(&root, &old_head, &new_head, true, what) {
-        // Made: what is left, the next abo does.
-        Err(e) if repo::head(&root) == new_head => crate::store::unfinished(&e),
-        r => r?,
-    }
+    let base = crate::files::base(&root)?;
+    crate::files::moved(&root, &base, &new_head, what)?.into_iter().for_each(crate::store::note);
+    // Made: what is left is the files, which the next change writes too.
+    crate::files::print(&root, &new_head, &[&old_head]).said.into_iter().for_each(crate::store::note);
     let mut said = vec![];
     if !unknown.is_empty() {
         let named: Vec<String> = unknown.iter().map(|id| model::name(&books, *id)).collect();

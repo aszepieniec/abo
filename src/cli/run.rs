@@ -65,7 +65,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 crate::home::setup(&root)?;
             }
             if !matches!(cli.cmd, Cmd::Upgrade { .. }) && !crate::home::is_own(&root) {
-                clone = Some((repo::head(&root), root));
+                clone = Some((crate::files::at(&root), root));
             }
         }
     }
@@ -692,11 +692,10 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
         }
         Cmd::Receive { .. } => crate::home::receive(),
         Cmd::Restore => {
-            let (commit, said) = Store::restore_at(&here)?;
-            emit(cli.json, &serde_json::json!({ "commit": commit, "restored": said }), || match commit.is_empty() {
-                true if said.is_empty() => "abo's files are as abo writes them, from the log: there is nothing to write again.".to_string(),
-                true => format!("Wrote abo's files again, from the log, as the last commit holds them:\n  {}", said.join("\n  ")),
-                false => format!("Wrote abo's files again, from the log:\n  {}\nCommitted {commit}.", said.join("\n  ")),
+            let said = Store::open(&here)?.restore()?;
+            emit(cli.json, &serde_json::json!({ "restored": said }), || match said.is_empty() {
+                true => "The files on disk are as the books hold them: there is nothing to write again.".to_string(),
+                false => format!("Wrote the files on disk again, as the books hold them:\n  {}", said.join("\n  ")),
             })
         }
         Cmd::Company { name, address, country, tax_id } => {
@@ -958,25 +957,14 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             if let Some(said) = s.taken() {
                 eprintln!("Note: {}.", said.said);
             }
-            // A change abo did not make holds every change up, though the
-            // books read without a problem: one under corporate/, say.
-            if let (true, Some(why)) = (s.problems.is_empty(), s.hand_edit()?) {
-                emit(cli.json, &[why.to_string()], || why.to_string())?;
-                // Under --json the array is the answer, one document: the
-                // exit status says it is a problem.
-                if cli.json {
-                    std::process::exit(1);
-                }
-                bail!("the books hold a change abo did not make");
-            }
-            // What holds undo up is said here too: check and undo agree.
-            let undo = s.git_holds_undo_up()?.map(|p| p.to_string());
             // The hand journal's entries, each with its command: no problem.
             let hand: Vec<String> = match s.hand() {
                 Ok(es) => es.into_iter().map(|e| e.said).collect(),
                 Err(e) => vec![e],
             };
-            let said: Vec<String> = s.problems.iter().map(|p| p.to_string()).chain(undo).chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).chain(hand).collect();
+            // The files on disk, which are not what the books are read from.
+            let disk = s.notes_on_disk().into_iter().map(|p| p.to_string());
+            let said: Vec<String> = s.problems.iter().map(|p| p.to_string()).chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).chain(disk).chain(hand).collect();
             emit(cli.json, &said, || match (s.problems.is_empty(), said.is_empty()) {
                 (true, true) => "No problems.".to_string(),
                 (true, false) => format!("{}\nThe books hold no problem.", said.join("\n")),
@@ -1247,25 +1235,17 @@ fn exchanged(b: &model::Books, id: usize) -> String {
 /// mend one, and goes ahead on the others, which are said, so that it does
 /// so knowingly.
 fn still_after(s: &Store) {
-    say_still(s, || Store::open(&s.root).map_or(0, |now| now.problems.len()));
+    say_still(|| Store::open(&s.root).map_or(0, |now| now.problems.len()));
 }
 
 /// Problems the books hold, as a command that changes nothing read them.
 pub(crate) fn still(s: &Store) {
-    say_still(s, || s.problems.len());
+    say_still(|| s.problems.len());
 }
 
-fn say_still(s: &Store, problems: impl FnOnce() -> usize) {
+fn say_still(problems: impl FnOnce() -> usize) {
     if store::trying() {
         return;
-    }
-    // A change abo did not make is what most needs saying: abo changes
-    // nothing while it is there, though it still reports.
-    if let Ok(files) = s.edited() {
-        if !files.is_empty() {
-            eprintln!("warning: {} {} a change abo did not make, and abo changes nothing until it is taken out or committed; `abo check` shows it", crate::model::answer::printed(&files.join(" ")), if files.len() == 1 { "holds" } else { "hold" });
-            return;
-        }
     }
     let n = problems();
     if n > 0 {
@@ -1371,16 +1351,6 @@ fn mending(s: &Store) -> String {
     }
     if s.behind && s.problems.len() == 1 {
         return "To mend them: as it says".into();
-    }
-    // Changes abo did not make come first: abo changes nothing while they
-    // are there, so no abo command is a way out of them.
-    if let Ok(Some(why)) = s.hand_edit() {
-        return format!("To mend them, first:\n{why}");
-    }
-    // What differs from abo's last commit holds every change up but
-    // `abo restore`, which is the one mend.
-    if s.restorable() {
-        return format!("To mend them, first:\n  {}, which writes abo's files again from the log, and puts back each document as abo's commits hold it", crate::mend::Mend::Restore);
     }
     // Each tried, in memory, on the books the ones before it leave: shown
     // where its problem is gone after it, and none is brought.

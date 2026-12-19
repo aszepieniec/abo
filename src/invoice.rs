@@ -154,12 +154,12 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
 /// the books' template: its bytes, and the template's path when it is to be
 /// committed with it, with its text: abo's own, where the books held none,
 /// so that they hold what the PDF was made from.
-pub fn pdf_of(root: &Path, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<(&'static str, &'static str)>, Vec<String>)> {
+pub fn pdf_of(root: &Path, at: &str, m: &crate::model::Books, id: usize) -> Result<(Vec<u8>, Option<(&'static str, &'static str)>, Vec<String>)> {
     let (data, credit) = data_of(m, id)?;
     let (rel, src, data_rel) = if credit { (CREDIT_TEMPLATE_REL, CREDIT_TEMPLATE, CREDIT_DATA_REL) } else { (TEMPLATE_REL, TEMPLATE, DATA_REL) };
     // One there and not committed: what the PDF is made from is in the
     // books before it is made, so that the log makes the same PDF (G-O8).
-    template_ok(root, rel)?;
+    template_ok(root, at, rel)?;
     let out = root.join(".abo/made.pdf");
     let seeded = crate::pdf::compile(root, rel, src, data_rel, &data, &out)?;
     let bytes = std::fs::read(&out)?;
@@ -180,7 +180,7 @@ fn unprinted(root: &Path, template: &str, data: &Data) -> Vec<String> {
     .map(|(field, _, what)| {
         format!(
             "{template} does not print {what} (`{field}`): it is older than that. \
-             Add it as abo's own template does, or remove the file to have abo's put back on the next one."
+             Add it as abo's own template does, or take the file out and commit that, to have abo's put back on the next one."
         )
     })
     .collect()
@@ -224,7 +224,7 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
     std::fs::create_dir_all(root.join(".abo"))?;
     // The books' template if they hold one; abo's own otherwise, kept in
     // .abo/, which git ignores, so that a preview seeds nothing.
-    template_ok(root, TEMPLATE_REL)?;
+    template_ok(root, &s.at(), TEMPLATE_REL)?;
     let template = match root.join(TEMPLATE_REL).exists() {
         true => format!("/{TEMPLATE_REL}"),
         false => {
@@ -272,18 +272,29 @@ mod tests {
     }
 }
 
-/// The template at `rel` as an invoice or a preview may use it: there,
-/// committed, so that what the PDF is made from is in the books and the log
-/// makes the same PDF (G-O8).
-fn template_ok(root: &Path, rel: &str) -> Result<()> {
-    // Nor any other file there not committed, which the template may
-    // include: what the PDF is made from is all in the books.
+/// The templates on disk as an invoice or a preview may use them: as commit
+/// `at` holds them, so that what the PDF is made from is in the books, and the
+/// log makes the same PDF (G-O8): what is issued cannot be taken back.
+fn template_ok(root: &Path, at: &str, rel: &str) -> Result<()> {
+    let held = crate::files::tree(root, at)?;
     let loose = crate::repo::git_in(root, &["ls-files", "--others", "-z", "--", "templates"]).unwrap_or_default();
-    if let Some(f) = loose.split('\0').find(|f| !f.is_empty() && *f != rel) {
-        anyhow::bail!("{f} is there, and not committed, and the template may include it: commit it yourself first (git add -- {f} && git commit -m '...' -- {f}), so that what the PDF is made from is in the books, or move it out");
+    let mut all: std::collections::BTreeSet<String> = held.keys().filter(|p| p.starts_with("templates/")).cloned().collect();
+    all.extend(loose.split('\0').filter(|f| !f.is_empty()).map(String::from));
+    all.insert(rel.into());
+    let disk = crate::files::on_disk(root, all.iter())?;
+    // One gone from disk is the books' own still, and written again: nobody
+    // wrote another, and abo's own is not to be used in its place.
+    let gone: Vec<String> = held.keys().filter(|p| p.starts_with("templates/") && std::fs::symlink_metadata(root.join(p)).is_err()).cloned().collect();
+    if !gone.is_empty() {
+        for (p, b) in gone.iter().zip(crate::corporate::blobs(root, at, &gone)?) {
+            crate::store::put(root, p, &b)?;
+        }
     }
-    if root.join(rel).exists() && crate::repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{rel}")]).is_err() {
-        anyhow::bail!("{rel} is there, and not committed: commit it yourself first (git add -- {rel} && git commit -m '...' -- {rel}), so that what the PDF is made from is in the books, or move it out to use abo's own");
+    match all.iter().find(|p| disk.get(p.as_str()).is_some_and(|d| held.get(*p).is_none_or(|b| b.oid != *d))) {
+        None => Ok(()),
+        Some(f) => {
+            let q = crate::command::quoted(f);
+            anyhow::bail!("{f} is not as the books hold it, and the invoice would be made from it: commit it yourself first (git add -- {q} && git commit -m '...' -- {q}), so that what the PDF is made from is in the books, or put it back as they hold it")
+        }
     }
-    Ok(())
 }

@@ -693,7 +693,8 @@ fn refile_missing_document() {
     git(&["rm", "-q", &new]);
     git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "lose it"]);
     let o = abo(&dir, &["check"], "");
-    assert!(!o.status.success() && format!("{}{}", out(&o), err(&o)).contains(&format!("{new}: missing; `abo restore` puts it back")) && out(&o).contains("`abo restore`"), "{}{}", out(&o), err(&o));
+    // The books hold it still: noted, and no problem of theirs.
+    assert!(o.status.success() && out(&o).contains(&format!("{new}: missing on disk")) && out(&o).contains("`abo restore`"), "{}{}", out(&o), err(&o));
 
     let o = abo(&dir, &["restore"], "");
     assert!(o.status.success() && dir.join(&new).is_file(), "{}", err(&o));

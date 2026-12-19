@@ -196,7 +196,7 @@ impl Store {
                 let trial = model::apply(&n, &blank, today()?).map_err(|v| self.held(v))?;
                 let id = trial.entries.len();
                 let number = trial.number_text(id).context("what was issued is not numbered")?;
-                let (bytes, seeded, warned) = crate::invoice::pdf_of(&self.root, &trial, id)?;
+                let (bytes, seeded, warned) = crate::invoice::pdf_of(&self.root, &self.base.at, &trial, id)?;
                 warnings.extend(warned);
                 op = with_pdf(&op, &store::sha256(&bytes)).unwrap_or(op);
                 next = model::apply(&n, &op, today()?).map_err(|v| self.held(v))?;
@@ -215,7 +215,7 @@ impl Store {
             let path = d.path(h);
             if made && self.books.documents.get(h).is_none_or(|was| was.path(h) != path) {
                 let bytes = c.files.iter().find(|(_, b)| store::sha256(b) == *h).map(|(_, b)| b.clone());
-                let moved = || self.books.documents.get(h).and_then(|was| store::bytes_of(&self.root, "", &was.path(h), h));
+                let moved = || self.books.documents.get(h).and_then(|was| store::bytes_of(&self.root, &self.base.at, &was.path(h), h));
                 puts.push((path.clone(), bytes.or_else(moved).with_context(|| format!("{path}: its bytes are not given, and the books do not hold them"))?));
             }
         }
@@ -270,7 +270,7 @@ impl Store {
             return Ok(self.plan(&c, true, false, &mut vec![])?.and_then(|p| self.tried(p)));
         }
         // By a setup abo does not work in; what the home holds, it is asked.
-        if let (Some(why), Err(_)) = (&self.apart, home::setup(&self.root)) {
+        if let Some(why) = &self.base.apart {
             bail!("{why}");
         }
         self.apart = None;
@@ -339,10 +339,10 @@ impl Store {
             // The home is as it was seen just now, the first time.
             if tries > 0 {
                 if let Some(seen) = home::look(&self.root)? {
-                    seen.forward(&self.root)?;
+                    seen.forward(&self.root);
                 }
             }
-            if repo::head(&self.root) != self.at() {
+            if !self.base.stands(&self.root) {
                 if given.is_none() {
                     let replaces = match self.plan(c, true, false, &mut vec![]) {
                         Ok(Some(p)) => {
@@ -444,12 +444,12 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
     let mut told = vec![];
     let Some(mut seen) = home::look(root)? else { return Ok(told) };
     let Some(c) = seen.waits.clone() else {
-        seen.forward(root)?;
+        seen.forward(root);
         return Ok(told);
     };
     let what = home::what(root, &c);
     let made = seen.again(root, &c)?;
-    seen.forward(root)?;
+    seen.forward(root);
     if made {
         told.push(Told { made, said: format!("{what}, given before, whose answer was not heard then, is made: the books' home holds it") });
         return Ok(told);
@@ -487,7 +487,7 @@ pub(crate) fn behind(root: &Path, head: &str) {
     // Ignored: the refusal stands, and says why.
     let told = current(root).unwrap_or_default();
     told.into_iter().for_each(|t| store::note(t.said));
-    let now = repo::head(root);
+    let now = crate::files::at(root);
     if now != head {
         let n = repo::git_in(root, &["rev-list", "--count", &format!("{head}..{now}")]).unwrap_or_default();
         let n = n.trim();

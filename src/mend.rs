@@ -6,7 +6,7 @@
 use crate::command::quoted;
 
 /// A command that mends, with its values. Run in the books' directory, but
-/// for `Install`, run in their home.
+/// for `Install` and `SetHead`, run in their home.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mend {
     /// abo's files written again from the log.
@@ -27,42 +27,27 @@ pub enum Mend {
     PushThere { remote: String, url: String },
     /// The change that waits dropped.
     GiveUp,
-    PushNew { remote: String },
-    Pull { remote: String, branch: String },
+    /// The books' commit pushed to a home that holds no branch.
+    PushNew { remote: String, branch: String },
+    /// The branch that holds the books named as the home's, in the home.
+    SetHead(String),
     Push { remote: String, branch: String },
     Rebase { remote: String, branch: String },
     /// What the home does not hold kept on a branch, and the home's taken;
     /// with `hand`, this file put back.
     Aside { commit: String, home: String, hand: Option<String> },
-    /// The home's history taken.
-    TakeHome(String),
     /// The books' files committed, where none is.
     CommitAll,
-    /// A file as a commit holds it.
-    From { commit: String, file: String },
-    /// Files committed by hand: those git does not track yet added first.
-    Commit { files: Vec<String>, loose: Vec<String> },
-    /// Files as the last commit holds them.
-    PutBack(Vec<String>),
     /// Files git is to hold no more, kept on disk.
     Untrack(Vec<String>),
-    Unstage(String),
     /// `git merge` and the like, called off.
     CallOff(&'static str),
-    NoConversion,
     Unshallow,
-}
-
-/// `git`, and `--literal-pathspecs` where a name holds what git would read as
-/// a pattern, so that the command given takes those files alone.
-fn git_for(files: &[String]) -> &'static str {
-    if files.iter().any(|f| f.contains(['*', '?', '[', ']', '\\'])) { "git --literal-pathspecs" } else { "git" }
 }
 
 impl Mend {
     /// The command, as a shell takes it.
     pub fn run(&self) -> String {
-        let all = |fs: &[String]| fs.iter().map(|f| quoted(f)).collect::<Vec<_>>().join(" ");
         match self {
             Mend::Restore => "abo restore".into(), // not said
             Mend::Checkout(b) => format!("git checkout {}", quoted(b)),
@@ -75,24 +60,17 @@ impl Mend {
             Mend::Install => "abo receive --install".into(), // not said
             Mend::PushThere { remote, url } => format!("git remote set-url --push {remote} {}", quoted(url)),
             Mend::GiveUp => "git update-ref -d refs/abo/sent".into(),
-            Mend::PushNew { remote } => format!("git push -u {remote} HEAD"),
-            Mend::Pull { remote, branch } => format!("git pull --ff-only {remote} {branch}"),
+            Mend::PushNew { remote, branch } => format!("git push -u {remote} HEAD:refs/heads/{branch}"),
+            Mend::SetHead(b) => format!("git symbolic-ref HEAD refs/heads/{}", quoted(b)),
             Mend::Push { remote, branch } => format!("git push {remote} HEAD:{branch}"),
             Mend::Rebase { remote, branch } => format!("git pull --rebase {remote} {branch} && git push {remote} HEAD:{branch}"),
             Mend::Aside { commit, home, hand } => {
                 let back = hand.as_ref().map(|f| format!(" && git checkout aside-{commit} -- {f}")).unwrap_or_default();
                 format!("git branch -f aside-{commit} && git reset --hard {home}{back}")
             }
-            Mend::TakeHome(home) => format!("git reset --hard {home}"),
             Mend::CommitAll => "git add -A && git commit -m 'The books'".into(),
-            Mend::From { commit, file } => format!("git restore --source={commit} -- {}", quoted(file)),
-            Mend::Commit { files, loose } if loose.is_empty() => format!("{} commit -m '...' -- {}", git_for(files), all(files)),
-            Mend::Commit { files, loose } => format!("{0} add --force -- {1} && {0} commit -m '...' -- {2}", git_for(files), all(loose), all(files)),
-            Mend::PutBack(files) => format!("{} restore --source=HEAD --staged --worktree -- {}", git_for(files), all(files)),
-            Mend::Untrack(files) => format!("{} rm --cached -f -- {}", git_for(files), all(files)),
-            Mend::Unstage(f) => format!("git restore --staged -- {}", quoted(f)),
+            Mend::Untrack(files) => format!("git --literal-pathspecs rm --cached -f -- {}", files.iter().map(|f| quoted(f)).collect::<Vec<_>>().join(" ")),
             Mend::CallOff(what) => format!("git {what} --abort"),
-            Mend::NoConversion => "git config core.autocrlf false".into(),
             Mend::Unshallow => "git fetch --unshallow".into(),
         }
     }

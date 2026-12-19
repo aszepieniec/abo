@@ -695,6 +695,10 @@ class Seq:
         if op[0] == "acct":
             bad = [p for p in changed if p.startswith("corporate/")]
             if bad: self.issues.append(("acct-changed-corporate", argv, bad))
+        # Made, its files not all written, as it said: `abo restore` writes them.
+        if inj and "could not all be written" in e:
+            sh([ABO, "restore"], b)
+            post = snap(b)
         unt_post = untracked(b, post["files"], t_post)
         if unt_pre != unt_post:
             d = [(p, unt_pre.get(p), unt_post.get(p)) for p in sorted(set(unt_pre) | set(unt_post)) if unt_pre.get(p) != unt_post.get(p)]

@@ -903,9 +903,10 @@ fn reports_read_the_books_as_the_model_does(#[strategy(plan())] plan: Vec<Step>)
     }
 }
 
-/// §8 through the commands: a hand edit, committed by hand, changes
-/// nothing in the books, which are the log's; `abo check` fails for it; `abo restore` writes the files again
-/// with no line of the log, and after it nothing is wrong.
+/// §8 through the commands: a hand edit of abo's files, committed by hand or
+/// not, changes nothing in the books and holds nothing up; `abo check` says
+/// it; `abo restore` writes the files again, with no line of the log, and the
+/// edit is kept: the commit as a branch, the file aside.
 #[proptest(cases(24))]
 fn hand_edits_are_checked_and_restored(#[strategy(plan())] plan: Vec<Step>, file: proptest::sample::Index, edit: mt::Edit) {
     let (_parent, books, today) = after(&plan);
@@ -918,14 +919,17 @@ fn hand_edits_are_checked_and_restored(#[strategy(plan())] plan: Vec<Step>, file
     crate::repo::git_in(&books, &["commit", "-qam", "A hand edit"]).unwrap();
     let s = store::Store::open(&books).unwrap();
     prop_assert_eq!(&s.books, &m, "a hand edit changed the books");
-    prop_assert!(!s.problems.is_empty(), "a hand edit is no problem");
-    let check = abo(&books, today, &args(&["check"]));
-    prop_assert!(!check.ok);
+    prop_assert_eq!(s.problems.clone(), vec![]);
+    prop_assert!(!s.notes_on_disk().is_empty(), "a hand edit is not said");
+    prop_assert!(abo(&books, today, &args(&["check"])).ok);
+    let edit = crate::repo::git_in(&books, &["rev-parse", "HEAD"]).unwrap();
     let restore = abo(&books, today, &args(&["restore"]));
     prop_assert!(restore.ok, "{:?} {}", restore.json, restore.stderr);
     let s = store::Store::open(&books).unwrap();
     prop_assert_eq!(&s.books, &m);
-    prop_assert_eq!(s.problems, vec![]);
+    prop_assert_eq!(s.notes_on_disk(), vec![]);
+    prop_assert_eq!(crate::repo::git_in(&books, &["status", "--porcelain"]).unwrap(), "");
+    prop_assert_eq!(crate::repo::git_in(&books, &["rev-parse", &format!("aside-{}", &edit[..7])]).unwrap(), edit);
     prop_assert_eq!(store::lines(&books).len(), lines, "restore added a line");
     prop_assert!(abo(&books, today, &args(&["check"])).ok);
 }
@@ -941,7 +945,7 @@ fn problems_name_lines_that_are_there(#[strategy(plan())] plan: Vec<Step>, file:
         std::fs::write(books.join(rel), text).unwrap();
     }
     let s = store::Store::open(&books).unwrap();
-    for p in &s.problems {
+    for p in &s.notes_on_disk() {
         let p = p.to_string();
         let Some((name, rest)) = p.split_once(':') else { continue };
         if !name.contains('/') && !name.contains('.') {
@@ -1350,7 +1354,9 @@ fn amounts_in_json_are_quantity_and_commodity(#[strategy(plan())] plan: Vec<Step
                 prop_assert_eq!(keys, BTreeSet::from(["commodity", "quantity"]), "{:?}: {}", a, v);
                 let commodity = o["commodity"].as_str().unwrap();
                 let q: Decimal = o["quantity"].as_str().unwrap().parse().unwrap();
-                prop_assert_eq!(q.scale(), m.places(commodity), "{:?}: {} is not to {}'s places", a, v, commodity);
+                // A price is as it was declared, to more places where it has them.
+                let exact = q.scale() == m.places(commodity) || a[0] == "price" && q.scale() > m.places(commodity);
+                prop_assert!(exact, "{:?}: {} is not to {}'s places", a, v, commodity);
             } else if let Some(s) = v.as_str() {
                 prop_assert!(!run_together(s), "{:?}: {} holds {:?}, money run together", a, key, s);
                 // In what shows money, a bare number is a quantity, its
@@ -1543,7 +1549,7 @@ fn a_change_made_is_never_said_to_have_failed() {
                 let o = abo_env(&copy, start(), &args(command), &[("PATH", path.clone()), ("ABO_AT", at.to_string()), ("ABO_DONE", done.into())]);
                 let is = git_at(&copy, &["rev-parse", "HEAD"]) != was;
                 assert_eq!(o.ok, is, "{command:?}, git call {at} failed{}: made {is}: {:?} {}", if done.is_empty() { "" } else { " once done" }, o.json, o.stderr);
-                after += usize::from(is && o.stderr.contains("the change is made"));
+                after += usize::from(is && o.stderr.contains("could not all be written"));
                 // And the next abo finds the books whole.
                 assert!(abo(&copy, start(), &args(&["check"])).ok, "{command:?}, git call {at}: {}", o.stderr);
                 assert_eq!(git_at(&copy, &["status", "--porcelain"]), "", "{command:?}, git call {at}");
@@ -2174,9 +2180,9 @@ pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::i
 }
 
 
-/// G-F3: a log out of its hash chain, or that does not extend abo's last
-/// commit's, is said, and abo makes no change but `abo restore`, which
-/// writes it back; the books are as they were all along.
+/// G-F3: the log on disk, broken or taken out, changes nothing the books say
+/// and holds nothing up; and a branch reset by hand past abo's last commit
+/// is put back where abo left it.
 #[test]
 fn a_broken_log_is_written_back() {
     let (_parent, books) = opened();
@@ -2188,26 +2194,24 @@ fn a_broken_log_is_written_back() {
     for broken in [changed, short, format!("{log}junk\n"), String::new()] {
         std::fs::write(books.join("abo.log"), &broken).unwrap();
         let s = store::Store::open(&books).unwrap();
-        assert_eq!(s.books, m, "{broken:?}");
-        assert!(s.problems.iter().any(|p| p.to_string().starts_with("abo.log")), "{:?}", s.problems);
-        let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
-        let said = post.json.as_ref().map(|j| j["error"].to_string()).unwrap_or_default();
-        assert!(!post.ok && said.contains("abo restore"), "{said}");
+        assert_eq!((&s.books, &s.problems), (&m, &vec![]), "{broken:?}");
+        assert!(s.notes_on_disk().iter().any(|p| p.to_string().starts_with("abo.log")), "{:?}", s.notes_on_disk());
         let r = abo(&books, start(), &args(&["restore"]));
         assert!(r.ok, "{}", r.stderr);
         assert_eq!(std::fs::read_to_string(books.join("abo.log")).unwrap(), log);
-        let s = store::Store::open(&books).unwrap();
-        assert_eq!((s.books, s.problems), (m.clone(), vec![]));
+        assert_eq!(store::Store::open(&books).unwrap().notes_on_disk(), vec![]);
     }
-    // HEAD reset by hand past abo's last commit: its log is written back.
+    // A change made over it writes it again, whole, with its line.
+    std::fs::write(books.join("abo.log"), "junk\n").unwrap();
     let o = abo(&books, start(), &args(&["post", "--desc", "Later", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
     assert!(o.ok, "{}", o.stderr);
+    assert!(std::fs::read_to_string(books.join("abo.log")).unwrap().starts_with(&log));
     let n = store::Store::open(&books).unwrap().books;
     crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
     assert_eq!(store::Store::open(&books).unwrap().books, n);
     assert!(abo(&books, start(), &args(&["restore"])).ok);
     let s = store::Store::open(&books).unwrap();
-    assert_eq!((s.books, s.problems), (n, vec![]));
+    assert_eq!((&s.books, s.notes_on_disk()), (&n, vec![]));
 }
 
 /// G-F6: a log an older abo wrote replays to the state it made, as the
@@ -2590,9 +2594,9 @@ fn the_books_move_in_one_place() {
             }
         }
     }
-    assert_eq!(moves.len(), 1, "HEAD is moved in other places than move_head: {moves:?}");
+    assert_eq!(moves.len(), 1, "the books' commit is moved in other places than files::moved: {moves:?}");
     sends.sort();
-    assert_eq!(sends, ["home.rs", "store.rs"], "a commit is sent by other than a change and one that waits");
+    assert_eq!(sends, ["files.rs", "home.rs"], "a commit is sent by other than a change and one that waits");
 }
 
 /// Every command in the list of mends, run as written where it is named,
@@ -2610,18 +2614,13 @@ fn every_mend_mends() {
         Mend::PushThere { .. } => "pushes go elsewhere",
         Mend::GiveUp => "a change waits",
         Mend::PushNew { .. } => "a home with no branch",
-        Mend::Pull { .. } => "behind",
         Mend::Push { .. } => "ahead",
         Mend::Rebase { .. } => "parted, the hand journal alone",
         Mend::Aside { .. } => "parted",
-        Mend::TakeHome(_) => "a clone's history begun again",
         Mend::CommitAll => "never committed",
-        Mend::From { .. } => "the hand journal gone",
-        Mend::Commit { .. } | Mend::PutBack(_) => "a corporate file changed",
+        Mend::SetHead(_) => "a home whose branch is another",
         Mend::Untrack(_) => "a corporate file staged",
-        Mend::Unstage(_) => "a file staged",
         Mend::CallOff(_) => "a merge under way",
-        Mend::NoConversion => "line endings converted",
         Mend::Unshallow => "a shallow clone",
     };
     let (parent, made) = opened();
@@ -2655,14 +2654,9 @@ fn every_mend_mends() {
         let write = |p: &Path, t: &str| std::fs::write(p, t).unwrap();
         match name {
             "a file of abo's changed" => write(&own.join("abo.toml"), "nothing"),
-            "a corporate file changed" => write(&own.join("corporate/minutes/notes.txt"), "Two\n"),
             "a corporate file staged" => {
                 write(&own.join("corporate/minutes/new.txt"), "Two\n");
                 git_at(&own, &["add", "corporate/minutes/new.txt"]);
-            }
-            "a file staged" => {
-                write(&own.join("notes.txt"), "Two\n");
-                git_at(&own, &["add", "notes.txt"]);
             }
             "a merge under way" => {
                 let was = git_at(&own, &["rev-parse", "HEAD"]);
@@ -2674,11 +2668,6 @@ fn every_mend_mends() {
                 let first = git_at(&made, &["symbolic-ref", "--short", "HEAD"]);
                 git_at(&own, &["checkout", "-q", "-B", &first, "side"]);
                 assert!(!Command::new("git").args(["merge", "-q", "other"]).current_dir(&own).output().unwrap().status.success());
-            }
-            "line endings converted" => drop(git_at(&own, &["config", "core.autocrlf", "true"])),
-            "the hand journal gone" => {
-                std::fs::remove_file(own.join(hand)).unwrap();
-                by_hand(&own, "Gone");
             }
             "never committed" => {
                 std::fs::remove_dir_all(own.join(".git")).unwrap();
@@ -2706,20 +2695,11 @@ fn every_mend_mends() {
                         write(&a.join("abo.log"), "nothing\n");
                         by_hand(&a, "Both");
                     }
-                    "a clone's history begun again" => {
-                        for r in ["last", "home"] {
-                            let _ = Command::new("git").args(["update-ref", "-d", &format!("refs/abo/{r}")]).current_dir(&a).output();
-                        }
-                        git_at(&a, &["checkout", "-q", "--orphan", "new"]);
-                        by_hand(&a, "Anew");
-                        let first = git_at(&b, &["symbolic-ref", "--short", "HEAD"]);
-                        git_at(&a, &["branch", "-q", "-M", "new", &first]);
-                        git_at(&a, &["branch", "-q", "-u", &format!("origin/{first}")]);
-                    }
                     "a home with no branch" => {
                         let first = git_at(&b, &["symbolic-ref", "--short", "HEAD"]);
                         git_at(&home, &["update-ref", "-d", &format!("refs/heads/{first}")]);
                     }
+                    "a home whose branch is another" => drop(git_at(&home, &["symbolic-ref", "HEAD", "refs/heads/another"])),
                     "pushes go elsewhere" => {
                         let elsewhere = root.join("elsewhere.git");
                         git_at(root, &["clone", "-q", "--bare", home.to_str().unwrap(), elsewhere.to_str().unwrap()]);
@@ -2749,53 +2729,39 @@ fn every_mend_mends() {
         match store::Store::open(at) {
             Ok(s) => {
                 let s = s.found(pulled);
-                all.extend(s.first().iter().flat_map(|p| p.mends().to_vec()));
-                if s.apart().is_some() {
-                    return all;
-                }
-                all.extend(s.hand_edit().ok().flatten().iter().flat_map(|p| p.mends().to_vec()));
-                all.extend(s.git_holds_undo_up().ok().flatten().iter().flat_map(|p| p.mends().to_vec()));
+                all.extend(s.problems.iter().chain(&s.notes_on_disk()).flat_map(|p| p.mends().to_vec()));
             }
             Err(e) => all.extend(crate::mend::Problem::from(e).mends().to_vec()),
         }
         all
     };
     let mut ran = BTreeSet::new();
-    let cases = ["a file of abo's changed", "a corporate file changed", "a corporate file staged", "a file staged", "a merge under way", "line endings converted", "never committed", "behind", "ahead", "parted, the hand journal alone", "parted", "a home with no branch", "a change waits"];
+    let cases = ["a file of abo's changed", "a merge under way", "never committed", "behind", "ahead", "parted, the hand journal alone", "parted", "a home with no branch", "a home whose branch is another", "a change waits"];
     for name in cases {
         let root = parent.0.join("mend");
         let mends = named(&setup(name, &root));
-        assert!(mends.iter().any(|m| case(m) == name), "{name}: names {mends:?}");
+        assert!(mends.iter().any(|m| case(m) == name || name == "behind" && *m == Mend::Restore), "{name}: names {mends:?}");
         for mend in mends {
             let at = setup(name, &root);
-            let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&at).env("PATH", &path).output().unwrap();
+            let run_in = if matches!(mend, Mend::SetHead(_)) { root.join("home.git") } else { at.clone() };
+            let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&run_in).env("PATH", &path).output().unwrap();
             assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
             let left = named(&at);
             assert!(!left.contains(&mend), "{name}: {mend} is named still: {left:?}");
-            ran.insert(case(&mend));
+            ran.insert(if name == "behind" { name } else { case(&mend) });
         }
     }
     // Named in a sentence alone, not by a problem: run as they stand.
     let root = parent.0.join("mend");
-    for (name, mend) in [("pushes go elsewhere", None), ("a clone's history begun again", Some(Mend::TakeHome(String::new()))), ("the hand journal gone", Some(Mend::From { commit: "HEAD~1".into(), file: hand.into() }))] {
+    for name in ["pushes go elsewhere", "a corporate file staged"] {
         let at = setup(name, &root);
-        let mend = match mend {
-            Some(Mend::TakeHome(_)) => {
-                let said = abo(&at, start(), &args(&["check"]));
-                let m = Mend::TakeHome(git_at(&at, &["rev-parse", "--abbrev-ref", "@{u}"]));
-                let said = format!("{:?}{}", said.json, said.stderr);
-                assert!(said.contains(&m.to_string()), "{said}");
-                Some(m)
-            }
-            m => m,
+        let mend = match name {
+            "pushes go elsewhere" => Mend::PushThere { remote: "origin".into(), url: root.join("home.git").display().to_string() },
+            _ => Mend::Untrack(vec!["corporate/minutes/new.txt".into()]),
         };
-        let mend = mend.unwrap_or_else(|| Mend::PushThere { remote: "origin".into(), url: root.join("home.git").display().to_string() });
         let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&at).env("PATH", &path).output().unwrap();
         assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
-        match mend {
-            Mend::From { .. } => assert!(at.join(hand).exists()),
-            _ => all_taken(&at, &[&add]),
-        }
+        all_taken(&at, &[&add]);
         ran.insert(name);
     }
     let shallow = root.join("shallow");
@@ -2803,7 +2769,7 @@ fn every_mend_mends() {
     git_at(&shallow, &["fetch", "-q", "--unshallow"]);
     assert_eq!(Mend::Unshallow.run(), "git fetch --unshallow");
     ran.insert(case(&Mend::Unshallow));
-    assert_eq!(ran.len(), cases.len() + 4, "{ran:?}");
+    assert_eq!(ran.len(), cases.len() + 3, "{ran:?}");
 }
 
 /// Every figure `figures` works out is hledger's, of the journal the books

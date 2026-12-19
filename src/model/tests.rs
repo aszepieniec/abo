@@ -1315,9 +1315,11 @@ fn refusals_speak_of_the_books_before(#[strategy(plan())] plan: Vec<Step>) {
             // its backticks, which mark a command to type (`config_edit`).
             let capital = |t: &str| t.split(':').map(|s| { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect::<Vec<_>>().join(":");
             let given: Vec<String> = given.iter().flat_map(|t| t.split('.').chain([t.as_str()]).flat_map(|t| [t.to_string(), super::explain::shown(t), super::explain::shown(t).replace('`', ""), capital(t), super::explain::shown(&super::check::canonical_account(t)), t.chars().filter(|c| !super::hidden(*c) && !matches!(c, ',' | ' ')).collect()]).collect::<Vec<_>>()).filter(|t| !t.is_empty()).collect();
+            // And the number an invoice of the books has printed on it.
+            let given = given.into_iter().chain(m.entries.iter().filter_map(|e| e.kind.printed().map(|p| super::explain::shown(&p))));
             // The longest first: a shorter one inside it, `NzU6` in `NzU6"`,
             // would leave a part of it behind.
-            let mut given = given;
+            let mut given: Vec<String> = given.collect();
             given.sort_by_key(|t| std::cmp::Reverse(t.len()));
             let mut rest = w.clone();
             for t in &given {

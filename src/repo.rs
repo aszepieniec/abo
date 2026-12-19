@@ -249,7 +249,7 @@ pub(crate) fn read_ref(dir: &Path, args: &[&str]) -> Option<String> {
         _ => return None,
     };
     let git = dir.join(".git");
-    if !(name == "HEAD" || name.starts_with("refs/abo/") || name.starts_with("refs/heads/")) || std::env::var_os("GIT_DIR").is_some() || !git.is_dir() {
+    if !(name == "HEAD" || ["refs/abo/", "refs/heads/", "refs/remotes/"].iter().any(|p| name.starts_with(p))) || std::env::var_os("GIT_DIR").is_some() || !git.is_dir() {
         return None;
     }
     let read = |r: &str| std::fs::read_to_string(git.join(r)).ok().and_then(|t| t.strip_suffix('\n').map(String::from));
@@ -419,9 +419,8 @@ pub fn no_links(root: &Path) -> Result<()> {
 
 /// Hold the books for a read: shared, so that no change is made while it
 /// is held, and a read never sees one half written. `Err` while a change
-/// holds them, to try again in a moment; `Ok(None)` where a change stopped
-/// half way and no one holds them, which `Store::open` takes back first, so
-/// it is read unheld. Released when the file it returns is dropped.
+/// holds them, to try again in a moment. Released when the file it returns is
+/// dropped.
 pub fn read_hold(root: &Path) -> std::result::Result<Option<std::fs::File>, ()> {
     let lock = root.join(".abo/lock");
     let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).or_else(|_| std::fs::File::open(&lock)) else {
@@ -429,10 +428,7 @@ pub fn read_hold(root: &Path) -> std::result::Result<Option<std::fs::File>, ()> 
         return Ok(None);
     };
     f.try_lock_shared().map_err(|_| ())?;
-    match crate::store::stopped(root) {
-        true => Ok(None),
-        false => Ok(Some(f)),
-    }
+    Ok(Some(f))
 }
 
 /// The books held by another abo, which is changing them.
@@ -461,15 +457,7 @@ pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
     } else if f.try_lock().is_err() {
         return Err(Busy.into());
     }
-    // An abo stopped half way through a change, which held the books till
-    // then: the change is taken back before anything reads them.
-    if crate::store::recover_killed(root)? {
-        // Sent to the home already, or as it was stopped: the home says.
-        match crate::home::sent(root) {
-            Some(what) => eprintln!("abo was stopped as it sent a change, {what}, to the books' home, and these books do not hold it: `abo check` says whether it is made; do not give it again before"),
-            None => eprintln!("abo was stopped half way through a change; it is taken back, and the books are as the last commit has them"),
-        }
-    }
+    crate::files::swept(root);
     Ok(f)
 }
 

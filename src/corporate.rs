@@ -169,7 +169,7 @@ fn entries(root: &Path, at: &str) -> Result<Entries> {
 
 /// The files of the tree as the last commit holds it, with their sizes.
 pub fn files(root: &Path) -> Result<BTreeMap<String, u64>> {
-    Ok(entries(root, "HEAD")?.0)
+    Ok(entries(root, &crate::files::base(root)?.at)?.0)
 }
 
 /// Whether some name of `path` under `corporate/` is one abo would not
@@ -200,7 +200,7 @@ pub struct File {
 /// The day each path under corporate/ last changed, and the commit that
 /// changed it last: one walk of the log, newest first.
 fn modified(root: &Path) -> Result<BTreeMap<String, (String, String)>> {
-    let out = repo::git_in(root, &["log", "--no-renames", "-z", "--format=@%cs %H", "--name-only", "--", ROOT])?;
+    let out = repo::git_in(root, &["log", "--no-renames", "-z", "--format=@%cs %H", "--name-only", &crate::files::base(root)?.at, "--", ROOT])?;
     let (mut days, mut day) = (BTreeMap::new(), (String::new(), String::new()));
     for t in out.split('\0') {
         match t.strip_prefix('@') {
@@ -246,7 +246,7 @@ pub fn read(root: &Path, path: &str) -> Result<Vec<u8>> {
     if path.split('/').any(|n| n.starts_with('.')) || !files(root)?.contains_key(path) {
         return Err(crate::input::not_found(format!("there is no {}", crate::model::answer::printed(path))));
     }
-    Ok(blobs(root, "HEAD", &[path.to_string()])?.remove(0))
+    Ok(blobs(root, &crate::files::base(root)?.at, &[path.to_string()])?.remove(0))
 }
 
 /// The tree, and what each command reads of it.
@@ -779,7 +779,7 @@ fn plan_rm(s: &Store, t: &Tree, paths: &[String], made: bool) -> Result<Plan> {
 /// `git cat-file --batch`, not one git a file: a directory of thousands
 /// moved. Its requests are a line each, so no path may hold a newline,
 /// which no name abo gives does.
-fn blobs(root: &Path, at: &str, paths: &[String]) -> Result<Vec<Vec<u8>>> {
+pub(crate) fn blobs(root: &Path, at: &str, paths: &[String]) -> Result<Vec<Vec<u8>>> {
     use std::io::Write as _;
     if let Some(p) = paths.iter().find(|p| p.contains('\n')) {
         anyhow::bail!("{}: a name with a newline, which abo does not move: take it out with git", crate::model::answer::printed(p));

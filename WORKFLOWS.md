@@ -579,43 +579,33 @@ shell takes it, with every default it used written out.
 **Done when** the books are as they were before the last change, as a new
 commit, so git keeps both; an entry taken back keeps its id, which no later
 entry is given. Undo again, and the change is made again. Refused when the
-last commit is not abo's last change, or files hold changes abo did not
-make; and when the last change issued an invoice or a credit note, which may
-be with the customer: it is cancelled by a credit note (F5), and the refusal
-names the command. Refused too, changing nothing, where it would write over a
-file not committed, in a directory it cannot write in, or when a git hook
+last commit is not abo's last change; and when the last change issued an
+invoice or a credit note, which may be with the customer: it is cancelled by a
+credit note (F5), and the refusal names the command. Refused too, changing
+nothing, where it would write over a file of the person's own that is not
+committed, or when a git hook
 refuses its commit. Anything older is reverted (F7).
 
 ### F8. Changes not made by abo — Supported (CLI, browser)
-abo commits every change it makes. A change to the books' files not
-committed is someone else's: while there is one, abo changes nothing, `abo
-tidy` included, and asks for it to be settled first — committed by whoever
-made it (`git commit -m '...' -- <files>`), or taken out (`git restore
---source=HEAD --staged --worktree -- <files>`) — naming the files, and what the change breaks against the last
-commit, for information. It offers no abo command as a way out. Reports
-still read. Committed, a change that breaks the books is listed by `abo
-check` at its file and line, with how to mend it; changes go ahead on such
-books, each saying that problems remain, and refused only for a problem of
-their own.
-In the browser a page says it in the bookkeeper's words — the books were
-changed outside abo, and whoever runs abo settles it — with the files, the
-diff and the git commands folded under **For whoever runs abo**. So does an
-`abo.toml` that cannot be read, as a page of its own, not a bare error.
-During a merge, a rebase, a cherry-pick or a revert, it names git's own
-`--continue` and `--abort` instead.
-**Done when** nothing is changed while files hold changes abo did not make,
-and the refusal names both git commands, or, where the change breaks the
-books, says to mend it by hand at the line named and commit it.
+The books are what abo's commits hold, read from git. A file of abo's edited
+on disk changes nothing they say and holds nothing up: `abo check` notes it at
+its line, and `abo restore`, or the next change, writes it again and keeps the
+edited one under `.abo/aside/`, saying where. A commit made by hand that
+changes abo's files, or a branch reset, is the same: the next change puts the
+branch back where abo left it, and keeps the commit as the branch
+`aside-<commit>`. A commit that changes none of abo's files, a template or a
+corporate document say, is taken in as it is. A template edited and not
+committed holds up invoices alone, and a corporate document edited holds up
+the command that would write over it.
+**Done when** every figure and every change is as if the edit were not there,
+and what was typed is still to be found.
 
 ### F9. After abo was stopped half way — Supported (CLI, browser)
 A change is made whole or not at all (MODEL.md §5). abo killed in the middle
-of one — the terminal closed, the server restarted, the power cut — may
-leave files half changed. Run any abo command, `abo check` say, or open any
-page: before it reads the books it ends the change, taken back, which it says
-("abo was stopped half way through a change; it is taken back"), or made.
-Nothing is to be done by hand, unless a git that is not abo's holds git's
-index: the error names `.git/index.lock`, which is taken out once no git is
-running. What it does not cover is in MODEL.md §5.
+of one — the terminal closed, the server restarted, the power cut — leaves
+the books as they were, or with the change made; the files on disk may then
+be behind, and the next command that changes the books writes them. Nothing is
+to be done by hand. What it does not cover is in MODEL.md §5.
 
 In a clone, where the line to the home drops as the change is sent, abo says
 whether the change is made, or that it is not known. Then do not give the
