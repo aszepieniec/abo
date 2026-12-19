@@ -82,9 +82,10 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
 
 /// A balance: each account in its own commodity, and in the company's
 /// where that is another, at the latest price or at cost (statement::
-/// valued); exchanges' conversion as one line; the total in the company's.
+/// valued); of the whole books, what that comes to over what it was worth as
+/// booked as one line; the total in the company's.
 fn two_figures(s: &Store, args: &[String]) -> Result<String> {
-    use crate::statement::{amounts, money, valued, Bag, EXCHANGES};
+    use crate::statement::{amounts, money, valued, Bag, NOT_REALISED};
     let home = &s.books.config.company.currency;
     let mut query = vec![];
     let mut flags: Vec<&str> = vec![];
@@ -119,17 +120,9 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
     let whole = query.is_empty();
     let cut = |a: &str| depth.map_or(a.to_string(), |n: usize| a.split(':').take(n.max(1)).collect::<Vec<_>>().join(":"));
     let mut accounts: Vec<(String, Bag, Bag)> = vec![];
-    let (mut conversion, mut exchanged) = (Bag::new(), false);
     // Each term an argument of its own, as hledger takes a query.
     flags.extend(query);
     for (account, own, valued) in valued(s, "", &flags)? {
-        if account.starts_with("equity:conversion:") {
-            exchanged = true;
-            for (c, q) in &valued {
-                *conversion.entry(c.clone()).or_default() += q;
-            }
-            continue;
-        }
         let name = cut(&account);
         if accounts.last().is_none_or(|(n, ..)| *n != name) {
             accounts.push((name.clone(), Bag::new(), Bag::new()));
@@ -146,17 +139,13 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
         let foreign = own.iter().any(|(c, _)| c != home) && valued != &own;
         rows.push((money(&amounts(&s.books, &own)), if foreign { format!("({})", money(&amounts(&s.books, valued))) } else { String::new() }, account.clone()));
     }
-    // Exchanges' line: of the whole books, what the rest comes to, turned
-    // over, as what exchanges gained balances them; of some, as valued.
-    // ponytail: of a query, hledger's conversion valued at the latest prices
-    if exchanged {
-        let line: Bag = match whole {
-            true => total.iter().map(|(c, q)| (c.clone(), -q)).collect(),
-            false => conversion,
-        };
-        line.iter().for_each(|(c, q)| *total.entry(c.clone()).or_default() += q);
+    // Every entry's worths sum to nought, so what the whole books come to is
+    // what is not realised.
+    if whole {
+        let line: Bag = total.iter().map(|(c, q)| (c.clone(), -q)).collect();
+        total.clear();
         if line.iter().any(|(c, q)| !crate::model::round(*q, s.books.places(c)).is_zero()) {
-            rows.push((money(&amounts(&s.books, &line)), String::new(), EXCHANGES.into()));
+            rows.push((money(&amounts(&s.books, &line)), String::new(), NOT_REALISED.into()));
         }
     }
     // A commodity come to nought, `0.00000000 BTC`, is not said beside the

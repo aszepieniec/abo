@@ -40,8 +40,6 @@ pub enum Wanted {
     Entries(String),
     /// A document that is filed.
     Document,
-    /// The period closed last open again.
-    Reopened,
     /// Which bill or invoice is meant.
     Debt,
     /// An account debts are on is posted to by a debt or its payment.
@@ -238,7 +236,6 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
             ("I-A2", Subject::Account(_)) => Wanted::BesideIt { option: false },
             ("I-A2", Subject::Field("payment option")) => Wanted::BesideIt { option: true },
             ("OP", Subject::Unfiled) => Wanted::Document,
-            ("N2", Subject::Closed) => Wanted::Reopened,
             ("OP", Subject::NoDebt) => Wanted::Debt,
             ("I-P3", _) => Wanted::AsADebt,
             ("I-B2", _) => Wanted::Owed,
@@ -268,7 +265,6 @@ impl std::fmt::Display for Wanted {
             Wanted::BesideIt { .. } => write!(f, "another name: an account in use takes no accounts under it, so declare the new one beside it"),
             Wanted::Entries(a) => write!(f, "what is to become of the entries that post to it, which `{}` lists", command::shell(&["entries", a])),
             Wanted::Document => write!(f, "a document that is filed: `abo file --help` says how one is, and `abo bills` lists those that no bill books yet"),
-            Wanted::Reopened => write!(f, "the period open again: `abo undo` reopens it while closing it is the last change"),
             Wanted::Debt => write!(f, "the id of one that is there: `abo bills` and `abo invoices` list them"),
             Wanted::AsADebt => write!(f, "what it is, a debt or its payment: `abo bill --help`, `abo invoice --help`, `abo pay --help`"),
             Wanted::Owed => write!(f, "what is owed, credited to the account for it, or, paid already, the one money account it was paid from: `abo bill --help`"),

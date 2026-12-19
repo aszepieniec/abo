@@ -355,14 +355,14 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             let file = InvoiceFile { content, pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
-        Kind::CreditNote { of, note, pdf } => {
+        Kind::CreditNote { of, note, pdf, .. } => {
             tags.push(("invoice", number.clone()));
             tags.push(("credits", of.to_string()));
             let file = CreditFile { note: note.clone(), pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
         Kind::Payment { of, .. } => tags.push(("pays", of.to_string())),
-        Kind::Reversal { of, number } => {
+        Kind::Reversal { of, number, .. } => {
             tags.push(("reverses", of.to_string()));
             tags.extend(number.clone().map(|n| ("number", n)));
         }
@@ -668,6 +668,7 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Noted, Vec<Note>), Vec<S
     while m.entries.len() + 1 < next {
         m.entries.push(Entry::gone().into());
     }
+    m.books.derive_postings();
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
     let over: BTreeMap<&String, BTreeMap<usize, Vec<String>>> = f.iter().filter(|(k, _)| read_year(f, k)).map(|(k, t)| (k, comments_above(t).0)).collect();
@@ -1146,7 +1147,7 @@ fn json_hand(t: &serde_json::Value, head: &str, before: Vec<String>) -> Result<(
             return Err(format!("{head:?}: {account} leaves its amount out, and the other postings balance without it, so it moves nothing: take it out, or write its amount with its commodity"));
         }
     }
-    Ok((Entry { date, description: t["tdescription"].as_str().unwrap_or_default().into(), kind: Kind::Plain(postings, Link::default()) }, said))
+    Ok((Entry { date, description: t["tdescription"].as_str().unwrap_or_default().into(), kind: Kind::Plain(postings, Link::default()), lots: BTreeMap::new() }, said))
 }
 
 fn parse_block<'a>(
@@ -1308,7 +1309,7 @@ fn parse_block<'a>(
             Kind::Bill(postings, BillMore { number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from) })
         }
         ["id", "pays"] => Kind::Payment { of: id(tag("pays").unwrap())?, postings },
-        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from) },
+        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from), postings: vec![] },
         _ if may(&["id", "external-invoice"], &["due", "agreement", "partner"]) => {
             let more = ExternalMore { number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) };
             Kind::External(postings, more)
@@ -1319,14 +1320,14 @@ fn parse_block<'a>(
         }
         ["id", "invoice", "credits"] => {
             let file: CreditFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::CreditNote { of: id(tag("credits").unwrap())?, note: file.note, pdf: file.pdf }
+            Kind::CreditNote { of: id(tag("credits").unwrap())?, note: file.note, pdf: file.pdf, postings: vec![] }
         }
         _ if may(&["id"], &["agreement", "partner"]) => Kind::Plain(postings, Link { partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }),
         [] => return Err("an entry without an `; id:` line: abo writes an id, and what kind of entry it is, under every entry's date line".into()),
         _ => return Err(format!("the tags {:?} say no kind of entry", tags.iter().map(|(k, _)| *k).collect::<Vec<_>>())),
     };
     let n = id(tag("id").unwrap())?;
-    if entries.insert(n, Entry { date: d, description: description.into(), kind }).is_some() {
+    if entries.insert(n, Entry { date: d, description: description.into(), kind, lots: BTreeMap::new() }).is_some() {
         return Err(format!("two entries have id {n}"));
     }
     if !said.is_empty() {

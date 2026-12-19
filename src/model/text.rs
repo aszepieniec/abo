@@ -2,6 +2,7 @@
 //! and `parse` reads them back, `parse(render(m)) = m`. Nothing reads abo's
 //! files as the state but replay's opening (§9) and its cache (§5.4).
 
+use super::worth::{Lot, Settled};
 use super::*;
 
 /// Path in the books' directory to contents.
@@ -249,14 +250,14 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files, signed: bool) -> Stri
             let file = InvoiceFile { content, pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
-        Kind::CreditNote { of, note, pdf } => {
+        Kind::CreditNote { of, note, pdf, .. } => {
             tags.push(("invoice", number.clone()));
             tags.push(("credits", of.to_string()));
             let file = CreditFile { note: note.clone(), pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
         Kind::Payment { of, .. } => tags.push(("pays", of.to_string())),
-        Kind::Reversal { of, number } => {
+        Kind::Reversal { of, number, .. } => {
             tags.push(("reverses", of.to_string()));
             tags.extend(number.clone().map(|n| ("number", n)));
         }
@@ -288,12 +289,46 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files, signed: bool) -> Stri
             s += &if l.is_empty() { "    ;\n".to_string() } else { format!("    ;   {}\n", l.replace(':', &COLON.to_string())) };
         }
     }
-    for p in m.postings(id).iter() {
+    for (i, p) in m.postings(id).iter().enumerate() {
         // hledger takes a total cost's sign from the amount: written unsigned.
-        let cost = p.cost.as_ref().map(|c| format!(" @@ {}", amount(m, &Amount { quantity: c.quantity.abs(), commodity: c.commodity.clone() }))).unwrap_or_default();
+        let mut cost = p.cost.as_ref().map(|c| format!(" @@ {}", amount(m, &Amount { quantity: c.quantity.abs(), commodity: c.commodity.clone() }))).unwrap_or_default();
+        if let Some(s) = e.lots.get(&i) {
+            cost += &format!("  ; lots: {}", lots(s));
+        }
         s += &posting_line(&p.account, &amount(m, &p.amount), &cost);
     }
     s
+}
+
+/// The lots a posting took, each by the entry, posting and lot that put it
+/// there, its day, how much of it and what that is worth; and those it put,
+/// each its day, how much and what that is worth (§7.2).
+fn lots(s: &Settled) -> String {
+    let lot = |l: &Lot| format!("{} {} {}", l.day, l.quantity.normalize(), l.worth.normalize());
+    let took = s.took.iter().map(|((e, n, i), l)| format!("{e}.{n}.{i} {}", lot(l)));
+    took.chain(s.put.iter().map(lot)).collect::<Vec<_>>().join("; ")
+}
+
+fn read_lots(t: &str, worth: Decimal) -> Option<Settled> {
+    let mut s = Settled { worth, ..Settled::default() };
+    for l in t.split("; ") {
+        let w: Vec<&str> = l.split(' ').collect();
+        let (of, [day, q, k]) = match w[..] {
+            [of, a, b, c] => (Some(of), [a, b, c]),
+            [a, b, c] => (None, [a, b, c]),
+            _ => return None,
+        };
+        let lot = Lot { day: super::ymd(day)?, quantity: Decimal::from_str_exact(q).ok()?, worth: Decimal::from_str_exact(k).ok()? };
+        match of {
+            Some(of) => {
+                let n: Vec<usize> = of.split('.').map(str::parse).collect::<Result<_, _>>().ok()?;
+                let [e, n, i] = n[..] else { return None };
+                s.took.push(((e, n, i), lot));
+            }
+            None => s.put.push(lot),
+        }
+    }
+    Some(s)
 }
 
 /// One posting of nought, asserting the balance when the statement is whole.
@@ -435,6 +470,8 @@ pub fn parse(f: &Files) -> Result<Books, Vec<String>> {
         m.entries.push(Entry::gone().into());
     }
 
+    m.hold();
+
     for index in ["bills/index", "contracts/index", "invoices/index"] {
         let contracts = index == "contracts/index";
         let invoices = index == "invoices/index";
@@ -502,7 +539,7 @@ fn parse_block(
     let (d, description) = block[0].1.split_once(' ').ok_or("not a date and a description")?;
     let d = date(d)?;
     let mut tags: Vec<(&str, &str)> = vec![];
-    let mut postings = vec![];
+    let (mut postings, mut lots) = (vec![], BTreeMap::new());
     // Its comments: an id, the lines under it, and who wrote it.
     let mut comments: Vec<(usize, Vec<String>, Vec<(&str, &str)>)> = vec![];
     for (at, line) in &block[1..] {
@@ -525,6 +562,7 @@ fn parse_block(
             // The account's name ends at two spaces, and may hold `;`.
             let (account, rest) = p.split_once("  ").ok_or("not a posting")?;
             let rest = rest.trim();
+            let (rest, kept) = rest.split_once("  ; lots: ").map_or((rest, None), |(r, l)| (r, Some(l)));
             // The assertion, `=` or `=*`, is what `whole` says.
             let rest = rest.split_once('=').map_or(rest, |(r, _)| r).trim();
             let (a, cost) = match rest.split_once(" @@ ") {
@@ -536,7 +574,11 @@ fn parse_block(
                 }
                 None => (amt(rest)?, None),
             };
-            postings.push(Posting { account: account.into(), amount: a, cost });
+            let p = Posting { account: account.into(), amount: a, cost };
+            if let Some(l) = kept {
+                lots.insert(postings.len(), read_lots(l, p.worth()).ok_or(format!("{l:?} says no lots"))?);
+            }
+            postings.push(p);
         }
     }
     // What follows is the entry's, said at its date line.
@@ -577,7 +619,7 @@ fn parse_block(
             Kind::Bill(postings, BillMore { number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from) })
         }
         ["id", "pays"] => Kind::Payment { of: id(tag("pays").unwrap())?, postings },
-        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from) },
+        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from), postings },
         _ if may(&["id", "external-invoice"], &["due", "agreement", "partner"]) => {
             let more = ExternalMore { number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) };
             Kind::External(postings, more)
@@ -588,14 +630,14 @@ fn parse_block(
         }
         ["id", "invoice", "credits"] => {
             let file: CreditFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::CreditNote { of: id(tag("credits").unwrap())?, note: file.note, pdf: file.pdf }
+            Kind::CreditNote { of: id(tag("credits").unwrap())?, note: file.note, pdf: file.pdf, postings }
         }
         _ if may(&["id"], &["agreement", "partner"]) => Kind::Plain(postings, Link { partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }),
         [] => return Err("an entry without an `; id:` line".into()),
         _ => return Err(format!("the tags {:?} say no kind of entry", tags.iter().map(|(k, _)| *k).collect::<Vec<_>>())),
     };
     let n = id(tag("id").unwrap())?;
-    if entries.insert(n, Entry { date: d, description: description.into(), kind }).is_some() {
+    if entries.insert(n, Entry { date: d, description: description.into(), kind, lots }).is_some() {
         return Err(format!("two entries have id {n}"));
     }
     for (cid, lines, by) in comments {

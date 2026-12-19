@@ -1683,7 +1683,7 @@ fn lines_add_up_to_their_totals() {
     ok(&dir, &["price", "add", "2026-04-01", "USD", "1.00", "EUR"]);
     for depth in ["1", "2"] {
         let bal = ok(&dir, &["balance", "--depth", depth]);
-        assert!(bal.lines().any(|l| l.contains("-2.31 EUR") && l.ends_with("Exchange differences")), "{bal}");
+        assert!(bal.lines().any(|l| l.contains("-2.31 EUR") && l.ends_with("Exchange differences not realised")), "{bal}");
         assert!(bal.contains("Exchange differences") && !bal.contains("equity") && bal.trim_end().ends_with("0.00 EUR"), "{bal}");
     }
 }
@@ -1704,14 +1704,17 @@ fn exchanges_are_corrected_as_a_person_means() {
     let said = ok(&dir, &["post", "--date", "2026-01-06", "--desc", "Sell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"]);
     assert!(said.contains("Warning: ") && said.contains("holds -50.00 USD"), "{said}");
     let sold = said.split("entry ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
-    assert!(ok(&dir, &["pl"]).contains("Exchange differences realised"));
+    // 100 of them cost 90; the 50 owed are worth what they fetched, 46.67.
+    assert_eq!(exchange_differences(&dir).0.as_deref(), Some("3.33"));
     // The sale reverted: as though it never was, nothing realised.
     ok(&dir, &["revert", "--date", "2026-01-07", &sold]);
-    assert!(!ok(&dir, &["pl"]).contains("Exchange differences realised"));
+    assert_eq!(exchange_differences(&dir).0, None);
     ok(&dir, &["post", "--date", "2026-01-08", "--desc", "Buy", "Assets:Bank:USD=100.00 USD @@ 100.00 EUR", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2026-01-09", "--desc", "Sell", "Assets:Bank:USD=-100.00 USD @@ 98.00 EUR", "Assets:Bank"]);
     ok(&dir, &["config", "set", "company.closed_through", "2026-01-31"]);
-    assert!(ok(&dir, &["config", "set", "company.cost_method", "average"]).contains("Warning: the books are closed through 2026-01-31"));
+    let pl = ok(&dir, &["pl"]);
+    ok(&dir, &["config", "set", "company.cost_method", "average"]);
+    assert_eq!(ok(&dir, &["pl"]), pl);
     // Ranges and a lone day.
     assert!(ok(&dir, &["pl", "--period", "2026-01-01..2026-01-31"]).contains("(2026-01-01 to 2026-01-31)"));
     refused(&dir, &["pl", "--period", "26"], "a year is written in full");
@@ -1726,7 +1729,7 @@ fn exchanges_are_corrected_as_a_person_means() {
 }
 
 /// Swarm-found: a sale reverted later was taken back from no period; a
-/// price an entry was valued at could be taken out once it was reverted;
+/// price taken out moved what an entry was worth;
 /// spending more than held was costed at a price of the wrong sign; a buy
 /// warned of more given out; ranges in words, with a dash, or backwards.
 #[test]
@@ -1737,17 +1740,19 @@ fn reverts_periods_and_prices_add_up() {
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Buy", "Assets:Bank:USD=100.00 USD @@ 90.00 EUR", "Assets:Bank"]);
     let sold = entry(&dir, &["post", "--date", "2026-01-10", "--desc", "Sell", "Assets:Bank:USD=-100.00 USD @@ 100.00 EUR", "Assets:Bank"]);
     ok(&dir, &["revert", "--date", "2026-03-05", &sold]);
-    let realised = |p: &str| ok(&dir, &["pl", "--period", p]).lines().find(|l| l.contains("Exchange differences realised")).map(|l| l.split_whitespace().rev().nth(1).unwrap().to_string());
+    let realised = |p: &str| ok(&dir, &["pl", "--period", p]).lines().find(|l| l.contains("Income:ExchangeGains")).map(|l| l.split_whitespace().rev().nth(1).unwrap().to_string());
     assert_eq!(realised("2026-01"), Some("10.00".into()));
     assert_eq!(realised("2026-03"), Some("-10.00".into()));
     assert_eq!(realised("2026"), None);
     // A buy back towards nought warns of nothing.
     ok(&dir, &["post", "--date", "2026-03-06", "--desc", "Oversell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"]);
     assert!(!ok(&dir, &["post", "--date", "2026-03-07", "--desc", "Cover", "Assets:Bank:USD=10.00 USD @@ 9.00 EUR", "Assets:Bank"]).contains("Warning"));
-    // Income valued at the price, which stays while it does, reverted or not.
+    // Income valued at the price stays at it, the price taken out or not.
     let fee = entry(&dir, &["post", "--date", "2026-03-08", "--desc", "Fee", "Assets:Bank:USD=10.00 USD", "Income:Sales"]);
     ok(&dir, &["revert", &fee]);
-    refused(&dir, &["price", "remove", "2026-01-01", "USD"], "valued in EUR at this price");
+    let pl = ok(&dir, &["pl"]);
+    ok(&dir, &["price", "remove", "2026-01-01", "USD"]);
+    assert_eq!(ok(&dir, &["pl"]), pl);
     // Ranges as people write them: through their end, or refused.
     for p in ["2026-01-01 - 2026-03-31", "2026-01 - 2026-03", "from 2026-01 to 2026-03"] {
         assert!(ok(&dir, &["pl", "--period", p]).contains("(2026-01-01 to 2026-03-31)"), "{p}");
@@ -2431,23 +2436,17 @@ fn undo_and_check_agree() {
 
 /// A debt in another commodity paid at another cost than it was booked at
 /// left the difference on its account at cost. The payment books it now,
-/// as an exchange gain or loss, and says so; `abo check` says one booked
-/// before with the commands that book it.
+/// as an exchange gain or loss, declares its account, and says so.
 #[test]
 fn an_exchange_difference_is_booked_with_its_payment() {
     let dir = books("exchange", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     let bill = entry(&dir, &["bill", "--date", "2026-03-01", "--desc", "Licence", "Expenses:General 92.00", "Liabilities:Payable -100.00 USD @@ 92.00 EUR"]);
-    refused(&dir, &["pay", &bill, "--cost", "95.00 EUR", "--from", "Assets:Bank", "--date", "2026-03-05"], "Expenses:ExchangeLosses is not declared: the payment costs more than the debt was booked at");
-    ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
     let said = ok(&dir, &["pay", &bill, "--cost", "95.00 EUR", "--from", "Assets:Bank", "--date", "2026-03-05"]);
-    assert!(said.contains("It cost 3.00 EUR more than its debt was booked at: an exchange loss, booked to Expenses:ExchangeLosses."), "{said}");
+    assert!(said.contains("It costs 3.00 EUR more than its debt was booked at: an exchange loss, booked to Expenses:ExchangeLosses."), "{said}");
     let j = read(&dir, "journal/2026.journal");
     assert!(j.contains("100.00 USD @@ 92.00 EUR") && j.contains("Expenses:ExchangeLosses                         3.00 EUR"), "{j}");
-    // Booked as payments were before: said, with what books it, which runs.
-    opened_from(&dir, |f, t| if f == "journal/2026.journal" { t.replace("    Expenses:ExchangeLosses                         3.00 EUR\n", "").replace("100.00 USD @@ 92.00 EUR\n    Assets:Bank", "100.00 USD @@ 95.00 EUR\n    Assets:Bank") } else { t });
-    let said = ok(&dir, &["check"]);
-    assert!(said.contains("was paid at 95.00 EUR where its share of what it was booked at is 92.00 EUR: an exchange loss of 3.00 EUR, booked nowhere") && said.contains("`abo revert 2`"), "{said}");
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
 /// An invoice in another commodity waited while one in the company's was
@@ -4194,7 +4193,7 @@ fn a_bill_paid_in_another_commodity_realises_what_it_cost_more() {
     let bs = ok(&dir, &["bs"]);
     assert!(bs.lines().any(|l| l.contains("Difference") && l.trim_end().ends_with(" 0.00 EUR")), "{bs}");
     let pl = ok(&dir, &["pl"]);
-    assert!(pl.lines().any(|l| l.contains("realised") && l.contains("-5.00 EUR")), "{pl}");
+    assert!(pl.lines().any(|l| l.contains("Expenses:ExchangeLosses") && l.contains(" 5.00 EUR")), "{pl}");
 }
 
 /// A document squashed out of abo's commit by hand: abo's next command
@@ -4326,8 +4325,9 @@ fn compare_books_names_an_invoice_booked_to_the_wrong_partner() {
 }
 
 /// USD held, and a USD receivable owing, with no price: the balance sheet
-/// valued both at one average of their costs, 850 each for 900 and 800,
-/// where each keeps its own (G-H6).
+/// valued both at one average of their costs, 850 each for 900 and 800.
+/// Each is worth its own (G-H6); the balance sheet shows both at the latest
+/// price, the first exchange's, and the rest as not realised.
 #[test]
 fn held_and_owing_are_valued_each_at_its_own_cost() {
     let dir = books("held-and-owing", &["--vat", "none"]);
@@ -4338,7 +4338,8 @@ fn held_and_owing_are_valued_each_at_its_own_cost() {
     ok(&dir, &["book-invoice", "--number", "X-2", "--date", "2027-02-10", "--desc", "b", "Assets:Receivable 1000.00 USD @@ 800.00 EUR", "Income:Sales -800.00"]);
     let bs = ok(&dir, &["bs", "2027-02-28"]);
     let line = |a: &str| bs.lines().find(|l| l.contains(a)).unwrap_or_default().to_string();
-    assert!(line("Assets:Bank:USD").contains("(900.00 EUR)") && line("Assets:Receivable:USD").contains("(800.00 EUR)"), "{bs}");
+    assert!(line("Assets:Bank:USD").contains("(900.00 EUR)") && line("Assets:Receivable:USD").contains("(900.00 EUR)") && line("not realised").contains(" 100.00 EUR"), "{bs}");
+    assert_eq!([at_cost(&dir, &["Assets:Bank:USD"]), at_cost(&dir, &["Assets:Receivable:USD"])], ["900.00 EUR", "800.00 EUR"]);
 }
 
 /// A credit on a USD bill whose VAT is on input VAT's account in USD,
@@ -4619,11 +4620,12 @@ fn a_foreign_debt_balanced_by_costs_in_its_commodity_is_booked_as_given() {
     assert!(said.contains("'Expenses:General 10.01 USD @@ 8.52 CHF' and 'Assets:VAT:Input 1.90 USD @@ 1.62 CHF'"), "{said}");
     let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Sup", "Expenses:General 10.01 USD @@ 8.52 CHF", "Assets:VAT:Input 1.90 USD @@ 1.62 CHF", "Liabilities:Payable -10.14 CHF"]);
     let j = read(&dir, "journal/2027.journal");
-    assert!(j.contains("Liabilities:Payable:CHF                       -10.14 CHF\n"), "{j}");
-    // Worth its day's price all the same: 10.647 EUR, paid 10.70.
+    // Each worth its cost in CHF at the day's price; the bill 10.65 EUR,
+    // paid 10.70.
+    assert!(j.contains("10.01 USD @@ 8.95 EUR") && j.contains("1.90 USD @@ 1.70 EUR") && j.contains("-10.14 CHF @@ 10.65 EUR"), "{j}");
     ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
     ok(&dir, &["pay", &b, "--from", "Assets:Bank", "--date", "2027-02-10", "--cost", "10.70"]);
-    assert!(read(&dir, "journal/2027.journal").contains("Expenses:ExchangeLosses                        0.053 EUR"), "{}", read(&dir, "journal/2027.journal"));
+    assert!(read(&dir, "journal/2027.journal").contains("Expenses:ExchangeLosses                         0.05 EUR"), "{}", read(&dir, "journal/2027.journal"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -4731,7 +4733,7 @@ fn a_credit_on_an_invoice_in_another_commodity_takes_income_and_vat_down_at_its_
     ok(&dir, &["invoice", "--ni", "--to", "K", "--currency", "USD", "--item", "1|1000|Work", "--date", "2027-02-01"]);
     assert!(flat(&dir).contains("Assets:Receivable:USD 1081.00 USD @@ 972.90 EUR Income:Sales -900.00 EUR Liabilities:VAT:Output -72.90 EUR"), "{}", flat(&dir));
     ok(&dir, &["write-off", "2027-0001", "--credit", "--to", "Income:Sales", "--amount", "108.10", "--date", "2027-02-03"]);
-    assert!(flat(&dir).contains("Assets:Receivable:USD -108.10 USD @@ 97.29 EUR Income:Sales 90.00 EUR Liabilities:VAT:Output 7.29 EUR"), "{}", flat(&dir));
+    assert!(flat(&dir).contains("Assets:Receivable:USD -108.10 USD @@ 97.29 EUR ; lots: 1.0.0 2027-02-01 108.1 97.29 Income:Sales 90.00 EUR Liabilities:VAT:Output 7.29 EUR"), "{}", flat(&dir));
     // What stands, 900 USD of 1000 with its VAT: 810.00 EUR, 65.61 EUR.
     let pl = ok(&dir, &["pl"]);
     assert!(pl.contains("810.00 EUR") && !pl.contains("Exchange"), "{pl}");
@@ -4751,11 +4753,11 @@ fn a_credit_on_a_debt_written_elsewhere_or_a_bill_in_another_commodity_is_taken(
     ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05", "EUR"]);
     ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-02-14", "--due", "2027-03-16", "--desc", "Workshop", "Assets:Receivable 1190.00 GBP @@ 1392.30 EUR", "Income:Sales -1170.00", "Liabilities:VAT:Output -222.30"]);
     ok(&dir, &["write-off", "--number", "X-1", "--amount", "119.00", "--credit", "--to", "Income:Sales", "--date", "2027-02-20"]);
-    assert!(flat(&dir).contains("Assets:Receivable:GBP -119.00 GBP @@ 139.23 EUR Income:Sales 117.00 EUR Liabilities:VAT:Output 22.23 EUR"), "{}", flat(&dir));
+    assert!(flat(&dir).contains("Assets:Receivable:GBP -119.00 GBP @@ 139.23 EUR ; lots: 1.0.0 2027-02-14 119 139.23 Income:Sales 117.00 EUR Liabilities:VAT:Output 22.23 EUR"), "{}", flat(&dir));
     let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Tool", "Expenses:General 10.01 USD @@ 8.52 CHF", "Assets:VAT:Input 1.62 CHF", "Liabilities:Payable -10.14 CHF"]);
     ok(&dir, &["write-off", &b, "--credit", "--to", "Expenses:General", "--amount", "5.07", "--date", "2027-03-09"]);
-    // 5.07 CHF of 10.14 at 1.05: 5.32 EUR, of which VAT 0.81 CHF, 0.85 EUR.
-    assert!(flat(&dir).contains("Liabilities:Payable:CHF 5.07 CHF @@ 5.32 EUR Expenses:General:EUR -4.47 EUR Assets:VAT:Input -0.81 CHF @@ 0.85 EUR"), "{}", flat(&dir));
+    // Half of 10.14 CHF, worth 10.65 EUR, and of its VAT, 1.62 CHF worth 1.70.
+    assert!(flat(&dir).contains("Liabilities:Payable:CHF 5.07 CHF @@ 5.33 EUR ; lots: 3.2.0 2027-03-05 -5.07 -5.33 Expenses:General:EUR -4.48 EUR Assets:VAT:Input -0.81 CHF @@ 0.85 EUR"), "{}", flat(&dir));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -4771,9 +4773,9 @@ fn a_credit_to_an_exchange_account_is_refused() {
 
 /// A bill owed in CHF, booked at 12.0588 EUR, written off in ten parts of
 /// 1.00 CHF, each at its share, 1.00 EUR: each realised its rounding,
-/// 0.0049 EUR, as an exchange difference until the last. A part at its
-/// share realises nothing; what is still owed holds the rest of the cost
-/// (G-H6, I-K1).
+/// 0.0049 EUR, as an exchange difference until the last. What is booked is
+/// worth whole cents, 12.06 EUR; a part is worth its share of what is left,
+/// and realises nothing (§2.3).
 #[test]
 fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
     let dir = books("r7-parts", &["--vat", "none"]);
@@ -4784,17 +4786,18 @@ fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
     for _ in 0..10 {
         ok(&dir, &["write-off", "1", "--to", "Income:Forgiven", "--amount", "1.00", "--date", "2027-02-06"]);
     }
-    assert_eq!(flat(&dir).matches("Liabilities:Payable:CHF 1.00 CHF @@ 1.00 EUR").count(), 10);
+    // 12.06 of 12: 1.00 and 1.01 in turn, half a cent rounded each way; 2.01
+    // left of 2 CHF.
+    let f = flat(&dir);
+    assert_eq!(["1.00", "1.01"].map(|w| f.matches(&format!("Liabilities:Payable:CHF 1.00 CHF @@ {w} EUR")).count()), [5, 5], "{f}");
     let pl = ok(&dir, &["pl"]).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(!pl.contains("realised") && pl.contains("Loss for the period 2.06 EUR"), "{pl}");
-    // 2 CHF owed, booked at 2.0588, worth 2.0098 at the day's price.
-    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(bs.contains("Exchange differences not realised 0.05 EUR"), "{bs}");
+    assert!(!pl.contains("Exchange") && pl.contains("Loss for the period 2.01 EUR"), "{pl}");
+    assert_eq!(at_cost(&dir, &["Liabilities:Payable"]), "-2.01 EUR");
     // Paid in parts in EUR, each at its share, the last at what is left.
-    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--amount", "1.00", "--cost", "1.00 EUR", "--date", "2027-02-07"]);
-    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "1.0588 EUR", "--date", "2027-02-07"]);
-    assert!(flat(&dir).contains("Liabilities:Payable:CHF 1.00 CHF @@ 1.0588 EUR Assets:Bank -1.0588 EUR"), "{}", flat(&dir));
-    assert!(!ok(&dir, &["pl"]).contains("realised"));
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--amount", "1.00", "--cost", "1.01 EUR", "--date", "2027-02-07"]);
+    ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "1.00 EUR", "--date", "2027-02-07"]);
+    assert_eq!(at_cost(&dir, &["Liabilities:Payable"]), "0");
+    assert!(!ok(&dir, &["pl"]).contains("Exchange"));
 }
 
 /// A bill at a unit cost with its payable left out: abo worked the payable
@@ -4945,7 +4948,8 @@ fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
     assert!(flat(&dir).contains("Assets:VAT:Input -4 GLD @@ 40.00 EUR"), "{}", flat(&dir));
     let pl = ok(&dir, &["pl"]);
     assert!(!pl.contains("realised"), "{pl}");
-    // 8.10 USD of VAT booked at 6.59097 EUR: half of 50 at 3.05 EUR.
+    // 8.10 USD of VAT booked at 6.59 EUR: 3.75 of it at 3.05 EUR, the rest
+    // at the 3.54 left.
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
     ok(&dir, &["bill", "--date", "2027-04-01", "--desc", "Cloud", "Expenses:General 100.00 USD", "Assets:VAT:Input 8.10 USD", "Liabilities:Payable"]);
@@ -4954,15 +4958,15 @@ fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
     let pl = ok(&dir, &["pl"]);
     assert!(!pl.contains("realised"), "{pl}");
     ok(&dir, &["write-off", "3", "--credit", "--to", "Expenses:General", "--date", "2027-04-06"]);
-    assert!(flat(&dir).contains("Assets:VAT:Input:USD -4.35 USD @@ 3.54097 EUR"), "{}", flat(&dir));
+    assert!(flat(&dir).contains("Assets:VAT:Input:USD -4.35 USD @@ 3.54 EUR"), "{}", flat(&dir));
     assert!(!ok(&dir, &["pl"]).contains("realised"));
 }
 
-/// A bill of 100.00 USD booked at 81.37 EUR, paid 0.02 USD at its share
-/// 0.02 EUR and then 99.97 USD at its share 81.35 EUR: 0.01 USD was left
-/// at a cost of 0.00 EUR, and every payment and write-off of it refused
-/// (I-E2). The rest is taken at a cost of nought; and a part never takes
-/// more than is left of the cost, so that none is left below nought (I-K1).
+/// A bill of 100.00 USD booked at 81.37 EUR, paid 0.02 USD at 0.02 EUR and
+/// then 99.97 USD: 0.01 USD was left at a cost of 0.00 EUR, and every
+/// payment and write-off of it refused (I-E2). A part is worth its share of
+/// what is left, 81.34 EUR here, and the rest the cent left; and a part
+/// never takes more than is left, none being left below nought (§2.3).
 #[test]
 fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
     let dir = books("r8-rest-nought", &["--vat", "none"]);
@@ -4978,17 +4982,19 @@ fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
     }
     ok(&dir, &["pay", "1", "--from", "Assets:Bank", "--cost", "0.01 EUR", "--date", "2027-04-03"]);
     ok(&dir, &["write-off", "4", "--to", "Income:Forgiven", "--date", "2027-04-03"]);
-    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 2, "{}", flat(&dir));
-    // 0.04 USD booked at 0.02 EUR, written off a cent at a time: each at
-    // 0.01 EUR, until none is left; the last two at nought.
+    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.01 EUR").count(), 2, "{}", flat(&dir));
+    assert_eq!(at_cost(&dir, &["Liabilities:Payable"]), "0");
+    // 0.04 USD booked at 0.02 EUR, written off a cent at a time: two of them
+    // at 0.01 EUR, which is all there is, and two at nought.
     ok(&dir, &["price", "add", "2027-04-04", "USD", "0.5", "EUR"]);
     ok(&dir, &["bill", "--date", "2027-04-04", "--desc", "Tool", "Expenses:General 0.04 USD", "Liabilities:Payable"]);
     for _ in 0..4 {
         ok(&dir, &["write-off", "9", "--to", "Income:Forgiven", "--amount", "0.01", "--date", "2027-04-05"]);
     }
-    assert_eq!(flat(&dir).matches("Liabilities:Payable:USD 0.01 USD @@ 0.00 EUR").count(), 4, "{}", flat(&dir));
+    let f = flat(&dir);
+    assert_eq!(["0.00", "0.01"].map(|w| f.matches(&format!("Liabilities:Payable:USD 0.01 USD @@ {w} EUR")).count()), [2, 4], "{f}");
+    assert_eq!(at_cost(&dir, &["Liabilities:Payable"]), "0");
     ok(&dir, &["check"]);
-    assert!(!ok(&dir, &["pl"]).contains("realised"));
 }
 
 // ---- found by the careless-user swarm on 8d75f2d (round 9), policy ----
@@ -5106,7 +5112,7 @@ fn a_credits_vat_is_given_out_of_what_its_bill_took_in() {
     ok(&dir, &["write-off", "2", "--credit", "--amount", "0.6", "--to", "Expenses:General", "--date", "2027-02-02"]);
     ok(&dir, &["pay", "2", "--from", "Assets:Wallet", "--date", "2027-02-03"]);
     let pl = ok(&dir, &["pl"]).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(pl.contains("Exchange differences realised 30.00 EUR"), "{pl}");
+    assert!(pl.contains("Income:ExchangeGains 30.00 EUR") && !pl.contains("Losses"), "{pl}");
 }
 
 /// A bill in JPY whose VAT in JPY has a cost of its own, 500 JPY at 4.00
@@ -5118,8 +5124,7 @@ fn a_bills_vat_is_held_at_its_own_cost() {
     let dir = books("r9-bill-vat-cost", &[]);
     ok(&dir, &["commodity", "add", "JPY", "0"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 500 JPY @@ 1.00 EUR", "Assets:VAT:Input 500 JPY @@ 4.00 EUR", "Liabilities:Payable -1000 JPY @@ 5.00 EUR"]);
-    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(bs.contains("Assets:VAT:Input 500 JPY (4.00 EUR)") && bs.contains("1 000 JPY (5.00 EUR)"), "{bs}");
+    assert!(flat(&dir).contains("Assets:VAT:Input 500 JPY @@ 4.00 EUR Liabilities:Payable:JPY -1000 JPY @@ 5.00 EUR"), "{}", flat(&dir));
     ok(&dir, &["write-off", "1", "--credit", "--amount", "300", "--to", "Expenses:General", "--date", "2027-03-03"]);
     assert!(!ok(&dir, &["pl"]).contains("realised"));
     // 10000 JPY at 61.20 EUR, its VAT 1000 JPY at 6.25: half credited, the
@@ -5128,9 +5133,11 @@ fn a_bills_vat_is_held_at_its_own_cost() {
     ok(&dir, &["commodity", "add", "JPY", "0"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "T", "Expenses:General 10000 JPY @@ 61.20 EUR", "Assets:VAT:Input 1000 JPY @@ 6.25 EUR", "Liabilities:Payable -11000 JPY @@ 67.45 EUR"]);
     ok(&dir, &["write-off", "1", "--credit", "--amount", "5500", "--to", "Expenses:General", "--date", "2027-03-03"]);
-    assert!(!ok(&dir, &["pl"]).contains("realised"));
-    let bs = ok(&dir, &["bs", "2027-12-31"]).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(bs.contains("Assets:VAT:Input 500 JPY (3.12 EUR)") && bs.contains("5 500 JPY (33.72 EUR)"), "{bs}");
+    assert!(!ok(&dir, &["pl"]).contains("Exchange"));
+    // The last takes all that is left: nothing of either is worth anything.
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-04"]);
+    assert_eq!(at_cost(&dir, &["Assets:VAT", "Liabilities:Payable"]), "0");
+    assert!(!ok(&dir, &["pl"]).contains("Exchange"));
 }
 
 /// A payment and a write-off of a part of a debt at a cost of nought, the
@@ -5535,11 +5542,22 @@ fn a_payment_given_as_paid_nought_is_refused() {
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
+/// What `accounts` hold is worth as booked, by hledger: one sum, `0` at nought.
+fn at_cost(dir: &Path, accounts: &[&str]) -> String {
+    let o = Command::new("hledger").args(["--no-conf", "-f", "journal/main.journal", "bal", "-B", "-1"]).args(accounts).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    out.lines().last().unwrap_or("0").trim().to_string()
+}
+
 /// Exchange differences, realised and not, from `pl` and `bs`: each line's
 /// amount, `None` where the line is not shown.
 fn exchange_differences(dir: &Path) -> (Option<String>, Option<String>) {
     let line = |out: String, label: &str| out.lines().find(|l| l.contains(label)).map(|l| l.split_whitespace().rev().nth(1).unwrap_or_default().to_string());
-    (line(ok(dir, &["pl"]), "differences realised"), line(ok(dir, &["bs", "2027-12-31"]), "not realised"))
+    let pl = ok(dir, &["pl"]);
+    let of = |a: &str| line(pl.clone(), a).map_or(rust_decimal::Decimal::ZERO, |q| q.replace(',', "").parse().unwrap());
+    let realised = of("Income:ExchangeGains") - of("Expenses:ExchangeLosses");
+    (Some(format!("{realised:.2}")).filter(|_| !realised.is_zero()), line(ok(dir, &["bs", "2027-12-31"]), "not realised"))
 }
 
 /// Books a case is tried on: in a directory, each command run by abo, its
@@ -5591,9 +5609,13 @@ impl Tried {
         match self {
             Tried::Run(dir) => exchange_differences(dir),
             Tried::Made(m) => {
-                let end = Some("2027-12-31".parse().unwrap());
+                let end: abo::model::Date = "2027-12-31".parse().unwrap();
                 let said = |q| Some(abo::model::round(q, 2)).filter(|q| !q.is_zero()).map(|q| format!("{q:.2}"));
-                (said(m.realised(None, end)), said(m.not_realised(end)))
+                let ps: Vec<_> = m.all_postings().into_iter().filter(|(_, d, _)| *d <= end).map(|(.., p)| p).collect();
+                let realised = -ps.iter().filter(|p| abo::model::exchange(m, &p.account)).map(|p| p.worth()).sum::<rust_decimal::Decimal>();
+                let held = |p: &&abo::model::Posting| p.account.starts_with("Assets") || p.account.starts_with("Liabilities");
+                let open = ps.iter().filter(held).filter_map(|p| Some(p.amount.quantity * m.rate(&p.amount.commodity, end)? - p.worth())).sum();
+                (said(realised), said(open))
             }
         }
     }
@@ -5603,6 +5625,10 @@ impl Tried {
             Tried::Run(dir) => payable_in(&read(dir, "journal/2027.journal"), id),
             Tried::Made(m) => payable_in(&abo::model::render(m)["journal/2027.journal"], id),
         }
+        .split(" ; lots:")
+        .next()
+        .unwrap()
+        .to_string()
     }
 
     /// No problem in the books; those in a directory are taken away.
@@ -5625,21 +5651,23 @@ impl Tried {
 /// 2.00 EUR, paid in parts of 1 USD at 0.67, 0.67 and 0.66, the first
 /// reverted realised 0.01 EUR, the parts after it worked out again as
 /// though it had never been. The parts keep the shares they took: the
-/// reversal gives back 0.67, realising nothing, and 1 USD is owed again at
-/// 0.67 EUR (§5.2). The same for parts paid in USD at no cost, for the last
-/// part, and for a reversal of a reversal.
+/// reversal gives back 0.67, and takes back the loss its payment booked, no
+/// more; and 1 USD is owed again at 0.67 EUR (§2.3). The same for parts
+/// paid in USD at no cost, for the last part, and for a reversal of a
+/// reversal.
 #[test]
 fn a_part_reverted_gives_back_the_share_it_took() {
     // The bill's cost, the payments' way, the parts reverted, and what is
-    // then realised and not: paid in USD held at 0.90, what the dollars
-    // given fetched, the parts' shares, less what they cost.
+    // then realised and not: of each part that stands, its share less the
+    // 0.90 paid, in euros or in dollars held at that. Of 0.02 EUR, a third
+    // is 0.01, half of the rest 0.01 too, and nothing is left.
     type Case = (&'static str, bool, &'static [usize], Option<&'static str>, &'static str);
     let cases: [Case; 7] = [
-        ("2.00", true, &[2], None, "-0.23"),
-        ("0.02", true, &[2], None, "-0.89"),
-        ("2.00", true, &[3], None, "-0.23"),
-        ("2.00", true, &[4], None, "-0.24"),
-        ("2.00", true, &[2, 5], None, ""),
+        ("2.00", true, &[2], Some("-0.47"), "-0.23"),
+        ("0.02", true, &[2], Some("-1.79"), "-0.89"),
+        ("2.00", true, &[3], Some("-0.47"), "-0.23"),
+        ("2.00", true, &[4], Some("-0.46"), "-0.24"),
+        ("2.00", true, &[2, 5], Some("-0.70"), ""),
         ("2.00", false, &[3], Some("-0.47"), "-0.23"),
         ("2.00", false, &[5], Some("-0.46"), "-0.24"),
     ];
@@ -5666,7 +5694,7 @@ fn a_part_reverted_gives_back_the_share_it_took() {
             dir.ok(&["revert", &r.to_string(), "--date", "2027-02-05"]);
         }
         let (realised, not) = dir.differences();
-        assert_eq!(realised.as_deref(), realised_then, "case {i}: the reversal realises nothing on the debt's side");
+        assert_eq!(realised.as_deref(), realised_then, "case {i}: what the parts standing realised");
         assert_eq!(not.unwrap_or_default(), not_realised, "case {i}");
         dir.sound();
         // What is left paid off: the debt's cost all given back.
@@ -5683,7 +5711,8 @@ fn a_part_reverted_gives_back_the_share_it_took() {
 
 /// Of 2 USD booked at 2.01 EUR, paid in two parts at 1.01 and 1.00 EUR,
 /// the first reverted: 1 USD is owed again at 1.01 EUR, as hledger reads
-/// it at cost, not realised 0.11 EUR at 0.90; nothing realised.
+/// it at cost, not realised 0.11 EUR at 0.90; the gain of the part that
+/// stands, 0.10, is realised, and 0.21 once both stand again.
 #[test]
 fn a_part_reverted_is_owed_at_its_share() {
     let dir = books("r11-revert-share", &[]);
@@ -5695,14 +5724,14 @@ fn a_part_reverted_is_owed_at_its_share() {
     ok(&dir, &["pay", "1", "--amount", "1", "--cost", "0.90 EUR", "--date", "2027-02-02"]);
     ok(&dir, &["pay", "1", "--amount", "1", "--cost", "0.90 EUR", "--date", "2027-02-03"]);
     ok(&dir, &["revert", "2", "--date", "2027-02-05"]);
-    assert_eq!(exchange_differences(&dir), (None, Some("0.11".to_string())));
+    assert_eq!(exchange_differences(&dir), (Some("0.10".to_string()), Some("0.11".to_string())));
     let o = Command::new("hledger").args(["-f", "journal/main.journal", "bal", "-B", "-N", "Liabilities"]).current_dir(&dir).output();
     if let Ok(o) = o {
         assert!(String::from_utf8_lossy(&o.stdout).contains("-1.01 EUR"), "{}", String::from_utf8_lossy(&o.stdout));
     }
     // A reversal of the reversal: both parts stand again, the debt settled.
     ok(&dir, &["revert", "4", "--date", "2027-02-06"]);
-    assert_eq!(exchange_differences(&dir), (None, None));
+    assert_eq!(exchange_differences(&dir), (Some("0.21".to_string()), None));
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -5831,8 +5860,8 @@ fn a_part_made_again_takes_no_more_than_is_left() {
         // Room left: A again (6) at the share it took, the rest at 0.66.
         (&["p", "p", "r3", "r5", "C"], &[(6, "1.00 USD @@ 0.67 EUR"), (7, "1.00 USD @@ 0.66 EUR")], &[(7, "1.00 USD @@ 0.66 EUR")]),
         // A again before D's reversal (9, at 0.66), back (10), D back
-        // (11), A again (12) with room left, at 0.67, the rest at 0.66.
-        (&["p", "p", "p", "r3", "r5", "p", "r6", "r9", "r8", "r10", "C"], &[(9, "1.00 USD @@ 0.66 EUR"), (10, "-1.00 USD @@ 0.66 EUR"), (12, "1.00 USD @@ 0.67 EUR"), (13, "1.00 USD @@ 0.66 EUR")], &[(13, "1.00 USD @@ 0.66 EUR")]),
+        // (11), A again (12): the 0.66 that 10 gave back, the rest at 0.67.
+        (&["p", "p", "p", "r3", "r5", "p", "r6", "r9", "r8", "r10", "C"], &[(9, "1.00 USD @@ 0.66 EUR"), (10, "-1.00 USD @@ 0.66 EUR"), (12, "1.00 USD @@ 0.66 EUR"), (13, "1.00 USD @@ 0.67 EUR")], &[(13, "1.00 USD @@ 0.67 EUR")]),
         // A again with all that is open: what is left, 0.67.
         (&["p", "p", "p", "r3", "r6"], &[(7, "1.00 USD @@ 0.67 EUR")], &[]),
     ];
@@ -5858,17 +5887,10 @@ fn a_part_made_again_takes_no_more_than_is_left() {
             for (id, posting) in if usd { in_usd } else { at_cost } {
                 assert_eq!(dir.payable_of(*id), format!("Liabilities:Payable:USD {posting}"), "case {i}, in USD {usd}: entry {id}");
             }
-            // Settled: the debt's cost all given back, nothing realised on
-            // its side; in USD, what the dollars cost, 1.00 EUR each, less
-            // the shares, 2.00 EUR, less what the rest paid at a cost took.
+            // Settled: 3 USD, worth 2.00 EUR, paid at 1.00 EUR each.
             let (realised, not) = dir.differences();
             assert_eq!(not, None, "case {i}, in USD {usd}");
-            let expected = match (usd, steps.last() == Some(&"C")) {
-                (false, _) => None,
-                (true, false) => Some("-1.00"),
-                (true, true) => Some(if i == 1 { "-0.67" } else { "-0.66" }),
-            };
-            assert_eq!(realised.as_deref(), expected, "case {i}, in USD {usd}");
+            assert_eq!(realised.as_deref(), Some("-1.00"), "case {i}, in USD {usd}");
             dir.sound();
             dir.done();
         }
@@ -5981,20 +6003,16 @@ fn a_report_takes_the_share_of_the_interval_standing_on_its_day() {
         let a = read(&dir, "journal/2026.journal");
         let again = read(&dir, "journal/2027.journal");
         let block = again.split("\n\n").find(|b| b.lines().any(|l| l.trim() == "; id: 7")).unwrap_or_else(|| panic!("{again}"));
-        if !usd {
-            assert!(a.contains("1.00 USD @@ 0.67 EUR"), "{a}");
-            assert!(block.contains("1.00 USD @@ 0.66 EUR"), "{block}");
-        }
+        assert!(a.contains("1.00 USD @@ 0.67 EUR"), "{a}");
+        // The lot it was owed at again, which the payments left.
+        assert!(block.contains("1.00 USD @@ 0.6"), "{block}");
         assert_eq!(closed(), before, "in USD {usd}: the closed year changed");
         for day in ["2026-12-02", "2026-12-31", "2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06", "2027-12-31"] {
             let bs = ok(&dir, &["bs", day]);
             assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "in USD {usd}, {day}: {bs}");
         }
-        // Settled: nothing realised on the debt's side, paid at a cost.
-        let pl = ok(&dir, &["pl", "-p", "2027"]);
-        if !usd {
-            assert!(!pl.contains("differences realised"), "{pl}");
-        }
+        // Settled: the debt is worth nothing.
+        assert_eq!(at_cost(&dir, &["Liabilities:Payable"]), "0", "in USD {usd}");
         assert!(ok(&dir, &["check"]).contains("No problems"), "in USD {usd}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
@@ -6155,20 +6173,19 @@ fn restore_writes_back_abos_own_change_left_by_a_reset() {
 }
 
 /// `abo config set company.currency` while a period is closed: the closed
-/// year's reports changed. Refused (N2, G-P1), saying the period is
-/// reopened first; the price N14 asks for, dated in the closed period,
-/// offered after the `abo undo` that reopens it, as it runs only so.
+/// year's reports changed. What an entry is worth is settled in it, so it
+/// is not changed once there is one (N2).
 #[test]
-fn the_currency_is_not_changed_while_a_period_is_closed() {
+fn the_currency_is_not_changed_once_an_entry_is_booked() {
     let dir = books("r16-currency", &["--vat", "none"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
     close(&dir, "2026-12-31");
     let pl = ok(&dir, &["pl", "-p", "2026"]);
     let said = refused(&dir, &["config", "set", "company.currency", "USD"], "N2");
-    assert!(said.contains("company.currency") && said.contains("G-P1") && said.contains("reopened first") && said.contains("`abo undo` reopens it"), "{said}");
+    assert!(said.contains("company.currency") && !said.contains("reopen"), "{said}");
     assert_eq!(ok(&dir, &["pl", "-p", "2026"]), pl);
-    // Open, it is changed as before.
+    // With none, it is changed as before.
     let dir = books("r16-currency-open", &["--vat", "none"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["config", "set", "company.currency", "USD"]);
@@ -6197,10 +6214,10 @@ fn a_thing_held_is_valued_at_one_price() {
     let dir = books("r16-chain", &["--vat", "none"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["price", "add", "2026-01-15", "USD", "0.80", "CHF"]);
+    ok(&dir, &["price", "add", "2026-01-15", "CHF", "1.50"]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
     ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy USD", "Assets:Bank 100 USD @@ 90.00", "Assets:Bank -90.00"]);
-    ok(&dir, &["price", "add", "2026-02-15", "USD", "0.80", "CHF"]);
-    ok(&dir, &["price", "add", "2026-02-15", "CHF", "1.50"]);
     let bs = ok(&dir, &["bs", "2026-12-12"]);
     let line = bs.lines().find(|l| l.contains("not realised")).unwrap_or_default();
     assert!(bs.contains("100.00 USD (120.00 EUR)") && line.contains("30.00 EUR") && bs.contains(nil), "{bs}");
@@ -8531,10 +8548,11 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
     assert!(pl.contains("540.00 EUR") && pl.contains("080.00 EUR"), "{pl}");
     let bs = ok(&dir, &["bs", "2027-01-05"]);
     assert!(bs.lines().find(|l| l.contains("should be nil")).unwrap().trim_end().ends_with(" 0.00 EUR"), "{bs}");
-    // A bill and an invoice keep the price they were booked at; a plain
-    // entry is at its day's, which stays while the entry does.
+    // Each keeps what it was worth when booked, whatever comes of the price.
     ok(&dir, &["post", "--date", "2027-01-04", "--desc", "Fee", "Expenses:General 0.01 BTC", "Assets:Bank"]);
-    refused(&dir, &["price", "remove", "2027-01-02", "USD"], "N14");
+    let pl = ok(&dir, &["pl", "-p", "2027"]);
+    ok(&dir, &["price", "remove", "2027-01-02", "USD"]);
+    assert_eq!(ok(&dir, &["pl", "-p", "2027"]), pl);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -8852,4 +8870,108 @@ fn a_group_not_moved_whole_is_moved_by_its_accounts() {
     }
     let held = ok(&dir, &["balance"]);
     assert!(held.contains("Assets:Neu:USD") && held.contains("Assets:Neu:Pot") && !held.contains("Assets:Wise"), "{held}");
+}
+
+/// Round 28, 1 to 5 and 18: what an amount was worth was worked out again
+/// for each report, from the purchases as they then stood. Settled when it
+/// is booked (MODEL §2.3), no figure moves after: not by a reversal, a
+/// price, a move of its account or the cost method set since.
+#[test]
+fn no_figure_booked_moves_by_what_comes_after() {
+    let dir = books("r28-worth", &["--vat", "none"]);
+    for a in ["Assets:Coins", "Assets:Other", "Expenses:Servers"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    for c in ["ETH", "XMR"] {
+        ok(&dir, &["commodity", "add", c, "8"]);
+    }
+    let post = |d: &str, what: &str, ps: &[&str]| entry(&dir, &[&["post", "--date", d, "--desc", what], ps].concat());
+    let nil = || {
+        let bs = ok(&dir, &["bs", "2027-12-31"]);
+        assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
+    };
+    // 1, 4: two with no price, exchanged: what either is worth is wanted.
+    refused(&dir, &["post", "--date", "2027-01-02", "--desc", "Swap", "Assets:Coins 1 ETH @@ 2 XMR", "Assets:Other -2 XMR"], "there is no price of");
+    // Bought for euros, one has its first price, and the other its worth by it.
+    post("2027-01-03", "Buy", &["Assets:Coins 2 ETH @@ 20 EUR", "Assets:Bank -20 EUR"]);
+    post("2027-01-04", "Swap", &["Assets:Other 2 XMR @@ 1 ETH", "Assets:Coins -1 ETH"]);
+    nil();
+    post("2027-02-01", "Buy dearer", &["Assets:Coins 1 ETH @@ 30 EUR", "Assets:Bank -30 EUR"]);
+    let spent = post("2027-03-01", "Servers", &["Expenses:Servers 1 ETH", "Assets:Coins -1 ETH"]);
+    let first = ok(&dir, &["pl", "-p", "2027q1"]);
+    // 18: more than is held, at the price of the day.
+    ok(&dir, &["price", "add", "2027-04-01", "ETH", "40 EUR"]);
+    post("2027-04-02", "More servers", &["Expenses:Servers 2 ETH", "Assets:Coins -2 ETH"]);
+    nil();
+    let all = ok(&dir, &["pl", "-p", "2027"]);
+    assert!(all.contains("Expenses:Servers") && all.contains("90.00 EUR"), "{all}");
+    // 2: an entry before it reverted; 3: the account moved, and the method set.
+    let quarter = || ok(&dir, &["pl", "-p", "2027q1"]);
+    ok(&dir, &["config", "set", "company.cost_method", "average"]);
+    ok(&dir, &["price", "remove", "2027-01-03", "ETH"]);
+    assert_eq!(quarter(), first);
+    ok(&dir, &["account", "move", "Expenses:Servers", "Expenses:Hosting2", "--date", "2027-04-03"]);
+    assert_eq!(quarter(), first);
+    nil();
+    ok(&dir, &["revert", &spent, "--date", "2027-05-01"]);
+    assert_eq!(quarter(), first);
+    nil();
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    // The worths and lots the files hold are those a replay makes.
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let before = read(&dir, "journal/2027.journal");
+    assert!(before.contains("; lots: "), "{before}");
+    nil();
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+/// Books kept before the log, as the abo of then booked them: an amount
+/// spent at no cost, worked out for each report. Upgraded, each is settled
+/// (MODEL §9); a figure that differs is said, and of a closed period refused
+/// unless told to go on.
+#[test]
+fn upgrade_settles_what_was_worked_out_and_says_what_differs() {
+    let buy = |id: u32, day: &str, eur: u32| format!("2027-{day} Buy\n    ; id: {id}\n    Assets:Coins                                   1.00000000 ETH @@ {eur}.00 EUR\n    Assets:Bank                                 -{eur}.00 EUR\n\n");
+    let spend = "2027-02-01 Servers\n    ; id: 3\n    Expenses:General                               1.00000000 ETH\n    Assets:Coins                                  -1.00000000 ETH\n\n";
+    // The first purchase taken back after: the one spent was then the other.
+    let back = "2027-04-01 Revert Buy\n    ; id: 4\n    ; reverses: 1\n    Assets:Coins                                  -1.00000000 ETH @@ 10.00 EUR\n    Assets:Bank                                  10.00 EUR\n\n";
+    let made = |name: &str, closed: &str, back: &str| {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["account", "add", "Assets:Coins"]);
+        ok(&dir, &["commodity", "add", "ETH", "8"]);
+        std::fs::write(dir.join("journal/2027.journal"), [&buy(1, "01-02", 10), &buy(2, "01-03", 30), spend, back].concat()).unwrap();
+        std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include 2027.journal\n").unwrap();
+        git(&dir, &["add", "journal"]);
+        by_hand(&dir, "as before");
+        before_log(&dir, |t| t.replacen("[company]\n", &format!("[company]\n{closed}"), 1));
+        dir
+    };
+    let sound = |dir: &Path| {
+        assert!(ok(dir, &["check"]).contains("No problems"));
+        let bs = ok(dir, &["bs", "2027-12-31"]);
+        assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
+    };
+    // At what the one spent cost, as that abo had it; nothing else said of it.
+    let dir = made("worth-upgrade", "", "");
+    let said = ok(&dir, &["upgrade"]);
+    assert!(!said.contains("figures differ") && said.contains("No price says what these are worth"), "{said}");
+    assert!(read(&dir, "journal/2027.journal").contains("1.00000000 ETH @@ 10.00 EUR"));
+    sound(&dir);
+    // The reversal moved what was spent before it: said, and booked so.
+    let dir = made("worth-upgrade-back", "", back);
+    let said = ok(&dir, &["upgrade"]);
+    assert!(said.contains("figures differ") && said.contains("Expenses:General"), "{said}");
+    sound(&dir);
+    // Closed before the reversal, the period keeps its figures.
+    let dir = made("worth-upgrade-before", "closed_through = \"2027-03-31\"\n", back);
+    let said = ok(&dir, &["upgrade"]);
+    assert!(!said.contains("2027 through 2027-03-31") && said.contains("2027-04-01 to 2027-12-31: "), "{said}");
+    // Closed after it, nothing is made but with the option.
+    let dir = made("worth-upgrade-closed", "closed_through = \"2027-06-30\"\n", back);
+    let head = git_out(&dir, &["rev-parse", "HEAD"]);
+    let said = refused(&dir, &["upgrade"], "`abo upgrade --change-closed`");
+    assert!(said.contains("closed through 2027-06-30") && said.contains("Expenses:General"), "{said}");
+    assert!(head == git_out(&dir, &["rev-parse", "HEAD"]) && !dir.join("abo.log").exists());
+    assert!(ok(&dir, &["upgrade", "--change-closed"]).contains("figures differ"));
+    sound(&dir);
 }

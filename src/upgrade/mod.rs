@@ -2,6 +2,7 @@
 //! log. The reader of that abo, its store and its comparisons with abo's
 //! last commit, is here whole, and called by `upgrade` alone.
 
+mod derived;
 pub(crate) mod last;
 pub(crate) mod store;
 pub(crate) mod text;
@@ -16,7 +17,7 @@ use std::path::Path;
 /// them, the hand journal written with their entries typed by hand and
 /// their notes, the opening and the log's first line written, and abo's
 /// files from the log, in one commit. The commit, and what it says to do.
-pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
+pub fn upgrade(dir: &Path, change_closed: bool) -> Result<(String, Vec<String>)> {
     let root = repo::books_root(dir)?.with_context(|| format!("there are no books here: no abo.toml in {} or any directory above it", dir.display()))?;
     // A log anywhere: books upgraded once, then reverted or reset by hand,
     // are the replay of that log, and a second would give its numbers again.
@@ -71,6 +72,17 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         if let Some(c) = books.comments.get_mut(&id) {
             c.by = Some(w);
         }
+    }
+    // What each posting is worth, settled once (§2.3), and what that changes
+    // of the figures that abo worked out anew for each report.
+    let (settled, unknown) = books.converted();
+    let differs = books.differs(&settled);
+    let worths: Vec<String> = differs.iter().map(|(_, l)| l.clone()).collect();
+    if let (true, false, Some(c)) = (differs.iter().any(|(closed, _)| *closed), change_closed, books.config.company.closed_through) {
+        bail!(
+            "the books are closed through {c}, and figures of that period would change: what an amount in another currency is worth is now settled when it is booked, where the abo before worked it out anew for each report:\n  {}\nNothing is made. To go on all the same: `abo upgrade --change-closed`",
+            worths.join("\n  ")
+        );
     }
     // The hand journal: entries typed by hand, then the notes (§9, 2).
     // Every note is carried, wherever it stood: those the abo before kept,
@@ -171,8 +183,8 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         let ls: Vec<&str> = ls.iter().map(|l| comment_of(l, toml)).collect();
         said(&mut inbox, format!("in {name}, at line {at}"), ls);
     }
-    // The opening: the state read, without notes, as that abo wrote it.
-    let opening: Files = text::render(&text::Noted { books: books.clone(), notes: Default::default() });
+    // The opening: the state read, each posting's worth settled (§9, 4).
+    let opening: Files = model::render_signed(&settled);
     let json = serde_json::to_string_pretty(&opening)? + "\n";
     let state = model::parse(&opening).map_err(|e| anyhow::anyhow!("the opening does not read back: {}; this is a bug in abo", e.join("; ")))?;
     let stamp = repo::Stamp::now(&root)?;
@@ -234,6 +246,13 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
         r => r?,
     }
     let mut said = vec![];
+    if !unknown.is_empty() {
+        let named: Vec<String> = unknown.iter().map(|id| model::name(&books, *id)).collect();
+        said.push(format!("No price says what these are worth, so each is worth what its other postings leave: {}", named.join(", ")));
+    }
+    if !worths.is_empty() {
+        said.push(format!("What an amount in another currency is worth is now settled when it is booked; these figures differ from the abo before's:\n  {}", worths.join("\n  ")));
+    }
     if !inbox.is_empty() {
         let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
         let what = [count(hand.len(), "entry typed by hand", "entries typed by hand"), count(notes, "note", "notes")].into_iter().flatten().collect::<Vec<_>>().join(" and ");

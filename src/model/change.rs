@@ -85,7 +85,7 @@ pub fn replaced(m: &Books, n: &Books) -> Replaced {
 /// The parts of the books but their entries, by name. Every field of `Books`
 /// is named: one added to it does not compile until it is here.
 fn parts(m: &Books) -> BTreeMap<String, String> {
-    let Books { config, accounts, commodities, prices, entries: _, statements, documents, partners, agreements, comments, moved } = m;
+    let Books { config, accounts, commodities, prices, entries: _, statements, documents, partners, agreements, comments, moved, holdings: _ } = m;
     let mut p = BTreeMap::new();
     let mut put = |k: String, v: String| {
         p.insert(k, v);

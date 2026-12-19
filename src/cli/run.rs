@@ -57,14 +57,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     if !reads {
         if let Some(root) = repo::books_root(&here).ok().flatten() {
             // `abo upgrade` makes books that follow no home their own (§8).
-            if matches!(cli.cmd, Cmd::Upgrade) && crate::home::of(&root).is_none() {
+            if matches!(cli.cmd, Cmd::Upgrade { .. }) && crate::home::of(&root).is_none() {
                 let branch = repo::git_in(&root, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
                 crate::home::own(&root, branch.as_deref().map(str::trim));
             }
-            if matches!(cli.cmd, Cmd::Upgrade) && crate::home::is_own(&root) {
+            if matches!(cli.cmd, Cmd::Upgrade { .. }) && crate::home::is_own(&root) {
                 crate::home::setup(&root)?;
             }
-            if !matches!(cli.cmd, Cmd::Upgrade) && !crate::home::is_own(&root) {
+            if !matches!(cli.cmd, Cmd::Upgrade { .. }) && !crate::home::is_own(&root) {
                 clone = Some((repo::head(&root), root));
             }
         }
@@ -964,7 +964,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 bail!("the books hold a change abo did not make");
             }
             // What holds undo up is said here too: check and undo agree.
-            let undo = s.git_holds_undo_up()?.map(|p| p.to_string()).into_iter().chain(exchange_notes(&s)).reduce(|a, b| format!("{a}\n{b}"));
+            let undo = s.git_holds_undo_up()?.map(|p| p.to_string());
             // The hand journal's entries, each with its command: no problem.
             let hand: Vec<String> = match s.hand() {
                 Ok(es) => es.into_iter().map(|e| e.said).collect(),
@@ -984,8 +984,8 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Upgrade => {
-            let (commit, said) = crate::upgrade::upgrade(&here)?;
+        Cmd::Upgrade { change_closed } => {
+            let (commit, said) = crate::upgrade::upgrade(&here, change_closed)?;
             emit(cli.json, &serde_json::json!({ "commit": commit, "said": said }), || {
                 let more: String = said.iter().map(|l| format!("\n{l}")).collect();
                 format!("Gave the books a log, abo.log, from what the abo before it kept. Committed {commit}.{more}")
@@ -1087,7 +1087,7 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     // The entries it made: the first as `entry`, as a change of one says it.
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
-    let warnings = commit.as_ref().map(|_| cautions(&s.books, ops, entries.last().copied())).unwrap_or_default();
+    let warnings = commit.as_ref().map(|_| s.books.cautions(entries.last().copied())).unwrap_or_default();
     let r = serde_json::json!({ "commit": commit, "entry": entries.first(), "entries": entries, "what": what, "warnings": warnings });
     let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
     emit(json, &r, || match &commit {
@@ -1177,16 +1177,6 @@ fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
     said.concat()
 }
 
-/// What to warn of after `ops` (Books::cautions): the key they set, and
-/// the last entry they booked.
-fn cautions(b: &model::Books, ops: &[&Op], entry: Option<usize>) -> Vec<String> {
-    let key = ops.iter().find_map(|op| match op {
-        Op::ConfigSet { key, .. } | Op::ConfigUnset { key } => Some(key.as_str()),
-        _ => None,
-    });
-    b.cautions(key, entry)
-}
-
 /// Make a change, and say what it made.
 /// A PDF given with an invoice written elsewhere, or its credit note: its
 /// hash and extension, for the operation, and the file as it is filed,
@@ -1208,73 +1198,40 @@ pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: 
     let what = what.as_str();
     let entry = (s.books.entries.len() > before).then_some(s.books.entries.len());
     let description = entry.map(|id| s.books.entries[id - 1].description.clone());
-    let warnings = commit.as_ref().map(|_| cautions(&s.books, &[op], entry)).unwrap_or_default();
+    let warnings = commit.as_ref().map(|_| s.books.cautions(entry)).unwrap_or_default();
     let r = serde_json::json!({ "commit": commit, "entry": entry, "what": what, "warnings": warnings });
     let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
     emit(json, &r, || match (&commit, entry, description) {
         (None, ..) => "Nothing to change: the books say that already.".to_string(),
         // What moves money is said with its amount, as the log says it.
         (Some(c), Some(id), Some(_)) if matches!(op, Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }) => format!("{}: entry {id}.{}{}{warned}\nCommitted {c}.", past(what), exchanged(&s.books, id), filled(&s.books, &[op], before)),
-        (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{warned}\nCommitted {c}.", filled(&s.books, &[op], before)),
+        (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{}{warned}\nCommitted {c}.", exchanged(&s.books, id), filled(&s.books, &[op], before)),
         (Some(c), ..) => format!("{}.{warned} Committed {c}.", past(what)),
     })?;
     still_after(s);
     Ok(())
 }
 
-/// Exchange gains and losses payments booked before abo booked them, each
-/// said with the commands that book it: its payments taken back, and paid
-/// again, at what they cost.
-fn exchange_notes(s: &Store) -> Vec<String> {
-    let b = &s.books;
-    b.exchange_unbooked()
-        .into_iter()
-        .map(|(debt, pays, took, difference)| {
-            let what = if difference.quantity > rust_decimal::Decimal::ZERO { "loss" } else { "gain" };
-            let id = b.number_text(debt).unwrap_or_else(|| debt.to_string());
-            let reverts = pays.iter().map(|(p, ..)| vec!["revert".to_string(), p.to_string()]);
-            let again = pays.iter().map(|(_, a, k, from)| ["pay", &id, "--amount", &a.quantity.to_string(), "--cost", &format!("{} {}", k.quantity, k.commodity), "--from", from].iter().map(|w| w.to_string()).collect());
-            let all: Vec<Vec<String>> = reverts.chain(again).collect();
-            // Tried, as whatever else is offered: a period closed, say, takes none.
-            let books = match tried(s, &all) {
-                Some(v) if v.is_empty() => format!(" To book it: {}.", super::offer::said(&all, &[])),
-                _ => String::new(),
-            };
-            format!(
-                "Note: {} was paid at {} {} where its share of what it was booked at is {} {}: an exchange {what} of {} {}, booked nowhere.{books}",
-                model::name(b, debt),
-                took.quantity,
-                took.commodity,
-                took.quantity + difference.quantity * b.debt(debt).map_or(rust_decimal::Decimal::ONE, |d| d.sign),
-                took.commodity,
-                difference.quantity.abs(),
-                difference.commodity
-            )
-        })
-        .collect()
-}
-
-/// What a payment booked as an exchange gain or loss, said: it cost more,
-/// or less, than its debt was booked at; or brought in less, or more. A
-/// reversal takes it back; one that makes a part stand again books it as
-/// the part does.
+/// What entry `id` booked as an exchange gain or loss, said: a payment that
+/// cost more, or less, than its debt was booked at, or brought in less, or
+/// more; a reversal that takes one back; or any other entry.
 fn exchanged(b: &model::Books, id: usize) -> String {
-    let e = &b.entries[id - 1];
-    let of = match model::remakes(b, id).map_or(&e.kind, |a| &b.entries[a - 1].kind) {
-        model::Kind::Payment { of, .. } => Some(*of),
+    let nought = rust_decimal::Decimal::ZERO;
+    let of = match b.entries[id - 1].kind {
+        model::Kind::Payment { of, .. } => b.debt(of),
         _ => None,
     };
-    let invoice = of.and_then(|d| b.debt(d)).is_some_and(|d| d.sign > rust_decimal::Decimal::ZERO);
     b.postings(id)
         .iter()
-        .filter(|p| p.account == model::EXCHANGE_LOSSES || p.account == model::EXCHANGE_GAINS)
+        .filter(|p| model::exchange(b, &p.account))
         .map(|p| {
-            let loss = p.account == model::EXCHANGE_LOSSES;
+            let loss = b.base_of(&p.account) == model::EXCHANGE_LOSSES;
             let (what, q, c) = (if loss { "loss" } else { "gain" }, p.amount.quantity.abs(), &p.amount.commodity);
-            match (of, invoice, loss) {
-                (None, ..) => format!("\nIt takes back an exchange {what} of {q} {c}, booked to {}.", p.account),
-                (_, true, _) => format!("\nIt brings in {q} {c} {} than its debt was booked at: an exchange {what}, booked to {}.", if loss { "less" } else { "more" }, p.account),
-                (_, false, _) => format!("\nIt cost {q} {c} {} than its debt was booked at: an exchange {what}, booked to {}.", if loss { "more" } else { "less" }, p.account),
+            let side = |d: &model::Debt| if d.sign > nought { ("brings in", if loss { "less" } else { "more" }) } else { ("costs", if loss { "more" } else { "less" }) };
+            match &of {
+                _ if loss != (p.amount.quantity > nought) => format!("\nIt takes back an exchange {what} of {q} {c}, booked to {}.", p.account),
+                Some(d) => format!("\nIt {} {q} {c} {} than its debt was booked at: an exchange {what}, booked to {}.", side(d).0, side(d).1, p.account),
+                None => format!("\nIt realises an exchange {what} of {q} {c}, booked to {}.", p.account),
             }
         })
         .collect()
@@ -1474,7 +1431,7 @@ pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Vi
         let run = |words: &Vec<String>| -> Option<Result<()>> {
             let cli = super::parsed(words).ok()?;
             // Those make no change of these books' log.
-            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Upgrade | Cmd::Receive { .. }) {
+            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Upgrade { .. } | Cmd::Receive { .. }) {
                 return None;
             }
             Some(act(cli, s.root.clone()))

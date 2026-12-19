@@ -55,8 +55,6 @@ pub enum Subject {
     Written(Vec<String>),
     /// A document not filed, or filed as another entry's.
     Unfiled,
-    /// A period closed, which is reopened first.
-    Closed,
     /// An id no bill or invoice has.
     NoDebt,
     /// An account entries post to, which is why it stays.
@@ -99,6 +97,7 @@ pub fn rule(code: &str) -> &'static str {
         "I-D1" => "dates in the years 1 to 9999",
         "I-E0" => "a description, one hledger reads as written",
         "I-E1" => "an entry balances",
+        "I-E5" => "what is held is of one sign, and worth nothing once it is nought",
         "I-E2" => "what something cost is in another commodity than it, and of the same sign",
         "I-E3" => "an entry refers only to entries before it, a payment to an earlier bill or invoice",
         "I-E4" => "an invoice's income and VAT are in the company's currency",
@@ -265,12 +264,6 @@ fn numbers(m: &Books) -> Vec<Decimal> {
     let mut v = vec![];
     for e in &m.entries {
         match &e.kind {
-            Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. } | Kind::External(ps, _) => {
-                for p in ps {
-                    v.push(p.amount.quantity);
-                    v.extend(p.cost.as_ref().map(|c| c.quantity));
-                }
-            }
             Kind::Invoice { content, .. } => {
                 for l in &content.lines {
                     v.extend([l.quantity, l.unit_price]);
@@ -280,7 +273,12 @@ fn numbers(m: &Books) -> Vec<Decimal> {
                 }
                 v.extend(content.home.as_ref().map(|h| h.price.quantity));
             }
-            Kind::CreditNote { .. } | Kind::Reversal { .. } | Kind::Gone => {}
+            k => {
+                for p in k.postings() {
+                    v.push(p.amount.quantity);
+                    v.extend(p.cost.as_ref().map(|c| c.quantity));
+                }
+            }
         }
     }
     v.extend(m.prices.values().map(|p| p.quantity));
@@ -556,58 +554,20 @@ pub fn check(m: &Books) -> Vec<Violation> {
             no!(@of Subject::Entry(id), "I-E0", "entry {id}'s description {:?} cannot be written on its date line", e.description);
         }
         let ps = m.postings(id);
-        // What abo works out as a share of a cost the debt booked: a payment's
-        // or write-off's part of the debt, and a credit's part of the debt's
-        // VAT, each of which may be nought, the parts before having taken it
-        // all; and what its reversal, or a reversal of that, gives back. Each
-        // is on an account the debt posted to, in the commodity it posted, at
-        // a cost in the commodity the debt was booked at.
-        let mut taken = id;
-        while let Some(Kind::Reversal { of, .. }) = m.entry(taken).map(|e| &e.kind) {
-            if *of >= taken {
-                break;
-            }
-            taken = *of;
-        }
-        // A cost typed, a payment's of a debt booked at none, is not one.
-        let (shared, whole): (Vec<Posting>, Option<Commodity>) = match m.entry(taken).map(|e| &e.kind) {
-            Some(Kind::Payment { of, .. }) => match super::ops::booked_whole(m, *of) {
-                Some((_, k)) => (m.postings(*of), Some(k.commodity)),
-                None => (vec![], None),
-            },
-            _ => (vec![], None),
-        };
+        let home = &m.config.company.currency;
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
         for p in &ps {
             let a = p.cost.as_ref().unwrap_or(&p.amount);
             *sums.entry(&a.commodity).or_default() += a.quantity;
-            if let Some(c) = &p.cost {
-                let share = c.quantity.is_zero()
-                    && !p.amount.quantity.is_zero()
-                    && whole.as_ref() == Some(&c.commodity)
-                    && shared.iter().any(|q| m.base_of(&q.account) == m.base_of(&p.account) && q.amount.commodity == p.amount.commodity);
-                let same_sign = (c.quantity > Decimal::ZERO && p.amount.quantity > Decimal::ZERO)
-                    || (c.quantity < Decimal::ZERO && p.amount.quantity < Decimal::ZERO)
-                    || share;
-                if c.commodity == p.amount.commodity || !same_sign {
-                    no!(@of Subject::Entry(id), "I-E2", "entry {id}: a cost is in another commodity, with the amount's sign");
-                }
+            // A worth may be nought, a share of a worth too small for a cent.
+            let signed = |k: &Amount| k.quantity.is_zero() && k.commodity == *home || !p.amount.quantity.is_zero() && k.quantity.is_sign_negative() == p.amount.quantity.is_sign_negative();
+            if p.cost.as_ref().is_some_and(|k| k.commodity == p.amount.commodity || !signed(k)) {
+                no!(@of Subject::Entry(id), "I-E2", "entry {id}: a cost is in another commodity, with the amount's sign");
             }
         }
-        // What a payment from money (N4) was given as paid, where it takes
-        // its part off the debt at a cost: a cost typed, never nought,
-        // whatever share of the debt's cost the part takes (I-E2).
-        if let Some(d) = match &e.kind {
-            Kind::Payment { of, .. } => m.debt(*of),
-            _ => None,
-        } {
-            let money = !m.writes_off(id);
-            if let Some(c) = ps.iter().find(|p| p.account == d.account).and_then(|p| p.cost.as_ref()) {
-                let paid = |p: &&Posting| p.account != d.account && p.cost.is_none() && p.amount.commodity == c.commodity && !super::ops::exchange(m, &p.account);
-                if money && ps.iter().filter(paid).map(|p| p.amount.quantity).sum::<Decimal>().is_zero() {
-                    no!(@of Subject::Entry(id), "I-E2", "entry {id}: what was paid is nought");
-                }
-            }
+        // What a payment from money (N4) was given as paid is never nought.
+        if matches!(e.kind, Kind::Payment { .. }) && !m.writes_off(id) && ps.get(1).is_some_and(|p| p.amount.quantity.is_zero()) && !ps[0].amount.quantity.is_zero() {
+            no!(@of Subject::Entry(id), "I-E2", "entry {id}: what was paid is nought");
         }
         if ps.len() < 2 {
             no!(@of Subject::Entry(id), "I-E1", "entry {id} does not balance: it has fewer than two postings");
@@ -621,7 +581,6 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
         // An invoice in another commodity is booked at its price in the
         // company's currency: its income and VAT are in it.
-        let home = &m.config.company.currency;
         let invoiced = matches!(e.kind, Kind::Invoice { .. } | Kind::CreditNote { .. } | Kind::External(..));
         if let Some(p) = ps.iter().find(|p| invoiced && !matches!(class(&p.account), "Assets") && p.amount.commodity != *home) {
             no!(@of Subject::Entry(id), "I-E4", "{} posts {} {} to {}; an invoice's income and VAT are in the company currency, {home}", super::explain::name(m, id), p.amount.quantity, p.amount.commodity, p.account);
@@ -632,6 +591,10 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 _ => no!(@of Subject::Entry(id), "I-E3", "entry {id} names {of}, which is not an earlier entry dated on or before it"),
             }
         }
+    }
+
+    for ((a, c, _), why) in m.holdings.amiss() {
+        no!(@of Subject::Account(a.clone()), "I-E5", "what {a} holds of {c} {why}");
     }
 
     // 3.3 Bills.
@@ -725,7 +688,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
                     no!(@of Subject::Entry(id), "I-I1", "invoice {id} {why}");
                 }
             }
-            Kind::CreditNote { of, note, pdf } => {
+            Kind::CreditNote { of, note, pdf, .. } => {
                 if !matches!(m.entry(*of), Some(Entry { kind: Kind::Invoice { .. }, .. })) {
                     no!("I-I1", "credit note {id} is not of an invoice");
                 } else if !lines_ok(note) {
@@ -758,7 +721,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 }
                 Some(&more.number)
             }
-            Kind::Reversal { of, number: Some(n) } => {
+            Kind::Reversal { of, number: Some(n), .. } => {
                 match m.entry(*of).map(|e| &e.kind) {
                     Some(Kind::External(_, more)) if fold(&more.number) == fold(n) => {
                         no!(@of Subject::Entry(id), "I-I6", "reversal {id}'s credit note prints the number of {}, which it reverses", super::explain::name(m, *of));

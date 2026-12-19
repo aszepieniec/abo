@@ -2,9 +2,10 @@
 //! once, on the books before the entry (FOUNDATION.md, 1). Nothing booked,
 //! set or declared later is an argument here, so nothing later changes it.
 
-use super::{round, Account, Commodity, CostMethod, Date, EntryId};
+use super::{check::BOUND, class, ops, round, Account, Amount, Books, Commodity, CostMethod, Date, EntryId, Kind, Posting};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Part of what is held, or owed: both numbers of one sign.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +70,14 @@ fn upto(a: Decimal, b: Decimal) -> Decimal {
     if a.is_sign_negative() { -a.abs().min(b.abs()) } else { a.abs().min(b.abs()) }
 }
 
+/// `a` times `k`, no further from nought than the bound, which refuses it
+/// there (I-K3): a price may be as large as what it is multiplied with.
+fn product(a: Decimal, k: Decimal) -> Decimal {
+    let bound = Decimal::from(BOUND);
+    let past = if a.is_sign_negative() == k.is_sign_negative() { bound } else { -bound };
+    a.checked_mul(k).map_or(past, |w| w.clamp(-bound, bound))
+}
+
 impl Lot {
     /// `q` of it taken out, with its share of the worth: all of that where
     /// nothing is left.
@@ -115,6 +124,29 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lo
 }
 
 impl Holdings {
+    /// Holdings whose lots are not of one sign, or of nought (I-E5).
+    pub(super) fn amiss(&self) -> Vec<(&Key, &'static str)> {
+        let mixed = |l: &[(LotId, Lot)]| l.iter().any(|x| x.1.quantity.is_zero() || x.1.quantity.is_sign_negative() != l[0].1.quantity.is_sign_negative());
+        self.0.iter().filter(|(_, l)| mixed(l)).map(|(k, _)| (k, "has lots on both sides of nought")).collect()
+    }
+
+    /// What an entry settled before took of this holding, and put in it.
+    fn moved(&mut self, key: Key, id: EntryId, n: usize, s: &Settled) {
+        let lots = self.0.entry(key.clone()).or_default();
+        for (of, t) in &s.took {
+            if let Some((_, l)) = lots.iter_mut().find(|(i, _)| i == of) {
+                l.quantity -= t.quantity;
+                l.worth -= t.worth;
+            }
+        }
+        lots.retain(|l| !l.1.quantity.is_zero());
+        lots.extend(s.put.iter().enumerate().map(|(i, l)| ((id, n, i), *l)));
+        lots.sort_by_key(|(id, l)| (l.day, *id));
+        if lots.is_empty() {
+            self.0.remove(&key);
+        }
+    }
+
     /// What each posting of an entry is worth, and the amount of its
     /// exchange posting, nought where it has none; the lots taken and put
     /// here. Or the commodity whose price is wanted, and nothing changed.
@@ -173,9 +205,9 @@ impl Holdings {
                 if !p.quantity.is_zero() {
                     let k = price(&g.commodity).ok_or_else(|| g.commodity.clone())?;
                     let sum = priced.entry(&g.commodity).or_default();
-                    let before = round(*sum * k, on.places);
+                    let before = round(product(*sum, k), on.places);
                     *sum += p.quantity;
-                    s.put.push(Lot { day: on.day, quantity: p.quantity, worth: round(*sum * k, on.places) - before });
+                    s.put.push(Lot { day: on.day, quantity: p.quantity, worth: round(product(*sum, k), on.places) - before });
                 }
             }
             s.worth += s.put.iter().map(|l| l.worth).sum::<Decimal>();
@@ -198,6 +230,200 @@ impl Holdings {
 /// Whether `q` is above nought.
 fn left_of(q: Decimal) -> bool {
     q.is_sign_positive()
+}
+
+impl Books {
+    /// The debt entry `id` is, or is on: what it pays or credits, or what
+    /// the entry it reverses is on.
+    pub fn debt_of(&self, mut id: EntryId) -> Option<EntryId> {
+        loop {
+            match self.entry(id)?.kind {
+                Kind::Bill(..) | Kind::Invoice { .. } | Kind::External(..) => return Some(id),
+                Kind::Payment { of, .. } | Kind::CreditNote { of, .. } => return Some(of),
+                Kind::Reversal { of, .. } if of < id => id = of,
+                _ => return None,
+            }
+        }
+    }
+
+    /// The holding that posting `p` of entry `id` moves: of an asset or a
+    /// liability in another commodity than the company's; of a debt, its own.
+    fn holding(&self, id: EntryId, p: &Posting) -> Option<Key> {
+        if p.amount.commodity == self.config.company.currency || !["Assets", "Liabilities"].contains(&class(&p.account)) {
+            return None;
+        }
+        let on = |d: &EntryId| self.debt(*d).is_some_and(|x| x.account == p.account && x.owed.commodity == p.amount.commodity);
+        Some((p.account.clone(), p.amount.commodity.clone(), self.debt_of(id).filter(on)))
+    }
+
+    /// Posting `n` of entry `id`, as it was settled: one whose lots are not
+    /// kept (`Entry::lots`) put in one, all of it, on its day.
+    fn settled(&self, id: EntryId, n: usize, p: &Posting) -> Settled {
+        let Some(e) = self.entry(id) else { return Settled::default() };
+        e.lots.get(&n).cloned().unwrap_or_else(|| {
+            let worth = p.worth();
+            let put = if p.amount.quantity.is_zero() { vec![] } else { vec![Lot { day: e.date, quantity: p.amount.quantity, worth }] };
+            Settled { worth, took: vec![], put }
+        })
+    }
+
+    /// What is held, from what each entry took and put.
+    pub(super) fn hold(&mut self) {
+        let mut held = Holdings::default();
+        for id in 1..=self.entries.len() {
+            for (n, p) in self.postings(id).iter().enumerate() {
+                if let Some(k) = self.holding(id, p) {
+                    held.moved(k, id, n, &self.settled(id, n, p));
+                }
+            }
+        }
+        self.holdings = held.into();
+    }
+
+    /// Whether `ps` balance as typed (N17): for each commodity, the amounts
+    /// without a cost and the costs of the others come to nought, each cost
+    /// in another commodity than its amount, and of its sign.
+    pub(super) fn balances_typed(ps: &[Posting]) -> bool {
+        let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
+        let right = ps.iter().all(|p| {
+            let a = p.cost.as_ref().unwrap_or(&p.amount);
+            let within = p.amount.quantity.abs() < Decimal::from(BOUND) && a.quantity.abs() < Decimal::from(BOUND);
+            if within {
+                *sums.entry(&a.commodity).or_default() += a.quantity;
+            }
+            let signed = |k: &Amount| k.commodity != p.amount.commodity && !k.quantity.is_zero() && !p.amount.quantity.is_zero() && k.quantity.is_sign_negative() == p.amount.quantity.is_sign_negative();
+            within && p.cost.as_ref().is_none_or(signed)
+        });
+        right && ps.len() > 1 && sums.values().all(Decimal::is_zero)
+    }
+
+    /// Entry `id`, the last, as typed: each posting's worth settled, and its
+    /// exchange posting added, or, `rest`, added to that posting. Left as
+    /// typed where it does not balance so (N17) or a price is wanted (N14),
+    /// which refuse it.
+    pub(super) fn settle(&mut self, id: EntryId, rest: Option<usize>) {
+        self.settle_as(id, rest, false);
+    }
+
+    /// `settle`, of an entry an abo before the log booked (§9): it declares
+    /// no price, and an amount nothing says the worth of is worth what the
+    /// entry's other postings leave, or nought. Whether it has one.
+    pub(crate) fn settle_kept(&mut self, id: EntryId) -> bool {
+        self.settle_as(id, None, true)
+    }
+
+    fn settle_as(&mut self, id: EntryId, rest: Option<usize>, kept: bool) -> bool {
+        let Some(e) = self.entry(id) else { return false };
+        let (day, home) = (e.date, self.config.company.currency.clone());
+        let back = e.kind.reverses().filter(|of| *of < id);
+        let on = On { id, day, undoes: e.kind.names(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
+        let issued = matches!(e.kind, Kind::Invoice { .. });
+        let mut ps = self.postings(id);
+        if back.is_none() && rest.is_none() && !kept && !Books::balances_typed(&ps) {
+            return false;
+        }
+        // Of each commodity on one side of a cost typed, how much, and what
+        // the other side says it is worth.
+        type Sums = BTreeMap<Commodity, (Decimal, Decimal)>;
+        let add = |to: &mut Sums, a: &Amount, w: Decimal| {
+            let s = to.entry(a.commodity.clone()).or_default();
+            *s = (s.0 + a.quantity.abs(), s.1 + w.abs());
+        };
+        let typed: Vec<(Amount, Amount)> = ps.iter().filter(|_| back.is_none()).filter_map(|p| Some((p.amount.clone(), p.cost.clone()?))).collect();
+        // The first price (§2.2): of one exchanged against the company's
+        // currency, what one cost.
+        let mut first = Sums::new();
+        for (a, k) in &typed {
+            match () {
+                _ if k.commodity == home => add(&mut first, a, k.quantity),
+                _ if a.commodity == home => add(&mut first, k, a.quantity),
+                _ => {}
+            }
+        }
+        for (c, (q, w)) in first.into_iter().filter(|_| !kept) {
+            let one = round(w / q, 8);
+            if self.commodities.contains_key(&c) && self.rate(&c, day).is_none() && !self.prices.contains_key(&(c.clone(), day)) && one > Decimal::ZERO && one < Decimal::from(BOUND) {
+                self.prices.insert((c, day), Amount { quantity: one, commodity: home.clone() });
+            }
+        }
+        // What was exchanged is worth one thing, whichever side its cost was
+        // typed on: what is in the company's currency of the two; else the
+        // cost at its price, else the amount at its own.
+        let at_price = |a: &Amount| if a.commodity == home { Some(a.quantity) } else { self.rate(&a.commodity, day).map(|k| round(product(a.quantity, k), on.places)) };
+        let value = |a: &Amount, k: &Amount| Some(a.quantity).filter(|_| a.commodity == home).or_else(|| at_price(k)).or_else(|| at_price(a));
+        let mut other = Sums::new();
+        for (a, k) in typed.iter().filter(|(_, k)| k.commodity != home) {
+            if let Some(w) = value(a, k) {
+                add(&mut other, k, w);
+            }
+        }
+        let given: Vec<Given> = ps
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let parts = match back {
+                    Some(of) if p.amount.commodity != home => opposite(&self.settled(of, n, &p.negated())),
+                    _ => {
+                        vec![Part { day, quantity: p.amount.quantity, worth: p.cost.as_ref().and_then(|k| value(&p.amount, k)) }]
+                    }
+                };
+                Given { commodity: p.amount.commodity.clone(), holding: self.holding(id, p), parts }
+            })
+            .collect();
+        let mut held = std::mem::take(&mut self.holdings);
+        let mut unknown: BTreeMap<Commodity, Decimal> = BTreeMap::new();
+        let settled = loop {
+            let price = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day)).or_else(|| unknown.get(c).copied());
+            let was = (kept && unknown.is_empty()).then(|| held.clone());
+            let r = match given.iter().any(|g| g.holding.is_some()) {
+                true => Arc::make_mut(&mut held).settle(&given, &on, price),
+                false => Holdings::default().settle(&given, &on, price),
+            };
+            let Err(c) = r else { break r };
+            if !kept {
+                break Err(c);
+            }
+            // At nought, what its others leave; then at that.
+            held = was.unwrap_or(held);
+            unknown.insert(c.clone(), Decimal::ZERO);
+            let nought = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day)).or(Some(Decimal::ZERO));
+            if let Ok((s, left)) = Holdings::clone(&held).settle(&given, &on, nought) {
+                let new: Decimal = given.iter().zip(&s).filter(|(g, _)| g.commodity == c).flat_map(|(_, s)| &s.put).map(|l| l.quantity).sum();
+                if !new.is_zero() && left.is_sign_negative() == new.is_sign_negative() {
+                    unknown.insert(c, left / new);
+                }
+            }
+        };
+        self.holdings = held;
+        let Ok((settled, exchange)) = settled else { return false };
+        let mut lots = BTreeMap::new();
+        for (n, (p, s)) in ps.iter_mut().zip(settled).enumerate() {
+            let foreign = p.amount.commodity != home && !p.amount.quantity.is_zero();
+            p.cost = foreign.then(|| Amount { quantity: s.worth, commodity: home.clone() });
+            let itself = s.took.is_empty() && matches!(s.put[..], [l] if l.day == day);
+            if foreign && !itself && given[n].holding.is_some() {
+                lots.insert(n, s);
+            }
+        }
+        match rest {
+            Some(n) => ps[n].amount.quantity += exchange,
+            None if exchange.is_zero() => {}
+            None => {
+                let to = ops::suffixed_on(self, if exchange > Decimal::ZERO { ops::EXCHANGE_LOSSES } else { ops::EXCHANGE_GAINS }, &home, Some(day));
+                self.accounts.insert(to.clone());
+                ps.push(Posting::new(&to, exchange, &home));
+            }
+        }
+        // An invoice's postings follow from what it says (§2.4).
+        if !issued {
+            let e = Arc::make_mut(&mut self.entries[id - 1]);
+            e.lots = lots;
+            if let Some(own) = e.kind.postings_mut() {
+                *own = ps;
+            }
+        }
+        !unknown.is_empty()
+    }
 }
 
 /// The parts of the opposite of a posting of `quantity`, settled as `was`:

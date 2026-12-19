@@ -16,7 +16,6 @@ mod check;
 mod explain;
 mod ops;
 mod text;
-#[allow(dead_code)] // ponytail: not read yet; the postings take their worth from it next (FOUNDATION.md, 1)
 mod worth;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tests;
@@ -25,7 +24,7 @@ pub use answer::hidden;
 pub use check::{account_canonical, account_ok, canonical_account, check, commodity_ok, rule, option_problem, Subject, Violation};
 pub use explain::{explain, name, near};
 pub(crate) use explain::shown;
-pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, remakes, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
+pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
 pub use text::{parse, render, render_signed, Files, TAGS};
 
 pub use jiff::civil::Date;
@@ -71,6 +70,9 @@ pub struct Books {
     /// Accounts moved, still declared where entries name them, each with
     /// the one it was moved to: nothing new is booked to them (N15).
     pub moved: BTreeMap<Account, Account>,
+    /// The lots of what is held and owed in other commodities than the
+    /// company's: what the entries took and put (§2.3).
+    pub holdings: std::sync::Arc<worth::Holdings>,
 }
 
 /// What someone said of a bill or an invoice: written under its entry,
@@ -223,13 +225,19 @@ pub struct Entry {
     pub date: Date,
     pub description: String,
     pub kind: Kind,
+    /// Of its postings to what is held or owed in another commodity, by
+    /// their places, the lots each took and put: not of one that put in all
+    /// of itself on its day, and took none.
+    pub lots: BTreeMap<usize, worth::Settled>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Posting {
     pub account: Account,
     pub amount: Amount,
-    /// What the whole amount was exchanged for, in another commodity.
+    /// Of an amount in another commodity than the company's, what it is
+    /// worth in the company's, settled when it is booked (§2.3); in an
+    /// operation, what was typed: what the whole of it was exchanged for.
     pub cost: Option<Amount>,
 }
 
@@ -245,12 +253,12 @@ pub enum Kind {
     /// An invoice abo issued, and its PDF's hash (a check). A debt.
     Invoice { content: Box<Content>, pdf: Hash },
     /// Cancels invoice `of` in full: its postings negated.
-    CreditNote { of: EntryId, note: String, pdf: Hash },
+    CreditNote { of: EntryId, note: String, pdf: Hash, postings: Vec<Posting> },
     /// Takes something off debt `of`.
     Payment { of: EntryId, postings: Vec<Posting> },
     /// The opposite of `of`. Of an external invoice, the credit note that
     /// corrects it, by the number that note prints, if it has one.
-    Reversal { of: EntryId, number: Option<String> },
+    Reversal { of: EntryId, number: Option<String>, postings: Vec<Posting> },
     /// An invoice the company wrote itself, elsewhere, and issued without
     /// abo: its postings as written, and what it prints besides. A debt.
     External(Vec<Posting>, ExternalMore),
@@ -443,23 +451,6 @@ pub struct Company {
     /// (MODEL.md §7.5).
     #[serde(default, skip_serializing_if = "is_default")]
     pub cost_method: CostMethod,
-}
-
-/// What exchanges came to, by `Books::exchanged`.
-pub struct Exchanged {
-    /// Gained, realised in the period asked.
-    pub gain: Decimal,
-    /// What is held, in each commodity not the company's, on each side
-    /// (Books::side): lots of how much, and what they cost.
-    pub lots: BTreeMap<(Commodity, usize), std::collections::VecDeque<(Decimal, Decimal)>>,
-    /// Income, expenses and equity booked with no price by their day: in
-    /// the company's currency, what was given for them cost.
-    pub costed: BTreeMap<PostingRef, Decimal>,
-    /// Of `lots`, those taken in with no cost known, nor anything given for
-    /// them: left in their own commodity, as hledger leaves them.
-    // ponytail: by commodity and side, not by lot; a lot's own mark if one
-    // known and one not are held together.
-    pub unvalued: BTreeSet<(Commodity, usize)>,
 }
 
 /// Of a commodity taken in at different costs, which is given out first:
@@ -798,7 +789,12 @@ impl Posting {
         Posting { account: account.into(), amount: Amount { quantity, commodity: commodity.into() }, cost: None }
     }
 
-    fn negated(&self) -> Posting {
+    /// In the company's currency: its amount in it, else its worth.
+    pub fn worth(&self) -> Decimal {
+        self.cost.as_ref().unwrap_or(&self.amount).quantity
+    }
+
+    pub(crate) fn negated(&self) -> Posting {
         let neg = |a: &Amount| Amount { quantity: -a.quantity, commodity: a.commodity.clone() };
         Posting { account: self.account.clone(), amount: neg(&self.amount), cost: self.cost.as_ref().map(neg) }
     }
@@ -807,11 +803,28 @@ impl Posting {
 impl Entry {
     /// A gap: an id given and taken back.
     pub fn gone() -> Entry {
-        Entry { date: jiff::civil::date(1, 1, 1), description: String::new(), kind: Kind::Gone }
+        Entry { date: jiff::civil::date(1, 1, 1), description: String::new(), kind: Kind::Gone, lots: BTreeMap::new() }
     }
 }
 
 impl Kind {
+    /// Its own postings: none of an invoice, whose follow from what it says.
+    pub fn postings(&self) -> &[Posting] {
+        match self {
+            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::External(p, _) => p,
+            Kind::Payment { postings, .. } | Kind::CreditNote { postings, .. } | Kind::Reversal { postings, .. } => postings,
+            Kind::Invoice { .. } | Kind::Gone => &[],
+        }
+    }
+
+    pub(crate) fn postings_mut(&mut self) -> Option<&mut Vec<Posting>> {
+        match self {
+            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::External(p, _) => Some(p),
+            Kind::Payment { postings, .. } | Kind::CreditNote { postings, .. } | Kind::Reversal { postings, .. } => Some(postings),
+            Kind::Invoice { .. } | Kind::Gone => None,
+        }
+    }
+
     /// The entry this one names.
     pub fn names(&self) -> Option<EntryId> {
         match self {
@@ -948,6 +961,7 @@ impl Books {
             agreements: BTreeMap::new(),
             comments: BTreeMap::new(),
             moved: BTreeMap::new(),
+            holdings: Default::default(),
         }
     }
 
@@ -1042,48 +1056,8 @@ impl Books {
     pub fn postings(&self, id: EntryId) -> Vec<Posting> {
         let Some(e) = self.entry(id) else { return vec![] };
         match &e.kind {
-            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::Payment { postings: p, .. } | Kind::External(p, _) => p.clone(),
             Kind::Invoice { content, .. } => self.invoice_postings(content),
-            Kind::CreditNote { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).map(|p| Posting { account: self.credited_to(id, e.date, &p), ..p }).collect(),
-            Kind::Reversal { of, .. } if *of < id => ops::remade(self, id).unwrap_or_else(|| self.postings(*of).iter().map(Posting::negated).collect()),
-            _ => vec![],
-        }
-    }
-
-    /// Where credit note `id`, dated `date`, books `p`, its invoice's
-    /// posting negated (§2.4, N12): to its account in its commodity,
-    /// `Liabilities:VAT:Output:EUR`, where the account it names holds
-    /// another commodity on that day or a later one, by the entries before
-    /// the credit note; to the account itself otherwise. Of the entries
-    /// before it alone, and of no declaration, so that what it booked does
-    /// not change after. An earlier credit note counts as its invoice's
-    /// postings negated: it posts income and VAT in the company's currency
-    /// alone (I-E4), as this one does, and where it books that is no other
-    /// commodity.
-    fn credited_to(&self, id: EntryId, date: Date, p: &Posting) -> Account {
-        let (a, c) = (&p.account, &p.amount.commodity);
-        if a.ends_with(&format!(":{c}")) || !self.is_commodity(c) {
-            return a.clone();
-        }
-        let mut on: Vec<(Date, Posting)> = vec![];
-        for j in 1..id {
-            let Some(e) = self.entry(j) else { continue };
-            let ps = match &e.kind {
-                Kind::CreditNote { of, .. } if *of < j => self.postings(*of).iter().map(Posting::negated).collect(),
-                _ => self.postings(j),
-            };
-            on.extend(ps.into_iter().filter(|q| q.account == *a).map(|q| (e.date, q)));
-        }
-        let other = |upto: Date| {
-            let mut held: BTreeMap<&str, Decimal> = BTreeMap::new();
-            for (_, q) in on.iter().filter(|(d, _)| *d <= upto) {
-                *held.entry(q.amount.commodity.as_str()).or_default() += q.amount.quantity;
-            }
-            held.iter().any(|(k, q)| *k != c && !q.is_zero())
-        };
-        match other(date) || on.iter().filter(|(d, _)| *d > date).any(|(d, _)| other(*d)) {
-            true => format!("{a}:{c}"),
-            false => a.clone(),
+            k => k.postings().to_vec(),
         }
     }
 
@@ -1340,465 +1314,6 @@ impl Books {
         at
     }
 
-    /// `p`, booked on `d`, in the company's currency: as it is, in it; at
-    /// what it cost, in it; or at the price of its commodity on its day, the
-    /// latest by then. None with no price by then: a price set later is
-    /// not one it was booked at (Books::exchanged then costs it).
-    pub fn worth(&self, p: &Posting, d: Date) -> Option<Decimal> {
-        let home = &self.config.company.currency;
-        let near = |c: &str, q: Decimal| self.rate(c, d).and_then(|r| times(q, r));
-        match &p.cost {
-            _ if p.amount.commodity == *home => Some(p.amount.quantity),
-            Some(k) => near(&k.commodity, k.quantity),
-            None => near(&p.amount.commodity, p.amount.quantity),
-        }
-    }
-
-    /// What exchanges gained, in the company's currency, realised by those
-    /// dated `from` through `to`: of a commodity given out, what it fetched
-    /// less what it cost, by `company.cost_method`; a loss below nought.
-    /// What was realised through `to`, less what was through the day
-    /// before `from`: so that periods add up to a year, a sale reverted
-    /// later taken back in the period of its reversal.
-    pub fn realised(&self, from: Option<Date>, to: Option<Date>) -> Decimal {
-        let upto = |t: Option<Date>| self.exchanged(None, t).gain;
-        match from.and_then(|f| f.yesterday().ok()) {
-            Some(before) => upto(to) - upto(Some(before)),
-            None => upto(to),
-        }
-    }
-
-    /// What exchanges gained, realised from `from` through `to`; and what
-    /// the company holds through `to` in each other commodity, on its
-    /// assets and, apart, on its liabilities (`true`): how much, and what
-    /// that cost. Held and owed each keep their own costs, by
-    /// `company.cost_method`: the earliest taken in given out first, or a
-    /// part of all, at their average cost. What comes in or goes out costs
-    /// what it is exchanged for: the company's currency given or fetched;
-    /// another commodity, income or an expense, at its price that day; a
-    /// debt in the commodity paid in it, what the debt was booked at. With
-    /// no price by its day, what was given for it: a commodity spent, or
-    /// exchanged for another, at its cost, realising nothing; a debt paid
-    /// with it, at that cost, realising what the debt was booked at less;
-    /// income, at none.
-    pub fn exchanged(&self, from: Option<Date>, to: Option<Date>) -> Exchanged {
-        // Lots of how much, what they cost, and the bill that took each in
-        // (0 for none): what a credit takes back of that bill's VAT is given
-        // out of it (N3).
-        type Lots = std::collections::VecDeque<(Decimal, Decimal, EntryId)>;
-        let home = &self.config.company.currency;
-        let average = self.config.company.cost_method == CostMethod::Average;
-        let places = self.places(home);
-        // A part of a debt's own lot, at `share`: its amount times the
-        // debt's cost over its amount, worked out to the places of the
-        // company's currency, as its payment or write-off took it (I-K1).
-        let part = |share: Option<(Decimal, Decimal)>, q: Decimal| share.and_then(|(o, k)| q.checked_mul(k).and_then(|x| x.checked_div(o)).or_else(|| q.checked_div(o)?.checked_mul(k))).map(|x| round(x, places));
-        // `q` taken in, or given out below nought, at `k`: what that
-        // realises. Of a debt's own lot, `share`, a part given back at its
-        // share, the rest staying with what is owed; or, `own`, at `k`
-        // itself, the cost share its posting took, as written.
-        let event = |held: &mut Lots, mut q: Decimal, mut k: Decimal, share: Option<(Decimal, Decimal)>, own: bool| -> Decimal {
-            let mut gain = Decimal::ZERO;
-            while !q.is_zero() {
-                let Some(lot) = held.front_mut().filter(|l| l.0.is_sign_positive() != q.is_sign_positive()) else {
-                    match held.front_mut().filter(|_| average) {
-                        Some(lot) => *lot = (lot.0 + q, lot.1 + k, lot.2),
-                        None => held.push_back((q, k, 0)),
-                    }
-                    break;
-                };
-                // As much of the lot as this gives back, against what it was given for.
-                let whole = q.abs() >= lot.0.abs();
-                // A part no more than the lot's cost left: nought, once
-                // the parts before took it all, as the payment took it.
-                let some = |x: Decimal| if x.abs() > lot.1.abs() { lot.1 } else { x };
-                let (lot_k, k_here) = match (whole, own) {
-                    (true, _) => (lot.1, k * (-lot.0 / q)),
-                    (false, true) => (some(-k), k),
-                    (false, false) => (part(share, -q).map(some).unwrap_or(lot.1 * (-q / lot.0)), k),
-                };
-                gain -= lot_k + k_here;
-                let back = if whole { -lot.0 } else { q };
-                *lot = (lot.0 + back, lot.1 - lot_k, lot.2);
-                q -= back;
-                k -= k_here;
-                if whole {
-                    held.pop_front();
-                }
-            }
-            gain
-        };
-        // What giving `q` back to `held` would be given for, realising nothing.
-        let at_cost = |held: &Lots, q: Decimal, share: Option<(Decimal, Decimal)>| -> Option<Decimal> {
-            let lot = held.front().filter(|l| l.0.is_sign_positive() != q.is_sign_positive())?;
-            if q.abs() < lot.0.abs() {
-                if let Some(k) = part(share, q) {
-                    return Some(if k.abs() > lot.1.abs() { -lot.1 } else { k });
-                }
-            }
-            let mut rest = q;
-            let mut k = Decimal::ZERO;
-            for l in held.iter().take(if average { 1 } else { held.len() }) {
-                let part = if rest.abs() >= l.0.abs() { -l.0 } else { rest };
-                k -= l.1 * (part / -l.0);
-                rest -= part;
-                if rest.is_zero() {
-                    break;
-                }
-            }
-            // Beyond what is held, at what the last was.
-            Some(k + rest * (lot.1 / lot.0))
-        };
-        let sign = |d: Decimal| if d.is_sign_negative() { Decimal::NEGATIVE_ONE } else { Decimal::ONE };
-        // Held (0), owed (1), and owing to the company (2 and on, one for each debt): a receivable's
-        // lots apart from what it holds, so that a debt paid in the company's
-        // currency is paid at what it was booked at, and realises nothing.
-        // And what the company owes on a bill: each its own lots too (G-H6).
-        let mut lots: BTreeMap<(Commodity, usize), Lots> = BTreeMap::new();
-        let debts = self.debt_accounts();
-        // Of a key's side, whether it is owed: liabilities, and each bill's.
-        let owes = |k: usize| k == 1 || (k >= 3 && k % 2 == 1);
-        let mut gain = Decimal::ZERO;
-        let mut costed: BTreeMap<PostingRef, Decimal> = BTreeMap::new();
-        let mut unvalued: BTreeSet<(Commodity, usize)> = BTreeSet::new();
-        let gone = self.taken_back(to);
-        // Of each debt, the cost share each interval a part stands took,
-        // keyed by the entry that makes it stand (ops::parts): what a part
-        // paid in the debt's own commodity, at no cost, gives back to its
-        // lot, whatever parts before it were reverted since.
-        let mut parts: BTreeMap<EntryId, BTreeMap<EntryId, Decimal>> = BTreeMap::new();
-        // Of each part, the entry that makes it stand by `to`: the latest
-        // reversal making it stand again, taken back with the reversal it
-        // reverts, so that the part stands on as that reversal made it; the
-        // part itself where there is none. A report dated while the part
-        // first stood so takes the share it took then, and one dated after
-        // it was made again the share it took again.
-        let mut maker: BTreeMap<EntryId, EntryId> = BTreeMap::new();
-        for &r in &gone {
-            if let Some(a) = ops::remakes(self, r) {
-                let m = maker.entry(a).or_insert(r);
-                *m = (*m).max(r);
-            }
-        }
-        let mut share = |debt: EntryId, id: EntryId| -> Option<Decimal> {
-            let of = parts.entry(debt).or_insert_with(|| ops::parts(self, debt).filter(|(_, k, _)| k.commodity == *home).map(|(.., t)| t).unwrap_or_default());
-            of.get(maker.get(&id).unwrap_or(&id)).copied()
-        };
-        let mut order: Vec<EntryId> = (1..=self.entries.len()).filter(|id| !gone.contains(id)).collect();
-        order.sort_by_key(|&id| self.entries[id - 1].date);
-        for id in order {
-            let date = self.entries[id - 1].date;
-            if to.is_some_and(|t| date > t) {
-                break;
-            }
-            let counts = from.is_none_or(|f| date >= f);
-            // Each debt owed to the company its own lots: the invoice's own,
-            // or the one a payment or credit note names (G-H6).
-            let debt = self.entries[id - 1].kind.names().unwrap_or(id);
-            // Held (0), owed (1), owing on each debt (2 and on, even), owed
-            // on each bill (3 and on, odd).
-            let side_of = |side: usize| if side >= 2 { side + 2 * debt } else { side };
-            // The debt's own commodity, its amount and what it was booked
-            // at in the company's currency: the share of each part (I-K1).
-            let owed = std::cell::OnceCell::new();
-            // A payment's or write-off's part of its debt, in the debt's own
-            // commodity at no cost: the commodity, and the share it took.
-            let took: Option<(Commodity, Decimal)> = match (&self.entries[id - 1].kind, self.debt(debt)) {
-                (Kind::Payment { .. }, Some(d)) if self.postings(id).iter().any(|p| p.account == d.account && p.cost.is_none()) => {
-                    let t = share(debt, id);
-                    t.map(|t| (d.owed.commodity, t))
-                }
-                _ => None,
-            };
-            let share_of = |c: &str, side: usize| -> Option<(Decimal, Decimal)> {
-                let (oc, s) = owed.get_or_init(|| ops::booked_whole(self, debt).filter(|(_, k)| k.commodity == *home).zip(self.debt(debt)).map(|((o, k), d)| (d.owed.commodity, (o, k.quantity)))).as_ref()?;
-                (side >= 2 && oc == c).then_some(*s)
-            };
-            let spot = |c: &str, q: Decimal| self.rate(c, date).map(|r| r * q);
-            // Each commodity's flow: onto assets, onto liabilities; and from
-            // elsewhere, income, expenses, equity or an exchange, with what
-            // that is worth, where it is known.
-            let mut flows: BTreeMap<Commodity, ([Decimal; 4], Decimal, Option<Decimal>)> = BTreeMap::new();
-            // Of each commodity onto each side, what its postings were booked
-            // at in the company's currency, where each was at a cost there.
-            let mut own: BTreeMap<Commodity, [Option<Decimal>; 4]> = BTreeMap::new();
-            // `q` of `c` onto assets (0), liabilities (1) or a receivable (2);
-            // or from elsewhere, worth `worth`.
-            let mut flow = |c: &str, side: Option<usize>, q: Decimal, worth: Option<Decimal>| {
-                let f = flows.entry(c.to_string()).or_insert(([Decimal::ZERO; 4], Decimal::ZERO, Some(Decimal::ZERO)));
-                match side {
-                    Some(i) => f.0[i] += q,
-                    None => {
-                        f.1 += q;
-                        f.2 = f.2.zip(worth).map(|(a, b)| a + b);
-                    }
-                }
-            };
-            let ps = self.postings(id);
-            // Income, expenses and equity with no price by their day: costed below.
-            let mut unpriced: Vec<(PostingRef, Commodity, Decimal)> = vec![];
-            let paying = matches!(self.entries[id - 1].kind, Kind::Payment { .. });
-            for (n, p) in ps.iter().enumerate() {
-                let (c, q) = (&p.amount.commodity, p.amount.quantity);
-                // A payment's or write-off's posting at a cost in the company's
-                // currency, on what is held or owed: given back to its own
-                // lot at that cost, the share of what the debt booked there
-                // that the payment worked out, or its reversal gave back,
-                // as written; so a part of the debt, and what a credit takes
-                // back of its VAT, realise nothing (I-K1, N3), whatever parts
-                // before it were reverted (§5.2).
-                if let Some(cost) = p.cost.as_ref().filter(|k| paying && c != home && k.commodity == *home && matches!(class(&p.account), "Assets" | "Liabilities")) {
-                    let side = Self::side(&debts, &p.account);
-                    let held = lots.entry((c.clone(), side_of(side))).or_default();
-                    // Of what the debt took in, its own lot first: a bill's VAT
-                    // in the commodity, which a credit takes back (N3).
-                    let own = (!average && side < 2).then(|| held.iter().position(|l| l.2 == debt && l.0.is_sign_positive() != q.is_sign_positive())).flatten();
-                    if let Some(i) = own {
-                        let l = held.remove(i).expect("found");
-                        held.push_front(l);
-                    }
-                    // The part at the share of the entry making it stand
-                    // by `to` (ops::parts): its own, or that of a reversal
-                    // making it stand again, with what that booked besides
-                    // on the exchange account (ops::remade).
-                    let k = match self.debt(debt).filter(|d| d.account == p.account && id != debt) {
-                        Some(_) => share(debt, id).map_or(cost.quantity, |t| if cost.quantity.is_sign_negative() { -t } else { t }),
-                        None => cost.quantity,
-                    };
-                    let g = event(held, q, k, None, true);
-                    if let Some(i) = own.filter(|_| held.front().is_some_and(|l| l.2 == debt)) {
-                        let l = held.pop_front().expect("found");
-                        held.insert(i, l);
-                    }
-                    if counts {
-                        gain += g;
-                    }
-                    continue;
-                }
-                if let Some(cost) = &p.cost {
-                    // Exchanged: what went one way is worth what came the other.
-                    let value = match (c == home, cost.commodity == *home) {
-                        (true, _) => Some(q.abs()),
-                        (_, true) => Some(cost.quantity.abs()),
-                        _ => self.worth(&Posting { account: p.account.clone(), amount: cost.clone(), cost: None }, date).or_else(|| self.worth(&Posting { cost: None, ..p.clone() }, date)).map(|v| v.abs()),
-                    };
-                    // Income, an expense or equity at what it cost: what went
-                    // to it and what came from it are one, and no flow.
-                    let spent = !matches!(class(&p.account), "Assets" | "Liabilities");
-                    if c != home && !spent {
-                        flow(c, None, -q, value.map(|v| -v * sign(q)));
-                    }
-                    if cost.commodity != *home {
-                        flow(&cost.commodity, None, cost.quantity, value.map(|v| v * sign(cost.quantity)));
-                    }
-                    if spent {
-                        continue;
-                    }
-                }
-                if c == home {
-                    continue;
-                }
-                match class(&p.account) {
-                    "Assets" | "Liabilities" => {
-                        let side = Self::side(&debts, &p.account);
-                        let o = &mut own.entry(c.clone()).or_insert([Some(Decimal::ZERO); 4])[side];
-                        *o = o.zip(p.cost.as_ref().filter(|k| k.commodity == *home)).map(|(a, k)| a + k.quantity);
-                        flow(c, Some(side), q, None)
-                    }
-                    _ => {
-                        let w = self.worth(&Posting { cost: None, ..p.clone() }, date);
-                        if w.is_none() {
-                            unpriced.push((PostingRef { entry: id, n }, c.clone(), q));
-                        }
-                        flow(c, None, q, w)
-                    }
-                }
-            }
-            // What was given out with no worth known, at its cost: by commodity,
-            // and what came in for it, to take that cost.
-            let mut given: BTreeMap<Commodity, Decimal> = BTreeMap::new();
-            let mut taken: Vec<(Commodity, usize, Decimal)> = vec![];
-            let mut rests: Vec<(Commodity, [Decimal; 4], Option<Decimal>, [Option<Decimal>; 4])> = vec![];
-            for (c, (mut f, _, worth)) in flows {
-                let key = |side: usize| (c.clone(), side_of(side));
-                let whole = f;
-                // A debt in the commodity paid in it: at what the debt was
-                // booked at; a liability, or a bill, paid from what is held,
-                // or a bill from a liability, the bill's cost taken first.
-                // Taken in and owed at once, as a bill's VAT in its commodity
-                // with the bill, where the entry says what came from elsewhere
-                // was worth: at that, below, as the entry booked it (G-H6).
-                let booked_at = worth.is_some() && !f.iter().sum::<Decimal>().is_zero();
-                for (x, y) in [(0, 1), (0, 3), (1, 3)] {
-                    if f[x].is_zero() || f[y].is_zero() || f[x].is_sign_positive() == f[y].is_sign_positive() || booked_at && f[x].is_sign_positive() {
-                        continue;
-                    }
-                    let q = sign(f[x]) * f[x].abs().min(f[y].abs());
-                    let held = |side| lots.get(&key(side)).cloned().unwrap_or_default();
-                    // A part of the debt on `y` at the share it took.
-                    let part = took.as_ref().filter(|(oc, _)| y >= 2 && *oc == c).map(|(_, t)| sign(q) * t);
-                    let k = part.or_else(|| at_cost(&held(y), -q, share_of(&c, y)).map(|k| -k)).or_else(|| at_cost(&held(x), q, share_of(&c, x))).or_else(|| spot(&c, q)).unwrap_or_default();
-                    let g = event(lots.entry(key(y)).or_default(), -q, -k, share_of(&c, y), part.is_some()) + event(lots.entry(key(x)).or_default(), q, k, share_of(&c, x), false);
-                    if counts {
-                        gain += g;
-                    }
-                    f[x] -= q;
-                    f[y] += q;
-                }
-                let [mut a, l, mut r, p] = f;
-                // A receivable paid in its commodity: what comes in is held
-                // at what the debt was booked at.
-                if !a.is_zero() && !r.is_zero() && a.is_sign_positive() != r.is_sign_positive() {
-                    let qr = sign(r) * r.abs().min(a.abs());
-                    let held = |side| lots.get(&key(side)).cloned().unwrap_or_default();
-                    let part = took.as_ref().filter(|(oc, _)| *oc == c).map(|(_, t)| sign(qr) * t);
-                    let k = part.or_else(|| at_cost(&held(2), qr, share_of(&c, 2))).or_else(|| at_cost(&held(0), -qr, None).map(|k| -k)).or_else(|| spot(&c, qr)).unwrap_or_default();
-                    let g = event(lots.entry(key(2)).or_default(), qr, k, share_of(&c, 2), part.is_some()) + event(lots.entry(key(0)).or_default(), -qr, -k, None, false);
-                    if counts {
-                        gain += g;
-                    }
-                    r -= qr;
-                    a += qr;
-                }
-                // A side none of whose flow was netted above, its postings each
-                // at a cost in the company's currency: at what they were booked at.
-                let at = own.get(&c).map(|o| std::array::from_fn::<_, 4, _>(|i| o[i].filter(|_| [a, l, r, p][i] == whole[i] && !whole[i].is_zero()))).unwrap_or_default();
-                rests.push((c, [a, l, r, p], worth, at));
-            }
-            // Something held given out with no worth known: what a debt in
-            // another commodity is paid with, which its payment takes, at that
-            // cost, as the debt's share of what was given.
-            let paid_with_held = rests.iter().any(|(_, f, w, _)| w.is_none() && (f[0] < Decimal::ZERO || f[2] < Decimal::ZERO));
-            let tags = !average && matches!(self.entries[id - 1].kind, Kind::Bill(..));
-            for (c, [a, l, r, p], worth, at) in rests {
-                let key = |side: usize| (c.clone(), side_of(side));
-                // The rest from elsewhere, at what that was worth; or, not
-                // known, given out at its cost and taken in at none.
-                let rest = a + l + r + p;
-                if rest.is_zero() {
-                    continue;
-                }
-                // Of what elsewhere was worth, what the sides booked at their
-                // own cost leave to the others, by how much each takes.
-                let (own_q, own_k) = [a, l, r, p].iter().zip(at).filter_map(|(q, k)| k.map(|k| (*q, k))).fold((Decimal::ZERO, Decimal::ZERO), |(x, y), (q, k)| (x + q, y + k));
-                for (side, q) in [(0, a), (1, l), (2, r), (3, p)].into_iter().filter(|(_, q)| !q.is_zero()) {
-                    let held = lots.entry(key(side)).or_default();
-                    // Given out, from assets or towards a debt, at its cost; what
-                    // comes in with no worth known takes what was given for it.
-                    let out = if owes(side) { q.is_sign_positive() && !paid_with_held } else { q.is_sign_negative() };
-                    let shared = |w: Decimal| at[side].or_else(|| (-w - own_k).checked_mul(q).and_then(|x| x.checked_div(rest - own_q))).or_else(|| Some(-w * (q / rest)));
-                    let k = match worth.and_then(shared).or_else(|| at_cost(held, q, share_of(&c, side)).filter(|_| out)) {
-                        Some(k) => k,
-                        None => {
-                            taken.push((c.clone(), side, q));
-                            continue;
-                        }
-                    };
-                    if worth.is_none() {
-                        *given.entry(c.clone()).or_default() += k;
-                    }
-                    let g = event(held, q, k, share_of(&c, side), false);
-                    if tags && side == 0 && q.is_sign_positive() {
-                        if let Some(l) = held.back_mut().filter(|l| l.0.is_sign_positive()) {
-                            l.2 = id;
-                        }
-                    }
-                    if counts {
-                        gain += g;
-                    }
-                }
-            }
-            // What came in for it, its cost shared out; none given, none.
-            let cost: Decimal = -given.values().sum::<Decimal>();
-            let share = Decimal::from(taken.len().max(1));
-            for (c, side, q) in taken {
-                let k = sign(q) * cost.abs() / share;
-                // Income with no price and nothing given for it: left in its own
-                // commodity, where the balance sheet shows it, for a price to be set.
-                if !k.is_zero() {
-                    *given.entry(c.clone()).or_default() += k;
-                } else {
-                    unvalued.insert((c.clone(), side));
-                }
-                let g = event(lots.entry((c.clone(), side_of(side))).or_default(), q, k, share_of(&c, side), false);
-                if counts {
-                    gain += g;
-                }
-            }
-            // Spent with no price: at what it cost, each its share.
-            for (c, cs) in unpriced.iter().fold(BTreeMap::<&Commodity, Vec<&(PostingRef, Commodity, Decimal)>>::new(), |mut m, u| {
-                m.entry(&u.1).or_default().push(u);
-                m
-            }) {
-                let (Some(k), all) = (given.get(c), cs.iter().map(|u| u.2).sum::<Decimal>()) else { continue };
-                if !all.is_zero() {
-                    for u in cs {
-                        costed.insert(u.0, -k * (u.2 / all));
-                    }
-                }
-            }
-        }
-        self.as_reverted(&gone, &mut costed);
-        // Each debt's lots with the others' of its side: held, owed, owing
-        // and owed on a bill each apart (G-H6).
-        let mut held: BTreeMap<(Commodity, usize), std::collections::VecDeque<(Decimal, Decimal)>> = BTreeMap::new();
-        for ((c, side), l) in lots {
-            held.entry((c, if side >= 2 { 2 + side % 2 } else { side })).or_default().extend(l.into_iter().map(|(q, k, _)| (q, k)));
-        }
-        held.retain(|_, l| l.iter().any(|x| !x.0.is_zero()));
-        unvalued.retain(|k| held.contains_key(k));
-        Exchanged { gain, lots: held, costed, unvalued }
-    }
-
-    /// Into `costed`, what income, expenses and equity in another commodity
-    /// are worth on the entries `gone`, reverted and reversals: what the
-    /// entry reverted was booked at, on its day, whatever the price on the
-    /// reversal's; as neither realises anything, what they leave is nought.
-    fn as_reverted(&self, gone: &BTreeSet<EntryId>, costed: &mut BTreeMap<PostingRef, Decimal>) {
-        // The entry a reversal, or a reversal of one, goes back to.
-        let base = |mut id: EntryId| {
-            while let Some(Kind::Reversal { of, .. }) = self.entry(id).map(|e| &e.kind) {
-                if *of >= id {
-                    break;
-                }
-                id = *of;
-            }
-            id
-        };
-        let mut first: BTreeMap<EntryId, Date> = BTreeMap::new();
-        for &id in gone.iter().filter(|&&id| base(id) != id) {
-            let d = self.entries[id - 1].date;
-            first.entry(base(id)).and_modify(|f| *f = (*f).min(d)).or_insert(d);
-        }
-        if first.is_empty() {
-            return;
-        }
-        let home = &self.config.company.currency;
-        for (r, _, p) in self.all_postings() {
-            if !gone.contains(&r.entry) || ["Assets", "Liabilities"].contains(&class(&p.account)) || p.amount.commodity == *home {
-                continue;
-            }
-            let of = base(r.entry);
-            let Some(day) = first.get(&of).and_then(|d| d.yesterday().ok()) else { continue };
-            let k = match self.worth(&p, self.entries[of - 1].date) {
-                // Its own day's price, as without this.
-                Some(_) if of == r.entry => continue,
-                Some(k) => Some(k),
-                // No price by that day: at what was given for it cost, as it
-                // was while the entry stood.
-                // ponytail: the lots run again for each such posting; keep them by day if books hold many
-                None => {
-                    let was = PostingRef { entry: of, n: r.n };
-                    let q = self.all_postings().into_iter().find(|(x, ..)| *x == was).map(|(.., p)| p.amount.quantity);
-                    self.exchanged(None, Some(day)).costed.get(&was).map(|k| if q == Some(p.amount.quantity) { *k } else { -*k })
-                }
-            };
-            if let Some(k) = k {
-                costed.insert(r, k);
-            }
-        }
-    }
-
     /// Whether entry `id` takes a document (I-B1): a bill, an entry booked
     /// by hand, or a credit, its credit note. A credit is held as a
     /// write-off: a payment that takes what it takes off its debt to income
@@ -1816,70 +1331,11 @@ impl Books {
         (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).collect()
     }
 
-    /// Of an asset or a liability, which lots it holds (Books::exchanged),
-    /// `debts` being Books::debt_accounts: held (0), owed (1), owing to the
-    /// company on a debt (2), owed on a bill (3).
-    pub fn side(debts: &BTreeSet<Account>, a: &str) -> usize {
-        usize::from(class(a) == "Liabilities") + 2 * usize::from(debts.contains(a))
-    }
-
-    /// Entries reverted, with what reverts them, by `to`: to exchanges, as
-    /// though neither were, a mistake taken back. The latest first, so that
-    /// what reverts a reversal brings back what that reverted.
-    pub fn taken_back(&self, to: Option<Date>) -> BTreeSet<EntryId> {
-        let mut gone: BTreeSet<EntryId> = BTreeSet::new();
-        for id in (1..=self.entries.len()).rev() {
-            let e = &self.entries[id - 1];
-            if let Kind::Reversal { of, .. } = e.kind {
-                if !gone.contains(&id) && to.is_none_or(|t| e.date <= t) {
-                    gone.extend([id, of]);
-                }
-            }
-        }
-        gone
-    }
-
-    /// Postings to income, expenses or equity in another commodity than the
-    /// company's, with no price of it by their day and nothing given for
-    /// them to cost them (Books::exchanged): what they are worth is not
-    /// known (N14).
-    pub fn unpriced(&self) -> Vec<(PostingRef, Date, Posting)> {
-        let home = &self.config.company.currency;
-        let mut v: Vec<(PostingRef, Date, Posting)> = self
-            .all_postings()
-            .into_iter()
-            .filter(|(_, d, p)| !["Assets", "Liabilities"].contains(&class(&p.account)) && p.amount.commodity != *home && !p.amount.quantity.is_zero() && self.worth(p, *d).is_none())
-            .collect();
-        if !v.is_empty() {
-            let costed = self.exchanged(None, None).costed;
-            v.retain(|(r, ..)| !costed.contains_key(r));
-        }
-        v
-    }
-
-    /// What to warn of after a change, said of the books it made: the
-    /// cost method changed while a period is closed, `key`, and what
-    /// exchanges realised through it moving; and of the entry it booked,
-    /// `entry`, an asset left holding less than nought of a commodity.
-    pub fn cautions(&self, key: Option<&str>, entry: Option<EntryId>) -> Vec<String> {
+    /// What to warn of after booking `entry`: an asset left holding less
+    /// than nought of a commodity.
+    pub fn cautions(&self, entry: Option<EntryId>) -> Vec<String> {
         let mut v = vec![];
         let home = &self.config.company.currency;
-        if let (Some("company.cost_method"), Some(c)) = (key, self.config.company.closed_through) {
-            let mut other = self.clone();
-            other.config.company.cost_method = match self.config.company.cost_method {
-                CostMethod::Fifo => CostMethod::Average,
-                CostMethod::Average => CostMethod::Fifo,
-            };
-            let (now, was) = (self.realised(None, Some(c)), other.realised(None, Some(c)));
-            let places = self.places(home);
-            if round(now, places) != round(was, places) {
-                v.push(format!(
-                    "the books are closed through {c}, and what exchanges realised through it changes with the method: {} {home}, where it was {} {home}",
-                    grouped(now, places, home, " "),
-                    grouped(was, places, home, " ")
-                ));
-            }
-        }
         if let Some(id) = entry {
             let balances = self.balances();
             let mut seen = BTreeSet::new();
@@ -1892,14 +1348,6 @@ impl Books {
             }
         }
         v
-    }
-
-    /// What exchanges gained on what is held, or owed, through `to`, not
-    /// realised: its value at the latest price then less its cost. Of a
-    /// commodity with no price, nothing: it is valued at its cost.
-    pub fn not_realised(&self, to: Option<Date>) -> Decimal {
-        let day = to.unwrap_or(Date::MAX);
-        self.exchanged(None, to).lots.iter().filter_map(|((c, _), l)| self.rate(c, day).map(|r| l.iter().map(|(q, k)| q * r - k).sum::<Decimal>())).sum()
     }
 
     /// What `a`'s own postings hold, commodity by commodity, none nought.
@@ -2267,53 +1715,6 @@ impl Books {
             Some(debt) if standing[d] => debt.owed.quantity - self.paid(d, standing),
             _ => Decimal::ZERO,
         }
-    }
-
-    /// Debts settled where a payment in another commodity took them off at
-    /// a cost other than their share of what the debt was booked at, the
-    /// difference booked to no exchange account: each debt, with those
-    /// payments (the payment, the amount it took off, its cost, the account
-    /// it came from), what they cost, and the difference, a loss above nought.
-    pub fn exchange_unbooked(&self) -> Vec<(EntryId, Vec<(EntryId, Amount, Amount, Account)>, Amount, Amount)> {
-        let standing = self.standing();
-        let mut out = vec![];
-        for debt in (1..=self.entries.len()).filter(|&d| standing[d] && self.open(d, &standing).is_zero()) {
-            let Some(d) = self.debt(debt) else { continue };
-            let Some(own) = self.postings(debt).into_iter().find(|p| p.account == d.account) else { continue };
-            let Some(c) = own.cost.clone() else { continue };
-            let pays: Vec<EntryId> = (1..=self.entries.len()).filter(|&p| standing[p] && matches!(self.entries[p - 1].kind, Kind::Payment { of, .. } if of == debt)).collect();
-            if pays.iter().flat_map(|&p| self.postings(p)).any(|x| x.account == ops::EXCHANGE_LOSSES || x.account == ops::EXCHANGE_GAINS) {
-                continue;
-            }
-            // Only what came at a cost: a payment in the debt's own commodity
-            // exchanges nothing.
-            let mut at_cost = vec![];
-            let (mut covered, mut took) = (Decimal::ZERO, Decimal::ZERO);
-            for &p in &pays {
-                let ps = self.postings(p);
-                for x in ps.iter().filter(|x| x.account == d.account) {
-                    let Some(k) = x.cost.clone().filter(|k| k.commodity == c.commodity) else { continue };
-                    covered += x.amount.quantity.abs();
-                    took += k.quantity.abs();
-                    let from = ps.iter().find(|y| y.account != d.account).map(|y| y.account.clone()).unwrap_or_default();
-                    at_cost.push((p, Amount { quantity: x.amount.quantity.abs(), commodity: x.amount.commodity.clone() }, Amount { quantity: k.quantity.abs(), commodity: k.commodity.clone() }, from));
-                }
-            }
-            let Some(share) = c.quantity.abs().checked_mul(covered).and_then(|x| x.checked_div(own.amount.quantity.abs())) else { continue };
-            // All of it covered: the cost itself, every digit it has; a part,
-            // its share to the places a payment books it at (`booked`).
-            let share = if covered == own.amount.quantity.abs() { c.quantity.abs() } else { round(share, self.places(&c.commodity)) };
-            // Less than a unit shown is what rounding leaves, and no payment
-            // books it; nor does paying again what came from no money account,
-            // a write-off, at the cost the debt was booked at.
-            let difference = round(took, self.places(&c.commodity)) - round(share, self.places(&c.commodity));
-            let difference = difference * -d.sign;
-            let paid = at_cost.iter().all(|(.., from)| matches!(class(from), "Assets" | "Liabilities"));
-            if !difference.is_zero() && !at_cost.is_empty() && paid {
-                out.push((debt, at_cost, Amount { quantity: took, commodity: c.commodity.clone() }, Amount { quantity: difference, commodity: c.commodity }));
-            }
-        }
-        out
     }
 
     /// Every posting, with where it is.

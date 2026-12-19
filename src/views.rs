@@ -66,7 +66,7 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
             };
             let elsewhere = match &e.kind {
                 Kind::External(..) => Some((id, false)),
-                Kind::Reversal { of, number: Some(_) } if external(*of).is_some() => Some((*of, true)),
+                Kind::Reversal { of, number: Some(_), .. } if external(*of).is_some() => Some((*of, true)),
                 _ => None,
             };
             if let Some((inv, credit)) = elsewhere {

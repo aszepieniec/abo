@@ -692,7 +692,7 @@ fn hledger_agrees(#[strategy(plan())] plan: Vec<Step>) {
 /// entry was booked at, whatever the price has come to since: taken back,
 /// the two leave nothing on a report. A price changes before each day.
 #[proptest]
-fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64..500)] up: i64, #[strategy(1usize..4)] deep: usize, priced: bool) {
+fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #[strategy(1i64..500)] up: i64, #[strategy(1usize..4)] deep: usize, average: bool) {
     let mut m = last(&plan);
     // A plain entry in dollars, which plans draw none of, and reversals of
     // it, each of the one before, a day apart after all there is.
@@ -700,40 +700,36 @@ fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #
     if day > Date::constant(9990, 1, 1) {
         return Ok(());
     }
+    m.config.company.cost_method = if average { CostMethod::Average } else { CostMethod::Fifo };
     m.accounts.extend(["Expenses:Other".to_string(), "Assets:Dollars".to_string()]);
     m.commodities.insert("USD".into(), 2);
     let usd = |a: &str, q: i64| Posting::new(a, Decimal::new(q, 2), "USD");
-    let bought = Posting { cost: Some(Amount { quantity: Decimal::new(8000, 2), commodity: "EUR".into() }), ..usd("Assets:Dollars", 10000) };
-    let plain = |d: Date, ps: Vec<Posting>| crate::model::Entry { date: d, description: "X".into(), kind: Kind::Plain(ps, Default::default()) }.into();
-    m.entries.push(plain(day, vec![bought, Posting::new("Equity:Opening", Decimal::new(-8000, 2), "EUR")]));
+    let bought = |q: i64, eur: i64| vec![Posting { cost: Some(Amount { quantity: Decimal::new(eur, 2), commodity: "EUR".into() }), ..usd("Assets:Dollars", q) }, Posting::new("Equity:Opening", Decimal::new(-eur, 2), "EUR")];
+    let post = |date: Date, postings: Vec<Posting>| Op::Post { date, description: "X".into(), postings, link: Link::default(), document: None };
+    m.prices.clear();
+    let mut book = |op: Op| apply_in_place(&mut m, &op).map(|()| m.clone()).map_err(TestCaseError::fail);
+    book(post(day, bought(10000, 8000)))?;
+    let held = book(post(day, bought(3333, 3001)))?;
     day = day.tomorrow().unwrap();
-    m.entries.push(plain(day, vec![usd("Expenses:Other", 5000), usd("Assets:Dollars", -5000)]));
-    let spent = m.entries.len();
-    for _ in 0..deep {
+    book(Op::PriceAdd { of: "USD".into(), date: day, price: Amount { quantity: Decimal::new(50 + up, 2), commodity: "EUR".into() } })?;
+    let mut n = book(post(day, vec![usd("Expenses:Other", 5001), usd("Assets:Dollars", -5001)]))?;
+    let spent = n.entries.len();
+    for i in 0..deep {
         day = day.tomorrow().unwrap();
-        let of = m.entries.len();
-        m.entries.push(crate::model::Entry { date: day, description: "X".into(), kind: Kind::Reversal { of, number: None } }.into());
+        book(Op::PriceAdd { of: "USD".into(), date: day, price: Amount { quantity: Decimal::new(50 + up * (i as i64 + 2), 2), commodity: "EUR".into() } })?;
+        let of = n.entries.len();
+        n = book(Op::Revert { entry: of, date: day, number: None, document: None })?;
+        let (was, is) = (n.postings(of), n.postings(of + 1));
+        prop_assert_eq!(was.iter().map(Posting::negated).collect::<Vec<_>>(), is);
     }
-    let days: BTreeSet<Date> = m.entries.iter().map(|e| e.date).collect();
-    if !priced {
-        m.prices.clear();
-    }
-    let from = m.entries[spent - 1].date;
-    for (i, d) in days.into_iter().enumerate().filter(|(_, d)| priced || *d > from) {
-        m.prices.insert(("USD".into(), d), Amount { quantity: Decimal::new(50 + up * i as i64, 2), commodity: "EUR".into() });
-    }
-    let (costed, all) = (m.exchanged(None, None).costed, m.all_postings());
-    let worth = |r: &PostingRef| all.iter().find(|(x, ..)| x == r).map(|(_, d, p)| (p.clone(), costed.get(r).copied().or_else(|| m.worth(p, *d))));
-    let first = all.iter().find(|(r, ..)| r.entry == spent).unwrap().0;
-    let known = worth(&first).unwrap().1.is_some();
-    prop_assert!(known, "what was spent has no worth");
-    for (r, _, p) in all.iter().filter(|(_, _, p)| !["Assets", "Liabilities"].contains(&class(&p.account))) {
-        let Kind::Reversal { of, .. } = m.entries[r.entry - 1].kind else { continue };
-        // Not a part made again at another share, which is booked otherwise.
-        if let Some((q, w)) = worth(&PostingRef { entry: of, n: r.n }).filter(|(q, _)| q.negated() == *p) {
-            prop_assert_eq!(worth(r).unwrap().1, w.map(|w| -w), "{:?} of {:?} takes back {:?}", p, r, q);
-        }
-    }
+    // Taken back, every account is worth what it was.
+    let worths = |m: &Books| {
+        let mut w: BTreeMap<Account, Decimal> = BTreeMap::new();
+        m.all_postings().into_iter().for_each(|(.., p)| *w.entry(p.account.clone()).or_default() += p.worth());
+        w.retain(|_, q| !q.is_zero());
+        w
+    };
+    prop_assert_eq!(worths(&n) == worths(&held), deep % 2 == 1, "{:?}", n.postings(spent));
 }
 
 /// G-H2, G-H5: what one of a commodity is worth, on a day, is what hledger
@@ -937,21 +933,26 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
         .map(|(k, _)| k)
         .collect();
         let grows = |a: usize, b: usize| b as i64 - a as i64;
+        // The first price of what it exchanges, on its day (§2.2).
+        if let (Some(e), false) = (n.entries.get(m.entries.len()), m.prices == n.prices) {
+            let new: Vec<_> = n.prices.iter().filter(|(k, p)| m.prices.get(*k) != Some(p)).collect();
+            prop_assert!(new.iter().all(|((c, d), _)| *d == e.date && m.rate(c, *d).is_none() && !m.prices.contains_key(&(c.clone(), *d))) && n.prices.len() == m.prices.len() + new.len(), "{:?} declared {:?}", op, new);
+        }
         let (part, by): (&[&str], i64) = match op {
             // An account in a commodity the entry posts to is declared
             // with it, if it is not: `Assets:Bank:CHF` (N12).
             // A credit note written elsewhere, its PDF with it.
             Op::Post { .. } | Op::Credit { .. } | Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. } => {
                 let new: Vec<_> = n.accounts.difference(&m.accounts).collect();
-                prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| n.base_of(a) != a.as_str() && n.postings(n.entries.len()).iter().any(|p| &&p.account == a)), "{:?} declared {:?}", op, new);
-                (&["entries", "documents", "accounts"], grows(m.entries.len(), n.entries.len()))
+                prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| (n.base_of(a) != a.as_str() || exchange(n, a)) && n.postings(n.entries.len()).iter().any(|p| &&p.account == a)), "{:?} declared {:?}", op, new);
+                (&["entries", "documents", "accounts", "prices"], grows(m.entries.len(), n.entries.len()))
             }
             // A debt in another commodity declares the account it is owed
             // on, if it is not: of its own for that commodity (N12).
             Op::Invoice { .. } | Op::Bill { .. } | Op::External { .. } => {
                 let new: Vec<_> = n.accounts.difference(&m.accounts).collect();
-                prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| n.debt(n.entries.len()).is_some_and(|d| &&d.account == a) || (n.base_of(a) != a.as_str() && n.postings(n.entries.len()).iter().any(|p| &&p.account == a))), "{:?} declared {:?}", op, new);
-                (&["entries", "documents", "accounts"], grows(m.entries.len(), n.entries.len()))
+                prop_assert!(m.accounts.is_subset(&n.accounts) && new.iter().all(|a| n.debt(n.entries.len()).is_some_and(|d| &&d.account == a) || ((n.base_of(a) != a.as_str() || exchange(n, a)) && n.postings(n.entries.len()).iter().any(|p| &&p.account == a))), "{:?} declared {:?}", op, new);
+                (&["entries", "documents", "accounts", "prices"], grows(m.entries.len(), n.entries.len()))
             }
             Op::File { .. } => (&["documents"], grows(m.documents.len(), n.documents.len())),
             Op::Unfile { .. } => (&["documents"], -grows(m.documents.len(), n.documents.len())),
@@ -1341,7 +1342,7 @@ fn every_guarantee_is_tested() {
         .flat_map(|l| l.rsplit('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .filter(|n| !n.contains("::"))
         .collect();
-    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs"), include_str!("change.rs")].concat();
+    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs"), include_str!("change.rs"), include_str!("worth.rs")].concat();
     let mut tests = BTreeSet::new();
     // Spelled apart, so as not to find themselves.
     let (proptest, test) = (["#[", "proptest"].concat(), ["#[", "test]"].concat());
@@ -1699,7 +1700,7 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
         }
         Kind::CreditNote { of, .. } => t.extend([("invoice", number), ("credits", of.to_string())]),
         Kind::Payment { of, .. } => t.push(("pays", of.to_string())),
-        Kind::Reversal { of, number } => {
+        Kind::Reversal { of, number, .. } => {
             t.push(("reverses", of.to_string()));
             t.extend(number.clone().map(|n| ("number", n)));
         }
@@ -2192,16 +2193,16 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     n.accounts = m.accounts.iter().map(|a| f(a)).collect();
     for e in &mut n.entries {
         match &mut std::sync::Arc::make_mut(e).kind {
-            Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. } | Kind::External(ps, _) => ps.iter_mut().for_each(|p| p.account = f(&p.account)),
             Kind::Invoice { content, .. } => {
                 let a = &mut content.accounts;
                 a.receivable = f(&a.receivable);
                 a.income = f(&a.income);
                 a.output = a.output.as_deref().map(f);
             }
-            Kind::CreditNote { .. } | Kind::Reversal { .. } | Kind::Gone => {}
+            k => k.postings_mut().into_iter().flatten().for_each(|p| p.account = f(&p.account)),
         }
     }
+    n.hold();
     n.statements = m.statements.iter().map(|((a, c, d), s)| ((f(a), c.clone(), *d), s.clone())).collect();
     let c = &mut n.config;
     c.invoice.receivable = f(&c.invoice.receivable);
@@ -2272,7 +2273,8 @@ fn names_mean_nothing(
     // it is owed on (N12), or, in books that owed on that one itself, beside
     // it: renamed as that one is, the commodity kept.
     let segment = |s: &str| -> String {
-        if m.commodities.contains_key(s) || s == m.config.company.currency {
+        // Where abo books exchange differences itself, by name.
+        if m.commodities.contains_key(s) || s == m.config.company.currency || s.starts_with("Exchange") {
             return s.to_string();
         }
         m.commodities.keys().find_map(|c| Some(format!("{}{c}", names.get(s.strip_suffix(c.as_str())?)?))).or_else(|| names.get(s).cloned()).unwrap_or_else(|| format!("U{s}"))
@@ -2416,7 +2418,7 @@ fn extremes_survive_hledger(#[strategy(0u32..9)] places: u32, negative: bool, #[
     let today = day("2026-06-30");
     let mut m = apply(&fresh(), &Op::CommodityAdd("ZZZ".into(), places), today).unwrap();
     // Equity in ZZZ is worth its price (N14).
-    m.prices.insert(("ZZZ".into(), day("2026-01-01")), eur(Decimal::ONE));
+    m.prices.insert(("ZZZ".into(), day("2026-01-01")), eur(Decimal::new(5, 1)));
     let unit = Decimal::new(1, places);
     let top = Decimal::from(BOUND) - unit;
     for q in [top, unit, Decimal::new(small, places)] {
@@ -3184,65 +3186,74 @@ fn accounts_in_commodities_are_their_accounts_own() {
 /// A commodity given back realises what it fetched less what it cost: the
 /// earliest taken in first, or all of it at its average cost; an exchange
 /// that only moves it, or settles what is owed at its cost, realises nothing.
+/// What was booked stays, whatever is set or declared after (G-P1).
 #[test]
 fn exchanges_realise_by_the_cost_method() {
     let mut m = fresh();
+    m.prices.clear();
     let today = day("2026-02-01");
-    let usd = |q: i64, eur: i64| Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(q, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(eur, 0), commodity: "EUR".into() }) };
-    let post = |m: &Books, d: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(d), description: "X".into(), postings: ps, link: Link::default(), document: None }, today).unwrap();
-    m = post(&m, "2026-01-01", vec![Posting::new(BANK, Decimal::new(1000, 0), "EUR"), Posting::new("Equity:Opening", Decimal::new(-1000, 0), "EUR")]);
-    m = post(&m, "2026-01-02", vec![usd(100, 90), Posting::new(BANK, Decimal::new(-90, 0), "EUR")]);
-    m = post(&m, "2026-01-03", vec![usd(100, 100), Posting::new(BANK, Decimal::new(-100, 0), "EUR")]);
-    m = post(&m, "2026-01-04", vec![usd(-100, -105), Posting::new(BANK, Decimal::new(105, 0), "EUR")]);
-    assert_eq!(m.realised(None, None), Decimal::new(15, 0));
-    // Of none dated in the period, nothing.
-    assert_eq!(m.realised(Some(day("2026-01-05")), None), Decimal::ZERO);
-    m.config.company.cost_method = CostMethod::Average;
-    assert_eq!(m.realised(None, None), Decimal::new(10, 0));
+    let d = |q: i64| Decimal::new(q, 0);
+    let at = |a: &str, q: i64, c: &str, k: i64, of: &str| Posting { cost: Some(Amount { quantity: d(k), commodity: of.into() }), ..Posting::new(a, d(q), c) };
+    let p = |a: &str, q: i64, c: &str| Posting::new(a, d(q), c);
+    let post = |m: &Books, on: &str, ps: Vec<Posting>| apply(m, &Op::Post { date: day(on), description: "X".into(), postings: ps, link: Link::default(), document: None }, today);
+    // What entries from `on` gained.
+    let gained = |m: &Books, on: &str| -m.all_postings().iter().filter(|(_, d, p)| *d >= day(on) && exchange(m, &p.account)).map(|(.., p)| p.worth()).sum::<Decimal>();
+    m = post(&m, "2026-01-01", vec![p(BANK, 1000, "EUR"), p("Equity:Opening", -1000, "EUR")]).unwrap();
+    m = post(&m, "2026-01-02", vec![at(BANK, 100, "USD", 90, "EUR"), p(BANK, -90, "EUR")]).unwrap();
+    // The first price, what one cost; not set again by the next.
+    assert_eq!(m.prices.get(&("USD".into(), day("2026-01-02"))).map(|p| p.quantity), Some(Decimal::new(9, 1)));
+    // Typed on the other side, it is the same.
+    m = post(&m, "2026-01-03", vec![p(BANK, 100, "USD"), at(BANK, -100, "EUR", -100, "USD")]).unwrap();
+    assert_eq!((m.prices.len(), gained(&m, "2026-01-01")), (1, Decimal::ZERO));
+    let sell = |m: &Books| post(m, "2026-01-04", vec![at(BANK, -100, "USD", -105, "EUR"), p(BANK, 105, "EUR")]).unwrap();
+    let mut average = m.clone();
+    average.config.company.cost_method = CostMethod::Average;
+    (m, average) = (sell(&m), sell(&average));
+    assert_eq!((gained(&m, "2026-01-04"), gained(&average, "2026-01-04")), (d(15), d(10)));
     // The rest given back, partly: 50 USD at 0.95 against 60 EUR.
-    m = post(&m, "2026-01-05", vec![usd(-50, -60), Posting::new(BANK, Decimal::new(60, 0), "EUR")]);
-    assert_eq!(m.realised(Some(day("2026-01-05")), None), Decimal::new(125, 1));
-    m.config.company.cost_method = CostMethod::Fifo;
-    assert_eq!(m.realised(Some(day("2026-01-05")), None), Decimal::new(10, 0));
-    // 50 USD held, at 1.00: at 0.90, 5 less, not realised.
-    assert_eq!(m.not_realised(None), Decimal::new(-5, 0));
-    let at = |q: i64, c: &str, d: &str| Op::PriceAdd { of: c.into(), date: day(d), price: Amount { quantity: Decimal::new(q, 2), commodity: "EUR".into() } };
-    m = apply(&m, &at(110, "USD", "2026-01-06"), today).unwrap();
-    assert_eq!(m.not_realised(None), Decimal::new(5, 0));
-    let p = |a: &str, q: i64, c: &str| Posting::new(a, Decimal::new(q, 0), c);
+    let half = |m: &Books| post(m, "2026-01-05", vec![at(BANK, -50, "USD", -60, "EUR"), p(BANK, 60, "EUR")]).unwrap();
+    assert_eq!(gained(&half(&average), "2026-01-05"), Decimal::new(125, 1));
+    // The method set since moves nothing booked before it.
+    average.config.company.cost_method = CostMethod::Fifo;
+    assert_eq!(gained(&average, "2026-01-04"), d(10));
+    m = half(&m);
+    assert_eq!(gained(&m, "2026-01-05"), d(10));
+    let price = |q: i64, c: &str, on: &str| Op::PriceAdd { of: c.into(), date: day(on), price: Amount { quantity: Decimal::new(q, 2), commodity: "EUR".into() } };
+    m = apply(&m, &price(110, "USD", "2026-01-06"), today).unwrap();
     // Owed on a liability of its own: plain entries post to no payable (I-P3).
     m.accounts.insert("Liabilities:Loan".into());
-    let owed = |q: i64, eur: i64| Posting { account: "Liabilities:Loan".into(), amount: Amount { quantity: Decimal::new(q, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(eur, 0), commodity: "EUR".into() }) };
-    // A bill of 30 USD booked at 31 EUR, while USD is held: nothing given out.
-    let before = m.realised(None, None);
-    m = post(&m, "2026-01-07", vec![p("Expenses:Other", 31, "EUR"), owed(-30, -31)]);
-    assert_eq!(m.realised(None, None), before);
+    // 30 USD owed, booked at 31 EUR, while USD is held: nothing given out.
+    m = post(&m, "2026-01-07", vec![p("Expenses:Other", 31, "EUR"), at("Liabilities:Loan", -30, "USD", -31, "EUR")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-06"), d(0));
     // Paid from the USD held, which cost 30: what the debt was booked at, less that.
-    m = post(&m, "2026-01-08", vec![Posting { cost: None, ..owed(30, 0) }, p(BANK, -30, "USD")]);
-    assert_eq!(m.realised(Some(day("2026-01-08")), None), Decimal::new(1, 0));
+    m = post(&m, "2026-01-08", vec![p("Liabilities:Loan", 30, "USD"), p(BANK, -30, "USD")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-08"), d(1));
     // 10 USD spent, at 1.10 that day, costing 10: 1 realised.
-    m = post(&m, "2026-01-09", vec![p("Expenses:Other", 10, "USD"), p(BANK, -10, "USD")]);
-    assert_eq!(m.realised(Some(day("2026-01-09")), None), Decimal::new(1, 0));
+    m = post(&m, "2026-01-09", vec![p("Expenses:Other", 10, "USD"), p(BANK, -10, "USD")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-09"), d(1));
     // 10 USD for 1 BTC, at 1.10 that day: 11 fetched for what cost 10, and
     // the BTC sold at once for 15 against those 11.
-    m = post(&m, "2026-01-10", vec![Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(-10, 0), commodity: "USD".into() }, cost: Some(Amount { quantity: Decimal::new(-1, 0), commodity: "BTC".into() }) }, p(BANK, 1, "BTC")]);
-    assert_eq!(m.realised(Some(day("2026-01-10")), None), Decimal::new(1, 0));
-    m = post(&m, "2026-01-11", vec![Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(-1, 0), commodity: "BTC".into() }, cost: Some(Amount { quantity: Decimal::new(-15, 0), commodity: "EUR".into() }) }, p(BANK, 15, "EUR")]);
-    assert_eq!(m.realised(Some(day("2026-01-11")), None), Decimal::new(4, 0));
-    // With no price, what is held is at its cost: nothing not realised.
-    m.prices.clear();
-    m = post(&m, "2026-01-12", vec![Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(1, 0), commodity: "BTC".into() }, cost: Some(Amount { quantity: Decimal::new(20, 0), commodity: "EUR".into() }) }, p(BANK, -20, "EUR")]);
-    assert_eq!(m.not_realised(None), Decimal::ZERO);
-    // With no price either way: 1 BTC for 5 ETH, the ETH at the BTC's cost;
-    // spent on an expense, at that, realising nothing.
+    m = post(&m, "2026-01-10", vec![at(BANK, -10, "USD", -1, "BTC"), p(BANK, 1, "BTC")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-10"), d(1));
+    m = post(&m, "2026-01-11", vec![at(BANK, -1, "BTC", -15, "EUR"), p(BANK, 15, "EUR")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-11"), d(4));
+    // 1 BTC for 5 ETH, which has no price: the ETH at the BTC's.
+    m = apply(&m, &price(2000, "BTC", "2026-01-12"), today).unwrap();
+    m = post(&m, "2026-01-12", vec![at(BANK, 1, "BTC", 20, "EUR"), p(BANK, -20, "EUR")]).unwrap();
     m.commodities.insert("ETH".into(), 8);
-    let before = m.realised(None, None);
-    m = post(&m, "2026-01-13", vec![Posting { account: BANK.into(), amount: Amount { quantity: Decimal::new(-1, 0), commodity: "BTC".into() }, cost: Some(Amount { quantity: Decimal::new(-5, 0), commodity: "ETH".into() }) }, p(BANK, 5, "ETH")]);
-    let held = |m: &Books, c: &str| m.exchanged(None, None).lots.get(&(c.to_string(), 0)).map(|l| l.iter().map(|x| x.1).sum::<Decimal>()).unwrap_or_default();
-    assert_eq!(held(&m, "ETH"), Decimal::new(20, 0));
-    m = post(&m, "2026-01-14", vec![p("Expenses:Other", 5, "ETH"), p(BANK, -5, "ETH")]);
-    assert_eq!(m.realised(None, None), before);
-    assert_eq!(m.exchanged(None, None).costed.values().last(), Some(&Decimal::new(20, 0)));
+    m = post(&m, "2026-01-13", vec![at(BANK, -1, "BTC", -5, "ETH"), p(BANK, 5, "ETH")]).unwrap();
+    assert_eq!(gained(&m, "2026-01-12"), d(0));
+    let eth = m.all_postings().into_iter().find(|(.., p)| p.amount.commodity == "ETH").unwrap().2;
+    assert_eq!(eth.worth(), d(20));
+    // Spent, its worth is wanted, and nothing says it (N14).
+    let spend = |m: &Books| post(m, "2026-01-14", vec![p("Expenses:Other", 5, "ETH"), p(BANK, -5, "ETH")]);
+    assert!(spend(&m).unwrap_err().iter().any(|v| v.code == "N14"));
+    // Declared, it is taken out again and nothing booked moves.
+    let n = apply(&m, &price(700, "ETH", "2026-01-14"), today).unwrap();
+    let n = spend(&n).unwrap();
+    assert_eq!(gained(&n, "2026-01-14"), d(15));
+    let after = apply(&n, &Op::PriceRemove { of: "ETH".into(), date: day("2026-01-14") }, today).unwrap();
+    assert_eq!(after.all_postings(), n.all_postings());
 }
 
 /// MODEL.md §7.5: the format of abo.toml, frozen. A change to what abo

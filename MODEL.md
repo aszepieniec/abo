@@ -193,9 +193,11 @@ reports roll accounts up.
 
 Prices are read by an invoice in another commodity, which states its VAT in
 the company's currency at the latest price on or before its date, and keeps that price, with the day of
-the oldest it is worked out from. A price says what a
-commodity was worth; what one was exchanged for in an entry is a posting's
-cost (§2.3).
+the oldest it is worked out from. A posting in another commodity is settled
+at one where nothing else says what it is worth (§2.3). An entry that
+exchanges a commodity against the company's currency, where no price of that
+commodity can be worked out for its day, declares one: what one unit cost.
+It is a price like any other, and stays if the entry is reverted.
 
 A commodity is letters alone, written after the amount: `100.00 EUR`. hledger
 also takes symbols such as `$` or `€` and quoted names, written before or after
@@ -221,12 +223,13 @@ struct Entry {
     date:        Date,
     description: Text,   // not empty; every character one hledger reads as written
     kind:        Kind,
+    lots:        Map<Place, Lots>,  // of postings to holdings, by their places
 }
 
 struct Posting {
     account: Account,
-    amount:  Amount,
-    cost:    Option<Amount>,   // what the whole amount was exchanged for
+    amount:  Amount,           // what moves in the account
+    cost:    Option<Amount>,   // its worth, where it is in another commodity
 }
 
 struct Amount { quantity: Decimal, commodity: Commodity }
@@ -252,48 +255,98 @@ begins a comment, and `!`, `*` and `(` at the start a status or a code. The
 test is slow, and is run when hledger is upgraded; it fails where the table is
 no longer what hledger does.
 
-**A cost** is what a posting's amount was exchanged for, in another commodity.
-An entry balances when, for each commodity, its amounts sum to nought (I-E1);
-an exchange of one commodity for another cannot, since neither sums to nought
-on its own. With a cost it can: for the balance, a posting with a cost counts
-as its cost, and only for the balance — its amount is still what moves in its
-account.
+**The worth** of a posting is its amount in the company's currency. In that
+currency it is the amount itself. In another commodity it is settled when the
+entry is added, kept in `cost`, and written after `@@`. It is a function of
+the operation and of the books it is applied to; nothing booked, set or
+declared later is an argument of it, so nothing later changes it (G-P1).
+
+**A holding** is what is held, or owed, in one commodity other than the
+company's: each asset or liability account has one for each such commodity,
+and each debt (§2.4) has one of its own. A holding is a list of **lots**, each
+a day, a quantity and a worth; all its quantities are above nought, or all
+below. Its quantity and its worth are the sums of theirs. Income, expenses and
+equity have none.
+
+**What is typed.** An operation gives its postings amounts, and to some a
+**cost**: what the whole amount was exchanged for, in another commodity. Typed,
+an entry balances when, for each commodity, the amounts without a cost and the
+costs of the others sum to nought, exactly (I-E1). A slip in an amount is so
+refused, and never booked as an exchange difference. A unit price, `1234.57
+USD @ 0.9213 EUR`, is read as its total, multiplied out exactly. A posting
+typed without an amount takes what balances the others, worked out to its
+commodity's places (I-K1).
+
+**What is settled.** Let `p` be a posting of quantity `q` in commodity `c`, of
+an entry on day `d`. Its worth is:
+
+1. Where `c` is the company's currency, `q`.
+2. Where `p` is to a holding whose lots have the other sign, `p` takes lots
+   out until `q` or the holding is used up, and is worth the opposite of what
+   they were worth. Where the entry names an earlier one (a reversal, a credit
+   note, a payment or a credit), the lots that one put in go first. Then, by
+   `company.cost_method` as it is set at that moment: `fifo`, the earliest day
+   first; `average`, the same share of each lot. Part of a lot is worth its
+   share of the lot, rounded to the currency's places and no more than is left
+   of it; the whole of what is left is worth all that is left.
+3. What remains of `q` is **new**, and is worth the first of these there is:
+   - what it was exchanged for in the entry, on whichever side the cost was
+     typed: the amount in the company's currency, where one of the two is;
+     else the cost at its price on `d`, else the amount at its own;
+   - to a holding, what another holding gave up of `c` in the same entry: the
+     same lots, with their days;
+   - its quantity at the price of `c` on `d` (§2.2). Of several such in one
+     entry, with `Sᵢ` the sum of the first `i` quantities and `k` the price,
+     the `i`th is worth `round(k·Sᵢ) − round(k·Sᵢ₋₁)`: what they come to is
+     rounded once, and is nought where they sum to nought.
+
+   Where there is none, the entry is refused (N14). New in a holding, it is a
+   lot of it, dated `d` but where it came with its day.
+
+**The exchange posting.** Let `s` be the sum of the worths of an entry's
+postings. Where `s` is not nought, the entry has one posting more, of `−s`: to
+`Income:ExchangeGains` where `−s` is below nought, else to
+`Expenses:ExchangeLosses`, declared with it where it is not. It comes last. A
+write-off has none: the posting to the account it is written off to takes
+`−s` instead.
+
+**A reversal** has each posting of the entry it names, its exchange posting
+too, with its quantity negated. A posting to a holding gives back the lots it
+took, with their days and worths, and takes out the lots it put in. Each other
+posting is worth the opposite of what it was. Where those lots have been used
+since, rule 2 takes others, and the difference is an exchange posting of the
+reversal, on its own day.
+
+An entry keeps the lots each of its postings to a holding took and put, but of
+a posting that took none and put in all of itself on its own day. 0.01 BTC
+bought for 800.00 EUR, 0.01 for 1000.00, then 0.01 spent at a price of
+100,000:
 
 ```
-2026-09-30 Pay Devtools Inc
-    Liabilities:Payable                          250.00 USD @@ 230.00 EUR
-    Assets:Bank                                 -230.00 EUR
+2026-03-01 Servers
+    ; id: 3
+    Expenses:Servers:BTC                     0.01000000 BTC @@ 1000.00 EUR
+    Assets:Wallet:BTC                       -0.01000000 BTC @@ 800.00 EUR  ; lots: 1.0.0 2026-01-05 0.01 800
+    Income:ExchangeGains                        -200.00 EUR
 ```
 
-The payable is reduced by 250.00 USD, the bank by 230.00 EUR, and the entry
-balances: the first posting counts as +230.00 EUR, the second as −230.00 EUR.
-This is how a bill in one currency is paid from an account in another, and how
-money is changed, or bitcoin bought.
+What follows, with no rule of its own:
 
-abo writes a cost as the total, `@@`, never as a price a unit, `@`: a total
-is what was paid. A unit price written by hand is read as hledger reads it,
-its total multiplied out exactly, `1234.57 USD @ 0.9213 EUR` as `@@
-1137.409341 EUR`. An entry balances exactly (I-E1); where the money moved
-is in whole cents and the cost is not, the difference is a posting of its
-own, an exchange loss or gain (`Expenses:ExchangeLosses 0.000659 EUR`),
-which a refusal of the entry offers. A debt — a bill, an invoice, an
-external invoice — moves no money when it is booked, so it takes no such
-posting (N16): its refusal offers instead the cost as the total its other side
-states, `1234.57 USD @@ 1137.41 EUR`; where its other side is not at a
-cost and several postings are, their costs sum to that total, each
-worked out to its commodity's places and the last written taking the
-rest. An exchange difference arises when it is paid, and its payment
-books it. A posting typed without an amount takes what balances the others,
-worked out to its commodity's places (I-K1): beside `210.37 GBP @ 1.1713
-EUR` it is −246.41 EUR, and the entry is refused, and offered, as it is
-with −246.41 EUR typed. A cost has its
-amount's sign (I-E2); hledger takes it from the amount, so it is written
-without one.
+| | By |
+|---|---|
+| A booked figure never changes | no later entry, price or setting is an argument |
+| The balance sheet comes out nil, on any day | sums of entries, each summing to nought |
+| Months add up to their quarter, lines to their total | the same sums, taken in parts |
+| An entry reverted leaves nothing, where its lots were not used since | it takes out what it put in, and gives back what it took |
+| A bill in another commodity books no exchange difference | its lines and its debt sum to nought, and so do their worths |
+| A transfer between own accounts realises nothing | the lots go across as they are |
+| A debt paid in parts holds no worth once paid | the last part takes all that is left |
+| More spent than is held | the part beyond is new, at the day's price |
 
 ### 2.4 Kinds
 
-What an entry *is* is its kind. Only the kinds whose postings a person writes
-hold them; the others hold what their postings follow from.
+What an entry *is* is its kind. Every kind but an invoice, whose postings
+follow from what it says, holds its postings as they were settled (§2.3).
 
 ```rust
 enum Kind {
@@ -306,13 +359,13 @@ enum Kind {
     /// A debt.
     Invoice { content: Content, pdf: Hash },
     /// Cancels invoice `of` in full. Numbered in the invoices' series.
-    CreditNote { of: EntryId, note: Text, pdf: Hash },
+    CreditNote { of: EntryId, note: Text, pdf: Hash, postings: Vec<Posting> },
     /// Something taken off debt `of`, a `Bill`, `Invoice` or `External`
     /// entry: money paid, or the rest written off to an account for it.
     Payment { of: EntryId, postings: Vec<Posting> },
     /// The opposite of `of`. Of an external invoice, the credit note that
     /// corrects it, by the number that note prints, if it has one.
-    Reversal { of: EntryId, number: Option<Text> },
+    Reversal { of: EntryId, number: Option<Text>, postings: Vec<Posting> },
     /// An invoice the company wrote and issued without abo. A debt.
     External(Vec<Posting>, ExternalMore),
 }
@@ -371,18 +424,11 @@ For the others it is defined:
   total. Its accounts are those its content names, which `invoice` sets
   where a posting to them in the company's currency goes on its day (N12):
   `Liabilities:VAT:Output:EUR` while `Liabilities:VAT:Output` holds USD.
-- **A reversal's**: those of the entry it names, negated; but one that
-  makes a payment or write-off stand again, its posting to the debt at a
-  cost, books the part's postings, that posting at the share the part
-  takes again (§5.2) and the difference on the exchange account,
-  `Expenses:ExchangeLosses` above nought, `Income:ExchangeGains` below. A
-  reversal makes a part stand again where it reverts the part's reversal,
-  or the reversal of a reversal that does.
+- **A reversal's**: those of the entry it names, negated (§2.3).
 - **A credit note's**: those of the invoice it names, negated; each to its
   account's account in its commodity, `Liabilities:VAT:Output:EUR`, where
   the account holds another commodity on the credit note's day or a later
-  one, by the entries before it. It reads the entries before it alone, and
-  no declaration, so what it books does not change after.
+  one.
 
 The amounts are those of §2.5. An entry so defined balances by construction,
 and cannot disagree with what the invoice says or with what it reverses.
@@ -923,10 +969,10 @@ not in the books.
 |---|---|---|---|
 | G-H1 | hledger reads the journal without error, checking its accounts, commodities, balance, date order and balance assertions | I-A1, I-K0, I-K1, I-D1, I-E0, I-E1, I-E2, I-S3, §7 | `hledger_agrees` |
 | G-H2 | hledger reads every entry, account, commodity and price exactly as abo holds it: date, description, tags, account, amount, cost | I-A0, I-K0, I-K3, I-D1, I-E0, §7 | `hledger_reads_entries_as_written`, `hledger_reads_declarations`, `hledger_reads_these_characters`, `any_text_the_rules_allow_survives`, `extremes_survive_hledger`, `prices_are_worked_out_as_hledger_does` |
-| G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
+| G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2, I-E5 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
-| G-H5 | The balance sheet comes out nil, whatever the books hold: an exchange at a cost is equity's conversion, and an entry reverted leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back` |
-| G-H6 | A commodity given out realises what it fetched less what it cost, by `company.cost_method`: the earliest taken in first, or at their average cost; held, owed and owing on a receivable apart, a debt paid in its commodity, or in the company's currency, at what it was booked at | I-E2 | `exchanges_realise_by_the_cost_method` |
+| G-H5 | The balance sheet comes out nil, on any day, and the parts of a period sum to it: each entry's worths sum to nought; an entry reverted at once leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back`, `hledger_sums_the_same_worths` |
+| G-H6 | What is held or owed is worth what it cost until it is given out, by `company.cost_method` as it is set then: the earliest taken in first, or the same share of each lot; what it fetches more or less is booked in its entry, as an exchange gain or loss | I-E2, I-E5 | `exchanges_realise_by_the_cost_method`, `a_coin_spent_is_worth_its_price_and_costs_its_lot` |
 
 ### The files
 
@@ -973,7 +1019,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-P1 | Nothing dated on or before `closed_through` changes, and it never moves back | N2, N6 | `closed_periods_stay_closed`, `closed_dates_are_refused` |
+| G-P1 | Nothing dated on or before `closed_through` changes, nor any figure of it, whatever is booked, set or declared since; and it never moves back | N2, N6 | `closed_periods_stay_closed`, `closed_dates_are_refused`, `what_is_booked_is_worth_the_same_ever_after` |
 | G-P2 | Nothing is dated after the day it is added | N1 | `nothing_is_dated_after_today` |
 | G-P4 | An invoice's income and VAT are in the company's currency, so VAT is reckoned in one currency; an account holds one commodity at a time, and reports show each in it and in the company's currency | I-E4, N12 | `an_invoice_is_booked_in_the_company_currency`, `an_account_holds_one_commodity_at_a_time` |
 | G-P3 | VAT accounts are posted to only as the VAT method in force allows: input VAT by bills, output VAT by invoices, a flat rate's account by neither; each also by plain entries, and by reversals and credit notes, which undo what was booked under the method of its day; none by a payment or a write-off | N3, I-C3 | `vat_accounts_move_as_the_method_says` |
@@ -1146,16 +1192,12 @@ not reused: those missing below were rules about a value now derived.
   as it was given and rounds none; a commodity's places say only how its
   amounts are shown (§7.4). What abo works out itself, rather than is
   given, is worked out to the commodity's places: an invoice's lines and
-  VAT, as printed (G-I1); a payment's or write-off's share of a debt's
-  cost, no more than is left of it, the last part taking what is left, a
-  part made again by reverting its reversal as a new part is (§5.2), so
-  that the parts standing sum to the cost exactly; a credit's share of the debt's VAT, and of that VAT's cost;
-  and the amount of a
+  VAT, as printed (G-I1); the worth of a posting (§2.3); a credit's share of
+  the debt's VAT; and the amount of a
   posting typed without one, to the places of the amounts typed in its
   commodity where those are more (§2.3). An amount times a price, where no
   places of a commodity bound it, is rounded to 8 places (`model::times`),
-  wherever abo works one out; what the costs of a bill's parts then lack of
-  the whole is on the debt's.
+  wherever abo works one out.
 - **I-K2** A price is above nought, and in another commodity than its own.
 - **I-K3** Every number the state holds — an amount, a cost, a price, a
   statement's balance, an invoice line's quantity and unit price — is below
@@ -1173,32 +1215,20 @@ not reused: those missing below were rules about a value now derived.
 
 - **I-E0** Every description is not empty, and every character in it one
   hledger reads as written where it stands (§2.3).
-- **I-E1** Every entry has two postings or more, and balances: for each
-  commodity, the amounts of its postings without a cost and the costs of those
-  with one sum to nought, exactly. hledger checks it to the places shown; a
-  difference below them is a posting of its own (§2.3).
-- **I-E2** A posting's cost is in another commodity than its amount, and both
-  are above nought or both below; or the posting is one of a payment's or
-  write-off's on an account its debt posts to, in the commodity the debt
-  posts there, at a cost of nought in the commodity the debt was booked at
-  (§5.2); or that posting negated, by a reversal of the payment or
-  write-off, or of a reversal of it. Such a posting's
-  cost is one abo works out as a share of what the debt booked there: a
-  part of the debt's cost (§5.2), or a credit's part of the cost of the
-  debt's VAT (N3); worked out to the cost's places (I-K1), it is nought
-  where the part is too small to come to one of them, or the parts before
-  took all of it. A cost typed is never nought. Nor is what a payment from
-  money (N4) is given as paid: where its posting to the debt is at a cost,
-  its other postings in that cost's commodity, at no cost and to no account
-  exchange differences are booked to (N16), do not sum to nought, whatever
-  share of the debt's cost the posting to the debt takes; in every
-  commodity, for every debt.
+- **I-E1** Every entry has two postings or more, and its worths sum to nought,
+  exactly. What is typed balances as typed (§2.3), or is refused so.
+- **I-E2** A posting in another commodity than the company's has a cost in the
+  company's, and no other posting has one; it has the amount's sign, or is
+  nought: a share of a lot too small for a cent, or of a debt whose parts
+  before took all its worth. A cost typed is never nought, nor is what a
+  payment from money (N4) is given as paid.
 - **I-E3** An entry that names another names one with a smaller id, and is
   dated on or after it.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
-  in the company's currency: one in another commodity is booked at the
-  latest price of it on or before its date, and owed in its own commodity at
-  that cost (I-E1 then balances it), so that VAT is reckoned in one currency.
+  in the company's currency, and an invoice is owed in its own commodity at
+  the price it keeps, so that VAT is reckoned in one currency.
+- **I-E5** A holding's lots have quantities of one sign, and one whose quantity
+  is nought has no worth (§2.3).
 
 ### 4.3 Bills
 
@@ -1320,10 +1350,8 @@ neither for an entry made long ago.
   day is past, N2 refuses every entry.
 - **N2** On or before `closed_through`, no entry is added, no statement
   recorded or removed, no bill's document filed or taken out, and no price
-  added or removed. While any period is closed, `company.currency` is not
-  changed: every figure of a closed period is in it, and would change
-  (G-P1); the period is reopened first, by `undo` while closing it is the
-  last change. An agreement's document changes no figure of a period,
+  added or removed. `company.currency` is not changed once an entry is
+  booked: every worth is in it (§2.3). An agreement's document changes no figure of a period,
   so a contract signed in a period closed is filed when it is scanned.
 - **N3** VAT accounts, and their accounts in a commodity (I-A3), are posted
   to only as the VAT method allows (DESIGN §6):
@@ -1335,14 +1363,9 @@ neither for an entry made long ago.
   total: a price reduced reduces its VAT. A VAT posting's share is its
   amount times what the credits of the debt credit, this one with those
   before it, over the debt's total, worked out to its commodity's places
-  (I-K1), less what those before took back; at its own cost where it has
-  one, at that share times the posting's cost over its amount, worked out
-  to the places of the cost's commodity, the last at what is left; and, in
-  the debt's commodity at no cost on a debt written off at a cost, at its
-  share of the debt's cost alike. What the credit writes off to `to` is the write-off's share of the
-  debt's cost less the VAT's: the entry balances in the commodity the debt
-  was booked at, and realises nothing. So a credit on a debt owed in
-  another commodity takes turnover and VAT down as the debt booked them.
+  (I-K1), less what those before took back. Each takes the lots the debt put
+  in first (§2.3), and what the credit writes off to `to` is what the debt and
+  the VAT leave, so it realises nothing.
   A credit goes to no account exchange differences are booked to (N16).
   An invoice books output VAT as the method in force says, which `invoice`
   does by construction.
@@ -1415,12 +1438,10 @@ neither for an entry made long ago.
   says; the refusal offers it so written: `assets:petty cash` as
   `Assets:PettyCash`.
 
-- **N14** Nothing is booked to income, expenses or equity in another
-  commodity than the company's without a price of it by its day, `abo
-  price add`: what it is worth in the company's currency would not be
-  known. One spent from what is held, or given for another commodity, needs
-  none: it is worth what that cost. Nor is a price taken out that such a
-  posting is valued at.
+- **N14** No amount is booked in another commodity than the company's whose
+  worth nothing says (§2.3): the refusal names the price wanted, `abo price
+  add`, by its day. A price is taken out whatever was settled by it: what was
+  settled stays.
 
 - **N15** Nothing new is booked to an account moved (§5.1), nor to its
   accounts in commodities: an entry, a bill, an invoice, a payment from it
@@ -1438,7 +1459,7 @@ neither for an entry made long ago.
   `Income:ExchangeGains` or `Expenses:ExchangeLosses`, nor to their
   accounts in a commodity: it moves no money when it is booked, and an
   exchange difference arises when it is paid, which its payment books. The
-  refusal offers the costs as totals instead (§2.3). A bill paid when it
+  refusal offers the costs as totals instead. A bill paid when it
   came moves money, and may take one: typed with its money account in the
   company's currency, the rest in one other commodity at costs in the
   company's currency, it is booked as a bill owing that commodity at what
@@ -1534,16 +1555,6 @@ Violations the books held before the operation are kept as `check` says them.
 | `comment(entry, text)` | a `Comment` on the bill or invoice `entry`: a carriage return a newline, a tab four spaces, each line without the spaces it ends with, and no blank line first or last |
 | `uncomment(id)` | removes comment `id` |
 | `undo()` | the state before the last operation (§5.3) |
-
-A debt in another commodity than the company's — a bill, an invoice, an
-external invoice — given no cost, is booked at its day's price as its cost,
-`@@`, as N14 requires a price of it by its day: what it is worth is then
-written in it, and a price added later changes neither it nor what its
-payment or write-off realises (G-H6). Where another of its postings is at
-a cost in the debt's commodity, the entry balances in that commodity only
-as given, and is booked so, the debt at no cost: `Liabilities:Payable
--10.14 CHF` beside `Expenses:General 10.01 USD @@ 8.52 CHF`. Its payment
-and write-off value it at its day's price all the same.
 
 `abo restore` and `abo upgrade` are no operations: restore changes no state
 (§8), and upgrade gives books from before a log (§9).
@@ -1671,7 +1682,11 @@ Income:Advisory`, which hledger reads as the account's tag, and nothing
 new is booked to it (N15). A mark that names an account moved on follows
 it (I-A4), and an account moved stays where it is when the one above it
 moves. What one holds again — a reversal of an entry made before the move
-puts it back — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. Moves
+puts it back — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. An account
+of income, expenses or equity in another commodity moves at what its postings
+are worth, so that what each year made is as it was: in one posting, or,
+where that has not the sign of the amount (I-E2), what was debited and what
+was credited apart. Moves
 made before abo kept `moved` are not in it, and those names are not
 retired. Earlier periods and statements
 keep the old names. A price removed changes no invoice:
@@ -1689,78 +1704,19 @@ abo config set   <key> <value>
 abo config unset <key>
 ```
 
-`company.closed_through` closes a period (N6); `company.cost_method`,
-`fifo` (the default) or `average`, says what a commodity given out cost
-(`Books::exchanged`): the earliest taken in first, or a part of all of it
-at its average cost. What is held, on assets, and what is owed, on
-liabilities, keep their costs apart. A posting to an asset or a liability
-at a cost in the company's currency takes in, or gives out, at that cost,
-each posting of an entry at its own, where the entry moves none of that
-commodity between what is held and what is owed; so a bill's VAT in its
-commodity is held at what it was booked at, whatever the expense's rate.
-What else comes in or goes out costs what it is exchanged for: the
-company's currency given or fetched; another commodity, income or an expense, at its price that day, the latest by
-then; with none, what was given for it, a commodity spent or exchanged at
-its cost, and so a debt paid in another commodity at what that cost; a debt
-in the commodity paid in it, what the debt was booked at.
-Income in another commodity with no price by its day is refused until one
-is set (N14). An entry reverted, with what reverts it, is to exchanges as
-though neither were, from the reversal's day: a sale taken back realises
-nothing. Changing the method while a period is closed is warned of, with
-what exchanges realised through it before and after; so is an asset left
-holding less than nought of a commodity, more given out than it held.
-What a commodity given out fetched less what it cost is an exchange
-difference realised: income on the P&L, part of net income on the balance
-sheet. What is held or owed still, at the latest price less its cost, is
-the balance sheet's exchange differences not realised, one sum with each
-commodity's part of it under it; with no price, it
-is at its cost. Income, expenses and equity in another commodity are at
-what they cost, or the price of their day, as they were booked; on an
-entry reverted and what reverts it, at what the entry was booked at, on
-both, so that they leave nothing. A debt
-paid in the company's currency is paid at what it was booked at, so its
-payment realises nothing there: its difference is booked by the payment
-itself, to `Expenses:ExchangeLosses` or `Income:ExchangeGains`. A part
-of a debt, paid or written off, is given back to it at its share of what
-the debt was booked at, the part times the debt's cost over its amount,
-worked out to the places of the cost's commodity and no more than is left
-of the cost, and the last part at what is left (I-K1): so a debt settled
-in parts realises nothing on its own side, and what is still owed holds
-the rest of its cost. A part's share is the one it took when it was made,
-among the parts standing that day: the cost its posting to the debt is at,
-or, paid in the debt's own commodity at no cost, what that rule gave it
-then. A part reverted, with what reverts it, is to exchanges as though
-neither were, and the parts after it keep the shares they took: none is
-worked out again. So the reversal gives the debt back the share the part
-took, realising nothing on the debt's own side, and what is owed again
-holds that share: of 3 USD booked at 2.00 EUR, paid in three parts at
-0.67, 0.67 and 0.66 EUR, the first reverted, 1 USD is owed at 0.67 EUR.
-A part made again, by reverting its reversal, takes its share that day
-as a new part of its amount does, with the one it took first for the
-part times the cost over the amount: that share, no more than is left of
-the cost, or what is left, its amount being all that is open. A part
-made at a cost is made again at that share, and what it cost besides is
-booked to the exchange account, a loss above nought, a gain below; one
-paid in the debt's own commodity realises the difference on what it was
-paid from. So the shares of the parts standing sum to the cost, and
-nothing is realised on the debt's own side: of the same debt, the first
-and the last part reverted and 1 USD paid again at 0.67 EUR, the first
-made again takes 0.66 EUR, what is left; with the last not paid again,
-it takes 0.67 EUR, its first share. A share is of an interval a part
-stands, from the entry that makes it stand: the part keeps the share it
-took for every day it first stood, and the share it takes when made again
-holds from that day. A report dated on any day takes the share of the
-interval standing that day, so a closed year's figures do not change when
-a part of it is made again later. Parts that took all of it leave the rest at a cost
-of nought, which I-E2 allows: it is paid or written off as any part is,
-and what its payment cost is an exchange loss; its reversal gives the part
-back at a cost of nought, which I-E2 allows too. What a credit
-takes back of the debt's VAT at a cost is given out at that cost, its
-share of what the VAT was booked at (N3), and realises nothing either:
-a share of nought, `-1 KRW @@ 0.00 EUR`, as I-E2 allows; by
-`fifo`, out of what the bill took in of the VAT first, whatever else the
-company holds of the commodity, so that what is left of each keeps its
-own cost.
+`company.closed_through` closes a period (N6); `company.cost_method`, `fifo`
+(the default) or `average`, says which lots an entry added from then on takes
+(§2.3), and changes nothing booked. An asset left holding less than nought of
+a commodity, more given out than it held, is warned of.
+
+The profit and loss is the sum of the worths of income and expenses over the
+period, which is hledger's `-B`; exchange gains and losses are lines of it,
+by the accounts they are booked to. The balance sheet is the same sum of every
+account through the day, with what is held or owed at the latest price, where
+it has one. The difference between that and its worth is one line of equity,
+exchange differences not realised, with each commodity's part under it. It is
+a question about the day asked for, and is never booked.
+
 `vat.input`,
 `invoice.terms_days` and the like set what they name; each payment option is
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
@@ -2266,8 +2222,11 @@ upgrade` has committed it new (§9).
   four spaces in, the amount ending at column 60 or two spaces after a longer
   account, every amount written to its commodity's places at least, with
   every digit it has (I-K1), the commodity after it.
-- A posting with a cost has it after the amount, unsigned: `-250.00 USD @@
-  230.00 EUR`.
+- A posting in another commodity has its worth after the amount, unsigned:
+  `-250.00 USD @@ 230.00 EUR`. Where its lots are kept (§2.3), they follow, two
+  spaces on, as the tag `; lots:`, parted by `; `: each it took as
+  `<entry>.<posting>.<lot> <day> <quantity> <worth>`, what put it there, then
+  each it put as `<day> <quantity> <worth>`.
 - One blank line after each entry, and no line ends in a space or a tab.
 
 The kind is written as tags, and read back from them:
@@ -2314,8 +2273,8 @@ Revert — so that a customer named `(Acme) GmbH` or `*Star Ltd` is not read by
 hledger as a code or a status; a `;` in a name is written `,` there, and kept
 as given in the invoice's content.
 
-A derived value written out — an invoice's postings and number, a reversal's
-postings, a statement's assertion — is written for hledger and for a person
+A derived value written out — an invoice's postings and number, a statement's
+assertion — is written for hledger and for a person
 reading; `parse` does not read it as a fact.
 
 An external invoice carries its number as the tag's value, and its due
@@ -2777,9 +2736,18 @@ log, in one commit:
 3. It signs a comment an abo before 2026-12-13 wrote without its writer
    from abo's history, as that abo's `abo tidy` did; one that history cannot
    sign keeps none.
-4. It writes the state read, without its notes, as that abo wrote it, the
-   writer under each comment included, into `opening.json`: an object of
-   each file's path and its text. It is the **opening**, written once.
+4. It settles the worth of each posting (§2.3), in the order of the entries'
+   ids, by the books' prices and cost method. An amount nothing says the worth
+   of is worth what its entry's other postings leave, or nought, and its entry
+   is named. Then it works out the figures as that abo did and as settled, and
+   says each that differs: of each year, the income and expenses of each
+   account, and exchange gains and losses; at its end, the cost of what is
+   held and owed of each commodity; a year closed in part, in its two parts.
+   Where one of a closed period differs, it makes nothing and says them, but
+   with `--change-closed`.
+   It writes that state, without its notes, the writer under each comment
+   included, into `opening.json`: an object of each file's path and its text.
+   It is the **opening**, written once.
 5. It starts the log with `abo init --from=opening.json`, the opening's
    hash its file field (§5.4), and writes abo's files from the log:
    `abo.toml` among them, whose first line an abo before the log refuses

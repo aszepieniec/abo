@@ -1319,7 +1319,7 @@ mod test {
     fn the_entry_being_added_is_this_one() {
         let m = tests::fresh();
         let mut n = m.clone();
-        let e = |kind| Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind };
+        let e = |kind| Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind, lots: BTreeMap::new() };
         n.entries.push(e(Kind::Plain(vec![], Default::default())).into());
         assert_eq!(of_this(&m, &n, "entry 1: a cost is in another commodity, with the amount's sign"), "this entry: a cost is in another commodity, with the amount's sign");
         assert_eq!(of_this(&m, &n, "entry 11 and entry 1's date"), "entry 11 and this entry's date");

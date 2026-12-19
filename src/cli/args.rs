@@ -913,7 +913,12 @@ pub(crate) enum Cmd {
     /// line to the log (MODEL.md §8).
     Restore,
     /// Give books an abo before the log kept their log, once (MODEL.md §9).
-    Upgrade,
+    Upgrade {
+        /// Go on where figures of a closed period would change, which are
+        /// said first, and refused without this.
+        #[arg(long)]
+        change_closed: bool,
+    },
     /// The books' home's hook: a push read from standard input, refused
     /// unless the home takes it (MODEL.md §8). Run by git; by hand only
     /// with --install, in a home abo makes no change in, a bare repository.
