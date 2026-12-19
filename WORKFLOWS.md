@@ -801,6 +801,7 @@ wrong and stuck findings, each verified before it is counted):
 | 25, f9a3e2f | 8, and 2 doubtful | not counted | not counted | not counted |
 | 26, 61873a8 | 7, and 2 doubtful | not counted | not counted | not counted |
 | 27, a14d60c | 9, and 3 doubtful | not counted | not counted | not counted |
+| 28, fceaf52 | 15, and 3 doubtful | not counted | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -942,6 +943,69 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 28, on abo's commands and abo-web (fceaf52): found 2026-12-19
+
+abo-web at c58a382. Each finding counted was made again from fresh books.
+12 wrong, 3 stuck, 3 doubtful; none mended yet. What they share: abo knows a
+fact at one moment, does not keep it, and works it out again later from
+something else.
+
+**What an amount was worth, worked out again from the purchases as they stand
+(a commodity with no price):**
+1. Wrong: two commodities with no price exchanged, and one with a price for
+   the same one: the balance sheet's difference is not nil (G-H5).
+2. Wrong: an entry reverted later changes what an expense before it cost, in
+   the report of the quarter and not in those of its months.
+3. Wrong: an expense moved by `account move`, then the cost method changed:
+   the lines of the profit and loss do not sum to its total.
+4. Wrong: an expense of unknown worth is booked at 0.00, unsaid (N14): a cost
+   of nought stands for "not known", and is read as known (`Books::unpriced`).
+5. Stuck: "Wanted:" names a price on a day in a closed period, refused by N2.
+
+**What kind of entry it is, listed by hand, external invoices left out:**
+6. Wrong: "Customers owe us" on the Books page leaves out what external
+   invoices are owed (`figures::open_debts`); older than this round.
+7. Wrong: a partner only an external invoice names is said to be named by
+   nothing, and Remove, offered, is refused (`views::partners`).
+8. Wrong: an external invoice's PDF is said not to be in the books
+   (`Store::has_pdf`).
+
+**What was done, said from something else than what was done:**
+9. Wrong: a waiting invoice made under another number is said to be made under
+   the first (`making::current`).
+10. Wrong, narrow: what a change replaces is said to be "not there now" where
+    it is there (`Differs`, made from what is replaced, not from the books).
+11. Wrong: any failure to bring HEAD forward is said to be over "a change not
+    committed here"; "it is made" beside it reads as the command's, which is
+    not made, and committing as told parts the clone from its home
+    (`Seen::forward`).
+12. Wrong: `unrecord` or `price remove` refused as "the books changed" where
+    they did not: parts are compared by their debug text, in which -3 and
+    -3.00 differ (`model::change::parts`).
+13. Doubtful: what became of a waiting change is not said where HEAD then
+    cannot be brought forward over an untracked file.
+
+**Which word was wrong, and in which books, worked out from the text typed:**
+14. Wrong: an offer replaces the wrong value in `--dir`, `--to`, `--number`,
+    `--label` and `--details` too (`offer::swapped`): with books in `chf` and
+    `CHF`, the one offered books in the other company's.
+15. Stuck: the commands an offer gives first leave out `--dir`: refused, or,
+    run in other books, taken there.
+
+**How a clone stands to its home, judged in parts:**
+16. Stuck: the home's HEAD names a branch it does not hold: the mend checks
+    it out, and cannot (`home::judge`).
+17. Doubtful, as it takes a hand edit: a clone behind its home, with a file
+    of abo's edited: `git pull` and `abo restore` are offered, and refused.
+
+18. Doubtful, MODEL does not say: more of a commodity spent than is held, with
+    no price, is worth what the last held cost.
+
+**Held:** 9,200 figures of pages and 4,085 commands' reports, all with prices,
+against hledger or an independent working; 6,400 faulted runs, no change half
+made; 1,100 random steps in clones over a failing line, none lost, made twice
+or given another's id; 335 offers taken inside the books.
 
 ## One question answered in more than one place: found by reading, 2026-12-19
 
