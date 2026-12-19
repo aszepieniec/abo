@@ -3,6 +3,7 @@
 
 use super::*;
 use super::answer::{self, hidden};
+use super::explain::name;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
@@ -66,6 +67,81 @@ pub enum Subject {
     Do(Vec<Vec<String>>),
     /// Commands to run in turn before the one refused.
     First(Vec<Vec<String>>),
+}
+
+/// What is wrong with a state: the rule it breaks, by its code, and what
+/// breaks it. `explain::said` writes it out, of books read or of a change
+/// refused, and is the one place that does: a reason found here is the
+/// reason said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Broken {
+    pub code: &'static str,
+    pub fault: Fault,
+}
+
+/// What a fault is of: named first where it is of the books, and left out
+/// where the change refused brings it, which has nothing else to be of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Whose {
+    Entry(EntryId),
+    Document(Hash),
+    Comment(usize),
+    Statement(Account, Commodity, Date),
+    Price(Commodity, Date),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// Said alike whatever brought it, naming no entry.
+    Said(String, Subject),
+    /// Said alike too, of a thing; the subject is the change's, where one
+    /// brings it.
+    Of(Whose, String, Subject),
+    AccountNotDeclared(Account),
+    CommodityNotDeclared(Commodity),
+    /// In use, with accounts under it.
+    InUseAbove(Account),
+    /// `entry` posts `posted` to `account`, named after `named`.
+    NamedAfter { entry: EntryId, account: Account, named: Commodity, posted: Commodity },
+    /// The first moved to the second, and why that is no place to go.
+    Moved(Account, Account, String),
+    /// A posting's amount, or its cost, past 8 places.
+    Places(PostingRef, Amount, bool),
+    Cost(PostingRef),
+    PaidNothing(EntryId),
+    /// What its postings sum to.
+    Unbalanced(EntryId, String),
+    NotInHome(PostingRef),
+    /// The entry it names is none before it.
+    NamesLater(EntryId, EntryId),
+    SamePath(String),
+    /// A second document names the entry; the first one's path.
+    TwoDocuments(EntryId, String),
+    NotOneLiability(EntryId),
+    /// Dated before the one numbered before it.
+    BeforeNumbered(EntryId, EntryId),
+    /// Its printed number is another's.
+    SameNumber(EntryId, EntryId),
+    /// Its number of the year is another's.
+    Takes(EntryId, EntryId, (i16, usize)),
+    TakesNothing(EntryId, EntryId),
+    PaysNone(EntryId, EntryId),
+    Overpaid(EntryId),
+    /// Posts to these accounts debts are on.
+    OnDebts(EntryId, Vec<Account>),
+    /// Reverts an invoice abo issued, or a credit note.
+    RevertsIssued(EntryId, EntryId),
+    ReversedTwice(EntryId, Vec<EntryId>),
+    /// Reversed while these, which name it, stand.
+    ReversedNamed(EntryId, Vec<EntryId>),
+    ClearsNone((Account, Commodity, Date), PostingRef),
+    ClearedTwice([(Account, Commodity, Date); 2], PostingRef),
+    /// What it and those before it clear comes to this.
+    Sum((Account, Commodity, Date), Decimal),
+    /// An entry names a partner or an agreement there is none of.
+    NamesNone(EntryId, &'static str, Id),
+    /// Under, or about, an agreement, and to no party of it.
+    NoParty(EntryId, Id, Option<Id>),
 }
 
 impl Violation {
@@ -315,7 +391,6 @@ fn dates(m: &Books) -> Vec<Date> {
     v
 }
 
-/// I-C2 of one payment option: what is wrong with it, if anything.
 /// What is wrong with a payment option, and the field it is wrong in, as
 /// the option's question names it.
 pub fn option_problem(id: &str, o: &PayOption) -> Option<(&'static str, String)> {
@@ -377,15 +452,23 @@ pub fn option_twin<'a>(payment: &'a BTreeMap<String, PayOption>, id: &str) -> Op
     payment.iter().filter(|(k, _)| k.as_str() != id).find(|(_, x)| to(x).as_ref() == Some(&mine)).map(|(k, _)| (k.as_str(), mine.0))
 }
 
+/// What is wrong with the books `m`, said of them.
 pub fn check(m: &Books) -> Vec<Violation> {
+    broken(m).iter().flat_map(|b| super::explain::said(m, None, b)).collect()
+}
+
+/// What is wrong with the books `m`, as data.
+pub(super) fn broken(m: &Books) -> Vec<Broken> {
+    let said = |code: &'static str, what: String, of: Subject| Broken { code, fault: Fault::Said(what, of) };
+    let big = grouped(Decimal::from(BOUND), 0, "", " ");
     // Four digits of year, as the files write it and hledger reads it.
     // Each one, not only the first, each once: `abo check` lists them all.
-    let v: Vec<Violation> = dates(m).into_iter().filter(|d| !(1..=9999).contains(&d.year())).collect::<std::collections::BTreeSet<_>>().into_iter().map(|d| Violation::new("I-D1", format!("{d} is not in the years 1 to 9999"))).collect();
+    let v: Vec<Broken> = dates(m).into_iter().filter(|d| !(1..=9999).contains(&d.year())).collect::<std::collections::BTreeSet<_>>().into_iter().map(|d| said("I-D1", format!("{d} is not in the years 1 to 9999"), Subject::None)).collect();
     if !v.is_empty() {
         return v;
     }
     // First, and alone: what follows computes with these.
-    let v: Vec<Violation> = numbers(m).into_iter().filter(|q| q.abs() >= Decimal::from(BOUND)).map(|q| (q.to_string(), q)).collect::<BTreeMap<_, _>>().into_values().map(|q| Violation { code: "I-K3", what: format!("{q} is too large: an amount is below {BOUND}"), of: Subject::Number(q) }).collect();
+    let v: Vec<Broken> = numbers(m).into_iter().filter(|q| q.abs() >= Decimal::from(BOUND)).map(|q| (q.to_string(), q)).collect::<BTreeMap<_, _>>().into_values().map(|q| said("I-K3", format!("{q} is too large: an amount is below {big}"), Subject::Number(q))).collect();
     if !v.is_empty() {
         return v;
     }
@@ -400,7 +483,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
             }
         }
     }
-    let v: Vec<Violation> = rates.into_iter().filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED).map(|r| Violation::new("I-K3", format!("a rate of {r} percent is not 0 to 100"))).collect();
+    let v: Vec<Broken> = rates.into_iter().filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED).map(|r| said("I-K3", format!("a rate of {r} percent is not 0 to 100"), Subject::None)).collect();
     if !v.is_empty() {
         return v;
     }
@@ -408,9 +491,9 @@ pub fn check(m: &Books) -> Vec<Violation> {
     let mut v = vec![];
     for (i, e) in m.entries.iter().enumerate() {
         if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
-            let big = |q: Decimal| q.abs() >= Decimal::from(BOUND);
-            if m.checked_totals(content).is_none_or(|(net, _, total)| big(net) || big(total)) || m.checked_home_totals(content).is_none_or(|(net, vat)| big(net) || big(vat) || big(net + vat)) {
-                v.push(Violation { code: "I-K3", what: format!("invoice {}'s total is not below {BOUND} in magnitude", i + 1), of: Subject::Total(i + 1) });
+            let past = |q: Decimal| q.abs() >= Decimal::from(BOUND);
+            if m.checked_totals(content).is_none_or(|(net, _, total)| past(net) || past(total)) || m.checked_home_totals(content).is_none_or(|(net, vat)| past(net) || past(vat) || past(net + vat)) {
+                v.push(Broken { code: "I-K3", fault: Fault::Of(Whose::Entry(i + 1), format!("the invoice's total is not below {big} in magnitude"), Subject::Total(i + 1)) });
             }
         }
     }
@@ -419,8 +502,15 @@ pub fn check(m: &Books) -> Vec<Violation> {
     }
     let mut v = vec![];
     macro_rules! no {
-        (@of $of:expr, $code:literal, $($t:tt)*) => { v.push(Violation { code: $code, what: format!($($t)*), of: $of }) };
-        ($code:literal, $($t:tt)*) => { v.push(Violation::new($code, format!($($t)*))) };
+        ($code:literal, $fault:expr) => { v.push(Broken { code: $code, fault: $fault }) };
+    }
+    // Said alike, of nothing or of the subject given; and of a thing.
+    macro_rules! say {
+        (@of $of:expr, $code:literal, $($t:tt)*) => { no!($code, Fault::Said(format!($($t)*), $of)) };
+        ($code:literal, $($t:tt)*) => { no!($code, Fault::Said(format!($($t)*), Subject::None)) };
+    }
+    macro_rules! whose {
+        ($whose:expr, $code:literal, $($t:tt)*) => { no!($code, Fault::Of($whose, format!($($t)*), Subject::None)) };
     }
     let standing = m.standing();
     let postings = m.all_postings();
@@ -429,7 +519,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     // 3.1 Accounts and commodities.
     for a in &m.accounts {
         if !account_ok(a) {
-            no!(@of Subject::Mark(a.clone()), "I-A0", "{}", super::explain::account_problem(a));
+            say!(@of Subject::Mark(a.clone()), "I-A0", "{}", super::explain::account_problem(a));
         }
     }
     let mut posted: BTreeSet<&str> = postings.iter().map(|(_, _, p)| p.account.as_str()).collect();
@@ -445,9 +535,9 @@ pub fn check(m: &Books) -> Vec<Violation> {
         if let Some((_, c)) = a.rsplit_once(':').filter(|_| !m.accounts.contains(*a) && m.base_of(a) != *a).filter(|(_, c)| !m.is_commodity(c)) {
             lacking.insert(c.to_string());
         } else if !m.accounts.contains(*a) {
-            no!(@of Subject::Account(a.to_string()), "I-A1", "{a} is not declared, and is in use: posted to, recorded or named in abo.toml");
+            no!("I-A1", Fault::AccountNotDeclared(a.to_string()));
         } else if !m.leaf(a) {
-            no!(@of Subject::Account(a.to_string()), "I-A2", "{a} is in use (posted to, recorded or named in abo.toml), and has accounts under it");
+            no!("I-A2", Fault::InUseAbove(a.to_string()));
         }
     }
     // A commodity in an account's name: its last part alone, that of the
@@ -457,11 +547,11 @@ pub fn check(m: &Books) -> Vec<Violation> {
         for (i, c) in parts.iter().enumerate().skip(1).filter(|(_, c)| m.is_commodity(c)) {
             let before = parts[..i].join(":");
             if i + 1 < parts.len() {
-                no!(@of Subject::Account(a.to_string()), "I-A3", "{a} has {c}, a commodity, in its name before its last part; a commodity names only an account's account in it, {before}:{c}, which takes none under it");
+                say!(@of Subject::Account(a.to_string()), "I-A3", "{a} has {c}, a commodity, in its name before its last part; a commodity names only an account's account in it, {before}:{c}, which takes none under it");
             } else if !before.contains(':') {
-                no!(@of Subject::Account(a.to_string()), "I-A3", "{a} is named after {c}, under the class {before}, and a class has no account in a commodity: an account in {c} is under an account of the class, {before}:<account>:{c}");
+                say!(@of Subject::Account(a.to_string()), "I-A3", "{a} is named after {c}, under the class {before}, and a class has no account in a commodity: an account in {c} is under an account of the class, {before}:<account>:{c}");
             } else if !m.accounts.contains(&before) {
-                no!(@of Subject::Account(a.to_string()), "I-A3", "{a} is named after {c}, under {before}, which is not declared: an account named after a commodity is the account in it of the one it is under, so {before} is declared first");
+                say!(@of Subject::Account(a.to_string()), "I-A3", "{a} is named after {c}, under {before}, which is not declared: an account named after a commodity is the account in it of the one it is under, so {before} is declared first");
             }
         }
     }
@@ -478,7 +568,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
             _ => None,
         };
         if let Some(why) = why {
-            no!(@of Subject::Mark(a.clone()), "I-A4", "{why}");
+            no!("I-A4", Fault::Moved(a.clone(), to.clone(), why));
         }
     }
     // Named after a commodity, under an account declared: whether or not
@@ -486,21 +576,15 @@ pub fn check(m: &Books) -> Vec<Violation> {
     let named = |a: &str| a.rsplit_once(':').filter(|(x, c)| m.is_commodity(c) && m.accounts.contains(*x)).map(|(_, c)| c.to_string());
     for (r, _, p) in &postings {
         if let Some(c) = named(&p.account).filter(|c| *c != p.amount.commodity) {
-            no!(@of Subject::Entry(r.entry), "I-A3", "{}, named after {c}, holds {c} alone; entry {} posts {} to it", p.account, r.entry, p.amount.commodity);
+            no!("I-A3", Fault::NamedAfter { entry: r.entry, account: p.account.clone(), named: c, posted: p.amount.commodity.clone() });
         }
     }
     for (a, c, d) in m.statements.keys() {
         if let Some(n) = named(a).filter(|n| n != c) {
-            no!(@of Subject::Account(a.clone()), "I-A3", "the statement of {a} on {d} is in {c}; {a} is named after {n} and holds it alone");
+            say!(@of Subject::Account(a.clone()), "I-A3", "the statement of {a} on {d} is in {c}; {a} is named after {n} and holds it alone");
         }
     }
-    let mut amounts: Vec<&Amount> = vec![];
-    for (_, _, p) in &postings {
-        amounts.push(&p.amount);
-        amounts.extend(&p.cost);
-    }
-    amounts.extend(m.prices.values());
-    let mut used: BTreeSet<&str> = amounts.iter().map(|a| a.commodity.as_str()).collect();
+    let mut used: BTreeSet<&str> = postings.iter().flat_map(|(_, _, p)| [Some(&p.amount), p.cost.as_ref()]).flatten().chain(m.prices.values()).map(|a| a.commodity.as_str()).collect();
     used.extend(m.statements.keys().map(|k| k.1.as_str()));
     used.extend(m.prices.keys().map(|k| k.0.as_str()));
     used.insert(&m.config.company.currency);
@@ -514,33 +598,36 @@ pub fn check(m: &Books) -> Vec<Violation> {
     }
     for c in used.into_iter().chain(lacking.iter().map(String::as_str)).collect::<BTreeSet<_>>() {
         if !m.commodities.contains_key(c) {
-            no!(@of Subject::Commodity(c.to_string()), "I-A1", "{c} is not declared, and is in use");
+            no!("I-A1", Fault::CommodityNotDeclared(c.to_string()));
         }
     }
     for (c, p) in &m.commodities {
         if !commodity_ok(c) || *p > 8 {
-            no!("I-K0", "{c} {p}: a commodity is three or more capital letters, or a currency's sign such as $, with 0 to 8 places");
+            say!("I-K0", "{}", super::explain::commodity_problem(c, *p));
         }
     }
     // Eight places, whatever the commodity's: one yen is worth 0.0061 EUR.
-    for p in m.prices.values() {
+    for ((c, d), p) in &m.prices {
+        let of = || Whose::Price(c.clone(), *d);
         if !fits(p.quantity) {
-            no!("I-K1", "a price of {} {} has more than 8 places", p.quantity.normalize(), p.commodity);
+            whose!(of(), "I-K1", "the price {} {} has more than 8 places", p.quantity, p.commodity);
+        }
+        if p.commodity == *c {
+            whose!(of(), "I-K2", "the price of {c} is given in {c}; give it in another commodity");
+        } else if p.quantity <= Decimal::ZERO {
+            whose!(of(), "I-K2", "the price {} is not above nought", super::explain::amount(m, p.quantity, &p.commodity));
         }
     }
-    for a in amounts.into_iter().filter(|a| !m.prices.values().any(|p| std::ptr::eq(p, *a))) {
-        if !fits(a.quantity) {
-            no!("I-K1", "{} {} has more than 8 places", a.quantity.normalize(), a.commodity);
+    for (r, _, p) in &postings {
+        for (a, cost) in [(Some(&p.amount), false), (p.cost.as_ref(), true)] {
+            if let Some(a) = a.filter(|a| !fits(a.quantity)) {
+                no!("I-K1", Fault::Places(*r, a.clone(), cost));
+            }
         }
     }
     for (key, s) in &m.statements {
         if !fits(s.balance) {
-            no!("I-K1", "the statement of {} on {} has more than 8 places", key.0, key.2);
-        }
-    }
-    for ((c, d), p) in &m.prices {
-        if p.quantity <= Decimal::ZERO || p.commodity == *c {
-            no!("I-K2", "the price of {c} on {d} is above nought and in another commodity");
+            whose!(Whose::Statement(key.0.clone(), key.1.clone(), key.2), "I-K1", "the balance {} {} has more than 8 places", s.balance.abs(), key.1);
         }
     }
 
@@ -551,61 +638,72 @@ pub fn check(m: &Books) -> Vec<Violation> {
             continue;
         }
         if !description_ok(&e.description) {
-            no!(@of Subject::Entry(id), "I-E0", "entry {id}'s description {:?} cannot be written on its date line", e.description);
+            whose!(Whose::Entry(id), "I-E0", "{}", super::explain::description_problem(&e.description));
         }
         let ps = m.postings(id);
         let home = &m.config.company.currency;
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
-        for p in &ps {
+        for (i, p) in ps.iter().enumerate() {
             let a = p.cost.as_ref().unwrap_or(&p.amount);
             *sums.entry(&a.commodity).or_default() += a.quantity;
             // A worth may be nought, a share of a worth too small for a cent.
             let signed = |k: &Amount| k.quantity.is_zero() && k.commodity == *home || !p.amount.quantity.is_zero() && k.quantity.is_sign_negative() == p.amount.quantity.is_sign_negative();
             if p.cost.as_ref().is_some_and(|k| k.commodity == p.amount.commodity || !signed(k)) {
-                no!(@of Subject::Entry(id), "I-E2", "entry {id}: a cost is in another commodity, with the amount's sign");
+                no!("I-E2", Fault::Cost(PostingRef { entry: id, n: i + 1 }));
             }
         }
         // What a payment from money (N4) was given as paid is never nought.
         if matches!(e.kind, Kind::Payment { .. }) && !m.writes_off(id) && ps.get(1).is_some_and(|p| p.amount.quantity.is_zero()) && !ps[0].amount.quantity.is_zero() {
-            no!(@of Subject::Entry(id), "I-E2", "entry {id}: what was paid is nought");
+            no!("I-E2", Fault::PaidNothing(id));
         }
         if ps.len() < 2 {
-            no!(@of Subject::Entry(id), "I-E1", "entry {id} does not balance: it has fewer than two postings");
+            whose!(Whose::Entry(id), "I-E1", "an entry needs two postings or more");
         } else if sums.values().any(|s| !s.is_zero()) {
             let off: Vec<String> = sums
                 .iter()
                 .filter(|(_, s)| !s.is_zero())
                 .map(|(c, s)| format!("{} {c}", super::padded(*s, m.places(c))))
                 .collect();
-            no!(@of Subject::Entry(id), "I-E1", "entry {id} does not balance: its postings sum to {}, not nought", off.join(" and "));
+            no!("I-E1", Fault::Unbalanced(id, off.join(" and ")));
         }
         // An invoice in another commodity is booked at its price in the
         // company's currency: its income and VAT are in it.
         let invoiced = matches!(e.kind, Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(Paper::Issued { .. }), .. } | Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. })));
-        if let Some(p) = ps.iter().find(|p| invoiced && !matches!(class(&p.account), "Assets") && p.amount.commodity != *home) {
-            no!(@of Subject::Entry(id), "I-E4", "{} posts {} {} to {}; an invoice's income and VAT are in the company currency, {home}", super::explain::name(m, id), p.amount.quantity, p.amount.commodity, p.account);
+        if let Some(i) = ps.iter().position(|p| invoiced && !matches!(class(&p.account), "Assets") && p.amount.commodity != *home) {
+            no!("I-E4", Fault::NotInHome(PostingRef { entry: id, n: i + 1 }));
         }
         if let Some(of) = e.kind.names() {
             match m.entry(of) {
                 Some(n) if of < id && n.date <= e.date && !matches!(n.kind, Kind::Gone) => {}
-                _ => no!(@of Subject::Entry(id), "I-E3", "entry {id} names {of}, which is not an earlier entry dated on or before it"),
+                _ => no!("I-E3", Fault::NamesLater(id, of)),
             }
         }
     }
 
     for ((a, c, _), why) in m.holdings.amiss() {
-        no!(@of Subject::Account(a.clone()), "I-E5", "what {a} holds of {c} {why}");
+        say!(@of Subject::Account(a.clone()), "I-E5", "what {a} holds of {c} {why}");
     }
 
     // 3.3 Bills.
-    let mut documented = BTreeSet::new();
+    let mut documented: BTreeMap<EntryId, String> = BTreeMap::new();
     let mut paths = BTreeSet::new();
     for (h, d) in &m.documents {
         if !paths.insert(d.path(h)) {
-            no!("I-B1", "two documents have the path {}", d.path(h));
+            no!("I-B1", Fault::SamePath(d.path(h)));
         }
-        if !hash_ok(h) || !slug_ok(&d.name) || d.ext.is_empty() || !d.ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
-            no!("I-B1", "{} is not a document's path", d.path(h));
+        let whose = || Whose::Document(h.clone());
+        if !hash_ok(h) {
+            whose!(whose(), "I-B1", "the document's hash is not 64 lower-case hex digits, a SHA-256");
+        }
+        if d.name.is_empty() {
+            whose!(whose(), "I-B1", "an issuer is needed");
+        } else if !slug_ok(&d.name) {
+            whose!(whose(), "I-B1", "the issuer {} is not lower-case letters and digits, one dash between words", super::explain::shown(&d.name));
+        }
+        if d.ext.is_empty() {
+            whose!(whose(), "I-B1", "an extension, such as pdf, is needed");
+        } else if !d.ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+            whose!(whose(), "I-B1", "the extension {} is not lower-case letters and digits", super::explain::shown(&d.ext));
         }
         if let Some(of) = d.invoice() {
             let kind = m.entry(of).map(|e| &e.kind);
@@ -615,43 +713,49 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 _ => false,
             };
             if !fits {
-                no!("I-B1", "{} names {of}, which is not an external invoice or its reversal", d.path(h));
+                whose!(whose(), "I-B1", "{} is not an external invoice or its reversal, whose PDF it is said to be", name(m, of));
             } else if m.entries[of - 1].date != d.date {
-                no!("I-B1", "{} is dated {}, and names entry {of}, dated {}; an invoice is dated as its PDF", d.path(h), d.date, m.entries[of - 1].date);
+                whose!(whose(), "I-B1", "{} is dated {}; its PDF cannot be dated {}", name(m, of), m.entries[of - 1].date, d.date);
             } else if d.name != number_name(kind.and_then(Kind::printed).unwrap_or("credit note")) {
-                no!("I-B1", "{} is not named after the number entry {of} prints", d.path(h));
+                whose!(whose(), "I-B1", "the PDF of {} is named after the number it prints", name(m, of));
             }
-            if !documented.insert(of) {
-                no!("I-B1", "two documents name entry {of}");
+            if let Some(first) = documented.insert(of, d.path(h)) {
+                no!("I-B1", Fault::TwoDocuments(of, first));
             }
         }
         if let Some(of) = d.entry() {
             match m.entry(of) {
-                Some(Entry { date, .. }) if m.takes_document(of) && *date != d.date => no!("I-B1", "{} is dated {}, and names entry {of}, dated {date}; an entry is dated as its document", d.path(h), d.date),
+                Some(Entry { date, .. }) if m.takes_document(of) && *date != d.date => whose!(whose(), "I-B1", "{} is dated {date}; its document cannot be dated {}", name(m, of), d.date),
                 Some(_) if m.takes_document(of) => {}
-                _ => no!("I-B1", "{} names {of}, which is neither a bill, an entry booked by hand, nor a credit", d.path(h)),
+                _ => whose!(whose(), "I-B1", "{} is neither a bill, an entry booked by hand, nor a credit, which alone take a document", name(m, of)),
             }
-            if !documented.insert(of) {
-                no!("I-B1", "two documents name entry {of}");
+            if let Some(first) = documented.insert(of, d.path(h)) {
+                no!("I-B1", Fault::TwoDocuments(of, first));
             }
         }
     }
     for (i, e) in m.entries.iter().enumerate() {
         if let Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) = &e.kind {
-            if !text_ok(&more.number) || more.number.trim() != more.number || more.number.contains(',') {
-                no!(@of Subject::Entry(i + 1), "I-B3", "bill {}'s number of the supplier's is not one line, trimmed, without a comma or anything hidden", i + 1);
+            let n = &more.number;
+            if !text_ok(n) || n.trim() != n || n.contains(',') {
+                // Without every character the rule refuses, not the
+                // control characters alone: a suggestion that is refused
+                // again is none. Where nothing is left, none is made.
+                let fit: String = n.chars().filter(|c| !hidden(*c) && !matches!(c, ',' | ' ')).collect();
+                let such = if fit.is_empty() { String::new() } else { format!(", such as {fit}") };
+                whose!(Whose::Entry(i + 1), "I-B3", "the supplier's number {} holds a comma or a hidden character, where hledger would end it: write it without{such}", super::explain::shown(n));
             }
-            if more.due.is_some_and(|d| d < e.date) {
-                no!(@of Subject::Entry(i + 1), "I-B3", "bill {} is due before its own date", i + 1);
+            if let Some(d) = more.due.filter(|d| *d < e.date) {
+                whose!(Whose::Entry(i + 1), "I-B3", "it would be due on {d}, before its own date, {}", e.date);
             }
         }
         if e.kind.owed(Side::ToPay) && m.debt(i + 1).is_none() {
-            no!(@of Subject::Entry(i + 1), "I-B2", "bill {} credits not exactly one liability", i + 1);
+            no!("I-B2", Fault::NotOneLiability(i + 1));
         }
     }
 
     // 3.4 Invoices.
-    let mut last: BTreeMap<i16, Date> = BTreeMap::new();
+    let mut last: BTreeMap<i16, EntryId> = BTreeMap::new();
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         match &e.kind {
@@ -659,51 +763,49 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 let (_, vat, total) = m.totals(c);
                 let charged = matches!(c.vat, InvoiceVat::Charged { .. });
                 let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
-                let reason_ok = match &c.vat {
-                    InvoiceVat::Exempt { reason } => !reason.trim().is_empty() && text_ok(reason),
-                    _ => true,
-                };
-                let home_ok = c.home.as_ref().is_none_or(|h| h.price.quantity > Decimal::ZERO && h.price.commodity != c.commodity);
-                let accounts_ok = class(&c.accounts.receivable) == "Assets"
-                    && class(&c.accounts.income) == "Income"
-                    && c.accounts.output.as_ref().is_none_or(|o| class(o) == "Liabilities" && charged);
-                // The first thing wrong, said as the form would say it.
-                let wrong = [
-                    (c.lines.is_empty(), "has no lines"),
-                    (c.lines.iter().any(|l| l.description.trim().is_empty()), "has a line without a description"),
-                    (total <= Decimal::ZERO, "totals nought or less"),
+                let (customer, reason) = (c.customer.lines().next().unwrap_or_default().trim(), match &c.vat { InvoiceVat::Exempt { reason } => reason.trim(), _ => "-" });
+                let rate = match c.vat { InvoiceVat::Charged { rate } => rate, _ => Decimal::ZERO };
+                let nought = c.home.is_some() && !total.is_zero() && { let (n, v) = m.home_totals(c); (n + v).is_zero() };
+                // The first thing wrong, and what of it is asked for.
+                let wrong = match () {
+                    _ if c.lines.is_empty() => Some(("an invoice needs a line".into(), Subject::None)),
+                    _ if c.lines.iter().any(|l| l.description.trim().is_empty()) => Some(("a line needs a description".into(), Subject::None)),
+                    _ if total <= Decimal::ZERO => Some((format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note", super::explain::amount(m, total, &c.commodity)), Subject::None)),
                     // A rate so small its VAT rounds away is nought, which needs a reason.
-                    (charged && vat <= Decimal::ZERO, "charges a VAT of nought; at 0% say why no VAT"),
-                    (c.due < e.date, "is due before its date"),
-                    (c.period.is_some_and(|p| p.to < p.from), "is for a period that ends before it begins"),
-                    (!reason_ok, "is at 0% without saying why"),
-                    (!home_ok, "converts at a price not above nought, or in its own commodity"),
-                    (c.home.is_some() && !total.is_zero() && { let (n, v) = m.home_totals(c); (n + v).is_zero() }, "comes to nought in the company currency at its price"),
-                    (!accounts_ok, "books to accounts of the wrong class"),
-                    (!hash_ok(pdf), "has a PDF hash that is not a SHA-256"),
-                    (!lines_ok(&c.customer) || c.customer.lines().next().is_none_or(|l| l.trim().is_empty()), "has no customer, or a hidden character in it"),
-                    (!text_ok(&c.customer_tax_id) || !lines_ok(&c.note) || !texts.into_iter().all(text_ok), "holds a hidden character"),
-                ];
-                if let Some((_, why)) = wrong.iter().find(|(bad, _)| *bad) {
-                    no!(@of Subject::Entry(id), "I-I1", "invoice {id} {why}");
+                    _ if charged && vat <= Decimal::ZERO => Some((format!("the VAT at {rate}% rounds to nought; at 0% VAT, say why"), Subject::None)),
+                    _ if c.due < e.date => Some(("the invoice would be due before its date".into(), Subject::None)),
+                    _ if c.period.is_some_and(|p| p.to < p.from) => Some(("the period it is for ends before it begins".into(), Subject::None)),
+                    _ if reason.is_empty() => Some(("at 0% VAT, say why no VAT is charged".into(), Subject::Field("reason"))),
+                    _ if !text_ok(reason) => Some(("the reason for 0% VAT holds a hidden character".into(), Subject::None)),
+                    _ if c.home.as_ref().is_some_and(|h| h.price.quantity <= Decimal::ZERO || h.price.commodity == c.commodity) => Some(("it converts at a price not above nought, or in its own commodity".into(), Subject::None)),
+                    _ if nought => Some(("it comes to nought in the company's currency, at its price".into(), Subject::None)),
+                    _ if class(&c.accounts.income) != "Income" => Some((format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income), Subject::None)),
+                    _ if class(&c.accounts.receivable) != "Assets" || !c.accounts.output.as_ref().is_none_or(|o| class(o) == "Liabilities" && charged) => Some(("what is owed is booked to an asset, and the VAT charged to a liability".into(), Subject::None)),
+                    _ if !hash_ok(pdf) => Some(("the PDF's hash is not a SHA-256".into(), Subject::None)),
+                    _ if customer.is_empty() => Some(("a customer is needed".into(), Subject::Field("customer"))),
+                    _ if !lines_ok(&c.customer) => Some(("the customer's name or address holds a hidden character".into(), Subject::None)),
+                    _ if !text_ok(&c.customer_tax_id) || !lines_ok(&c.note) || !texts.into_iter().all(text_ok) => Some(("a line, the reference, the note or the customer's tax number holds a hidden character".into(), Subject::None)),
+                    _ => None,
+                };
+                if let Some((why, of)) = wrong {
+                    no!("I-I1", Fault::Of(Whose::Entry(id), why, of));
                 }
             }
             Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {
                 if !matches!(m.entry(*of), Some(Entry { kind: Kind::Debt(Debt::Issued { .. }), .. })) {
-                    no!("I-I1", "credit note {id} is not of an invoice");
+                    whose!(Whose::Entry(id), "I-I1", "{} is not an invoice", name(m, *of));
                 } else if !lines_ok(note) {
-                    no!("I-I1", "credit note {id}'s note holds a hidden character");
+                    whose!(Whose::Entry(id), "I-I1", "the note holds a hidden character");
                 } else if !hash_ok(pdf) {
-                    no!("I-I1", "credit note {id}'s PDF hash is not a SHA-256");
+                    whose!(Whose::Entry(id), "I-I1", "the PDF's hash is not a SHA-256");
                 }
             }
             _ => continue,
         }
         // The last of its own year: one of another year may come between.
-        if last.get(&e.date.year()).is_some_and(|l| *l > e.date) {
-            no!(@of Subject::Entry(id), "I-I2", "invoice {id} is dated before the one numbered before it");
+        if let Some(l) = last.insert(e.date.year(), id).filter(|l| m.entries[l - 1].date > e.date) {
+            no!("I-I2", Fault::BeforeNumbered(id, l));
         }
-        last.insert(e.date.year(), e.date);
     }
 
     // External invoices, and their credit notes: a number of their own,
@@ -716,18 +818,18 @@ pub fn check(m: &Books) -> Vec<Violation> {
         let id = i + 1;
         let number = match &e.kind {
             Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. })) => {
-                if more.due.is_some_and(|d| d < e.date) {
-                    no!(@of Subject::Entry(id), "I-I6", "{} is due before its own date", super::explain::name(m, id));
+                if let Some(d) = more.due.filter(|d| *d < e.date) {
+                    whose!(Whose::Entry(id), "I-I6", "it would be due on {d}, before its own date, {}", e.date);
                 }
                 Some(&more.number)
             }
             Kind::Reversal { of, paper: Some(Paper::Received(n)), .. } => {
                 match m.entry(*of).map(|e| &e.kind) {
                     Some(Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. }))) if fold(&more.number) == fold(n) => {
-                        no!(@of Subject::Entry(id), "I-I6", "reversal {id}'s credit note prints the number of {}, which it reverses", super::explain::name(m, *of));
+                        whose!(Whose::Entry(id), "I-I6", "the credit note prints the number of {}, which it reverses: it has one of its own", name(m, *of));
                     }
                     Some(Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. }))) => {}
-                    _ => no!(@of Subject::Entry(id), "I-I6", "reversal {id} prints a credit note's number, and reverses no external invoice"),
+                    _ => whose!(Whose::Entry(id), "I-I6", "{} was not written elsewhere: only an invoice written elsewhere is corrected by a credit note with a number of its own", name(m, *of)),
                 }
                 Some(n)
             }
@@ -735,11 +837,11 @@ pub fn check(m: &Books) -> Vec<Violation> {
         };
         if let Some(n) = number {
             if n.is_empty() || !text_ok(n) || n.trim() != n || n.contains(',') {
-                no!(@of Subject::Entry(id), "I-I6", "entry {id}'s number is not one line, trimmed, not empty, without a comma or anything hidden");
+                whose!(Whose::Entry(id), "I-I6", "the number {} is empty, or holds a comma or a hidden character, where hledger would end it", super::explain::shown(n));
             }
             if standing[id] && e.kind.elsewhere().is_some() {
                 if let Some(other) = printed.insert(fold(n), id) {
-                    no!(@of Subject::Entry(id), "I-I6", "{} has the number {} has", super::explain::name(m, id), super::explain::name(m, other));
+                    no!("I-I6", Fault::SameNumber(id, other));
                 }
             }
         }
@@ -750,7 +852,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         };
         if let Some(k) = taken {
             if let Some(other) = numbers.insert(k, id) {
-                no!(@of Subject::Entry(id), "I-I7", "{} takes number {} of {}, which {} has", super::explain::name(m, id), k.1, k.0, super::explain::name(m, other));
+                no!("I-I7", Fault::Takes(id, other, k));
             }
         }
     }
@@ -765,16 +867,16 @@ pub fn check(m: &Books) -> Vec<Violation> {
         match m.debt(of) {
             Some(d) if standing[of] => {
                 if !m.takes_off(id, &d).is_some_and(|q| q > Decimal::ZERO) {
-                    no!(@of Subject::Entry(id), "I-P1", "payment {id} takes nothing off {of}");
+                    no!("I-P1", Fault::TakesNothing(id, of));
                 }
             }
-            _ => no!(@of Subject::Entry(id), "I-P1", "payment {id} names {of}, which is not a debt that stands"),
+            _ => no!("I-P1", Fault::PaysNone(id, of)),
         }
     }
     for id in 1..=m.entries.len() {
         if let Some(d) = m.debt(id).filter(|_| standing[id]) {
             if m.paid(id, &standing) > d.owed.quantity {
-                no!("I-P2", "{id} is paid more than it owes");
+                no!("I-P2", Fault::Overpaid(id));
             }
         }
     }
@@ -801,104 +903,143 @@ pub fn check(m: &Books) -> Vec<Violation> {
             // A debt.
             _ => m.debt(id),
         };
-        let there: Vec<Posting> = m.postings(id).into_iter().filter(|p| on_debt(&p.account)).collect();
-        if there.len() > 1 || there.iter().any(|p| own.as_ref().is_none_or(|d| d.account != p.account)) {
-            no!(@of Subject::Entry(id), "I-P3", "entry {id} posts to an account debts are on, {}, and is not a debt or its payment: what is owed is booked as a bill or an invoice", there.iter().map(|p| p.account.as_str()).collect::<Vec<_>>().join(" and "));
+        let there: Vec<Account> = m.postings(id).into_iter().map(|p| p.account).filter(|a| on_debt(a)).collect();
+        let at = |a: &Account| own.as_ref().is_some_and(|d| d.account == *a);
+        // Those not its own, and its own posted to twice.
+        let wrong: BTreeSet<&Account> = there.iter().filter(|a| !at(a) || there.iter().filter(|x| x == a).count() > 1).collect();
+        if !wrong.is_empty() {
+            no!("I-P3", Fault::OnDebts(id, wrong.into_iter().cloned().collect()));
         }
     }
 
     // 3.6 Reversals.
-    let mut reversers: BTreeMap<EntryId, usize> = BTreeMap::new();
+    let mut reversers: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         let target = |of| m.entry(of).map(|t| &t.kind);
         match &e.kind {
             Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } if matches!(target(*of), Some(Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(Paper::Issued { .. }), .. })) => {
-                no!("I-R1", "{id} reverts {of}: an invoice is credited, a credit note stands")
+                no!("I-R1", Fault::RevertsIssued(id, *of));
             }
             _ => {}
         }
         if let Some(of) = e.kind.reverses().filter(|_| standing[id]) {
-            *reversers.entry(of).or_default() += 1;
+            reversers.entry(of).or_default().push(id);
         }
     }
-    for (of, n) in &reversers {
-        if *n > 1 {
-            no!("I-R1", "{of} is reversed by {n} standing entries");
-        }
+    for (of, by) in reversers.into_iter().filter(|(_, by)| by.len() > 1) {
+        no!("I-R1", Fault::ReversedTwice(of, by));
     }
+    let mut named: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
     for (i, e) in m.entries.iter().enumerate() {
-        let id = i + 1;
-        if let Some(of) = e.kind.names() {
-            if standing[id] && of < standing.len() && !standing[of] && e.kind.reverses() != Some(of) {
-                no!("I-R3", "{of} is reversed while {id}, which names it, stands");
-            }
+        if let Some(of) = e.kind.names().filter(|of| standing[i + 1] && standing.get(*of) == Some(&false) && e.kind.reverses() != Some(*of)) {
+            named.entry(of).or_default().push(i + 1);
         }
+    }
+    for (of, by) in named {
+        no!("I-R3", Fault::ReversedNamed(of, by));
     }
 
     // 3.7 Statements.
-    let mut by_ref: BTreeMap<PostingRef, (&str, &str, Date)> = BTreeMap::new();
+    let mut by_ref: BTreeMap<PostingRef, &(Account, Commodity, Date)> = BTreeMap::new();
     let lookup: BTreeMap<PostingRef, (Date, &Posting)> = postings.iter().map(|(r, d, p)| (*r, (*d, p))).collect();
     for (key, s) in &m.statements {
         for r in &s.clears {
             match lookup.get(r) {
                 Some((d, p)) if m.same(&p.account, &key.0) && p.amount.commodity == key.1 && *d <= key.2 => {}
-                _ => no!(@of Subject::Statement(key.0.clone(), key.2), "I-S2", "the statement of {} on {} clears {}.{}, not a posting to it on or before then", key.0, key.2, r.entry, r.n),
+                _ => no!("I-S2", Fault::ClearsNone(key.clone(), *r)),
             }
-            if let Some(other) = by_ref.insert(*r, (&key.0, &key.1, key.2)) {
-                no!(@of Subject::Statement(key.0.clone(), key.2), "I-S2", "{}.{} is cleared by the statements of {} on {} and {}", r.entry, r.n, key.0, other.2, key.2);
+            if let Some(other) = by_ref.insert(*r, key) {
+                no!("I-S2", Fault::ClearedTwice([other.clone(), key.clone()], *r));
             }
         }
         // Of what it clears of its own account, in its commodity: I-S2 says the rest.
         let sum: Decimal = m.cleared_through(key).iter().filter_map(|r| lookup.get(r)).filter(|(_, p)| m.same(&p.account, &key.0) && p.amount.commodity == key.1).map(|(_, p)| p.amount.quantity).sum();
         if sum != s.balance {
-            no!(@of Subject::Statement(key.0.clone(), key.2), "I-S3", "the statement of {} on {} says {} {}; what it and earlier ones clear sums to {sum} {}", m.statement_of(&key.0, &key.1), key.2, s.balance, key.1, key.1);
+            no!("I-S3", Fault::Sum(key.clone(), sum));
         }
     }
 
     // 4.10 Partners and agreements.
-    v.extend(partners_and_agreements(m, &standing, &|id| super::explain::name(m, id)));
+    v.extend(partners_and_agreements(m, &standing));
 
     // 4.11 Comments.
     for (id, c) in &m.comments {
-        if m.entry(c.of).is_none_or(|e| e.kind.debt().is_none()) {
-            no!(@of Subject::Entry(c.of), "I-N1", "comment {id} is not on a bill or an invoice");
+        let whose = || Whose::Comment(*id);
+        match m.entry(c.of).map(|e| &e.kind) {
+            Some(Kind::Debt(_)) => {}
+            Some(_) => whose!(whose(), "I-N1", "{} is neither a bill nor an invoice: a comment goes on one", name(m, c.of)),
+            None => whose!(whose(), "I-N1", "{}", name(m, c.of)),
         }
-        if c.text.trim().is_empty() || !lines_ok(&c.text) || c.text.contains(COLON) || c.text.chars().count() > COMMENT_MAX {
-            no!(@of Subject::Entry(c.of), "I-N1", "comment {id} says nothing, holds a hidden character or a {COLON}, or is longer than {COMMENT_MAX} characters");
+        let long = c.text.chars().count();
+        if c.text.trim().is_empty() {
+            whose!(whose(), "I-N1", "the comment says nothing");
+        } else if !lines_ok(&c.text) {
+            whose!(whose(), "I-N1", "the comment holds a hidden character");
+        } else if c.text.contains(COLON) {
+            whose!(whose(), "I-N1", "the comment holds a {COLON}, which the journal writes for a colon: type a colon");
+        } else if long > COMMENT_MAX {
+            whose!(whose(), "I-N1", "the comment is {long} characters long, more than the {COMMENT_MAX} one may hold");
         }
     }
 
     // 3.8 Configuration.
     let c = &m.config;
     let co = &c.company;
-    if co.name.trim().is_empty() || ![&co.name, &co.tax_id, &co.country].iter().all(|t| text_ok(t)) || !lines_ok(&co.address) {
-        no!("I-C1", "the company has a name, and no text in the configuration holds a hidden character");
+    if co.name.trim().is_empty() {
+        say!("I-C1", "the company needs a name");
     }
-    for (id, o) in &c.payment {
-        if let Some((field, why)) = option_problem(id, o) {
-            no!(@of Subject::Option(id.clone(), field), "I-C2", "payment option {id}: {why}");
-        } else if let Some((other, field)) = option_twin(&c.payment, id) {
-            no!(@of Subject::Option(id.clone(), field), "I-C2", "payment option {id} pays to where {other} does");
+    for (key, t) in [("company.name", &co.name), ("company.tax_id", &co.tax_id), ("company.country", &co.country)] {
+        if !text_ok(t) {
+            say!("I-C1", "{key} holds a hidden character");
         }
     }
-    let mut kinds = vec![(&c.invoice.receivable, "Assets"), (&c.invoice.income, "Income")];
-    kinds.extend(c.bill.payable.iter().map(|a| (a, "Liabilities")));
+    if !lines_ok(&co.address) {
+        say!("I-C1", "company.address holds a hidden character");
+    }
+    for (id, o) in &c.payment {
+        let shown = super::explain::shown;
+        let (what, field) = if let Some((field, why)) = option_problem(id, o) {
+            let what = match field {
+                "id" => format!("{} is not lower-case letters, digits and dashes, as a payment option's id is", shown(id)),
+                // Its own kind's: a cash option's IBAN is another kind's field.
+                "iban" if o.kind == PayKind::Bank && !o.iban.is_empty() => match answer::iban_read(&o.iban) {
+                    answer::Iban::Ok(c) => format!("payment option {id}: the IBAN is written {c}"),
+                    answer::Iban::Mistyped => format!("payment option {id}: {} is not an IBAN: its check digits do not match", shown(&o.iban)),
+                    answer::Iban::Unshaped => format!("payment option {id}: {} is not an IBAN, such as CH93 0076 2011 6238 5295 7", shown(&o.iban)),
+                },
+                "bic" if o.kind == PayKind::Bank => match answer::bic(&o.bic) {
+                    Ok(c) => format!("payment option {id}: the BIC is written {c}"),
+                    Err(_) => format!("payment option {id}: {} is not a BIC, such as POFICHBEXXX", shown(&o.bic)),
+                },
+                _ => format!("payment option {id}: {why}"),
+            };
+            (what, field)
+        } else if let Some((other, field)) = option_twin(&c.payment, id) {
+            (format!("payment option {id}: {} is {}'s already: an option says once where money goes", if field == "iban" { "the IBAN" } else { "the wallet" }, shown(other)), field)
+        } else {
+            continue;
+        };
+        say!(@of Subject::Option(id.clone(), field), "I-C2", "{what}");
+    }
+    let mut kinds: Vec<(String, &Account, &str, &str)> = vec![("invoice.receivable".into(), &c.invoice.receivable, "Assets", "an asset"), ("invoice.income".into(), &c.invoice.income, "Income", "an income account")];
+    kinds.extend(c.bill.payable.iter().map(|a| ("bill.payable".into(), a, "Liabilities", "a liability")));
     // The payable owes per commodity under it: it is not one of those.
-    if c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).is_some_and(|(_, cy)| m.commodities.contains_key(cy)) {
-        no!("I-C3", "bill.payable names an account in a commodity");
+    if let Some((under, cy)) = c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).filter(|(_, cy)| m.commodities.contains_key(*cy)) {
+        let name = m.moved_to(under).unwrap_or(under.to_string());
+        say!("I-C3", "bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {name}");
     }
     match &c.vat {
         Vat::None => {}
         Vat::Flat { account, rate } => {
-            kinds.push((account, "Liabilities"));
+            kinds.push(("vat.account".into(), account, "Liabilities", "a liability"));
             if *rate <= Decimal::ZERO {
-                no!("I-C3", "a flat rate is above nought");
+                say!("I-C3", "the flat rate is {rate}%, not above nought");
             }
         }
-        Vat::Effective { input, output } => kinds.extend([(input, "Assets"), (output, "Liabilities")]),
+        Vat::Effective { input, output } => kinds.extend([("vat.input".into(), input, "Assets", "an asset"), ("vat.output".into(), output, "Liabilities", "a liability")]),
     }
-    kinds.extend(c.payment.values().map(|o| (&o.account, "Assets")));
+    kinds.extend(c.payment.iter().map(|(id, o)| (format!("payment.{id}.account"), &o.account, "Assets", "an asset")));
     // Debts are owed on the receivable and the payable, and no plain entry
     // posts there (I-P3): not a VAT account, which invoices, bills and
     // plain entries post to, nor one under or above one.
@@ -909,18 +1050,18 @@ pub fn check(m: &Books) -> Vec<Violation> {
     let payable_key = if c.bill.payable.is_some() { "bill.payable names" } else { "bill.payable is not set, and the payable abo takes is" };
     for (key, a) in [("invoice.receivable names", Some(&c.invoice.receivable)), (payable_key, payable.as_ref())] {
         if let Some(v) = a.and_then(|a| vats.iter().find(|v| near(a, v))) {
-            no!(@of Subject::Vat(v.clone()), "I-C3", "{key} {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
+            say!(@of Subject::Vat(v.clone()), "I-C3", "{key} {}, which is the VAT account {v}, or under or above it: debts are owed on an account of their own", a.map(String::as_str).unwrap_or_default());
         }
     }
     // Nor one a debt is owed on already, a payable set before.
     let standing = m.standing();
     if let Some((v, a)) = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).find_map(|d| vats.iter().find(|v| near(&d.account, v)).map(|v| (v.clone(), d.account))) {
-        no!(@of Subject::Vat(v.clone()), "I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
+        say!(@of Subject::Vat(v.clone()), "I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
     }
     // No account moved: the settings follow a move (N15).
     for a in m.config_accounts() {
         if let Some(to) = m.moved_to(&a) {
-            no!("I-C3", "the settings name {a}, which was moved to {to}");
+            say!("I-C3", "the settings name {a}, which was moved to {to}: name {to}");
         }
     }
     // Money arrives in an option's account: not the receivable, nor input
@@ -932,16 +1073,14 @@ pub fn check(m: &Books) -> Vec<Violation> {
     for (id, o) in &c.payment {
         let at = |a: &str| o.account == a || o.account.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
         if at(&c.invoice.receivable) || input.is_some_and(|i| at(i)) {
-            no!("I-C3", "payment option {id}'s account, {}, is the receivable or input VAT, which no money moves through", o.account);
+            say!("I-C3", "payment.{id}.account names {}, the receivable or input VAT, which no money moves through: an account money arrives in", o.account);
         }
     }
-    for (a, k) in kinds {
-        if class(a) != k {
-            no!("I-C3", "{a} is named where an {k} account is wanted");
-        }
+    for (key, a, _, k) in kinds.into_iter().filter(|(_, a, of, _)| class(a) != *of) {
+        say!("I-C3", "{} names {}, which is not {k}", super::explain::shown(&key), super::explain::shown(a));
     }
     if c.invoice.terms_days < 0 {
-        no!("I-C3", "terms are not below nought");
+        say!("I-C3", "the terms are {} days, below nought", c.invoice.terms_days);
     }
     v
 }
@@ -951,13 +1090,12 @@ pub fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// I-T1 to I-T5, each entry said as `who` names it: by its number or id in
-/// books read, as "this invoice" in a refusal of the operation adding it.
-pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn(EntryId) -> String) -> Vec<Violation> {
+/// I-T1 to I-T5.
+fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
     let mut v = vec![];
     macro_rules! no {
-        (@of $of:expr, $code:literal, $($t:tt)*) => { v.push(Violation { code: $code, what: format!($($t)*), of: $of }) };
-        ($code:literal, $($t:tt)*) => { v.push(Violation::new($code, format!($($t)*))) };
+        (@fault $code:literal, $fault:expr) => { v.push(Broken { code: $code, fault: $fault }) };
+        ($code:literal, $($t:tt)*) => { no!(@fault $code, Fault::Said(format!($($t)*), Subject::None)) };
     }
     // I-T1.
     for (id, p) in &m.partners {
@@ -987,13 +1125,13 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
             Kind::Plain(_, link) => (link.partner.as_ref(), link.agreement.as_ref()),
             k => k.debt().map_or((None, None), |d| (d.partner(), d.agreement())),
         };
-        let named: Option<(&str, &str)> = match links {
-            (Some(p), _) if !partner(p) => Some(("partner", p.as_str())),
-            (_, Some(a)) if !agreement(a) => Some(("agreement", a.as_str())),
+        let named: Option<(&'static str, &Id)> = match links {
+            (Some(p), _) if !partner(p) => Some(("partner", p)),
+            (_, Some(a)) if !agreement(a) => Some(("agreement", a)),
             _ => None,
         };
         if let Some((what, x)) = named {
-            no!(@of Subject::Entry(id), "I-T2", "{} names {what} {}, and there is none", who(id), super::explain::shown(x));
+            no!(@fault "I-T2", Fault::NamesNone(id, what, x.clone()));
         }
     }
     for (id, a) in &m.agreements {
@@ -1057,18 +1195,16 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
     for id in 1..standing.len() {
         let Some((Some(a), to)) = m.entry(id).and_then(|e| e.kind.debt()).map(|d| (d.agreement(), d.partner())) else { continue };
         let Some(ag) = m.agreements.get(a) else { continue };
-        match to {
-            None => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, and to no partner; it is to one of its parties", who(id)),
-            Some(p) if !ag.parties.contains(p) => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, to {p}, who is not a party to it: {}", who(id), ag.parties.join(", ")),
-            _ => {}
+        if !to.is_some_and(|p| ag.parties.contains(p)) {
+            no!(@fault "I-T4", Fault::NoParty(id, a.clone(), to.cloned()));
         }
     }
     // I-T4, of an entry booked by hand: about an agreement, and a partner
     // of it, if one.
     for id in 1..=m.entries.len() {
         let Some(Kind::Plain(_, Link { partner: Some(p), agreement: Some(a) })) = m.entry(id).map(|e| &e.kind) else { continue };
-        if let Some(ag) = m.agreements.get(a).filter(|ag| !ag.parties.contains(p)) {
-            no!(@of Subject::Entry(id), "I-T4", "{} is about agreement {a} and partner {p}, who is not a party to it: {}", who(id), ag.parties.join(", "));
+        if m.agreements.get(a).is_some_and(|ag| !ag.parties.contains(p)) {
+            no!(@fault "I-T4", Fault::NoParty(id, a.clone(), Some(p.clone())));
         }
     }
     // I-T5: no agreement is subsumed, through others, by itself.

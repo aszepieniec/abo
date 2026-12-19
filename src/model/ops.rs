@@ -3,7 +3,7 @@
 //! condition holds of it. Undo is not here: it is the state before, which
 //! whoever holds the states keeps.
 
-use super::check::{Subject, Violation};
+use super::check::{broken, Broken, Subject, Violation};
 use super::explain::{gone, name, shown};
 use super::*;
 
@@ -121,24 +121,26 @@ pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
     })?;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
-    let before = check(m);
-    let after = check(&n);
+    let before = broken(m);
+    let (first, after): (Vec<Broken>, Vec<Broken>) = broken(&n).into_iter().partition(|b| matches!(b.code, "I-K3" | "I-D1"));
     // A number past what is computed with exactly, or a date past four
     // digits, is checked first and alone (I-K3, I-D1): the conditions on
     // the change compute with them, and would overflow.
     // One the books held before is theirs, said as such by whoever
     // applies the change (MODEL.md §8); one the change brings is its own.
-    let first: Vec<Violation> = after.iter().filter(|x| matches!(x.code, "I-K3" | "I-D1")).cloned().collect();
     if !first.is_empty() {
-        let new: Vec<Violation> = first.iter().filter(|x| !before.iter().any(|b| b.code == x.code && b.what == x.what)).cloned().collect();
-        return Err(if new.is_empty() { first } else { explain(m, op, &n, new) });
+        let new: Vec<Broken> = first.iter().filter(|b| !before.contains(b)).cloned().collect();
+        return Err(match new.is_empty() {
+            true => first.iter().flat_map(|b| explain::said(&n, None, b)).collect(),
+            false => explain::explain(m, op, &n, new, vec![]),
+        });
     }
-    let mut v: Vec<Violation> = after.into_iter().filter(|x| !before.iter().any(|b| b.code == x.code && b.what == x.what)).collect();
-    v.extend(conditions(m, &n, op, today));
-    if v.is_empty() {
+    let new: Vec<Broken> = after.into_iter().filter(|b| !before.contains(b)).collect();
+    let conditions = conditions(m, &n, op, today);
+    if new.is_empty() && conditions.is_empty() {
         Ok(n)
     } else {
-        Err(explain(m, op, &n, v))
+        Err(explain::explain(m, op, &n, new, conditions))
     }
 }
 
@@ -1209,8 +1211,8 @@ fn days(m: &Books, n: &Books) -> (BTreeSet<Date>, BTreeSet<Date>) {
     (dated, touched)
 }
 
-/// N1 to N6; N5 is now the invariant I-P3. Said of the operation already:
-/// `explain` leaves them as they are.
+/// N1 to N16; N5 is now the invariant I-P3. Said here, of the operation, as
+/// each is of a change alone.
 fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let mut v = vec![];
     macro_rules! no {
@@ -1341,17 +1343,19 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     // A cost typed is never nought; a share of a lot may be (I-E2).
     if let Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } = op {
         for p in postings.iter().filter(|p| !p.amount.quantity.is_zero() && p.cost.as_ref().is_some_and(|k| k.quantity.is_zero())) {
-            no!("I-E2", "{}: a cost of nought; what was got for nothing has income beside it, at what it is worth", p.account);
+            no!("I-E2", "{}", explain::cost_problem(m, p));
         }
     }
     // A debt moves no money when booked, and takes no exchange gain or
     // loss: one arises when it is paid, and its payment books it (N16).
     if let (Op::Bill { .. } | Op::Invoice { .. } | Op::External { .. }, Some(_)) = (op, added) {
-        for p in match op {
+        let given = match op {
             Op::Bill { postings, .. } | Op::External { postings, .. } => postings.clone(),
             _ => n.postings(m.entries.len() + 1),
-        }.into_iter().filter(|p| exchange(m, &p.account)) {
-            no!("N16", "{} is where exchange gains and losses are booked, and a debt moves no money when it is booked: it takes none; an exchange difference arises when it is paid, and its payment books it", p.account);
+        };
+        let named: Vec<Account> = given.into_iter().map(|p| p.account).filter(|a| exchange(m, a)).collect();
+        if !named.is_empty() {
+            v.push(explain::exchange_problem(m, op, &named));
         }
     }
     if let Some(c) = closed_through {

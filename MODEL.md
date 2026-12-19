@@ -1523,16 +1523,19 @@ preconditions are therefore not listed: they are the invariants. The few that
 are not — the debt paid is a debt, the statement removed exists — refuse as
 `OP`.
 
-A refusal is said of the operation. `check` says what is wrong with a state,
-which is what is wanted of books read from disk; of an operation, it would
-speak of the books after it, of an entry not yet there. So `apply` passes the
-violations through `explain`, which keeps each one's number and says it of
-what the operation was given and of the books before it — `the postings sum
-to 1.00 EUR, not nought`, not `entry 17 does not balance`; `only 100.00 EUR
-is open on bill 19 (Hosting)`, not `19 is paid more than it owes` — and leaves
-out those that only follow from another it keeps: a commodity removed while
-in use is not also said to have too few places for every amount in it.
-Violations the books held before the operation are kept as `check` says them.
+What breaks a rule is found once, as data: `broken(m)` is the faults of a
+state, each a rule's number and the values that break it, with no sentence.
+One function, `said`, writes a fault out, and has a case for each kind of
+fault: of books read, as they are; of an operation refused, of what it was
+given and of the books before it — `the postings sum to 1.00 EUR, not
+nought`, not `entry 17 does not balance`; `only 100.00 EUR is open on bill 19
+(Hosting)`, not `19 is paid more than it owes`. So the reason said is the
+reason found. The faults of an operation are those of the books after it that
+the books before it have not, compared as data; of them, those that only
+follow from another are left out: a commodity removed while in use is not
+also said to have too few places for every amount in it. Never are all of
+them left out. A condition (§4.9) is asked of changes alone, and is said
+where it is asked.
 
 | Operation | Adds or changes |
 |---|---|
