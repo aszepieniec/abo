@@ -53,6 +53,16 @@ pub enum Subject {
     /// Postings as they are to be written: each in place of the one to its
     /// account given at a cost, or else beside those given.
     Written(Vec<String>),
+    /// A document not filed, or filed as another entry's.
+    Unfiled,
+    /// A period closed, which is reopened first.
+    Closed,
+    /// An id no bill or invoice has.
+    NoDebt,
+    /// An account entries post to, which is why it stays.
+    InUse(Account),
+    /// A price wanted, of this, on that day or before.
+    PriceBy(Commodity, Date),
     /// Commands, each its words, that do in turn what was meant, in place
     /// of the one refused.
     Do(Vec<Vec<String>>),

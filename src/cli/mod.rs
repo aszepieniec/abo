@@ -4,7 +4,7 @@
 pub(crate) mod args;
 pub(crate) mod partners;
 pub(crate) mod ops;
-pub(crate) mod offer;
+pub mod offer;
 mod prompt;
 pub(crate) mod run;
 

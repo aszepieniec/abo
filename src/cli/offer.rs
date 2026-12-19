@@ -8,7 +8,56 @@ use crate::model::{self, Books, Op, Subject, Violation};
 use crate::{command, input};
 
 /// The commands to run in turn, as words without `abo`.
-pub(crate) type Offer = Vec<Vec<String>>;
+pub type Offer = Vec<Vec<String>>;
+
+/// The ways out of a refusal: the command refused, and what to run instead,
+/// or first. A page's refusal carries them; the command line works them out
+/// from what was typed.
+#[derive(Clone, Debug, Default)]
+pub struct Ways {
+    pub typed: Vec<String>,
+    /// Each command of each, with the operations it makes: none where it
+    /// makes none of the model's, a corporate document's say.
+    pub offers: Vec<Vec<(Vec<String>, Vec<Op>)>>,
+}
+
+/// What is wanted that only a person knows, as data: the command line and a
+/// page each say it in words of their own, and neither may leave one out.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wanted {
+    /// How many places a commodity not declared has.
+    Places(String),
+    Price(String),
+    PriceBy(String, model::Date),
+    /// Why no VAT is charged; or the rate, where it was only defaulted.
+    WhyNoVat { or_rate: bool },
+    /// Which postings a statement shows.
+    Shown,
+    /// Another name than one under an account in use; or the payment option
+    /// that names it moved first.
+    BesideIt { option: bool },
+    /// The entries that post to an account.
+    Entries(String),
+    /// A document that is filed.
+    Document,
+    /// The period closed last open again.
+    Reopened,
+    /// Which bill or invoice is meant.
+    Debt,
+    /// An account debts are on is posted to by a debt or its payment.
+    AsADebt,
+    /// What a bill credits.
+    Owed,
+    /// Paid without a cost, in the debt's own commodity.
+    NoCost,
+    /// The opposite booked as an entry of its own.
+    Opposite,
+    /// The supplier's number a standing bill has.
+    OtherNumber(model::EntryId),
+    /// An entry a statement shows: booked on by entries of its own; and
+    /// whether it is a payment.
+    Correct { paid: bool },
+}
 
 /// How many trials a refusal is worth, and how many offers are read.
 /// ponytail: a search cut short offers less, never what is not taken.
@@ -19,7 +68,7 @@ const SHOWN: usize = 3;
 /// commands in turn on those books, and says what refuses the last of them:
 /// none where it is taken, None where one before it is refused, or another
 /// thing is amiss.
-pub(crate) fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMut(&[Vec<String>]) -> Option<Vec<Violation>>) -> Vec<Offer> {
+pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMut(&[Vec<String>]) -> Option<Vec<Violation>>) -> Vec<Offer> {
     let mut left = TRIES;
     let mut found: Vec<Offer> = vec![];
     let mut seen = std::collections::BTreeSet::from([vec![typed.to_vec()]]);
@@ -174,25 +223,62 @@ pub(crate) fn said(offer: &Offer, typed: &[String]) -> String {
     }
 }
 
-/// What is wanted that only a person knows, and the help that says how it
-/// is given.
-pub(crate) fn wanted(v: &[Violation]) -> Vec<String> {
-    let mut all: Vec<String> = vec![];
+/// What is wanted to get past `v`.
+pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
+    let mut all: Vec<Wanted> = vec![];
     for x in v {
-        let said = match (x.code, &x.of) {
-            ("I-A1", Subject::Commodity(c)) if input::sign_code(c).is_none() && c.to_uppercase() == *c => format!("to declare {c}, how many places it has: `abo commodity add --help`"),
-            ("I-E4", Subject::Commodity(_)) => "its price, or that of what it is priced in: `abo price add --help`".into(),
-            ("I-I1", Subject::Field("reason")) => "why no VAT is charged, as --vat-reason: `abo invoice --help`".into(),
-            ("I-I1", Subject::Field("default rate")) => "why no VAT is charged, as --vat-reason, or the rate, as --vat-rate: `abo invoice --help`".into(),
-            ("I-S3", _) => "which postings the statement shows, by the first column of `abo reconcile`, and what it shows and the books lack, a fee say, booked first: `abo record --help`".into(),
-            ("I-A2", Subject::Account(_) | Subject::Field("payment option")) => "another name: an account in use takes no accounts under it, so declare the new one beside it".into(),
+        let w = match (x.code, &x.of) {
+            ("I-A1", Subject::Commodity(c)) if input::sign_code(c).is_none() && c.to_uppercase() == *c => Wanted::Places(c.clone()),
+            ("I-A1", Subject::InUse(a)) => Wanted::Entries(a.clone()),
+            ("I-E4", Subject::Commodity(c)) => Wanted::Price(c.clone()),
+            ("N14", Subject::PriceBy(c, d)) => Wanted::PriceBy(c.clone(), *d),
+            ("I-I1", Subject::Field("reason")) => Wanted::WhyNoVat { or_rate: false },
+            ("I-I1", Subject::Field("default rate")) => Wanted::WhyNoVat { or_rate: true },
+            ("I-S3", _) => Wanted::Shown,
+            ("I-A2", Subject::Account(_)) => Wanted::BesideIt { option: false },
+            ("I-A2", Subject::Field("payment option")) => Wanted::BesideIt { option: true },
+            ("OP", Subject::Unfiled) => Wanted::Document,
+            ("N2", Subject::Closed) => Wanted::Reopened,
+            ("OP", Subject::NoDebt) => Wanted::Debt,
+            ("I-P3", _) => Wanted::AsADebt,
+            ("I-B2", _) => Wanted::Owed,
+            ("N12", Subject::Field("cost")) => Wanted::NoCost,
+            ("N12", Subject::Account(_)) => Wanted::Opposite,
+            ("N8", Subject::Entry(id)) => Wanted::OtherNumber(*id),
+            ("N9", Subject::Shown { paid, .. }) => Wanted::Correct { paid: *paid },
             _ => continue,
         };
-        if !all.contains(&said) {
-            all.push(said);
+        if !all.contains(&w) {
+            all.push(w);
         }
     }
     all
+}
+
+/// As the command line says it, with the help that says how it is given.
+impl std::fmt::Display for Wanted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Wanted::Places(c) => write!(f, "to declare {c}, how many places it has: `abo commodity add --help`"),
+            Wanted::Price(_) => write!(f, "its price, or that of what it is priced in: `abo price add --help`"),
+            Wanted::PriceBy(c, d) => write!(f, "the price of {c} on {d}, or before: `abo price add --help`"),
+            Wanted::WhyNoVat { or_rate: false } => write!(f, "why no VAT is charged, as --vat-reason: `abo invoice --help`"),
+            Wanted::WhyNoVat { or_rate: true } => write!(f, "why no VAT is charged, as --vat-reason, or the rate, as --vat-rate: `abo invoice --help`"),
+            Wanted::Shown => write!(f, "which postings the statement shows, by the first column of `abo reconcile`, and what it shows and the books lack, a fee say, booked first: `abo record --help`"),
+            Wanted::BesideIt { .. } => write!(f, "another name: an account in use takes no accounts under it, so declare the new one beside it"),
+            Wanted::Entries(a) => write!(f, "what is to become of the entries that post to it, which `{}` lists", command::shell(&["entries", a])),
+            Wanted::Document => write!(f, "a document that is filed: `abo file --help` says how one is, and `abo bills` lists those that no bill books yet"),
+            Wanted::Reopened => write!(f, "the period open again: `abo undo` reopens it while closing it is the last change"),
+            Wanted::Debt => write!(f, "the id of one that is there: `abo bills` and `abo invoices` list them"),
+            Wanted::AsADebt => write!(f, "what it is, a debt or its payment: `abo bill --help`, `abo invoice --help`, `abo pay --help`"),
+            Wanted::Owed => write!(f, "what is owed, credited to the account for it, or, paid already, the one money account it was paid from: `abo bill --help`"),
+            Wanted::NoCost => write!(f, "what was paid in the debt's own commodity, without --cost; or the money that came in, booked first: `abo post --help`"),
+            Wanted::Opposite => write!(f, "the opposite, booked as an entry of its own, to the account for its commodity: `abo post --help`"),
+            Wanted::OtherNumber(id) => write!(f, "the number it prints, if it is another bill than {id}: `abo bill --help`"),
+            Wanted::Correct { paid: true } => write!(f, "where what it paid belongs, if that was booked wrong: from there to the account it was booked to, as an entry of its own, `abo post --help`"),
+            Wanted::Correct { paid: false } => write!(f, "the day it belongs to, if that is what is wrong: two entries through an account between, one on each day, `abo post --help`"),
+        }
+    }
 }
 
 /// The lines below a refusal: what was offered, and what is wanted.
@@ -204,7 +290,7 @@ pub(crate) fn after(m: &Books, typed: &[String], v: &[Violation], taken: impl Fn
     }
     let wanted = wanted(v);
     if !wanted.is_empty() {
-        out.push(format!("Wanted:\n  {}", wanted.join("\n  ")));
+        out.push(format!("Wanted:\n  {}", wanted.iter().map(Wanted::to_string).collect::<Vec<_>>().join("\n  ")));
     }
     if found.is_empty() && !model::check(m).is_empty() {
         out.push("The books hold a problem already, which abo mends first: `abo check` says how".into());

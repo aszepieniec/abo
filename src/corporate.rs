@@ -18,7 +18,7 @@ pub const KEEP: &str = ".keep";
 
 /// A refusal of a corporate command: the change cannot be made as asked.
 fn refused(what: String) -> anyhow::Error {
-    store::Refused(vec![crate::model::Violation::new("OP", what)]).into()
+    store::Refused::of(vec![crate::model::Violation::new("OP", what)]).into()
 }
 
 /// A name as a refusal shows it: between quotes, so that a space it ends
@@ -281,7 +281,7 @@ impl Tree {
     /// A git repository of its own at `p`, under it, or above it.
     fn repo(&self, p: &str) -> Option<anyhow::Error> {
         let r = self.repos.iter().find(|r| *r == p || r.strip_prefix(p).is_some_and(|x| x.starts_with('/')) || p.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('/')))?;
-        Some(refused(format!("{r} is a git repository of its own, committed by hand, which abo does not move, take out or write into: `git rm --cached -- {}` takes it out of the books", crate::command::quoted(r))))
+        Some(refused(format!("{r} is a git repository of its own, committed by hand, which abo does not move, take out or write into: {} takes it out of the books", crate::mend::Mend::Untrack(vec![r.to_string()]))))
     }
     fn is_dir(&self, p: &str) -> bool {
         p == ROOT || self.dirs.contains(p)
@@ -355,7 +355,7 @@ fn clash(path: &str, other: &str) -> anyhow::Error {
     if path == other {
         let rm = ["corporate", "rm", "--", other].iter().map(|w| w.to_string()).collect();
         let what = format!("{other} is there already: it is taken out first, to put another in its place");
-        store::Refused(vec![crate::model::Violation { of: crate::model::Subject::First(vec![rm]), ..crate::model::Violation::new("OP", what) }]).into()
+        store::Refused::of(vec![crate::model::Violation { of: crate::model::Subject::First(vec![rm]), ..crate::model::Violation::new("OP", what) }]).into()
     } else {
         refused(format!("{path}: {other} is there already, and two names in a directory may not differ only in case, or in how a letter is written"))
     }

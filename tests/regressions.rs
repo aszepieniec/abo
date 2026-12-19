@@ -6166,7 +6166,7 @@ fn the_currency_is_not_changed_while_a_period_is_closed() {
     close(&dir, "2026-12-31");
     let pl = ok(&dir, &["pl", "-p", "2026"]);
     let said = refused(&dir, &["config", "set", "company.currency", "USD"], "N2");
-    assert!(said.contains("company.currency") && said.contains("G-P1") && said.contains("reopened first; `abo undo` reopens it"), "{said}");
+    assert!(said.contains("company.currency") && said.contains("G-P1") && said.contains("reopened first") && said.contains("`abo undo` reopens it"), "{said}");
     assert_eq!(ok(&dir, &["pl", "-p", "2026"]), pl);
     // Open, it is changed as before.
     let dir = books("r16-currency-open", &["--vat", "none"]);
@@ -8523,7 +8523,7 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
     let bill = |d: &str| vec!["bill", "--date", "2027-01-02", "--desc", d, "Expenses:General 0.01 BTC", "Liabilities:Payable"].into_iter().map(String::from).collect::<Vec<_>>();
     let run = |a: &[String]| abo(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
     let said = run(&bill("Host"));
-    assert!(err(&said).contains("of USD on 2027-01-02 or before, `abo price add --help`"), "{}", err(&said));
+    assert!(err(&said).contains("the price of USD on 2027-01-02, or before: `abo price add --help`"), "{}", err(&said));
     ok(&dir, &["price", "add", "2027-01-02", "USD", "0.90"]);
     assert!(run(&bill("Host")).status.success());
     ok(&dir, &["invoice", "--ni", "--to", "X", "--date", "2027-01-03", "--currency", "BTC", "--item", "1|0.02|x"]);

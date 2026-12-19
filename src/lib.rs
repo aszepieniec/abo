@@ -2,6 +2,7 @@
 //! interface is abo-web's, beside it.
 
 pub mod cli;
+pub mod figures;
 pub mod command;
 pub mod corporate;
 mod gixed;
@@ -12,6 +13,7 @@ pub mod hand;
 pub mod home;
 pub mod log;
 pub mod making;
+pub mod mend;
 pub mod model;
 pub mod pdf;
 pub mod questions;

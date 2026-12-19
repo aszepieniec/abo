@@ -44,7 +44,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     }
     // A shallow clone holds too little history to sign comments by (§9, 3).
     if repo::git_in(&root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
-        bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with `git fetch --unshallow`, then upgrade");
+        bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with {}, then upgrade", crate::mend::Mend::Unshallow);
     }
     // A change not committed: mended first, with the abo that made the books.
     let status = repo::git_in(&root, &["status", "--porcelain", "--untracked-files=no", "--", "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"])?;
@@ -228,11 +228,7 @@ pub fn upgrade(dir: &Path) -> Result<(String, Vec<String>)> {
     })();
     crate::store::cleared(std::path::Path::new(&index));
     let new_head = made?;
-    let moved = crate::store::follow(&root, &old_head, &new_head, true, || {
-        let refs = format!("start\nupdate HEAD {new_head} {old_head}\nupdate {LAST} {new_head}\nprepare\ncommit\n");
-        repo::git_input(&root, &["update-ref", "-m", what, "--stdin"], &[], refs.as_bytes()).map(drop).or_else(|e| if repo::head(&root) == new_head { Ok(()) } else { Err(e) })
-    });
-    match moved {
+    match crate::store::follow(&root, &old_head, &new_head, true, what) {
         // Made: what is left, the next abo does.
         Err(e) if repo::head(&root) == new_head => crate::store::unfinished(&e),
         r => r?,

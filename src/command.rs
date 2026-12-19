@@ -616,7 +616,7 @@ pub fn done(what: &str) -> (String, String) {
     ];
     VERBS
         .iter()
-        .find_map(|(now, then)| what.strip_prefix(now).map(|rest| (then.to_string(), rest.to_string())))
+        .find_map(|(now, then)| what.strip_prefix(now).map(|rest| (then.to_string(), rest.to_string()))) // shown
         .unwrap_or_else(|| (what.to_string(), String::new()))
 }
 

@@ -103,14 +103,23 @@ impl Change {
         Ok(Change { id: store::change_id()?, work, files, who: None })
     }
 
-    /// The change whose commit `c` is, read back; none where it is no change
-    /// of the log's: abo's files written again, a file of books taken in.
-    fn read(root: &Path, c: &str, parent: &Store) -> Result<Option<Change>> {
-        let Some(text) = store::log_at(root, c) else { return Ok(None) };
-        let Some(raw) = text.strip_prefix(parent.log_text()).and_then(|l| l.strip_suffix('\n')).filter(|l| !l.is_empty() && !l.contains('\n')) else { return Ok(None) };
-        let Some(Line { id: Some(id), file, user, command, .. }) = Line::read(raw) else { return Ok(None) };
-        let line = Line::read(raw).and_then(|l| l.writer()).context("the waiting change's line of the log names no writer")?;
-        let argv = crate::command::unshell(&command).context("the waiting change's line of the log holds no command")?;
+    /// The change whose commit `c` is, read back with the books it was given
+    /// on; or why it is none abo makes on other books, which ends it (MODEL.md
+    /// §5.6). An error is this computer's, and another try may get past it.
+    fn read(root: &Path, c: &str, now: &Store) -> Result<std::result::Result<(Change, Store), &'static str>> {
+        let log = |rev: &str| store::log_at(root, rev).unwrap_or_default();
+        let (was, text) = (log(&format!("{c}^")), log(c));
+        if text == was {
+            return Ok(Err("it wrote abo's files again and changed nothing the books say; `abo check` says whether any is amiss still"));
+        }
+        if !now.log_text().starts_with(&was) {
+            return Ok(Err("the log it was given on is not the home's"));
+        }
+        let Some(raw) = text.strip_prefix(&was).and_then(|l| l.strip_suffix('\n')).filter(|l| !l.contains('\n')) else { return Ok(Err("it is no one change of the log's")) };
+        const UNREAD: &str = "its line of the log does not read";
+        let Some(Line { id: Some(id), file, user, command, .. }) = Line::read(raw) else { return Ok(Err(UNREAD)) };
+        let (Some(line), Some(argv)) = (Line::read(raw).and_then(|l| l.writer()), crate::command::unshell(&command)) else { return Ok(Err(UNREAD)) };
+        let parent = now.as_of(&format!("{c}^"))?;
         let who = Who { stamp: Stamp { name: line.name, email: line.email, time: line.time, tz: line.tz }, user: Some(user).filter(|u| !u.is_empty()) };
         // Each file its commit brings, as its tree holds it.
         let brought = repo::git_in(root, &["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--diff-filter=AM", "-r", "-z", c])?;
@@ -129,12 +138,12 @@ impl Change {
                 Work::Corporate(argv)
             }
             _ => {
-                let ops = crate::command::ops(&argv, &parent.books, Some(file.as_str()).filter(|f| !f.is_empty())).map_err(anyhow::Error::msg)?;
+                let Ok(ops) = crate::command::ops(&argv, &parent.books, Some(file.as_str()).filter(|f| !f.is_empty())) else { return Ok(Err(UNREAD)) };
                 let one = (ops.len() > 1).then_some(argv);
                 Work::Ops(ops, one)
             }
         };
-        Ok(Some(Change { id, work, files, who: Some(who) }))
+        Ok(Ok((Change { id, work, files, who: Some(who) }, parent)))
     }
 
     /// Written out for books other than those it was given on: each value
@@ -262,6 +271,27 @@ impl Store {
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
         }
+        // A page's refusal carries the ways out of it, tried on these books;
+        // the command line works out its own, from what was typed.
+        let r = r.map_err(|e| match (e.downcast::<store::Refused>(), &given) {
+            (Ok(mut r), Some(_)) => {
+                let typed = match &c.work {
+                    Work::Ops(_, Some(argv)) | Work::Corporate(argv) => argv.clone(),
+                    Work::Ops(ops, None) => ops.first().map(|op| crate::command::argv(op, &self.books)).unwrap_or_default(),
+                    Work::Undo(_) => vec!["undo".into()],
+                };
+                let typed = crate::cli::offer::plain(typed);
+                let offers = crate::cli::offer::offers(&self.books, &typed, &r.0, |o| crate::cli::tried(self, o));
+                let read = |c: Vec<String>| {
+                    let ops = crate::command::ops(&c, &self.books, None).unwrap_or_default();
+                    (c, ops)
+                };
+                r.1 = crate::cli::offer::Ways { typed, offers: offers.into_iter().map(|o| o.into_iter().map(read).collect()).collect() };
+                r.into()
+            }
+            (Ok(r), None) => r.into(),
+            (Err(e), _) => e,
+        });
         if let Ok(Some(commit)) = &r {
             store::made(commit);
             if !matches!(given.as_ref().map(|g| g.came.lock().unwrap_or_else(|e| e.into_inner()).clone()), Some(Came::Before { .. })) {
@@ -356,7 +386,7 @@ impl Store {
             _ => false,
         };
         if !same {
-            return Err(store::Refused(vec![model::Violation::new("OP", "this form was sent before, and what it said then was made; it says something else now, of which nothing is made. The Log shows what was made, and undoes the last change; to make another, open the form again".into())]).into());
+            return Err(store::Refused::of(vec![model::Violation::new("OP", "this form was sent before, and what it said then was made; it says something else now, of which nothing is made. The Log shows what was made, and undoes the last change; to make another, open the form again".into())]).into());
         }
         if let Some(g) = repo::given(&c.id) {
             *g.came.lock().unwrap_or_else(|e| e.into_inner()) = Came::Before { last };
@@ -402,11 +432,13 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
     }
     // The home moved on without it, and takes that commit no more.
     let mut s = Store::open(root)?;
-    let parent = s.as_of(&format!("{c}^"))?;
-    let Some(mut change) = Change::read(root, &c, &parent)? else {
-        home::drop_sent(root);
-        told.push(Told { made, said: format!("{what}, given before, is not made: the books' home moved on without it. It changed nothing the books say; give it again if it is still wanted") });
-        return Ok(told);
+    let (mut change, parent) = match Change::read(root, &c, &s)? {
+        Ok(read) => read,
+        Err(why) => {
+            home::drop_sent(root);
+            told.push(Told { made, said: format!("{what}, given before, is not made: the books' home moved on without it, and {why}") });
+            return Ok(told);
+        }
     };
     let was = match parent.plan(&change, true, false, &mut vec![]) {
         Ok(Some(p)) => parent.replaces(&p),
@@ -443,6 +475,6 @@ pub fn pull(root: &Path) -> Option<home::Pulled> {
             let made = told.iter().all(|t| t.made);
             (!told.is_empty()).then(|| home::Pulled::Settled(Told { made, said: told.into_iter().map(|t| t.said).collect::<Vec<_>>().join(". ") }))
         }
-        Err(e) => Some(home::Pulled::Apart(format!("{e:#}"))),
+        Err(e) => Some(home::Pulled::Apart(e.into())),
     }
 }

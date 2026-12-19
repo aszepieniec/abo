@@ -315,7 +315,7 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
                     prop_assert!(c.by.as_ref().is_some_and(|w| format!("{} {}", w.by(), w.time) == author.trim()), "{:?}: comment {} signed {:?}, its commit {}", argv, id, c.by, author);
                 }
                 prop_assert_eq!(store::text_files(&books).unwrap(), model::render(&n), "{:?}", argv);
-                prop_assert_eq!(s.problems, Vec::<String>::new(), "{:?}", argv);
+                prop_assert_eq!(s.problems, vec![], "{:?}", argv);
                 // A change that changes nothing makes no commit, for undo
                 // to take back.
                 if n != m {
@@ -685,7 +685,7 @@ fn init_opens_valid_books_or_nothing(
     let made: Vec<_> = std::fs::read_dir(&parent.0).unwrap().flatten().collect();
     if o.status.success() {
         let s = store::Store::open(&parent.0).unwrap();
-        prop_assert_eq!(s.problems, Vec::<String>::new());
+        prop_assert_eq!(s.problems, vec![]);
         prop_assert_eq!(&s.books.config.company.name, name.trim());
         prop_assert!(model::check(&s.books).is_empty());
     } else {
@@ -925,7 +925,7 @@ fn hand_edits_are_checked_and_restored(#[strategy(plan())] plan: Vec<Step>, file
     prop_assert!(restore.ok, "{:?} {}", restore.json, restore.stderr);
     let s = store::Store::open(&books).unwrap();
     prop_assert_eq!(&s.books, &m);
-    prop_assert_eq!(s.problems, Vec::<String>::new());
+    prop_assert_eq!(s.problems, vec![]);
     prop_assert_eq!(store::lines(&books).len(), lines, "restore added a line");
     prop_assert!(abo(&books, today, &args(&["check"])).ok);
 }
@@ -942,6 +942,7 @@ fn problems_name_lines_that_are_there(#[strategy(plan())] plan: Vec<Step>, file:
     }
     let s = store::Store::open(&books).unwrap();
     for p in &s.problems {
+        let p = p.to_string();
         let Some((name, rest)) = p.split_once(':') else { continue };
         if !name.contains('/') && !name.contains('.') {
             continue;
@@ -1631,10 +1632,15 @@ fn the_mend_of_a_setup_mends_it() {
     assert!(run >= 9, "{run}");
 }
 
+/// But where a line ends in `// shown`, as it shortens the words to show
+/// them, or in `// git's words`.
 /// No code reads a refusal's sentence: what is offered, and what a page
 /// says, is told from its rule and its values (G-O16).
 pub fn sentences_read(src: &Path) -> Vec<String> {
-    let read = regex::Regex::new(r"\bwhat\s*\.(as_str\(\)\s*\.)?(contains|starts_with|ends_with|strip_prefix|strip_suffix|split|rsplit|find|rfind|lines|match)\w*\(").unwrap();
+    // A refusal's or a problem's sentence, an error's or a report's label.
+    let read = regex::Regex::new(r#"\b(what|said|e\.to_string\(\)|p\.to_string\(\)|format!\("\{e(:#)?\}"\))\s*\.(as_str\(\)\s*\.)?(contains|starts_with|ends_with|strip_prefix|strip_suffix|rsplit_once|split_once)\w*\("#).unwrap();
+    // A list that holds a thing, and a letter a word begins with.
+    let listed = regex::Regex::new(r"said\.contains\((&line|prefix)\)|what\.starts_with\(\['a'").unwrap();
     let (mut dirs, mut wrong) = (vec![src.to_path_buf()], vec![]);
     while let Some(d) = dirs.pop() {
         for p in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
@@ -1642,7 +1648,7 @@ pub fn sentences_read(src: &Path) -> Vec<String> {
                 dirs.push(p);
             } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().contains("tests") {
                 let text = std::fs::read_to_string(&p).unwrap();
-                wrong.extend(text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//") && read.find(l).is_some_and(|m| l[..m.start()].ends_with('.'))).map(|(i, l)| format!("{}:{}: {}", p.display(), i + 1, l.trim())));
+                wrong.extend(text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//") && !listed.is_match(l) && !l.ends_with("// git's words") && !l.ends_with("// shown") && read.is_match(l)).map(|(i, l)| format!("{}:{}: {}", p.display(), i + 1, l.trim())));
             }
         }
     }
@@ -2183,7 +2189,7 @@ fn a_broken_log_is_written_back() {
         std::fs::write(books.join("abo.log"), &broken).unwrap();
         let s = store::Store::open(&books).unwrap();
         assert_eq!(s.books, m, "{broken:?}");
-        assert!(s.problems.iter().any(|p| p.starts_with("abo.log")), "{:?}", s.problems);
+        assert!(s.problems.iter().any(|p| p.to_string().starts_with("abo.log")), "{:?}", s.problems);
         let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
         let said = post.json.as_ref().map(|j| j["error"].to_string()).unwrap_or_default();
         assert!(!post.ok && said.contains("abo restore"), "{said}");
@@ -2221,7 +2227,7 @@ fn old_logs_replay_as_made() {
     // Committed as that abo commits it: its message holds the line.
     crate::repo::git_in(&books, &["commit", "-q", "-am", "Frobnicate\n\nabo frobnicate --all"]).unwrap();
     let s = store::Store::open(&books).unwrap();
-    assert!(s.problems.iter().any(|p| p.contains("a newer abo may have written it")), "{:?}", s.problems);
+    assert!(s.problems.iter().any(|p| p.to_string().contains("a newer abo may have written it")), "{:?}", s.problems);
     let post = abo(&books, start(), &args(&["post", "--desc", "After", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
     assert!(!post.ok);
     newer.clear();
@@ -2291,4 +2297,550 @@ fn the_hand_journal_is_the_persons() {
     assert!(crate::repo::git_in(&books, &["ls-files", "--", store::HAND]).unwrap().is_empty());
     assert!(!std::fs::read_to_string(books.join("journal/main.journal")).unwrap().contains("hand"));
     assert!(abo(&books, start(), &args(&["check"])).ok);
+}
+
+/// Commands that change `dir`'s books, each in turn, taken.
+#[cfg(unix)]
+fn all_taken(dir: &Path, commands: &[&[&str]]) {
+    for c in commands {
+        let o = abo(dir, start(), &args(c));
+        assert!(o.ok, "{c:?}: {} {:?}", o.stderr, o.json);
+    }
+}
+
+/// `books` in a bare home of abo's in `parent`, and `n` clones of it.
+#[cfg(unix)]
+fn cloned(parent: &Path, books: &Path, n: usize) -> (PathBuf, Vec<PathBuf>) {
+    let home = parent.join("home.git");
+    git_at(parent, &["clone", "-q", "--bare", books.to_str().unwrap(), home.to_str().unwrap()]);
+    assert!(abo(&home, start(), &args(&["receive", "--install"])).ok);
+    let clones = (0..n).map(|i| {
+        let c = parent.join(format!("clone{i}"));
+        git_at(parent, &["clone", "-q", home.to_str().unwrap(), c.to_str().unwrap()]);
+        c
+    });
+    let clones = clones.collect();
+    (home, clones)
+}
+
+/// Each row of MODEL.md §5.6's table: given in a clone that does not hold a
+/// teammate's change yet, so on the books before it, and judged on those
+/// after it.
+#[cfg(unix)]
+#[test]
+fn a_change_given_before_anothers_stands_as_the_table_says() {
+    let (_parent, books) = opened();
+    let post = |d: &'static str, q: &'static str| ["post", "--date", "2025-11-03", "--desc", d, q, "Assets:Bank"];
+    all_taken(&books, &[
+        &["partner", "add", "acme", "--name", "Acme", "--address", "Old Street"],
+        &post("First", "Expenses:Other 10"),
+        &["bill", "--date", "2025-11-03", "--desc", "Chair", "Expenses:Other 100", "Liabilities:Payable"],
+        &["pay", "2", "--amount", "60", "--date", "2025-11-04"],
+        &["record", "--date", "2025-11-03", "--balance=-10", "1.1"],
+    ]);
+    type Row = (&'static [&'static str], &'static [&'static str], Result<&'static str, &'static str>);
+    let rows: [Row; 10] = [
+        (&["undo"], &["account", "add", "Expenses:Car"], Err("OP")),
+        (&["unrecord"], &["record", "--date", "2025-11-04", "--balance=-70", "3.1"], Err("")),
+        // Forty open as it was given, a hundred now: forty are written off.
+        (&["write-off", "2", "--to", "Income:Sales"], &["revert", "3"], Ok("40.00")),
+        (&["pay", "2"], &["pay", "2", "--amount", "10"], Err("I-P2")),
+        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--tax-id", "DE123456789"], Ok("New Street")),
+        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--address", "Third Street"], Err("")),
+        (&["corporate", "rm", "corporate/minutes"], &["corporate", "mkdir", "corporate/minutes/2025"], Err("")),
+        (&["post", "--date", "2025-11-05", "--desc", "Mine", "Expenses:Other 5", "Assets:Bank"], &["post", "--date", "2025-11-05", "--desc", "Theirs", "Expenses:Other 6", "Assets:Bank"], Ok("Mine")),
+        (&["account", "remove", "Expenses:Hosting"], &["post", "--date", "2025-11-05", "--desc", "Host", "Expenses:Hosting 6", "Assets:Bank"], Err("I-A1")),
+        (&["account", "add", "Expenses:Car"], &["account", "add", "Expenses:Van"], Ok("Expenses:Car")),
+    ];
+    for (i, (mine, theirs, then)) in rows.iter().enumerate() {
+        let at = Dir::new();
+        all_taken(&books, &[&["corporate", "mkdir", &format!("corporate/row{i}")]]);
+        if !books.join("corporate/minutes").exists() {
+            all_taken(&books, &[&["corporate", "mkdir", "corporate/minutes"]]);
+        }
+        let (home, clones) = cloned(&at.0, &books, 2);
+        all_taken(&clones[1], &[theirs]);
+        let was = git_at(&home, &["rev-parse", "HEAD"]);
+        let o = abo(&clones[0], start(), &args(mine));
+        let now = git_at(&home, &["rev-parse", "HEAD"]);
+        match then {
+            Ok(holds) => {
+                assert!(o.ok && was != now, "{mine:?} after {theirs:?}: {:?}", o.json);
+                assert!(git_at(&home, &["show", "HEAD"]).contains(holds), "{mine:?}: {holds}");
+            }
+            Err(rule) => {
+                assert!(!o.ok && was == now, "{mine:?} after {theirs:?}: taken");
+                assert!(rule.is_empty() || o.json.as_ref().unwrap()["rules"].to_string().contains(rule), "{mine:?}: {:?}", o.json);
+            }
+        }
+    }
+}
+
+/// What becomes of one push.
+#[cfg(unix)]
+#[derive(Arbitrary, Clone, Copy, Debug)]
+enum Line {
+    #[weight(3)]
+    Heard,
+    /// The home takes or refuses it, and its answer is lost.
+    #[weight(2)]
+    Unanswered,
+    /// Not there yet: it arrives later.
+    #[weight(4)]
+    Late,
+    /// The home refuses it for a reason of its own.
+    Locked,
+    /// Another's change reaches the home first.
+    #[weight(2)]
+    Raced,
+}
+
+#[cfg(unix)]
+#[derive(Arbitrary, Clone, Debug)]
+enum Event {
+    #[weight(5)]
+    Post(bool),
+    /// An account declared, or taken out, of two: refused as often as not.
+    #[weight(3)]
+    Account(bool, bool, bool),
+    /// One partner's address, which each change replaces.
+    #[weight(3)]
+    Address(bool),
+    #[weight(2)]
+    Undo(bool),
+    /// A file of abo's committed by hand in no way, but taken out of the
+    /// home's books by a commit of abo's alone: written again.
+    #[weight(1)]
+    Restore(bool),
+    /// A push sent before arrives, for the first time or once more.
+    #[weight(5)]
+    Arrives(proptest::sample::Index),
+}
+
+/// Whatever is lost, late, refused or raced, between the abo people run, in
+/// clones, and the hook it installs: a change said made is in the home's log
+/// once; one refused is in it never, then or later; one that waits ends, as
+/// soon as the home is heard, and what is said of it is so (G-O6).
+#[cfg(unix)]
+#[proptest(cases(3))]
+fn a_change_is_in_the_log_once_or_refused(#[strategy(vec(any::<Event>(), 4..14))] events: Vec<Event>, #[strategy(vec(any::<Line>(), 0..14))] lines: Vec<Line>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (parent, books) = opened();
+    all_taken(&books, &[&["partner", "add", "acme", "--name", "Acme", "--address", "Old Street"], &["account", "add", "Expenses:Car"]]);
+    let (home, clones) = cloned(&parent.0, &books, 3);
+    let (clones, racer) = (&clones[..2], &clones[2]);
+    // The line: what becomes of each push, a word a line, the first first.
+    let (ssh, plan, late) = (parent.0.join("ssh"), parent.0.join("plan"), parent.0.join("late"));
+    std::fs::create_dir(&late).unwrap();
+    std::fs::write(&plan, lines.iter().map(|l| format!("{l:?}\n")).collect::<String>()).unwrap();
+    let script = r#"#!/bin/bash
+c="${@: -1}"
+case "$c" in *receive-pack*) ;; *) eval "$c"; exit;; esac
+how=$(head -n 1 'PLAN'); sed -i 1d 'PLAN'
+case "$how" in
+Unanswered) git-receive-pack --http-backend-info-refs 'HOME'; git-receive-pack --stateless-rpc 'HOME' > /dev/null 2>&1; exit 255;;
+Late) git-receive-pack --http-backend-info-refs 'HOME'; timeout 0.2 cat > "$(mktemp 'LATE'/XXXXXX)"; exit 255;;
+Locked) touch 'HOME'/refs/heads/master.lock; (sleep 2; rm -f 'HOME'/refs/heads/master.lock) > /dev/null 2>&1 & ;;
+Raced) (cd 'RACER' && unset ${!GIT_@} && 'ABO' --json post --desc "Race $RANDOM$RANDOM" 'Expenses:Other 1' Assets:Bank) > /dev/null 2>&1;;
+esac
+eval "$c"
+"#;
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    std::fs::write(&ssh, script.replace("PLAN", &s(&plan)).replace("HOME", &s(&home)).replace("LATE", &s(&late)).replace("RACER", &s(racer)).replace("ABO", &s(&exe()))).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for c in clones {
+        for (k, v) in [("remote.origin.url", format!("ssh://x{}", s(&home))), ("core.sshCommand", s(&ssh)), ("ssh.variant", "ssh".into())] {
+            git_at(c, &["config", k, &v]);
+        }
+    }
+    let log = || git_at(&home, &["show", "HEAD:abo.log"]);
+    let opened_with = log().lines().count();
+    let arrives = |p: &Path| {
+        // Taken or not, as the home then stands.
+        let _ = Command::new("git-receive-pack").arg("--stateless-rpc").arg(&home).stdin(std::fs::File::open(p).unwrap()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    };
+    let sent = |c: &Path| Command::new("git").args(["rev-parse", "-q", "--verify", "refs/abo/sent"]).current_dir(c).output().unwrap().status.success();
+    // The id of the line a clone's waiting commit adds.
+    let last = |c: &Path, rev: &str| git_at(c, &["show", &format!("{rev}:abo.log")]).lines().last().and_then(crate::log::Line::read).map(|l| l.name()).unwrap_or_default();
+    // By id: whether it was said made, and not made; by clone, what waits.
+    let mut said: std::collections::BTreeMap<String, bool> = Default::default();
+    let mut waits: [Option<String>; 2] = [None, None];
+    let mut n = 0;
+    let mut give = |which: usize, argv: &[String], waits: &mut [Option<String>; 2]| -> std::result::Result<Out, TestCaseError> {
+        let (c, before) = (&clones[which], log());
+        let o = abo(c, start(), argv);
+        let now = log();
+        // What waited before ended, if none waits, or another does.
+        let still = sent(c).then(|| last(c, "refs/abo/sent"));
+        if let Some(id) = waits[which].take() {
+            if still.as_ref() != Some(&id) {
+                let held = now.contains(&id);
+                prop_assert!(said.insert(id.clone(), held).is_none());
+                prop_assert!(o.stderr.contains("given before"), "what became of {} is not said: {}", id, o.stderr);
+                prop_assert_eq!(o.stderr.contains("is not made"), !held, "{}", o.stderr);
+            }
+        }
+        waits[which] = still;
+        let made = o.json.as_ref().and_then(|j| j["commit"].as_str()).is_some_and(|c| !c.is_empty());
+        if o.ok && made {
+            let id = last(c, "HEAD");
+            prop_assert!(!before.contains(&id) && now.contains(&id), "{:?} is said made, and is not", argv);
+            said.insert(id, true);
+        }
+        if !o.ok && waits[which].is_none() {
+            // Refused: the home holds no line more of this clone's.
+            let mine = now.strip_prefix(before.as_str()).unwrap_or_default().lines().filter_map(crate::log::Line::read).map(|l| l.name()).filter(|id| !said.contains_key(id)).count();
+            let raced = now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc=Race").count() + now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc='Race").count();
+            prop_assert!(mine <= raced, "{:?} is refused, and made: {:?}", argv, o.json);
+        }
+        Ok(o)
+    };
+    for e in &events {
+        n += 1;
+        let words: Vec<String> = match e {
+            Event::Arrives(i) => {
+                let mut all: Vec<PathBuf> = std::fs::read_dir(&late).unwrap().flatten().map(|e| e.path()).collect();
+                all.sort();
+                if !all.is_empty() {
+                    arrives(i.get(&all));
+                }
+                continue;
+            }
+            Event::Post(_) => args(&["post", "--desc", &format!("Post {n}"), "Expenses:Other 5", "Assets:Bank"]),
+            Event::Account(_, add, car) => args(&["account", if *add { "add" } else { "remove" }, if *car { "Expenses:Car" } else { "Expenses:Van" }]),
+            Event::Address(_) => args(&["partner", "edit", "acme", "--address", &format!("Street {n}")]),
+            Event::Undo(_) => args(&["undo"]),
+            Event::Restore(_) => args(&["restore"]),
+        };
+        let (Event::Post(c) | Event::Account(c, ..) | Event::Address(c) | Event::Undo(c) | Event::Restore(c)) = e else { continue };
+        give(*c as usize, &words, &mut waits)?;
+    }
+    // The line is good again: every copy changes the books, whatever it held.
+    std::fs::write(&plan, "").unwrap();
+    let _ = std::fs::remove_file(home.join("refs/heads/master.lock"));
+    for which in [0, 1] {
+        n += 1;
+        let o = give(which, &args(&["post", "--desc", &format!("Post {n}"), "Expenses:Other 5", "Assets:Bank"]), &mut waits)?;
+        prop_assert!(o.ok && waits[which].is_none(), "nothing can be changed any more: {:?} {}", o.json, o.stderr);
+    }
+    // Whatever arrives still changes nothing.
+    let was = log();
+    for p in std::fs::read_dir(&late).unwrap().flatten() {
+        arrives(&p.path());
+    }
+    prop_assert_eq!(&log(), &was);
+    // Every line but the racer's is of a change said made: one refused, or
+    // dropped, has none, however late what was sent of it arrives.
+    for l in was.lines().skip(opened_with).filter_map(crate::log::Line::read).filter(|l| !l.command.contains("Race ")) {
+        prop_assert_eq!(said.get(&l.name()), Some(&true), "{} is in the log, and was never said made", l.command);
+    }
+    for (id, made) in &said {
+        prop_assert_eq!(was.matches(id.as_str()).count() >= 1, *made, "{}", id);
+        let lines = was.lines().filter_map(crate::log::Line::read).filter(|l| l.name() == *id).count();
+        prop_assert_eq!(lines, *made as usize, "{} is in the log {} times", id, lines);
+    }
+    let o = abo(&clones[1], start(), &args(&["check"]));
+    prop_assert!(o.ok, "{:?}", o.json);
+}
+
+/// §5.8: one function moves HEAD of books that are there, and one sends a
+/// commit to the home.
+#[test]
+fn the_books_move_in_one_place() {
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let (mut moves, mut sends) = (vec![], vec![]);
+    for p in walk(src) {
+        let name = p.strip_prefix(src).unwrap().display().to_string();
+        // The tests of each file come last in it.
+        let text = std::fs::read_to_string(&p).unwrap();
+        let text = text.split("\nmod tests").next().unwrap();
+        if name.ends_with("tests.rs") {
+            continue;
+        }
+        for l in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            if l.contains("update HEAD ") || ["\"merge\"", "\"pull\"", "\"rebase\"", "\"reset\", \"--hard\"", "\"reset\", \"--soft\""].iter().any(|w| l.contains(&format!("&[{w}"))) {
+                moves.push(format!("{name}: {}", l.trim()));
+            }
+            if l.contains("send(root") && !l.contains("fn send(") {
+                sends.push(name.clone());
+            }
+        }
+    }
+    assert_eq!(moves.len(), 1, "HEAD is moved in other places than move_head: {moves:?}");
+    sends.sort();
+    assert_eq!(sends, ["home.rs", "store.rs"], "a commit is sent by other than a change and one that waits");
+}
+
+/// Every command in the list of mends, run as written where it is named,
+/// ends what it is named for (G-O18). Those of a setup are run by
+/// `the_mend_of_a_setup_mends_it`.
+#[cfg(unix)]
+#[test]
+fn every_mend_mends() {
+    use crate::mend::Mend;
+    use std::os::unix::fs::PermissionsExt as _;
+    // The case that shows each: a mend added to the list is added here.
+    let case = |m: &Mend| match m {
+        Mend::Restore => "a file of abo's changed",
+        Mend::Checkout(_) | Mend::Track { .. } | Mend::OwnHome | Mend::NotOwn | Mend::NoUpstream | Mend::Follow { .. } | Mend::BareHome { .. } | Mend::Install => "a setup",
+        Mend::PushThere { .. } => "pushes go elsewhere",
+        Mend::GiveUp => "a change waits",
+        Mend::PushNew { .. } => "a home with no branch",
+        Mend::Pull { .. } => "behind",
+        Mend::Push { .. } => "ahead",
+        Mend::Rebase { .. } => "parted, the hand journal alone",
+        Mend::Aside { .. } => "parted",
+        Mend::TakeHome(_) => "a clone's history begun again",
+        Mend::CommitAll => "never committed",
+        Mend::From { .. } => "the hand journal gone",
+        Mend::Commit { .. } | Mend::PutBack(_) => "a corporate file changed",
+        Mend::Untrack(_) => "a corporate file staged",
+        Mend::Unstage(_) => "a file staged",
+        Mend::CallOff(_) => "a merge under way",
+        Mend::NoConversion => "line endings converted",
+        Mend::Unshallow => "a shallow clone",
+    };
+    let (parent, made) = opened();
+    all_taken(&made, &[&["corporate", "mkdir", "corporate/minutes"]]);
+    std::fs::write(parent.0.join("notes.txt"), "One\n").unwrap();
+    all_taken(&made, &[&["corporate", "add", parent.0.join("notes.txt").to_str().unwrap(), "corporate/minutes"]]);
+    let hand = crate::store::HAND;
+    std::fs::write(made.join(hand), "; mine\n").unwrap();
+    git_at(&made, &["add", "--", hand]);
+    git_at(&made, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "Hand"]);
+    all_taken(&made, &[&["account", "add", "Expenses:Van"]]);
+    let add = ["account", "add", "Expenses:Car"];
+    let by_hand = |d: &Path, what: &str| {
+        git_at(d, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-am", what]);
+    };
+    let setup = |name: &str, root: &Path| -> PathBuf {
+        let _ = std::fs::remove_dir_all(root);
+        std::fs::create_dir(root).unwrap();
+        let own = root.join("own");
+        std::fs::create_dir(&own).unwrap();
+        copy_into(&made, &own, &[]).unwrap();
+        let clone = || {
+            let (home, mut c) = cloned(root, &own, 2);
+            let (b, a) = (c.pop().unwrap(), c.pop().unwrap());
+            for c in [&a, &b] {
+                git_at(c, &["config", "user.name", "t"]);
+                git_at(c, &["config", "user.email", "t@example.invalid"]);
+            }
+            (home, a, b)
+        };
+        let write = |p: &Path, t: &str| std::fs::write(p, t).unwrap();
+        match name {
+            "a file of abo's changed" => write(&own.join("abo.toml"), "nothing"),
+            "a corporate file changed" => write(&own.join("corporate/minutes/notes.txt"), "Two\n"),
+            "a corporate file staged" => {
+                write(&own.join("corporate/minutes/new.txt"), "Two\n");
+                git_at(&own, &["add", "corporate/minutes/new.txt"]);
+            }
+            "a file staged" => {
+                write(&own.join("notes.txt"), "Two\n");
+                git_at(&own, &["add", "notes.txt"]);
+            }
+            "a merge under way" => {
+                let was = git_at(&own, &["rev-parse", "HEAD"]);
+                for (branch, text) in [("side", "; a\n"), ("other", "; b\n")] {
+                    git_at(&own, &["checkout", "-q", "-B", branch, &was]);
+                    write(&own.join(hand), text);
+                    by_hand(&own, branch);
+                }
+                let first = git_at(&made, &["symbolic-ref", "--short", "HEAD"]);
+                git_at(&own, &["checkout", "-q", "-B", &first, "side"]);
+                assert!(!Command::new("git").args(["merge", "-q", "other"]).current_dir(&own).output().unwrap().status.success());
+            }
+            "line endings converted" => drop(git_at(&own, &["config", "core.autocrlf", "true"])),
+            "the hand journal gone" => {
+                std::fs::remove_file(own.join(hand)).unwrap();
+                by_hand(&own, "Gone");
+            }
+            "never committed" => {
+                std::fs::remove_dir_all(own.join(".git")).unwrap();
+                git_at(&own, &["init", "-q"]);
+                git_at(&own, &["config", "abo.home", "self"]);
+                git_at(&own, &["config", "user.name", "t"]);
+                git_at(&own, &["config", "user.email", "t@example.invalid"]);
+            }
+            _ => {
+                let (home, a, b) = clone();
+                match name {
+                    "behind" => all_taken(&b, &[&add]),
+                    "ahead" => {
+                        write(&a.join(hand), "; a\n");
+                        by_hand(&a, "Hand");
+                    }
+                    "parted, the hand journal alone" => {
+                        all_taken(&b, &[&add]);
+                        write(&a.join(hand), "; a\n");
+                        by_hand(&a, "Hand");
+                    }
+                    "parted" => {
+                        all_taken(&b, &[&add]);
+                        write(&a.join("corporate/minutes/notes.txt"), "Two\n");
+                        write(&a.join("abo.log"), "nothing\n");
+                        by_hand(&a, "Both");
+                    }
+                    "a clone's history begun again" => {
+                        for r in ["last", "home"] {
+                            let _ = Command::new("git").args(["update-ref", "-d", &format!("refs/abo/{r}")]).current_dir(&a).output();
+                        }
+                        git_at(&a, &["checkout", "-q", "--orphan", "new"]);
+                        by_hand(&a, "Anew");
+                        let first = git_at(&b, &["symbolic-ref", "--short", "HEAD"]);
+                        git_at(&a, &["branch", "-q", "-M", "new", &first]);
+                        git_at(&a, &["branch", "-q", "-u", &format!("origin/{first}")]);
+                    }
+                    "a home with no branch" => {
+                        let first = git_at(&b, &["symbolic-ref", "--short", "HEAD"]);
+                        git_at(&home, &["update-ref", "-d", &format!("refs/heads/{first}")]);
+                    }
+                    "pushes go elsewhere" => {
+                        let elsewhere = root.join("elsewhere.git");
+                        git_at(root, &["clone", "-q", "--bare", home.to_str().unwrap(), elsewhere.to_str().unwrap()]);
+                        git_at(&a, &["remote", "set-url", "--push", "origin", elsewhere.to_str().unwrap()]);
+                    }
+                    "a change waits" => {
+                        let ssh = root.join("ssh");
+                        write(&ssh, &format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) git-receive-pack --http-backend-info-refs '{}'; timeout 0.2 cat > /dev/null; exit 255;; esac\neval \"$c\"\n", home.display()));
+                        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+                        for (k, v) in [("remote.origin.url", format!("ssh://x{}", home.display())), ("core.sshCommand", ssh.display().to_string()), ("ssh.variant", "ssh".into())] {
+                            git_at(&a, &["config", k, &v]);
+                        }
+                        assert!(!abo(&a, start(), &args(&add)).ok);
+                    }
+                    _ => unreachable!("{name}"),
+                }
+                return a;
+            }
+        }
+        own
+    };
+    let path = format!("{}:{}", exe().parent().unwrap().display(), std::env::var("PATH").unwrap());
+    // Each mend abo names in `at`, as data.
+    let named = |at: &Path| -> Vec<Mend> {
+        let mut all = vec![];
+        let pulled = crate::home::compared(at);
+        match store::Store::open(at) {
+            Ok(s) => {
+                let s = s.found(pulled);
+                all.extend(s.first().iter().flat_map(|p| p.mends().to_vec()));
+                if s.apart().is_some() {
+                    return all;
+                }
+                all.extend(s.hand_edit().ok().flatten().iter().flat_map(|p| p.mends().to_vec()));
+                all.extend(s.git_holds_undo_up().ok().flatten().iter().flat_map(|p| p.mends().to_vec()));
+            }
+            Err(e) => all.extend(crate::mend::Problem::from(e).mends().to_vec()),
+        }
+        all
+    };
+    let mut ran = BTreeSet::new();
+    let cases = ["a file of abo's changed", "a corporate file changed", "a corporate file staged", "a file staged", "a merge under way", "line endings converted", "never committed", "behind", "ahead", "parted, the hand journal alone", "parted", "a home with no branch", "a change waits"];
+    for name in cases {
+        let root = parent.0.join("mend");
+        let mends = named(&setup(name, &root));
+        assert!(mends.iter().any(|m| case(m) == name), "{name}: names {mends:?}");
+        for mend in mends {
+            let at = setup(name, &root);
+            let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&at).env("PATH", &path).output().unwrap();
+            assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
+            let left = named(&at);
+            assert!(!left.contains(&mend), "{name}: {mend} is named still: {left:?}");
+            ran.insert(case(&mend));
+        }
+    }
+    // Named in a sentence alone, not by a problem: run as they stand.
+    let root = parent.0.join("mend");
+    for (name, mend) in [("pushes go elsewhere", None), ("a clone's history begun again", Some(Mend::TakeHome(String::new()))), ("the hand journal gone", Some(Mend::From { commit: "HEAD~1".into(), file: hand.into() }))] {
+        let at = setup(name, &root);
+        let mend = match mend {
+            Some(Mend::TakeHome(_)) => {
+                let said = abo(&at, start(), &args(&["check"]));
+                let m = Mend::TakeHome(git_at(&at, &["rev-parse", "--abbrev-ref", "@{u}"]));
+                let said = format!("{:?}{}", said.json, said.stderr);
+                assert!(said.contains(&m.to_string()), "{said}");
+                Some(m)
+            }
+            m => m,
+        };
+        let mend = mend.unwrap_or_else(|| Mend::PushThere { remote: "origin".into(), url: root.join("home.git").display().to_string() });
+        let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&at).env("PATH", &path).output().unwrap();
+        assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
+        match mend {
+            Mend::From { .. } => assert!(at.join(hand).exists()),
+            _ => all_taken(&at, &[&add]),
+        }
+        ran.insert(name);
+    }
+    let shallow = root.join("shallow");
+    git_at(&root, &["clone", "-q", "--depth", "1", &format!("file://{}", made.display()), shallow.to_str().unwrap()]);
+    git_at(&shallow, &["fetch", "-q", "--unshallow"]);
+    assert_eq!(Mend::Unshallow.run(), "git fetch --unshallow");
+    ran.insert(case(&Mend::Unshallow));
+    assert_eq!(ran.len(), cases.len() + 4, "{ran:?}");
+}
+
+/// Every figure `figures` works out is hledger's, of the journal the books
+/// write (G-W6): what each account holds, and with those under it; what is
+/// posted to one by month, and in all; what is worth at the latest prices.
+#[proptest(cases(8))]
+fn the_figures_are_hledgers(#[strategy(plan())] plan: Vec<Step>) {
+    use crate::figures;
+    let (_parent, books, _) = after(&plan);
+    let m = store::Store::open(&books).unwrap().books;
+    let hledger = |a: &[&str]| -> std::collections::BTreeMap<(String, String), Decimal> {
+        let o = crate::hledger().args(["-f", "journal/main.journal", "-I"]).args(a).args(["-O", "csv", "--layout=bare"]).current_dir(&books).output().unwrap();
+        assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).lines().skip(1).filter_map(|l| {
+            let f: Vec<&str> = l.trim_matches('"').split("\",\"").collect();
+            let q: Decimal = f[2].parse().unwrap();
+            (!q.is_zero()).then(|| ((f[0].to_string(), f[1].to_string()), q))
+        }).collect()
+    };
+    let flat = |v: Vec<(String, crate::statement::Bag)>| -> std::collections::BTreeMap<(String, String), Decimal> {
+        v.into_iter().flat_map(|(a, bag)| bag.into_iter().filter(|(_, q)| !q.is_zero()).map(move |(c, q)| ((a.clone(), c), q.normalize()))).collect()
+    };
+    let norm = |v: std::collections::BTreeMap<(String, String), Decimal>| -> std::collections::BTreeMap<(String, String), Decimal> { v.into_iter().map(|(k, q)| (k, q.normalize())).collect() };
+    let bags = figures::bags(&m);
+    prop_assert_eq!(flat(bags.clone()), norm(hledger(&["bal", "--flat", "-N"])));
+    let names: BTreeSet<String> = bags.iter().flat_map(|(a, _)| figures::up(a)).collect();
+    // Each name's own, and what is under it, of hledger's.
+    let leaves = hledger(&["bal", "--flat", "-N"]);
+    let mut tree = std::collections::BTreeMap::new();
+    for ((a, c), q) in leaves {
+        for up in figures::up(&a) {
+            *tree.entry((up, c.clone())).or_insert(Decimal::ZERO) += q;
+        }
+    }
+    tree.retain(|_, q| !q.is_zero());
+    let tree = norm(tree);
+    let held: Vec<_> = names.iter().map(|a| (a.clone(), figures::held(&m, &bags, a))).collect();
+    prop_assert_eq!(flat(held.clone()), tree);
+    for (a, h) in held.iter().take(6) {
+        let r = figures::register(&m, a, None, None);
+        prop_assert_eq!(flat(vec![(a.clone(), r.in_all.clone())]), flat(vec![(a.clone(), h.clone())]), "{}", a);
+        if let Some(last) = r.rows.last() {
+            prop_assert_eq!(flat(vec![(a.clone(), last.balance.clone())]), flat(vec![(a.clone(), h.clone())]), "{}", a);
+        }
+        for (month, bag) in r.months.iter().take(3) {
+            let theirs = hledger(&["bal", &format!("^{}(:|$)", regex::escape(a)), "-N", "--flat", "-p", month]);
+            let mut sum = crate::statement::Bag::new();
+            for ((_, c), q) in theirs {
+                *sum.entry(c).or_default() += q;
+            }
+            prop_assert_eq!(flat(vec![(a.clone(), bag.clone())]), flat(vec![(a.clone(), sum)]), "{} in {}", a, month);
+        }
+    }
+}
+
+/// A refusal's sentence names no command (§5.7): what gets past it is data.
+#[test]
+fn the_model_names_no_command() {
+    for p in walk(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/model"))).into_iter().filter(|p| !p.ends_with("tests.rs")) {
+        for (i, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")) {
+            assert!(!l.contains("`abo ") && !l.contains("`git "), "{}:{}: {}", p.display(), i + 1, l.trim());
+        }
+    }
 }

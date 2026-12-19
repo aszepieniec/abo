@@ -162,7 +162,7 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
         return Err(unreadable(format!("{text}: abo books no virtual posting; every posting is real, and the entry balances")));
     }
     if text.starts_with(['*', '!']) {
-        return Err(unreadable(format!("{text}: abo marks no posting cleared or pending by hand; `abo record` clears the postings a statement shows")));
+        return Err(unreadable(format!("{text}: abo marks no posting cleared or pending by hand: a statement, as it is recorded, clears the postings it shows")));
     }
     // Where the account ends: hledger's two spaces or tab, so that one
     // declared with a space before N13 is named too; else abo's `=` right
@@ -200,10 +200,10 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
     }
     // After the account, as hledger reads it: an account's name may hold `;`.
     if rest.contains(';') {
-        return Err(unreadable(format!("{text}: abo keeps no comment on a posting; `abo comment` comments on a bill or an invoice")));
+        return Err(unreadable(format!("{text}: abo keeps no comment on a posting: a bill or an invoice takes comments")));
     }
     if rest.contains('=') {
-        return Err(unreadable(format!("{text}: abo takes no balance assertion or assignment; write the amount the posting moves, and record a statement's balance with `abo record`")));
+        return Err(unreadable(format!("{text}: abo takes no balance assertion or assignment; write the amount the posting moves: a balance is a statement's, recorded as one")));
     }
     if rest.is_empty() {
         return Ok((account.to_string(), None, None));

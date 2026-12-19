@@ -211,7 +211,7 @@ const TEMPLATE: &str = include_str!("invoice.typ");
 /// nothing left in the books. Across every page, PREVIEW, whatever template
 /// the books hold; abo's own says at its head that it is no invoice.
 pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
-    let trial = model::apply(&s.books, op, today()?).map_err(Refused)?;
+    let trial = model::apply(&s.books, op, today()?).map_err(Refused::of)?;
     let id = trial.entries.len();
     let number = trial.number_text(id).context("what would be issued is not numbered")?;
     // A command only tried writes nothing, the person's file least of all.

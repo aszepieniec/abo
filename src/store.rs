@@ -2,6 +2,7 @@
 //! change is an `Op`, applied by `model::apply`, written as `render` writes
 //! it, and committed with the line of the log that says what made it.
 
+use crate::mend::{listed, Mend, Problem};
 use crate::model::{self, Books, Files, Op, Violation};
 use crate::making::{Change, Plan, Who, Work};
 use crate::repo::{self, Stamp};
@@ -18,14 +19,14 @@ pub struct Store {
     /// The state: the replay of the log (MODEL.md §5.4).
     pub books: Books,
     /// What is wrong in the books, each at its file and line (MODEL.md §8).
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     /// The log as it reads, and what each line did.
     log: Log,
     /// abo's files whose text on disk is not as `render` writes it.
     differ: Vec<String>,
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so; with its mend (MODEL.md §8).
-    pub(crate) apart: Option<String>,
+    pub(crate) apart: Option<Problem>,
     /// Whether the first of `problems` is one the next change mends of
     /// itself: the books behind their home, or a change that waits.
     pub behind: bool,
@@ -46,7 +47,7 @@ struct Log {
     text: String,
     whats: Vec<String>,
     before: Option<Books>,
-    broken: Option<String>,
+    broken: Option<Problem>,
     source: Source,
 }
 
@@ -76,7 +77,13 @@ pub(crate) fn on_trial<T>(s: Store, f: impl FnOnce() -> T) -> T {
 
 /// A change the rules refuse, with the rules it would break.
 #[derive(Debug)]
-pub struct Refused(pub Vec<Violation>);
+pub struct Refused(pub Vec<Violation>, pub crate::cli::offer::Ways);
+
+impl Refused {
+    pub fn of(v: Vec<Violation>) -> Refused {
+        Refused(v, Default::default())
+    }
+}
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -135,8 +142,8 @@ impl std::fmt::Display for Amiss {
 
 impl std::error::Error for Amiss {}
 
-fn amiss(kind: AmissKind, text: String) -> anyhow::Error {
-    anyhow::Error::new(Amiss { kind, text })
+fn amiss(kind: AmissKind, text: impl ToString) -> anyhow::Error {
+    anyhow::Error::new(Amiss { kind, text: text.to_string() })
 }
 
 /// The id of the change being made: the form's that gives it, else drawn.
@@ -397,7 +404,7 @@ struct Source {
     head: Option<(String, String)>,
     /// Where no commit of abo's holds a log, so that HEAD's is read: why,
     /// with its mend.
-    taken: Option<String>,
+    taken: Option<Problem>,
 }
 
 /// The log of the books at `root`: that of the last commit of abo's, from
@@ -461,8 +468,8 @@ fn taken(root: &Path, home: Option<&crate::home::Home>) -> Result<Source> {
     let head = log_at(root, "HEAD");
     let disk = std::fs::read_to_string(root.join(path)).ok();
     let other = match home {
-        Some(h) => format!("take the books as their home holds them: `git reset --hard {}`", h.short()),
-        None => "take the history of a copy that holds them (`git fetch <copy> && git reset --hard FETCH_HEAD`)".into(),
+        Some(h) => Problem::new("take the books as their home holds them: ").with(Mend::TakeHome(h.short()), Mend::to_string),
+        None => Problem::new("take the history of a copy that holds them (`git fetch <copy> && git reset --hard FETCH_HEAD`)"),
     };
     let Some(text) = head.clone().or(disk) else {
         return Err(amiss(AmissKind::Unreadable, match committed.is_empty() || !upgraded(root) {
@@ -474,8 +481,12 @@ fn taken(root: &Path, home: Option<&crate::home::Home>) -> Result<Source> {
         return Err(amiss(AmissKind::Unreadable, format!("{path} is in no commit of abo's, and does not read: {e}. Mend it there by hand, so that each line holds the hash of the line above; or {other}")));
     }
     let said = match head.is_some() {
-        true => format!("{path} is in no commit of abo's: no commit holds its last line in its message, as abo's do, so the books are read from HEAD's log as it stands; abo makes no change but `abo restore`, which, once you have read its lines (`abo log`), takes it as the books and commits it as abo's; or {other}"),
-        false => format!("{path} is in no commit: the books are read from it as it stands on disk; commit the books' files (`git add -A && git commit -m 'The books'`), then `abo restore` takes it as the books and commits it as abo's"),
+        true => Problem::new(format!("{path} is in no commit of abo's: no commit holds its last line in its message, as abo's do, so the books are read from HEAD's log as it stands; abo makes no change but "))
+            .with(Mend::Restore, |c| format!("{c}, which, once you have read its lines (`abo log`), takes it as the books and commits it as abo's"))
+            .joined("; or ", other),
+        false => Problem::new(format!("{path} is in no commit: the books are read from it as it stands on disk; commit the books' files "))
+            .with(Mend::CommitAll, |c| format!("({c})"))
+            .with(Mend::Restore, |c| format!(", then {c} takes it as the books and commits it as abo's")),
     };
     Ok(Source { log: text, from: if head.is_some() { "HEAD".into() } else { String::new() }, head: None, taken: Some(said) })
 }
@@ -529,7 +540,7 @@ impl Store {
         let mut problems = vec![];
         let mut broken = None;
         if let Some((_, why)) = &source.head {
-            let said = format!("{why}; abo makes no change but `abo restore`, which writes it back so, with every file from it, and says each line it takes out");
+            let said = Problem::new(format!("{why}; abo makes no change but ")).with(Mend::Restore, |c| format!("{c}, which writes it back so, with every file from it, and says each line it takes out"));
             problems.push(said.clone());
             broken = Some(said);
         }
@@ -551,7 +562,7 @@ impl Store {
         if let Some(e) = &r.stopped {
             // In its chain, as abo's commits hold it, and not read: a newer
             // abo's (§7.5).
-            let said = format!("{e}; a newer abo may have written it: update abo, as this one changes nothing until then");
+            let said = Problem::new(format!("{e}; a newer abo may have written it: update abo, as this one changes nothing until then"));
             problems.push(said.clone());
             broken.get_or_insert(said);
         }
@@ -560,7 +571,7 @@ impl Store {
         // The state's own problems, each where the files say it (§8, kind 4).
         let rendered = model::render(&books);
         let violations = model::check(&books);
-        problems.extend(violations.iter().map(|v| place(&rendered, &v.of).map_or_else(|| v.to_string(), |at| format!("{at}: {v}"))));
+        problems.extend(violations.iter().map(|v| Problem::new(place(&rendered, &v.of).map_or_else(|| v.to_string(), |at| format!("{at}: {v}"))).of(v)));
         // abo's files as `render` writes them (kind 1).
         let disk = text_files(&root)?;
         let mut differ = vec![];
@@ -576,7 +587,7 @@ impl Store {
                 (Some(_), None) => format!("{name}: abo writes no such file"),
             };
             differ.push(name.clone());
-            problems.push(format!("{said}; it changes nothing in the books, and `abo restore` writes it again as abo writes it, as does abo's next change"));
+            problems.push(Problem::new(format!("{said}; it changes nothing in the books, and ")).with(Mend::Restore, |c| format!("{c} writes it again as abo writes it, as does abo's next change")));
         }
         // The log on disk, a file of abo's as any other: as the commit it
         // is read from holds it (kind 1).
@@ -585,21 +596,22 @@ impl Store {
             Ok(b) => {
                 let a = String::from_utf8_lossy(&b);
                 let at = a.lines().zip(log.text.lines()).position(|(x, y)| x != y).unwrap_or(a.lines().count().min(log.text.lines().count()));
-                problems.push(format!("{}:{}: not as abo's commit {} holds it{}; `abo restore` writes it again so", crate::log::PATH, (at + 1).min(a.lines().count().max(1)), short(&root, &log.source.from), differs(&a, &log.text, at)));
+                let why = format!("{}:{}: not as abo's commit {} holds it{}; ", crate::log::PATH, (at + 1).min(a.lines().count().max(1)), short(&root, &log.source.from), differs(&a, &log.text, at));
+                problems.push(Problem::new(why).with(Mend::Restore, |c| format!("{c} writes it again so")));
             }
-            Err(_) => problems.push(format!("{}: missing; `abo restore` writes it again as abo's commit {} holds it", crate::log::PATH, short(&root, &log.source.from))),
+            Err(_) => problems.push(Problem::new(format!("{}: missing; ", crate::log::PATH)).with(Mend::Restore, |c| format!("{c} writes it again as abo's commit {} holds it", short(&root, &log.source.from)))),
         }
         // A merge or the like git stopped in: its own two ways out, before
         // anything abo does.
         if let Some(w) = under_way(&root) {
-            problems.insert(0, format!("git is in the middle of something in the books: {w}"));
+            problems.insert(0, Problem::new(UNDER_WAY).joined("", w));
         }
         // The hashes the books hold are checks: the files must have them (kind 2).
         problems.extend(documents(&root, &log.text, &books));
         // A git that converts line endings writes abo's files otherwise
         // than their commits hold them: said, whether or not it has yet.
         if let Some((what, mend)) = converts(&root) {
-            problems.push(format!("{what}; {mend}"));
+            problems.push(Problem::new(format!("{what}; ")).joined("", mend));
         }
         Ok(Store { root, books, problems, log, differ, apart, behind: false, told: None, did: vec![], warned: vec![], at: head.into() })
     }
@@ -645,8 +657,8 @@ impl Store {
 
     /// Why abo makes no change in these books as they are set up, or as
     /// they stand to their home, if so: said with its mend.
-    pub fn apart(&self) -> Option<&str> {
-        self.apart.as_deref()
+    pub fn apart(&self) -> Option<&Problem> {
+        self.apart.as_ref()
     }
 
     /// abo's files not as it writes them, which a change writes again.
@@ -748,10 +760,10 @@ impl Store {
     /// change; one it would bring does (`apply`).
     pub fn changeable(&self) -> Result<()> {
         if let Some(w) = under_way(&self.root) {
-            return Err(amiss(AmissKind::Problems, format!("git is in the middle of something in the books: {w}")));
+            return Err(amiss(AmissKind::Problems, Problem::new(UNDER_WAY).joined("", w)));
         }
         if let Some(why) = &self.log.broken {
-            return Err(amiss(AmissKind::Problems, why.clone()));
+            return Err(amiss(AmissKind::Problems, why));
         }
         if let Some(why) = self.hand_edit()? {
             return Err(amiss(AmissKind::HandEdit, why));
@@ -761,13 +773,23 @@ impl Store {
 
     /// What holds every change up but `abo restore`, if anything: a log
     /// that does not read, or does not extend abo's last commit's (§8).
-    pub fn held_up(&self) -> Option<String> {
-        self.log.broken.clone()
+    pub fn held_up(&self) -> Option<&Problem> {
+        self.log.broken.as_ref()
     }
 
-    /// How what holds every change up is mended: by `abo restore`.
-    pub fn restore_mend(&self) -> Option<String> {
-        (self.log.broken.is_some() || !self.differ.is_empty() || self.problems.iter().any(|p| p.contains("`abo restore`"))).then(|| "`abo restore`, which writes abo's files again from the log, and puts back each document as abo's commits hold it".into())
+    /// The problems mended first: how the books are set up, or stand to
+    /// their home, where that is one, as no command but its own mend is
+    /// taken until then; else all.
+    pub fn first(&self) -> &[Problem] {
+        match &self.apart {
+            Some(p) => std::slice::from_ref(p),
+            None => &self.problems,
+        }
+    }
+
+    /// Whether `abo restore` mends any problem the books hold, as they are.
+    pub fn restorable(&self) -> bool {
+        self.first().iter().any(|p| p.mends().contains(&Mend::Restore))
     }
 
     /// `abo restore`: abo's files written again from the log, and each
@@ -780,7 +802,7 @@ impl Store {
             bail!("{why}");
         }
         if let Some(w) = under_way(&self.root) {
-            bail!("git is in the middle of something in the books: {w}");
+            return Err(Problem::new(UNDER_WAY).joined("", w).into());
         }
         // What abo writes, a git that converts line endings writes back
         // otherwise at its next checkout: that is mended first.
@@ -877,7 +899,7 @@ impl Store {
         let at = |rev: &str| repo::git_in(&self.root, &["cat-file", "-e", &format!("{rev}:{HAND}")]).is_ok();
         if !self.root.join(HAND).exists() && !at("HEAD") && at(&from) {
             let c = short(&self.root, &from);
-            said.push(format!("{HAND}: not here, and abo's commit {c} holds it, the person's: `git restore --source={c} -- {HAND}` puts it back"));
+            said.push(format!("{HAND}: not here, and abo's commit {c} holds it, the person's: {} puts it back", Mend::From { commit: c.to_string(), file: HAND.into() }));
         }
         let what = "Write abo's files again";
         let argv = vec!["restore".to_string()];
@@ -937,13 +959,13 @@ impl Store {
     /// what it takes out; elsewhere, under `corporate/` or `templates/`,
     /// which whoever made them settles (MODEL.md §8). One text, for every
     /// command refused for it and for `abo check`.
-    pub fn hand_edit(&self) -> Result<Option<String>> {
+    pub fn hand_edit(&self) -> Result<Option<Problem>> {
         self.hand_edit_as(false)
     }
 
     /// The same, for `undo` when `undo` is true: committing is not offered,
     /// as abo's last change could no longer be undone after it.
-    fn hand_edit_as(&self, undo: bool) -> Result<Option<String>> {
+    fn hand_edit_as(&self, undo: bool) -> Result<Option<Problem>> {
         // Nothing committed yet: nothing is changed since.
         if repo::git_in(&self.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
             return Ok(None);
@@ -968,27 +990,29 @@ impl Store {
         let mut said = vec![];
         if !ours.is_empty() {
             let it = if ours.len() == 1 { "it" } else { "them" };
-            said.push(format!(
-                "{} {} a change abo did not make, in abo's own files:{}\nabo writes them from its log alone, and its commit would drop the change unseen: abo makes no change until `abo restore` writes {it} again as abo writes {it}, and shows what it took out.",
+            let why = format!(
+                "{} {} a change abo did not make, in abo's own files:{}\nabo writes them from its log alone, and its commit would drop the change unseen: abo makes no change until ",
                 q(&ours),
                 if ours.len() == 1 { "holds" } else { "hold" },
                 shown(&ours)?
-            ));
+            );
+            said.push(Problem::new(why).with(Mend::Restore, |c| format!("{c} writes {it} again as abo writes {it}, and shows what it took out.")));
         }
         if !theirs.is_empty() {
             let ways = match under_way(&self.root) {
                 Some(w) => w,
                 None if undo => taken_out(&self.root, &theirs),
-                None => format!("commit it yourself ({}); or {}", commit_command(&self.root, &theirs), taken_out(&self.root, &theirs)),
+                None => Problem::new("commit it yourself ").with(commit_command(&self.root, &theirs), |c| format!("({})", c.run())).joined("; or ", taken_out(&self.root, &theirs)),
             };
-            said.push(format!(
-                "{} {} a change abo did not make:{}\nabo runs no command while it is there: abo commits every change it makes, and its commit would take this one in as abo's own. Please {ways}.",
+            let why = format!(
+                "{} {} a change abo did not make:{}\nabo runs no command while it is there: abo commits every change it makes, and its commit would take this one in as abo's own. Please ",
                 q(&theirs),
                 if theirs.len() == 1 { "holds" } else { "hold" },
                 shown(&theirs)?
-            ));
+            );
+            said.push(Problem::new(why).joined("", ways).and("."));
         }
-        Ok(Some(said.join("\n")))
+        Ok(said.into_iter().reduce(|a, b| a.joined("\n", b)))
     }
 
     /// A refusal for violations the books held already, each of them, is
@@ -1001,7 +1025,7 @@ impl Store {
                 return e;
             }
         }
-        Refused(v).into()
+        Refused::of(v).into()
     }
 
     /// While the books break a rule, a change is made only if it mends one
@@ -1010,13 +1034,13 @@ impl Store {
     pub fn mends(&self, n: &Books) -> Result<()> {
         let held = model::check(&self.books);
         if !held.is_empty() && model::check(n).len() >= held.len() {
-            let these: Vec<&String> = self.problems.iter().filter(|p| held.iter().any(|v| p.ends_with(&v.to_string()))).collect();
+            let these: Vec<Problem> = self.problems.iter().filter(|p| p.of.is_some()).cloned().collect();
             return Err(amiss(
                 AmissKind::Problems,
                 format!(
                     "the books hold {} that this change does not mend, and abo adds nothing to them until they are mended:\n  {}\n`abo check` says how each is mended",
                     if held.len() == 1 { "a problem" } else { "problems" },
-                    these.iter().map(|p| p.as_str()).collect::<Vec<_>>().join("\n  ")
+                    listed(&these, "\n  ")
                 ),
             ));
         }
@@ -1321,12 +1345,12 @@ impl Store {
     /// reverts the last commit, which git does whatever else is changed or
     /// lies beside the books, but not while anything is staged, nor over a
     /// change, or a file not committed, where the commit wrote.
-    pub fn git_holds_undo_up(&self) -> Result<Option<String>> {
+    pub fn git_holds_undo_up(&self) -> Result<Option<Problem>> {
         if let Some(f) = repo::git_in(&self.root, &["diff", "--cached", "--name-only", "-z"])?.split('\0').find(|f| !f.is_empty()) {
-            let q = crate::command::quoted(f);
             // Not committed: a commit of it would be the last, and abo's own
             // change could no longer be taken back.
-            return Ok(Some(format!("{f} is staged and not committed, and `abo undo` takes nothing back while anything is: unstage it (git restore --staged -- {q}); committed, it would be the last change, and abo's could not be undone")));
+            let why = Problem::new(format!("{f} is staged and not committed, and `abo undo` takes nothing back while anything is: unstage it "));
+            return Ok(Some(why.with(Mend::Unstage(f.into()), |c| format!("({}); committed, it would be the last change, and abo's could not be undone", c.run()))));
         }
         let touched = repo::git_in(&self.root, &["diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "HEAD"]).unwrap_or_default();
         let touched: Vec<&str> = touched.split('\0').filter(|f| !f.is_empty()).collect();
@@ -1336,7 +1360,7 @@ impl Store {
             let mut status = vec!["--literal-pathspecs", "status", "--porcelain", "-z", "--ignored", "--untracked-files=all", "--"];
             status.extend(touched.iter().copied());
             if let Some(f) = porcelain(&repo::git_in(&self.root, &status)?).into_iter().find(|f| !self.as_before(f)) {
-                return Ok(Some(format!("{f} is where the last change wrote, and holds something not committed, which `abo undo` would write over: move it elsewhere first; committed, it would be the last change, and not abo's to undo")));
+                return Ok(Some(Problem::new(format!("{f} is where the last change wrote, and holds something not committed, which `abo undo` would write over: move it elsewhere first; committed, it would be the last change, and not abo's to undo"))));
             }
             // A directory git cannot write in: it would commit a file taken
             // out that it could not take out, or fail half way.
@@ -1347,7 +1371,7 @@ impl Store {
                     #[cfg(not(unix))]
                     let unwritable = std::fs::metadata(&d).is_ok_and(|m| m.permissions().readonly());
                     if unwritable {
-                        return Ok(Some(format!("{} is not writable, and `abo undo` would change what is in it: make it writable first", d.strip_prefix(&self.root).unwrap_or(&d).display())));
+                        return Ok(Some(Problem::new(format!("{} is not writable, and `abo undo` would change what is in it: make it writable first", d.strip_prefix(&self.root).unwrap_or(&d).display()))));
                     }
                 }
             }
@@ -1356,7 +1380,7 @@ impl Store {
                 for a in Path::new(p).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()) {
                     if std::fs::symlink_metadata(self.root.join(a)).is_ok_and(|m| !m.is_dir()) {
                         let a = a.display();
-                        return Ok(Some(format!("{a} is where the last change has a directory, and is a file or a link not committed, which `abo undo` would write over: move it elsewhere")));
+                        return Ok(Some(Problem::new(format!("{a} is where the last change has a directory, and is a file or a link not committed, which `abo undo` would write over: move it elsewhere"))));
                     }
                 }
             }
@@ -1375,7 +1399,7 @@ impl Store {
     /// refuses for it, and a page offers Undo only where there is nothing.
     /// Undo is defined while HEAD is abo's last commit and appended the
     /// log's last line (MODEL.md §5.3).
-    pub fn undo_refused(&self) -> Result<Option<String>> {
+    pub fn undo_refused(&self) -> Result<Option<Problem>> {
         if let Some(why) = &self.log.broken {
             return Ok(Some(why.clone()));
         }
@@ -1385,25 +1409,25 @@ impl Store {
         let passed = crate::home::is_own(&self.root) && repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{LAST}^{{commit}}")]).is_ok_and(|m| m.trim() != full.trim());
         if passed {
             let after = if self.problems.is_empty() { "" } else { ", once what `abo check` lists is mended" };
-            return Ok(Some(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert`{after}")));
+            return Ok(Some(Problem::new(format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change: abo's before it can no longer be undone so. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert`{after}"))));
         }
         if repo::git_in(&self.root, &["rev-parse", "--verify", "-q", "HEAD~1"]).is_err() {
-            return Ok(Some("the last change opened the books; there is nothing before it to go back to".into()));
+            return Ok(Some(Problem::new("the last change opened the books; there is nothing before it to go back to")));
         }
         // A restore appends no line, though it may write lines back: the
         // change undo would take back is not its (§5.3).
         if repo::git_in(&self.root, &["log", "-1", "--format=%B", "HEAD"])?.lines().any(|l| l == crate::command::shell(&["restore"])) {
-            return Ok(Some(format!("the last change, {head}, is `abo restore`, which wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last; take one back by `abo revert`")));
+            return Ok(Some(Problem::new(format!("the last change, {head}, is `abo restore`, which wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last; take one back by `abo revert`"))));
         }
         // HEAD appended the log's last line, and no other.
         let at = |rev: &str| repo::git_bytes(&self.root, &format!("{rev}:{}", crate::log::PATH)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let (now, was) = (at("HEAD"), at("HEAD~1"));
         let appended = now.strip_prefix(was.as_str()).is_some_and(|l| l.lines().count() == 1);
         if !appended || now != self.log.text {
-            return Ok(Some(match now == was {
+            return Ok(Some(Problem::new(match now == was {
                 true => format!("the last change, {head}, wrote abo's files again and added no line to the log: `abo undo` takes back only a change of the books' own, and none is the last"),
                 false => format!("the last commit, {head}, is not a change abo made, and `abo undo` takes back only abo's own last change"),
-            }));
+            })));
         }
         // A change not committed: taken out, which would be the last
         // change, and abo's could not be undone.
@@ -1414,9 +1438,9 @@ impl Store {
             return Ok(Some(why));
         }
         // What the model's undo refuses: an issued invoice taken back.
-        let Some(before) = &self.log.before else { return Ok(Some("the last line of the log has nothing before it to go back to".into())) };
+        let Some(before) = &self.log.before else { return Ok(Some(Problem::new("the last line of the log has nothing before it to go back to"))) };
         if let Err(why) = model::undo(&self.books, before) {
-            return Ok(Some(why));
+            return Ok(Some(Problem::new(why)));
         }
         Ok(None)
     }
@@ -1466,7 +1490,7 @@ impl Store {
     /// it gives; every other file the change wrote, as the commit before it
     /// holds it.
     pub(crate) fn plan_undo(&self, name: &str) -> Result<Plan> {
-        let refused_for = |why: String, of: model::Subject| anyhow::Error::from(Refused(vec![Violation { of, ..Violation::new("OP", why) }]));
+        let refused_for = |why: String, of: model::Subject| anyhow::Error::from(Refused::of(vec![Violation { of, ..Violation::new("OP", why) }]));
         let refused = |why: String| refused_for(why, model::Subject::None);
         let instead = |words: &[&str]| model::Subject::Do(vec![words.iter().map(|w| w.to_string()).collect()]);
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
@@ -1482,7 +1506,7 @@ impl Store {
         let at = self.at();
         if at == head_of(&self.root) {
             if let Some(why) = self.undo_refused()? {
-                return Err(refused(why));
+                return Err(refused(why.to_string()));
             }
         }
         let after = after.context("the last line of the log has nothing before it to go back to")?;
@@ -1568,22 +1592,26 @@ fn hashed(log: &str, m: &Books) -> Vec<(String, String)> {
 /// What is wrong with the files beside the state (MODEL.md §8, kind 2):
 /// one not as its hash says, missing, or, under `bills/`, `contracts/` or
 /// `invoices/`, one the state does not name.
-fn documents(root: &Path, log: &str, m: &Books) -> Vec<String> {
+fn documents(root: &Path, log: &str, m: &Books) -> Vec<Problem> {
     let mut problems = vec![];
     let binaries = hashed(log, m);
     let named: std::collections::HashSet<&str> = binaries.iter().map(|(p, _)| p.as_str()).collect();
     let kept = repo::git_in(root, &["ls-files", "-z", "--", "bills", "contracts", "invoices"]).unwrap_or_default();
     for f in kept.split('\0').filter(|f| !f.is_empty() && !named.contains(f) && !rendered(f)) {
-        problems.push(format!("{f}: a file the books do not name, where abo keeps their documents; `abo restore` takes it out"));
+        problems.push(Problem::new(format!("{f}: a file the books do not name, where abo keeps their documents; ")).with(Mend::Restore, |c| format!("{c} takes it out")));
     }
     // What HEAD holds: a document on disk alone is in no clone (G-O1).
     let committed: std::collections::BTreeSet<String> = repo::git_in(root, &["ls-tree", "-r", "--name-only", "HEAD", "--", "bills", "contracts", "invoices", OPENING]).unwrap_or_default().lines().map(str::to_string).collect();
+    let back = |c: &Mend| format!("{c} puts it back as abo's commits hold it");
     for (rel, hash) in binaries {
         match std::fs::read(root.join(&rel)) {
-            Ok(bytes) if sha256(&bytes) == hash && !committed.is_empty() && !committed.contains(&rel) => problems.push(format!("{rel}: not committed: commit it (git add -- {rel}, then git commit)")),
+            Ok(bytes) if sha256(&bytes) == hash && !committed.is_empty() && !committed.contains(&rel) => {
+                let commit = Mend::Commit { files: vec![rel.clone()], loose: vec![rel.clone()] };
+                problems.push(Problem::new(format!("{rel}: not committed: commit it ")).with(commit, |c| format!("({})", c.run())))
+            }
             Ok(bytes) if sha256(&bytes) == hash => {}
-            Ok(_) => problems.push(format!("{rel}: changed since it was filed: its hash is not the one the books hold; `abo restore` puts it back as abo's commits hold it")),
-            Err(_) => problems.push(format!("{rel}: missing; `abo restore` puts it back as abo's commits hold it")),
+            Ok(_) => problems.push(Problem::new(format!("{rel}: changed since it was filed: its hash is not the one the books hold; ")).with(Mend::Restore, back)),
+            Err(_) => problems.push(Problem::new(format!("{rel}: missing; ")).with(Mend::Restore, back)),
         }
     }
     problems
@@ -1645,22 +1673,24 @@ fn place(f: &Files, of: &model::Subject) -> Option<String> {
     }
 }
 
+const UNDER_WAY: &str = "git is in the middle of something in the books: ";
+
 /// What git is in the middle of in the books, if anything, said with its
 /// own two ways out of it.
-fn under_way(root: &Path) -> Option<String> {
+fn under_way(root: &Path) -> Option<Problem> {
     let git = root.join(repo::git_in(root, &["rev-parse", "--git-dir"]).ok()?.trim());
-    let (what, go_on, off) = if git.join("MERGE_HEAD").exists() {
-        ("merge", "git commit", "git merge --abort")
+    let (what, go_on) = if git.join("MERGE_HEAD").exists() {
+        ("merge", "git commit")
     } else if git.join("rebase-merge").exists() || git.join("rebase-apply").exists() {
-        ("rebase", "git rebase --continue", "git rebase --abort")
+        ("rebase", "git rebase --continue")
     } else if git.join("CHERRY_PICK_HEAD").exists() {
-        ("cherry-pick", "git cherry-pick --continue", "git cherry-pick --abort")
+        ("cherry-pick", "git cherry-pick --continue")
     } else if git.join("REVERT_HEAD").exists() {
-        ("revert", "git revert --continue", "git revert --abort")
+        ("revert", "git revert --continue")
     } else {
         return None;
     };
-    Some(format!("finish the {what} git is in the middle of — settle each file it names, git add it, then {go_on} — or call it off ({off}), which puts the books back as they were before it"))
+    Some(Problem::new(format!("finish the {what} git is in the middle of — settle each file it names, git add it, then {go_on} — or call it off ")).with(Mend::CallOff(what), |c| format!("({}), which puts the books back as they were before it", c.run())))
 }
 
 /// The books' files that hold a change not committed: abo's own, which
@@ -1763,11 +1793,11 @@ fn converting(root: &Path) -> Option<String> {
 /// them, or read them otherwise than they are: `core.autocrlf` true or
 /// input, or a `text`, `eol` or `crlf` attribute on one of them. Said with
 /// how it is turned off (MODEL §8): what, and the mend.
-pub(crate) fn converts(root: &Path) -> Option<(String, String)> {
+pub(crate) fn converts(root: &Path) -> Option<(String, Problem)> {
     // As the copy's git is set, not as abo runs it.
     let autocrlf = converting(root).unwrap_or_else(|| std::process::Command::new(repo::git_path()).current_dir(root).args(["config", "--get", "core.autocrlf"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default());
     if ["true", "input", "yes", "on", "1"].contains(&autocrlf.as_str()) {
-        return Some((format!("this copy's git converts line endings, as core.autocrlf is {autocrlf}: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"), "turn off git's conversion of line endings in the books (git config core.autocrlf false)".into()));
+        return Some((format!("this copy's git converts line endings, as core.autocrlf is {autocrlf}: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"), Problem::new("turn off git's conversion of line endings in the books ").with(Mend::NoConversion, |c| format!("({})", c.run()))));
     }
     let files = repo::git_in(root, &["ls-files", "-z", "--", "abo.toml", "journal", "invoices", "bills", "contracts", "partners.toml"]).ok()?;
     let files: Vec<&str> = files.split('\0').filter(|f| !f.is_empty() && !f.contains('\n')).collect();
@@ -1784,27 +1814,15 @@ pub(crate) fn converts(root: &Path) -> Option<(String, String)> {
     let said = given.iter().filter(|(p, _, _)| *p == path).map(|(_, a, v)| if *v == "set" { a.to_string() } else { format!("{a}={v}") }).collect::<Vec<_>>().join(" ");
     Some((
         format!("this copy's git converts line endings, as its attributes give {path} `{said}`: it writes a carriage return into each line of a file it checks out, or reads past one written, where abo reads the bytes"),
-        format!("take `{said}`, which makes git convert line endings, out of .gitattributes, or .git/info/attributes, where it is given, and commit that"),
+        Problem::new(format!("take `{said}`, which makes git convert line endings, out of .gitattributes, or .git/info/attributes, where it is given, and commit that")),
     ))
 }
 
 /// How `files` are committed by hand: those git does not track added
 /// first; those deleted or renamed, already staged, committed as they are.
-/// `git`, and `--literal-pathspecs` where a name holds what git would
-/// read as a pattern, so that the command given takes those files alone.
-fn git_for(files: &[&String]) -> &'static str {
-    if files.iter().any(|f| f.contains(['*', '?', '[', ']', '\\'])) { "git --literal-pathspecs" } else { "git" }
-}
-
-fn commit_command(root: &Path, files: &[String]) -> String {
-    let q = |fs: &[&String]| fs.iter().map(|f| crate::command::quoted(f)).collect::<Vec<_>>().join(" ");
-    let all: Vec<&String> = files.iter().collect();
-    let loose: Vec<&String> = files.iter().filter(|f| repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", f]).is_err() && root.join(f).symlink_metadata().is_ok()).collect();
-    let git = git_for(&all);
-    match loose.is_empty() {
-        true => format!("{git} commit -m '...' -- {}", q(&all)),
-        false => format!("{git} add -- {} && {git} commit -m '...' -- {}", q(&loose), q(&all)),
-    }
+fn commit_command(root: &Path, files: &[String]) -> Mend {
+    let loose = files.iter().filter(|f| repo::git_in(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", f]).is_err() && root.join(f).symlink_metadata().is_ok()).cloned().collect();
+    Mend::Commit { files: files.to_vec(), loose }
 }
 
 /// How each of `files` is taken out, by what git holds of it: one the last
@@ -1812,7 +1830,7 @@ fn commit_command(root: &Path, files: &[String]) -> String {
 /// holds otherwise, put back as it holds it; one as it holds it, index and
 /// all, its edit committed already by hand, by reverting the commits made
 /// by hand that changed it, named; none such, by hand alone.
-fn taken_out(root: &Path, files: &[String]) -> String {
+fn taken_out(root: &Path, files: &[String]) -> Problem {
     let q = |fs: &[&String]| fs.iter().map(|f| crate::command::quoted(f)).collect::<Vec<_>>().join(" ");
     let in_head = |f: &String| repo::git_in(root, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok();
     let as_head = |f: &String| {
@@ -1840,26 +1858,24 @@ fn taken_out(root: &Path, files: &[String]) -> String {
     let (new, rest): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| !in_head(f) && !renamed.contains(f));
     let (committed, changed): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|f| as_head(f));
     let (new_staged, new_loose): (Vec<&String>, Vec<&String>) = new.into_iter().partition(|f| staged(f));
+    let owned = |fs: &[&String]| fs.iter().map(|f| f.to_string()).collect::<Vec<_>>();
     let mut ways = vec![];
     if !changed.is_empty() {
-        ways.push(format!("take it out ({} restore --source=HEAD --staged --worktree -- {}), which puts back what the last commit holds", git_for(&changed), q(&changed)));
+        ways.push(Problem::new("take it out ").with(Mend::PutBack(owned(&changed)), |c| format!("({}), which puts back what the last commit holds", c.run())));
     }
     if !new_staged.is_empty() {
-        ways.push(format!("unstage {} ({} rm --cached -f -- {0}, which keeps the file) and move it out of the books, as the last commit holds none of it", q(&new_staged), git_for(&new_staged)));
+        ways.push(Problem::new(format!("unstage {} ", q(&new_staged))).with(Mend::Untrack(owned(&new_staged)), |c| format!("({}, which keeps the file) and move it out of the books, as the last commit holds none of it", c.run())));
     }
     if !new_loose.is_empty() {
-        ways.push(format!("move {} out of the books, as the last commit holds none of it", q(&new_loose)));
+        ways.push(Problem::new(format!("move {} out of the books, as the last commit holds none of it", q(&new_loose))));
     }
     // Committed as it is: no commit is named to revert, as which one brought
     // what is amiss, and what later commits stand on it, git alone cannot
     // say. It is mended by hand, and committed; git log shows what changed.
     if !committed.is_empty() {
-        ways.push(format!("{} is committed as it is: mend it by hand and commit it yourself (git log -p -- {0} shows each change to it)", q(&committed)));
+        ways.push(Problem::new(format!("{} is committed as it is: mend it by hand and commit it yourself (git log -p -- {0} shows each change to it)", q(&committed))));
     }
-    if ways.is_empty() {
-        return "nothing git holds to put back: it is mended by hand".into();
-    }
-    ways.join("; ")
+    ways.into_iter().reduce(|a, b| a.joined("; ", b)).unwrap_or_else(|| Problem::new("nothing git holds to put back: it is mended by hand"))
 }
 
 /// The paths `git status --porcelain -z` names, as they are: not quoted, as
@@ -2055,18 +2071,7 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
     let c = repo::git_env(root, &["commit-tree", tree, "-p", head, "-m", &msg], &stamp.env())?.trim().to_string();
     record(&Began { new: Some(c.clone()), ..Began::at(root, head) })?;
     let sent = crate::home::send(root, &c, false)?;
-    let mut refs = String::from("start\n");
-    if crate::home::is_own(root) {
-        refs += &format!("update {LAST} {c}\n");
-    }
-    refs += &format!("update HEAD {c} {head}\n");
-    if sent {
-        refs += &format!("delete {}\n", crate::home::SENT);
-    }
-    refs += "prepare\ncommit\n";
-    let moved = repo::git_input(root, &["update-ref", "-m", &format!("commit: {}", lines.first().copied().unwrap_or_default()), "--stdin"], &[], refs.as_bytes());
-    // A git stopped once it had moved them says it failed: HEAD says.
-    if let Err(e) = moved.map(drop).or_else(|e| if head_of(root) == c { Ok(()) } else { Err(e) }) {
+    if let Err(e) = move_head(root, head, &c, crate::home::is_own(root), &format!("commit: {}", lines.first().copied().unwrap_or_default())) {
         if !sent {
             return Err(e);
         }
@@ -2076,6 +2081,22 @@ fn commit_tree(root: &Path, stamp: &Stamp, head: &str, tree: &str, msg: &str, en
     // Ignored: the commit is made, and git ignores this hook's answer too.
     let _ = repo::git_in(root, &["hook", "run", "--ignore-missing", "post-commit"]);
     Ok(repo::git_in(root, &["rev-parse", "--short", &c]).map_or_else(|_| c[..7].to_string(), |s| s.trim().to_string()))
+}
+
+/// HEAD moved from `old` to `new`, and with `last` abo's last commit, at one
+/// instant: the one place abo moves HEAD of books that are there already
+/// (MODEL.md §5.8). What waited, if `new` is it, waits no more.
+fn move_head(root: &Path, old: &str, new: &str, last: bool, why: &str) -> Result<()> {
+    let mut refs = format!("start\nupdate HEAD {new} {old}\n");
+    if last {
+        refs += &format!("update {LAST} {new}\n");
+    }
+    if repo::git_in(root, &["rev-parse", "--verify", "-q", crate::home::SENT]).is_ok_and(|s| s.trim() == new) {
+        refs += &format!("delete {}\n", crate::home::SENT);
+    }
+    refs += "prepare\ncommit\n";
+    // A git stopped once it had moved them says it failed: HEAD says.
+    repo::git_input(root, &["update-ref", "-m", why, "--stdin"], &[], refs.as_bytes()).map(drop).or_else(|e| if head_of(root) == new { Ok(()) } else { Err(e) })
 }
 
 /// HEAD's commit, whole; empty where it has none.
@@ -2159,22 +2180,19 @@ pub(crate) fn forward(root: &Path, old: &str, new: &str) -> Result<()> {
         let _ = repo::git_env(root, &["update-index", "-q", "--refresh"], env);
         repo::git_env(root, &["read-tree", "-n", "-m", "-u", old, new], env).map(drop)
     })?;
-    follow(root, old, new, false, || {
-        repo::git_in(root, &["update-ref", "-m", "abo: brought forward", "HEAD", new, old]).map(drop).or_else(|e| if head_of(root) == new { Ok(()) } else { Err(e) })
-    })
+    follow(root, old, new, false, "abo: brought forward")
 }
 
-/// HEAD moved by `refs` from `old` to `new`, and with `last` abo's last
-/// commit, then the files that differ between them written as `new` holds
+/// HEAD moved from `old` to `new`, and with `last` abo's last commit
+/// (`move_head`), then the files that differ between them written as `new` holds
 /// them, recorded first: stopped anywhere, `recover` writes them as HEAD,
 /// moved or not, holds them, and puts the two refs together.
-pub(crate) fn follow(root: &Path, old: &str, new: &str, last: bool, refs: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn follow(root: &Path, old: &str, new: &str, last: bool, why: &str) -> Result<()> {
     free(root)?;
     let paths: Vec<String> = repo::git_in(root, &["diff-tree", "--name-only", "--no-renames", "-r", "-z", old, new])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
     let _held = repo::Unstopped::new();
     begin(root, "forward", &Began { new: last.then(|| new.into()), ..Began::at(root, old) }, &paths, &[])?;
-    let r = refs();
-    match (r, recover(root)) {
+    match (move_head(root, old, new, last, why), recover(root)) {
         (Ok(()), Err(e)) => Err(e.context("it is made, and the files it changes could not be written out yet: the next abo does that, once what stops it is mended")),
         (r, back) => back.and(r),
     }
@@ -2196,7 +2214,7 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
     let b = opening(config);
     let v = model::check(&b);
     if !v.is_empty() {
-        return Err(Refused(v).into());
+        return Err(Refused::of(v).into());
     }
     // In an empty directory, as the web's opening form opens them; else in a new one.
     opened(dir, |dir| {
@@ -2279,7 +2297,7 @@ fn opened<T>(dir: &Path, make: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
 fn sound(root: &Path) -> Result<()> {
     let s = Store::open(root)?;
     if !s.problems.is_empty() {
-        bail!("the books in the file hold problems:\n  {}", s.problems.join("\n  "));
+        bail!("the books in the file hold problems:\n  {}", listed(&s.problems, "\n  "));
     }
     if !s.reportable() {
         bail!("hledger cannot read the journal of the books in the file");
@@ -2437,7 +2455,7 @@ impl Store {
             .context("running hledger")?;
         if !out.status.success() {
             if !self.problems.is_empty() {
-                return Err(amiss(AmissKind::Unreportable, format!("the books hold problems, so hledger cannot report on them:\n  {}\n`abo check` says how each is mended", self.problems.join("\n  "))));
+                return Err(amiss(AmissKind::Unreportable, format!("the books hold problems, so hledger cannot report on them:\n  {}\n`abo check` says how each is mended", listed(&self.problems, "\n  "))));
             }
             bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
         }

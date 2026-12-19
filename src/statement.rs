@@ -67,6 +67,9 @@ pub struct Statement {
     pub sections: Vec<Section>,
     /// The number the whole thing exists to produce, where there is one.
     pub bottom: Option<Line>,
+    /// Whether that is a loss, said as a number above nought.
+    #[serde(skip)]
+    pub loss: bool,
 }
 
 fn none_if_empty<S: serde::Serializer>(t: &str, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -401,7 +404,7 @@ fn shift(b: &crate::model::Books, lines: &mut Vec<Line>, label: &str, before: &s
         lines.insert(at, Line::new(label, vec![]));
         at
     });
-    let mut line: Bag = lines[at].amounts.iter().map(|a| (a.commodity.clone(), a.quantity.parse::<Decimal>().unwrap_or_default())).collect();
+    let mut line: Bag = lines[at].amounts.iter().map(|a| (a.commodity.clone(), a.quantity)).collect();
     add(&mut line, delta, Decimal::ONE);
     match line.values().all(|q| q.is_zero()) {
         true => drop(lines.remove(at)),
@@ -616,6 +619,7 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
     add(&mut profit, &income_total, Decimal::ONE);
     add(&mut profit, &expense_total, Decimal::NEGATIVE_ONE);
 
+    let loss = profit.values().all(|q| *q <= Decimal::ZERO) && profit.values().any(|q| !q.is_zero());
     Ok(Statement {
         title: "Profit and loss".into(),
         period: period.to_string(),
@@ -624,7 +628,8 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
         date: None,
         company: s.books.config.company.name.clone(),
         sections: vec![income, expenses],
-        bottom: Some(match profit.values().all(|q| *q <= Decimal::ZERO) && profit.values().any(|q| !q.is_zero()) {
+        loss,
+        bottom: Some(match loss {
             true => {
                 let mut loss = Bag::new();
                 add(&mut loss, &profit, Decimal::NEGATIVE_ONE);
@@ -702,6 +707,7 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
 
     Ok(Statement {
         title: "Balance sheet".into(),
+        loss: false,
         period: String::new(),
         from: None,
         to: None,
@@ -753,8 +759,8 @@ fn for_typst(st: &Statement) -> Value {
     fn add(v: &mut Value) {
         match v {
             Value::Object(o) => {
-                if let (Some(q), Some(c)) = (o.get("quantity").and_then(Value::as_str), o.get("commodity").and_then(Value::as_str)) {
-                    let text = Amount { quantity: q.into(), commodity: c.into() }.text("\u{202f}");
+                if let (Some(q), Some(c)) = (o.get("quantity").and_then(Value::as_str).and_then(|q| q.parse().ok()), o.get("commodity").and_then(Value::as_str)) {
+                    let text = Amount { quantity: q, commodity: c.into() }.text("\u{202f}");
                     o.insert("shown".into(), text.into());
                 }
                 o.values_mut().for_each(add);

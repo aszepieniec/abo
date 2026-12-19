@@ -943,6 +943,40 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## One question answered in more than one place: found by reading, 2026-12-19
+
+Before round 28, the cause that the rounds' findings share was looked for, and
+found to be one: the same question was answered in more than one place, and
+the answers parted. Where it was so still, and what was changed:
+
+| Question | Answered in | Now |
+|---|---|---|
+| What may move the books? | Changes by MODEL §5.6; restore, upgrade, a file taken in and catching up each by code of its own | MODEL §5.8 names the four ways; one function moves HEAD, one sends (G-O20) |
+| What becomes of a commit that waits? | A change by its line; a restoration by nothing, so it could wait for ever | Every commit that waits ends once the home is reached (§5.8) |
+| Does a change stand on newer books? | `making`, and a second copy of it that its tests ran | `making` alone, tested through the binary, over a line that loses, delays and repeats pushes (G-O6) |
+| Where did an account move? | The books; and abo-web, from the words of entries | The books |
+| What is wrong, and what mends it? | A sentence, read again for "`abo restore`" | `Problem` and `Mend`, as data; a test runs each mend (G-O18) |
+| What gets past a refusal? | abo's offers; and abo-web's own list of hints | abo's offers and `Wanted`, which a page puts in its own words (G-W7) |
+| What does a page's figure come to? | Reports by hledger; pages by sums of their own | `figures` in abo, held to hledger's (G-W6) |
+
+Defects that came of it, each with a test now:
+
+- A clone that took in a file of books, its upload's answer lost, could change
+  nothing any more (`a_change_is_in_the_log_once_or_refused`; a clone takes in
+  no file now).
+- Accounts said "Moved to ..." of an account named in an entry described
+  "Move X to Y" (`abo-web: a_description_moves_no_account`).
+- `abo bill --paid-on` on or before a statement was to say that the payment's
+  date is what is wrong; the code that reworded the sentence looked for
+  another kind of refusal, and never ran. The rule says it now.
+- A clone whose home lost its branch was told the home "cannot be reached",
+  and never the push that mends it: the code that says so stood after a fetch
+  that had failed by then (`every_mend_mends`).
+- `abo restore` was offered beside the mend of a clone parted from its home,
+  which comes first, and refused it (`every_mend_mends`).
+- abo-web chose between Undo and Redo by the first word of its own notice.
+  It counts the log's undos now.
+
 ## Swarm round 27, on abo's commands and abo-web (a14d60c): found 2026-12-18
 
 abo-web at 32d48e4. The first round on changes with an id (MODEL.md §5.6)

@@ -8,8 +8,8 @@ use serde::Serialize;
 
 #[derive(Serialize, serde::Deserialize, Clone)]
 pub struct Amount {
-    /// To the commodity's places.
-    pub quantity: String,
+    /// To the commodity's places, which its JSON, a string, holds too.
+    pub quantity: Decimal,
     pub commodity: String,
 }
 
@@ -19,15 +19,14 @@ impl Amount {
         let places = if b.commodities.contains_key(commodity) { b.places(commodity) } else { q.normalize().scale() };
         let mut v = crate::model::round(if q.is_zero() { Decimal::ZERO } else { q }, places);
         v.rescale(places);
-        Amount { quantity: v.to_string(), commodity: commodity.into() }
+        Amount { quantity: v, commodity: commodity.into() }
     }
 
     /// As a person reads it: `1 760.00 EUR`, thousands apart by `space`, or
     /// an apostrophe in CHF. How to write it is the reader's to say, so it
     /// is no part of the data.
     pub fn text(&self, space: &str) -> String {
-        let q: Decimal = self.quantity.parse().unwrap_or_default();
-        format!("{} {}", crate::model::grouped(q, q.scale(), &self.commodity, space), self.commodity)
+        format!("{} {}", crate::model::grouped(self.quantity, self.quantity.scale(), &self.commodity, space), self.commodity)
     }
 }
 

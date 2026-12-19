@@ -293,6 +293,7 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
             // What is missing is the commodity's price, or the reason.
             ("I-E4", Op::Invoice { commodity, .. }) => vec![Subject::Commodity(commodity.clone()); said.len()],
             // A removal refused for what is in use is of nothing to declare.
+            ("I-A1", Op::AccountRemove(a)) if m.all_postings().iter().any(|(_, _, p)| p.account == *a) => vec![Subject::InUse(a.clone()); said.len()],
             ("I-A1", Op::AccountRemove(_) | Op::CommodityRemove(_)) => vec![Subject::None; said.len()],
             ("I-A1", _) if said.len() == these.len() => these.iter().map(|x| match &x.of {
                 Subject::Account(a) => undeclared(m, a),
@@ -510,7 +511,7 @@ fn invoice_problem(m: &Books, n: &Books, op: &Op) -> Option<(String, Subject)> {
     } else if c.lines.iter().any(|l| l.description.trim().is_empty()) {
         "a line needs a description".into()
     } else if total <= Decimal::ZERO {
-        format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note, `abo credit --help`", amount(n, total, &c.commodity))
+        format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note", amount(n, total, &c.commodity))
     } else if let (InvoiceVat::Charged { rate, .. }, true) = (&c.vat, vat <= Decimal::ZERO) {
         format!("the VAT at {rate}% rounds to nought; at 0% VAT, say why")
     } else if c.due < *date {
@@ -595,8 +596,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
         },
         "I-A1" => match op {
             Op::AccountRemove(a) => {
-                let entries = if m.all_postings().iter().any(|(_, _, p)| p.account == *a) { format!("; `abo entries {a}` lists the entries that post to it") } else { String::new() };
-                vec![format!("{a} cannot be removed: {}{entries}", and(&uses_account(m, a)))]
+                vec![format!("{a} cannot be removed: {}", and(&uses_account(m, a)))]
             }
             Op::CommodityRemove(c) => vec![format!("{c} cannot be removed: {}", and(&uses_commodity(m, c)))],
             _ => these

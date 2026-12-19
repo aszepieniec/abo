@@ -62,7 +62,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
                 crate::home::own(&root, branch.as_deref().map(str::trim));
             }
             if matches!(cli.cmd, Cmd::Upgrade) && crate::home::is_own(&root) {
-                crate::home::setup(&root).map_err(anyhow::Error::msg)?;
+                crate::home::setup(&root)?;
             }
             if !matches!(cli.cmd, Cmd::Upgrade) && !crate::home::is_own(&root) {
                 clone = Some((repo::head(&root), root));
@@ -271,8 +271,8 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                         _ => false,
                     }) {
                         let path = d.path(&sha256);
-                        let why = format!("this document is filed already, as {path}, and no standing bill books it: book it with --document {path}, as `abo bill --help` says");
-                        return Err(store::Refused(vec![model::Violation::new("OP", why)]).into());
+                        let why = format!("this document is filed already, as {path}, and no standing bill books it: book it with --document {path}");
+                        return Err(store::Refused::of(vec![model::Violation::new("OP", why)]).into());
                     }
                     let path = model::Document { date: day, name: name.clone(), ext: ext.clone(), of: None }.path(&sha256);
                     Some((Op::File { sha256, date: day, name, ext, of: None }, path, bytes))
@@ -311,35 +311,19 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             match s.books.paid_at_once(&postings) {
                 Ok(Some(p)) => {
                     let bill = Op::Bill { date, description, postings: p.postings, document, again, more };
-                    let from = p.from.clone();
                     let pay = Op::Pay { debt: s.books.entries.len() + 1, date: paid_on.unwrap_or(date), amount: p.amount, from: p.from, cost: p.cost };
                     let argv = scanned(&s, &bill, paid_on);
                     let ops: Vec<&Op> = file.iter().chain([&bill, &pay]).collect();
-                    // A statement before the payment: the payment is what
-                    // moves, by --paid-on, not the bill's date with it.
-                    changed_as(&mut s, &ops, &also, argv, cli.json).map_err(|e| match e.downcast::<store::Refused>() {
-                        Ok(store::Refused(v)) => store::Refused(
-                            v.into_iter()
-                                .map(|mut x| {
-                                    if x.code == "N7" && matches!(&x.of, model::Subject::Account(a) if s.books.base_of(a) == s.books.base_of(&from)) {
-                                        x.what = x.what.replace("and this is dated", "and its payment is dated").replace("; date it after ", "; pay it, with --paid-on, after ");
-                                    }
-                                    x
-                                })
-                                .collect(),
-                        )
-                        .into(),
-                        Err(e) => e,
-                    })
+                    changed_as(&mut s, &ops, &also, argv, cli.json)
                 }
                 // Nothing for --paid-on to date: refused as the bill alone
                 // would be, in its own words, or else said so.
                 _ if paid_on.is_some() => {
                     let filed = match &file {
-                        Some(f) => model::apply(&s.books, f, store::today()?).map_err(store::Refused)?,
+                        Some(f) => model::apply(&s.books, f, store::today()?).map_err(store::Refused::of)?,
                         None => s.books.clone(),
                     };
-                    model::apply(&filed, &Op::Bill { date, description, postings, document, again, more }, store::today()?).map_err(store::Refused)?;
+                    model::apply(&filed, &Op::Bill { date, description, postings, document, again, more }, store::today()?).map_err(store::Refused::of)?;
                     bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
                 }
                 _ => {
@@ -624,7 +608,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 match n {
                     0 => println!("{}", crate::model::answer::printed(&format!("The books agree: {} in the books, all of it cleared.", r.books.text(" ")))),
                     _ => {
-                        let left: rust_decimal::Decimal = r.outstanding.iter().filter_map(|o| o.amount.quantity.parse::<rust_decimal::Decimal>().ok()).sum();
+                        let left: rust_decimal::Decimal = r.outstanding.iter().map(|o| o.amount.quantity).sum();
                         let left = views::Amount::new(&s.books, left, &commodity);
                         println!("{}", crate::model::answer::printed(&format!("In the books {} on {date}; {n} posting{} not yet cleared, {} in all (`abo reconcile` lists them).", r.books.text(" "), if n == 1 { "" } else { "s" }, left.text(" "))));
                     }
@@ -776,7 +760,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                     let k = find(&id)?;
                     let what = format!("there is no payment option {id}: {k} is, and an option is removed by its whole id");
                     let of = model::Subject::Do(vec![["payment-options", "remove", &k].iter().map(|w| w.to_string()).collect()]);
-                    return Err(store::Refused(vec![model::Violation { of, ..model::Violation::new("OP", what) }]).into());
+                    return Err(store::Refused::of(vec![model::Violation { of, ..model::Violation::new("OP", what) }]).into());
                 }
                 Some(PaymentCmd::Remove { id }) => Some(Op::OptionRemove { id }),
             };
@@ -934,7 +918,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                         // As declared, to more places than its commodity's where it has them.
                         let mut a = statement::Amount::new(&s.books, p.quantity, &p.commodity);
                         if p.quantity.normalize().scale() > s.books.places(&p.commodity) {
-                            a.quantity = p.quantity.normalize().to_string();
+                            a.quantity = p.quantity.normalize();
                         }
                         a
                     } }).collect();
@@ -971,7 +955,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             // A change abo did not make holds every change up, though the
             // books read without a problem: one under corporate/, say.
             if let (true, Some(why)) = (s.problems.is_empty(), s.hand_edit()?) {
-                emit(cli.json, &[&why], || why.clone())?;
+                emit(cli.json, &[why.to_string()], || why.to_string())?;
                 // Under --json the array is the answer, one document: the
                 // exit status says it is a problem.
                 if cli.json {
@@ -980,13 +964,13 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 bail!("the books hold a change abo did not make");
             }
             // What holds undo up is said here too: check and undo agree.
-            let undo = s.git_holds_undo_up()?.into_iter().chain(exchange_notes(&s)).reduce(|a, b| format!("{a}\n{b}"));
+            let undo = s.git_holds_undo_up()?.map(|p| p.to_string()).into_iter().chain(exchange_notes(&s)).reduce(|a, b| format!("{a}\n{b}"));
             // The hand journal's entries, each with its command: no problem.
             let hand: Vec<String> = match s.hand() {
                 Ok(es) => es.into_iter().map(|e| e.said).collect(),
                 Err(e) => vec![e],
             };
-            let said: Vec<String> = s.problems.iter().chain(&undo).cloned().chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).chain(hand).collect();
+            let said: Vec<String> = s.problems.iter().map(|p| p.to_string()).chain(undo).chain((!cli.json && !s.problems.is_empty()).then(|| mending(&s))).chain(hand).collect();
             emit(cli.json, &said, || match (s.problems.is_empty(), said.is_empty()) {
                 (true, true) => "No problems.".to_string(),
                 (true, false) => format!("{}\nThe books hold no problem.", said.join("\n")),
@@ -1432,8 +1416,8 @@ fn mending(s: &Store) -> String {
     }
     // What differs from abo's last commit holds every change up but
     // `abo restore`, which is the one mend.
-    if let Some(mend) = s.restore_mend() {
-        return format!("To mend them, first:\n  {mend}");
+    if s.restorable() {
+        return format!("To mend them, first:\n  {}, which writes abo's files again from the log, and puts back each document as abo's commits hold it", crate::mend::Mend::Restore);
     }
     // Each tried, in memory, on the books the ones before it leave: shown
     // where its problem is gone after it, and none is brought.
@@ -1452,7 +1436,7 @@ fn mending(s: &Store) -> String {
         m = next;
     }
     let left = model::check(&m);
-    how.extend(super::offer::wanted(&left));
+    how.extend(super::offer::wanted(&left).iter().map(super::offer::Wanted::to_string));
     // A problem of the books' own, none of the files': `abo restore` mends those.
     if how.is_empty() {
         how.push("no one command of abo's mends what is left: each change that mends one problem, and brings none, is made".into());

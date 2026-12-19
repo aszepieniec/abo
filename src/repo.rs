@@ -435,6 +435,18 @@ pub fn read_hold(root: &Path) -> std::result::Result<Option<std::fs::File>, ()> 
     }
 }
 
+/// The books held by another abo, which is changing them.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "another abo is changing these books just now; try again in a moment")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// Hold the books for one change at a time, across processes: a terminal's
 /// `abo post` and the server's form never write the journal, or git's
 /// index, at once. Waits for its turn, or with `wait` false says the books
@@ -447,7 +459,7 @@ pub fn lock(root: &Path, wait: bool) -> Result<std::fs::File> {
     if wait {
         f.lock()?;
     } else if f.try_lock().is_err() {
-        bail!("another abo is changing these books just now; try again in a moment");
+        return Err(Busy.into());
     }
     // An abo stopped half way through a change, which held the books till
     // then: the change is taken back before anything reads them.

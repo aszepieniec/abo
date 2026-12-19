@@ -1039,7 +1039,7 @@ does, and that the books do not depend on the tree.
 | G-O3 | A declaration is removed exactly when nothing uses it, an account's when it has no account under it too, and nothing is declared under an account posted to but its accounts in commodities | I-A1, I-A2 | `an_account_is_removable_iff_unused`, `a_commodity_is_removable_iff_unused`, `declaring_under_a_posted_account_is_refused` |
 | G-O4 | A configuration key reads back as set; a key that names nothing is refused | I-C1, I-C2, I-C3, §5.2 | `a_key_set_reads_back`, `unknown_keys_are_refused` |
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
-| G-O6 | Changes given at once, in one copy or several, are each made once or refused, one after another, whatever pushes are lost, late or sent again; what abo says became of one is so | §5.6 | `changes_at_once_are_each_made`, `a_change_is_in_the_log_once_or_refused`, `a_change_given_before_anothers_stands_as_the_table_says` |
+| G-O6 | Changes given at once, in one copy or several, are each made once or refused, one after another, whatever pushes are lost, late or sent again; what abo says became of one is so; and no copy is held up by what it sent, once its home is reached | §5.6, §5.8 | `changes_at_once_are_each_made`, `a_change_is_in_the_log_once_or_refused`, `a_change_given_before_anothers_stands_as_the_table_says` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
 | G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that replaying the log gives the state the live run gave, and the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
@@ -1049,8 +1049,9 @@ does, and that the books do not depend on the tree.
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
-| G-O16 | Every command abo offers is complete, with no blank; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a refusal's sentence | §5.7 | `every_command_abo_suggests_reads`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back` |
-| G-O18 | Each mend named for a setup abo refuses, run as written, leaves a setup abo takes | §8 | `the_mend_of_a_setup_mends_it` |
+| G-O16 | Every command abo offers is complete, with no blank; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command` |
+| G-O18 | Each mend named for a setup abo refuses, run as written, leaves a setup abo takes; every command in the list of mends, run where it is named, does what it is named for | §8 | `the_mend_of_a_setup_mends_it`, `every_mend_mends` |
+| G-O20 | Books move by a change, an opening, a restoration or being brought forward, and in no other way: one function moves them, and one sends them | §5.8 | `the_books_move_in_one_place` |
 | G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after | §5 | `a_change_made_is_never_said_to_have_failed`; killed at each git command, in the regression tests |
 | G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but for what follows an entry made before the move; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
@@ -1066,6 +1067,8 @@ operations, each logged as the command that makes the same change.
 | G-W3 | A form sent twice is one change, abo-web started anew between the two or not: the change's id is the form's (§5.6) | §5.6 | `abo-web::a_form_sent_twice_changes_once`, `abo-web::a_form_sent_again_after_a_restart_is_made_once` |
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
 | G-W5 | A form is a change given on the books its page showed: it is made on the books as they are only where it replaces there what it would have replaced on those (§5.6) | §5.6 | `abo-web::every_form_names_the_books_it_shows`, `abo-web::a_form_on_what_has_changed_since_makes_nothing` |
+| G-W6 | Every figure on a page is abo's: a line of a report, or worked out by `figures`, and equal to what hledger gives of the same journal; abo-web adds up nothing | §5 | `the_figures_are_hledgers`, `abo-web::the_web_adds_up_nothing` |
+| G-W7 | A page says of a refusal what abo does, the ways out of it too, each as the page that does it | §5.7 | `abo-web::a_refusal_says_abos_ways_out` |
 
 ### Messages, and checks of this document
 
@@ -2076,15 +2079,17 @@ after, the change waits, sent or not. A waiting change is not withdrawn: it may 
 already. It is made, and then undone. Where the home is gone for good, `git
 update-ref -d refs/abo/sent` drops it.
 
-`abo check` says whether a change waits, and makes nothing. `abo restore` and
-`abo upgrade` are no changes: done again, they change nothing more.
+`abo check` says whether a change waits, and makes nothing.
 
 ### 5.7 A refusal, and what abo offers
 
 A **refusal** of `op` on `m` is a list of pairs: a rule, by its number, and
 the values that break it, as data — accounts, amounts, dates, entries by id.
-Its sentence is written from the pair, by the command line and by the pages
-each in its own words. No code reads a sentence.
+Its sentence is written from the pair, and names no command. No code reads a
+sentence abo wrote: what depends on why something was refused, or on what is
+wrong in the books, is told from the data. (What git and hledger say is read:
+they give no data. A page may shorten abo's words to show them, as the Log
+does; nothing abo does or offers turns on that.)
 
 An **offer** is a list of commands `o₁ … oₙ`, with no blank in any, such that
 each is defined on the books the one before leaves, the first on `m`; and
@@ -2108,8 +2113,56 @@ candidate.
 | `abo revert` of an entry a statement shows | `abo unrecord …`, first, where the statement is not in a closed period; else nothing |
 | a posting in a commodity not declared | nothing to run: its number of places is known to the person alone |
 
-Where a value is wanted that only the person knows, the refusal says which,
-and names the help of the command that takes it, `abo commodity add --help`.
+Where something is **wanted** that only the person knows, the refusal says
+what: a value of one type, `Wanted`, which the rule's values give.
+
+The offers and what is wanted are worked out once, in abo. The command line
+writes an offer as commands, and what is wanted with the help that takes it,
+`abo commodity add --help`; a page writes an offer as the page that does each
+command, and what is wanted as the field that takes it. Each is written by a
+function with a case for every operation and for every `Wanted`, so a way out
+added to a rule is said by both.
+
+### 5.8 What moves the books and is no change
+
+The home's branch, or a copy's `HEAD`, moves in four ways, and in no other.
+Each is a function of what git holds as it starts; each moves one branch, at
+one instant, together with the references that say what it did.
+
+1. **A change** (§5.6) appends one line to the log.
+2. **An opening** gives books their first log: `abo init`, `abo upgrade`, and
+   the books a file holds, taken in by books that are their own home. It is
+   made where the books are their own home, and so is never sent and never
+   waits. Where a log is there already it is refused, so it is made once.
+   (A file taken in by books that hold a log already is their log with lines
+   after it: it moves the branch forward, or is refused.)
+3. **A restoration**, `abo restore`, commits `render(replay(log))` and the
+   documents the log names, and appends no line. It is a function of the log
+   and of the files: on files it wrote it makes no commit. In a clone its
+   commit is sent as a change's is, and may wait. Where the home's branch
+   moves on without it, it is dropped and said to be: the state is the log's,
+   so nothing the books say goes with it.
+4. **Bringing forward** moves a clone's `HEAD` to its home's last commit, of
+   which it is an ancestor. It makes no commit.
+
+In the home, `abo receive` judges a push and moves nothing: git moves the
+branch if the push is taken. `abo receive --install` writes the hook, then
+git's settings; run again, it changes nothing.
+
+**Every commit that waits ends.** Let `w` be the commit recorded as waiting,
+and let the home be reached, its branch at `t`. One of these holds:
+
+- `w` is `t` or below it: what `w` does is made.
+- `w`'s parent is `t`: `w` is pushed again, and the branch is then at `w`, or
+  has moved, or refuses `w`.
+- Else the home never takes `w`, as its branch only moves forward. Where `w`
+  appends one line, the line is read back as the change it is, which applies
+  to `t` or does not (§5.6). Where it appends none, `w` is a restoration, and
+  is dropped. Where its parent's log is no beginning of `t`'s, or its line
+  does not read, `w` is no change that abo can make on `t`, and is dropped
+  and said not to be made.
+
+So no copy is held up by what it sent, once its home is reached.
 
 ## 6. What changes for workflows
 
@@ -2431,10 +2484,14 @@ bill says, and a plain entry's what its link says (§2.4).
 
 ## 8. Changes abo did not make
 
-A **problem** is a place — a file, and a line where there is one — and what
-is wrong there. `abo check` lists them, each with its mend, and fails exactly
+A **problem** is a place — a file, and a line where there is one — what
+is wrong there, and its **mends**: the commands that end it, as data, from
+one list (`Mend`). What is wrong with how the books are set up, or with how
+they stand to their home, is a problem too. `abo check` lists them, each with its mend, and fails exactly
 while one is there; every page says the books hold problems, with a link to
-the list; pages and reports still read the books. There are four kinds, each
+the list; pages and reports still read the books. The mend of a setup, or of
+how the books stand to their home, comes first: until it is run, no other is
+taken, and none is offered. There are four kinds, each
 with one mend.
 
 1. **A file of abo's differs from what abo writes**: a file `render` writes

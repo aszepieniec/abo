@@ -95,8 +95,30 @@ pub struct InvoiceMore {
     pub period: Option<Period>,
 }
 
+/// Why an operation is not defined on the books: in words, and what it is
+/// of, from which the way out is told.
+struct No {
+    what: String,
+    of: Subject,
+}
+
+impl From<String> for No {
+    fn from(what: String) -> No {
+        No { what, of: Subject::None }
+    }
+}
+
+impl From<&str> for No {
+    fn from(what: &str) -> No {
+        what.to_string().into()
+    }
+}
+
 pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
-    let n = build(m, op).map_err(|what| vec![Violation { of: explain::meant(m, op), ..Violation::new("OP", what) }])?;
+    let n = build(m, op).map_err(|no| {
+        let of = if no.of == Subject::None { explain::meant(m, op) } else { no.of };
+        vec![Violation { of, ..Violation::new("OP", no.what) }]
+    })?;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
     let before = check(m);
@@ -123,22 +145,22 @@ pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
 /// `op` made on `m`, unchecked: replay's, which applies what was checked
 /// when it was made, and checks the state it ends with once (MODEL.md §5.4).
 pub fn apply_in_place(m: &mut Books, op: &Op) -> Result<(), String> {
-    *m = build(m, op)?;
+    *m = build(m, op).map_err(|no| no.what)?;
     Ok(())
 }
 
 /// Document `h` named by the entry just added to `n`, a `what`: one filed
 /// and booked by none standing, dated as the entry.
-fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Result<(), String> {
+fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Result<(), No> {
     let (next, standing) = (n.entries.len(), m.standing());
     let a = if what.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     match n.documents.get_mut(h) {
-        Some(d) if d.version().is_some() => Err(format!("{} is an agreement's document, not {a} {what}'s", d.path(h))),
-        Some(d) if d.invoice().is_some() => Err(format!("{} is the PDF of {}, not {a} {what}'s document", d.path(h), name(m, d.invoice().unwrap_or_default()))),
-        Some(d) if d.date != date => Err(format!("{} is dated {}; {a} {what} is dated as its document", d.path(h), d.date)),
+        Some(d) if d.version().is_some() => Err(No::from(format!("{} is an agreement's document, not {a} {what}'s", d.path(h)))),
+        Some(d) if d.invoice().is_some() => Err(No::from(format!("{} is the PDF of {}, not {a} {what}'s document", d.path(h), name(m, d.invoice().unwrap_or_default())))),
+        Some(d) if d.date != date => Err(No::from(format!("{} is dated {}; {a} {what} is dated as its document", d.path(h), d.date))),
         Some(d) if d.entry().is_none_or(|of| !standing[of]) => Ok(d.of = Some(Of::Entry(next))),
-        Some(d) => Err(format!("{} is the document of {} already; another {what}'s document is filed with `abo file` first", d.path(h), name(m, d.entry().unwrap_or_default()))),
-        None => Err("no document is filed under that name or hash; `abo file` files one, and says where, and `abo bills` lists those filed".into()),
+        Some(d) => Err(No { what: format!("{} is the document of {} already; another {what}'s document is filed first", d.path(h), name(m, d.entry().unwrap_or_default())), of: Subject::Unfiled }),
+        None => Err(No { what: "no document is filed under that name or hash".into(), of: Subject::Unfiled }),
     }
 }
 
@@ -166,7 +188,7 @@ fn filed_with(m: &Books, n: &mut Books, document: Option<(Hash, String)>, date: 
     Ok(())
 }
 
-fn build(m: &Books, op: &Op) -> Result<Books, String> {
+fn build(m: &Books, op: &Op) -> Result<Books, No> {
     let mut n = m.clone();
     let next = m.entries.len() + 1;
     let about = |id: EntryId| m.entry(id).map(|e| e.description.clone()).ok_or(format!("no entry has the id {id}"));
@@ -193,18 +215,18 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                     Some(Of::Version(a, v)) => format!(", the document of version {v} of agreement {a}"),
                     _ => String::new(),
                 };
-                return Err(format!("this document is filed already, as {}{booked}", d.path(&sha256)));
+                return Err(No::from(format!("this document is filed already, as {}{booked}", d.path(&sha256))));
             } else {
                 n.documents.insert(sha256, Document { date, name, ext, of });
             }
         }
         Op::Unfile { sha256 } => match m.documents.get(&sha256) {
-            Some(Document { of: Some(Of::Version(a, v)), .. }) => return Err(format!("this is the document of version {v} of agreement {a}; an agreement's documents are kept with it, as a record")),
+            Some(Document { of: Some(Of::Version(a, v)), .. }) => return Err(No::from(format!("this is the document of version {v} of agreement {a}; an agreement's documents are kept with it, as a record"))),
             // An external invoice's, taken back with it, and booked again
             // with the right one (§2.5); a credit note's, which nothing
             // reverts (I-R1), taken out, and the right one filed for it.
             Some(Document { of: Some(Of::External(of)), .. }) if m.standing()[*of] => {
-                return Err(format!("{} is the PDF of {}; revert it first, and book it again with the right one", m.documents[&sha256].path(&sha256), name(m, *of)));
+                return Err(No::from(format!("{} is the PDF of {}; revert it first, and book it again with the right one", m.documents[&sha256].path(&sha256), name(m, *of))));
             }
             Some(Document { of: Some(Of::Reversal(_)), .. }) => drop(n.documents.remove(&sha256)),
             // As Bill: a reverted bill's document is booked by none.
@@ -212,9 +234,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             Some(d) => {
                 let of = d.entry().unwrap_or_default();
                 let what = if matches!(m.entry(of).map(|e| &e.kind), Some(Kind::Bill(..))) { "bill" } else { "entry" };
-                return Err(format!("{} is the document of {}; revert the {what} first", d.path(&sha256), name(m, of)));
+                return Err(No::from(format!("{} is the document of {}; revert the {what} first", d.path(&sha256), name(m, of))));
             }
-            None => return Err("no document is filed with this hash; `abo bills` lists those filed".into()),
+            None => return Err(No { what: "no document is filed with this hash".into(), of: Subject::Unfiled }),
         },
         Op::Bill { date, description, mut postings, document, more, .. } => {
             let more = BillMore { number: more.number.trim().to_string(), due: more.due, partner: more.partner };
@@ -254,7 +276,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let rate = rate.unwrap_or_else(|| if m.untaxed(&more.customer_tax_id).is_some() { Decimal::ZERO } else { c.invoice.vat_rate });
             let vat = match (&c.vat, rate) {
                 (Vat::None, r) if r.is_zero() => InvoiceVat::NotRegistered,
-                (Vat::None, _) => return Err("the company is not VAT registered, so an invoice charges none".into()),
+                (Vat::None, _) => return Err(No::from("the company is not VAT registered, so an invoice charges none")),
                 (_, r) if r.is_zero() => InvoiceVat::Exempt { reason },
                 (_, rate) => InvoiceVat::Charged { rate },
             };
@@ -271,11 +293,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             };
             let days = more.due_days.unwrap_or(c.invoice.terms_days);
             if days < 0 {
-                return Err(format!("an invoice is due on its date or after, not {} days before", -days));
+                return Err(No::from(format!("an invoice is due on its date or after, not {} days before", -days)));
             }
             let due = jiff::Span::new().try_days(days).and_then(|s| date.checked_add(s)).map_err(|_| format!("{days} days from {date} is no date abo can write"))?;
             if let Some(id) = more.pay_to.iter().find(|id| !c.payment.contains_key(*id)) {
-                return Err(format!("there is no payment option {id}"));
+                return Err(No::from(format!("there is no payment option {id}")));
             }
             // In the order of their ids, as the list shows them, however given.
             let ids: Vec<&String> = c.payment.keys().filter(|k| more.pay_to.is_empty() || more.pay_to.contains(k)).collect();
@@ -344,10 +366,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             let standing = m.standing();
             let open = m.open(debt, &standing);
             if m.debt(debt).is_some() && open <= Decimal::ZERO {
-                return Err(match standing[debt] {
+                return Err(No::from(match standing[debt] {
                     true => format!("{} is {} already: nothing is open on it", name(m, debt), m.status(debt, &standing).map_or("settled", |s| s.word())),
                     false => gone(m, debt),
-                });
+                }));
             }
             // In another commodity, at its share of the debt's own cost, or
             // what is left of it: what it was booked at in the company's
@@ -360,7 +382,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             n.entries.push(e.into());
             match document {
-                Some(_) if !credit => return Err("a write-off takes a document as a credit alone, its credit note: --credit".into()),
+                Some(_) if !credit => return Err(No::from("a write-off takes a document as a credit alone, its credit note: --credit")),
                 Some(h) => booked_with(m, &mut n, &h, date, "credit")?,
                 None => {}
             }
@@ -377,10 +399,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
                 _ => account,
             };
             if m.statements.keys().any(|k| k.1 == commodity && k.2 == date && m.same(&k.0, &account)) {
-                return Err(format!("there is a statement of {} in {commodity} on {date} already; to record it again, take it out first", m.base_of(&account)));
+                return Err(No::from(format!("there is a statement of {} in {commodity} on {date} already; to record it again, take it out first", m.base_of(&account))));
             }
             if n.statements.insert((account.clone(), commodity.clone(), date), Statement { balance, clears }).is_some() {
-                return Err(format!("there is a statement of {account} in {commodity} on {date} already; to record it again, take it out first"));
+                return Err(No::from(format!("there is a statement of {account} in {commodity} on {date} already; to record it again, take it out first")));
             }
         }
         Op::Unrecord { account, commodity } => {
@@ -410,11 +432,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::OptionAdd { id, option } => {
             if n.config.payment.contains_key(&id) {
-                return Err(format!("there is a payment option {} already", shown(&id)));
+                return Err(No::from(format!("there is a payment option {} already", shown(&id))));
             }
             let option = option.canonical();
             if option.account.trim().is_empty() {
-                return Err(format!("payment option {id}: its account is empty: name an asset"));
+                return Err(No::from(format!("payment option {id}: its account is empty: name an asset")));
             }
             // Declared along with it, as init declares an option's account.
             n.accounts.insert(option.account.clone());
@@ -432,11 +454,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             }
             let new = new_id.unwrap_or(id);
             if n.config.payment.contains_key(&new) {
-                return Err(format!("there is a payment option {} already", shown(&new)));
+                return Err(No::from(format!("there is a payment option {} already", shown(&new))));
             }
             let option = now.changed(change).canonical();
             if option.account.trim().is_empty() {
-                return Err(format!("payment option {new}: its account is empty: name an asset"));
+                return Err(No::from(format!("payment option {new}: its account is empty: name an asset")));
             }
             n.accounts.insert(option.account.clone());
             n.config.payment.insert(new, option);
@@ -445,20 +467,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         Op::ConfigUnset { key } => n.config = config_edit(&m.config, &key, None)?,
         Op::AccountAdd(a) => {
             if let Some(why) = held_itself(m, &a) {
-                return Err(why);
+                return Err(No::from(why));
             }
             if !n.accounts.insert(a.clone()) {
-                return Err(format!("{a} is declared already"));
+                return Err(No::from(format!("{a} is declared already")));
             }
         }
         Op::AccountRemove(a) => {
             // Only one empty: what is under it is taken out first.
             let under: Vec<&str> = m.accounts.iter().filter(|b| b.strip_prefix(a.as_str()).is_some_and(|r| r.starts_with(':'))).map(String::as_str).collect();
             if !under.is_empty() {
-                return Err(format!("{a} has accounts under it, {}: take those out first", under.join(", ")));
+                return Err(No::from(format!("{a} has accounts under it, {}: take those out first", under.join(", "))));
             }
             if !n.accounts.remove(&a) {
-                return Err(format!("{} is not declared", shown(&a)));
+                return Err(No::from(format!("{} is not declared", shown(&a))));
             }
             // Gone, it is moved nowhere; one moved to it keeps it (I-A4).
             n.moved.remove(&a);
@@ -466,20 +488,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         Op::AccountMove { from, to, date } => {
             let under = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(':'));
             if to == from {
-                return Err(format!("{from} is its own name already: there is nothing to move"));
+                return Err(No::from(format!("{from} is its own name already: there is nothing to move")));
             }
             // Declared by hand or not: the mark naming it would end at the comma.
             if to.contains(',') {
-                return Err(format!("{to} holds a comma, where the mark that names where {from} went would end (N13): move it to a name without one"));
+                return Err(No::from(format!("{to} holds a comma, where the mark that names where {from} went would end (N13): move it to a name without one")));
             }
             if let Some(why) = held_itself(m, &to) {
-                return Err(why);
+                return Err(No::from(why));
             }
             // A payment takes off the debt's own account: one moved would
             // be posted to again.
             let standing = m.standing();
             if let Some(d) = (1..=m.entries.len()).find(|d| m.debt(*d).is_some_and(|x| under(&x.account, &from)) && m.open(*d, &standing) > Decimal::ZERO) {
-                return Err(format!("{} is owed on {}; pay or write it off first", name(m, d), m.debt(d).unwrap().account));
+                return Err(No::from(format!("{} is owed on {}; pay or write it off first", name(m, d), m.debt(d).unwrap().account)));
             }
             // Retired already: it went where its mark says, and stays; but
             // what it holds again, a reversal's say, follows it there.
@@ -487,20 +509,20 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if let Some(went) = &went {
                 let holds = m.balances().iter().any(|((a, _), q)| under(a, &from) && !q.is_zero());
                 if !holds {
-                    return Err(format!("{from} was moved to {went} already: move {went}, if it is to move on"));
+                    return Err(No::from(format!("{from} was moved to {went} already: move {went}, if it is to move on")));
                 }
                 if to != *went {
-                    return Err(format!("{from} was moved to {went}, and what it holds again goes there too"));
+                    return Err(No::from(format!("{from} was moved to {went}, and what it holds again goes there too")));
                 }
             }
             // An account in a commodity is its account's: it moves with it.
             if m.base_of(&from) != from {
                 let of = m.base_of(&from);
-                return Err(format!("{from} is {of}'s account in {}: it moves with {of}, which is the one to move", &from[of.len() + 1..]));
+                return Err(No::from(format!("{from} is {of}'s account in {}: it moves with {of}, which is the one to move", &from[of.len() + 1..])));
             }
             // Where abo books exchange differences itself, by name.
             if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(x, &from) && m.accounts.contains(*x)) {
-                return Err(format!("{x} is where abo books exchange differences itself, by that name: it is not moved"));
+                return Err(No::from(format!("{x} is where abo books exchange differences itself, by that name: it is not moved")));
             }
             // Those moved before stay where they are, but for the one moved
             // again to where it went, with its accounts in commodities.
@@ -511,34 +533,34 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             if let Some((a, w)) = stranded {
                 let a = m.base_of(&a).to_string();
                 let w = m.moved_to(&a).unwrap_or(w);
-                return Err(format!("{a} under it was moved to {w}, and holds a balance again: it is moved there first"));
+                return Err(No::from(format!("{a} under it was moved to {w}, and holds a balance again: it is moved there first")));
             }
             if moved.is_empty() {
-                return Err(match m.accounts.iter().any(|a| under(a, &from)) {
+                return Err(No::from(match m.accounts.iter().any(|a| under(a, &from)) {
                     true => format!("every account under {from} was moved already, and stays where it is, its declaration saying where it went"),
                     false => format!("no account is declared at or under {}", shown(&from)),
-                });
+                }));
             }
             if class(&from) == from {
-                return Err(format!("{from} is a class; it moves under nothing"));
+                return Err(No::from(format!("{from} is a class; it moves under nothing")));
             }
             if class(&to) != class(&from) {
-                return Err(format!("{from} is in {}; an account keeps its class, as its balance says what it is", class(&from)));
+                return Err(No::from(format!("{from} is in {}; an account keeps its class, as its balance says what it is", class(&from))));
             }
             if under(&to, &from) {
-                return Err(format!("{to} is under {from}: an account is not moved under itself; move it beside, or move what is under it"));
+                return Err(No::from(format!("{to} is under {from}: an account is not moved under itself; move it beside, or move what is under it")));
             }
             let new = |a: &str| format!("{to}{}", &a[from.len()..]);
             // Onto one that holds nothing, as the old name a move left: back
             // where it was, say. Onto one that holds something, never.
             let balances = m.balances();
             if let Some(a) = moved.iter().map(|a| new(a)).find(|a| went.is_none() && balances.keys().any(|(b, _)| b == a)) {
-                return Err(format!("{a} is declared already, and holds a balance: move it to a name not in use"));
+                return Err(No::from(format!("{a} is declared already, and holds a balance: move it to a name not in use")));
             }
             // It carries the balance on its day: none of what it carries is
             // dated after it, so that the old account is at nought from then.
             if let Some((last, at)) = m.all_postings().iter().filter(|(_, d, p)| moved.contains(&p.account) && *d > date).map(|(_, d, p)| (*d, p.account.clone())).max() {
-                return Err(format!("{at} has a posting dated {last}, after {date}: a move carries the balance on its day, so it is dated {last} or later"));
+                return Err(No::from(format!("{at} has a posting dated {last}, after {date}: a move carries the balance on its day, so it is dated {last} or later")));
             }
             n.accounts.extend(moved.iter().map(|a| new(a)));
             // Income, expenses and equity in another commodity move at what
@@ -585,7 +607,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
             // One that stays names where it went, which takes postings (I-A4):
             // not so a group above both its account in a commodity and others.
             if let Some(a) = moved.iter().find(|a| n.accounts.contains(*a) && !posted.contains(*a) && !n.postable(&new(a))) {
-                return Err(format!("{a} has an account in a commodity under it that stays, beside other accounts, and an account that takes no postings is not where one moves: move each account under it by itself"));
+                return Err(No::from(format!("{a} has an account in a commodity under it that stays, beside other accounts, and an account that takes no postings is not where one moves: move each account under it by itself")));
             }
             // A mark on one retired before follows where it went (I-A4).
             for went in n.moved.values_mut().filter(|w| moved.contains(*w)) {
@@ -604,7 +626,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::CommodityAdd(c, p) => {
             if n.commodities.insert(c.clone(), p).is_some() {
-                return Err(format!("{c} is declared already"));
+                return Err(No::from(format!("{c} is declared already")));
             }
         }
         Op::CommodityRemove(c) => {
@@ -612,7 +634,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::PriceAdd { of, date, price } => {
             if n.prices.insert((of.clone(), date), price).is_some() {
-                return Err(format!("there is a price of {of} on {date} already"));
+                return Err(No::from(format!("there is a price of {of} on {date} already")));
             }
         }
         Op::PriceRemove { of, date } => {
@@ -620,7 +642,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         }
         Op::PartnerAdd { id, partner } => {
             if m.partners.contains_key(&id) {
-                return Err(format!("there is a partner {} already", shown(&id)));
+                return Err(No::from(format!("there is a partner {} already", shown(&id))));
             }
             n.partners.insert(id, Partner { lines: lines(&partner.lines), tax_id: partner.tax_id.trim().to_string(), employee: partner.employee, shareholder: partner.shareholder });
         }
@@ -642,14 +664,14 @@ fn build(m: &Books, op: &Op) -> Result<Books, String> {
         Op::PartnerRemove { id } => drop(n.partners.remove(&id).ok_or(format!("there is no partner {}", shown(&id)))?),
         Op::AgreementAdd { id, parties, version } => {
             if m.agreements.contains_key(&id) {
-                return Err(format!("there is an agreement {} already", shown(&id)));
+                return Err(No::from(format!("there is an agreement {} already", shown(&id))));
             }
             n.agreements.insert(id, Agreement { parties, status: AgreementStatus::Active, versions: vec![drafted(version)] });
         }
         Op::Amend { id, version } => n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.versions.push(drafted(version)),
         Op::AgreementEnd { id, status } => {
             if status == AgreementStatus::Active {
-                return Err("an agreement is ended by terminating it or by its being subsumed by another".into());
+                return Err(No::from("an agreement is ended by terminating it or by its being subsumed by another"));
             }
             n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.status = status;
         }
@@ -709,7 +731,7 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
         let number = after.number_text(id).unwrap_or_default();
         match after.entry(id).map(|e| &e.kind) {
             Some(Kind::Invoice { .. }) => return Err(format!("the last change issued invoice {number}, which may be with the customer already; an issued invoice is not taken back, but cancelled by a credit note")),
-            Some(Kind::CreditNote { .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again, `abo invoice --help`")),
+            Some(Kind::CreditNote { .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again")),
             _ => {}
         }
     }
@@ -803,10 +825,10 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, e: &mut Entry) -> Result<
 }
 
 /// One posting taking `amount` off the debt, the other from `from`.
-fn payment(m: &Books, debt: EntryId, date: Date, amount: Decimal, from: &str, cost: Option<Amount>, verb: &str) -> Result<Entry, String> {
+fn payment(m: &Books, debt: EntryId, date: Date, amount: Decimal, from: &str, cost: Option<Amount>, verb: &str) -> Result<Entry, No> {
     let d = m.debt(debt).ok_or(match m.entry(debt) {
-        Some(_) => format!("{} is not a bill or an invoice", name(m, debt)),
-        None => format!("no bill or invoice has the id {debt}: `abo bills` and `abo invoices` list them"),
+        Some(_) => format!("{} is not a bill or an invoice", name(m, debt)).into(),
+        None => No { what: format!("no bill or invoice has the id {debt}"), of: Subject::NoDebt },
     })?;
     let q = -amount * d.sign;
     let mut off = Posting::new(&d.account, q, &d.owed.commodity);
@@ -1549,7 +1571,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     // The company's currency is what every figure is reckoned in, a
     // closed period's too: not changed while one is (N2, G-P1).
     if let (Some(c), true) = (closed_through, n.config.company.currency != m.config.company.currency) {
-        no!("N2", "company.currency is what every figure of the books is in, those of the period closed through {c} too, which stay as they are (G-P1): it is not changed while a period is closed, which is reopened first; `abo undo` reopens it while closing it is the last change");
+        let what = format!("company.currency is what every figure of the books is in, those of the period closed through {c} too, which stay as they are (G-P1): it is not changed while a period is closed, which is reopened first");
+        v.push(Violation { code: "N2", what, of: Subject::Closed });
     }
     // What income, expenses or equity hold in another commodity has a
     // worth: a price by its day, or what was given for it (N14). One not
@@ -1565,7 +1588,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             let of = if set == *c { String::new() } else { format!(", nor of {set}, which it is priced in") };
             match op {
                 Op::PriceRemove { .. } => no!("N14", "{} posts {amount} {c} to {} on {d}, valued in {home} at this price; it stays while that does, or another is set on or before {d}", name(m, r.entry), p.account),
-                _ => no!("N14", "{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}{of}; set one first, of {set} on {d} or before, `abo price add --help`", n.base_of(&p.account)),
+                _ => v.push(Violation { code: "N14", what: format!("{amount} {c} to {} on {d}: there is no price of {c} by then to say what that is in {home}{of}; set one first, of {set} on {d} or before", n.base_of(&p.account)), of: Subject::PriceBy(set.clone(), d) }),
             }
         }
     }
@@ -1574,7 +1597,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         for p in n.postings(n.entries.len()) {
             let c = p.amount.commodity.clone();
             if let Some((_, _, d)) = m.statements.keys().filter(|k| k.1 == c && k.2 >= e.date && m.same(&k.0, &p.account)).max_by_key(|k| k.2) {
-                v.push(Violation { code: "N7", what: format!("{} in {} has a statement on {d}, and this is dated {}, on or before it; date it after {d}, or take the statement out first", m.base_of(&p.account), p.amount.commodity, e.date), of: Subject::In(m.base_of(&p.account).to_string(), c) });
+                let this = if matches!(op, Op::Pay { .. }) { "this payment" } else { "this" };
+                v.push(Violation { code: "N7", what: format!("{} in {} has a statement on {d}, and {this} is dated {}, on or before it; date it after {d}, or take the statement out first", m.base_of(&p.account), p.amount.commodity, e.date), of: Subject::In(m.base_of(&p.account).to_string(), c) });
                 break;
             }
         }
