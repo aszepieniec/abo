@@ -2804,7 +2804,7 @@ fn a_keep_not_committed_is_refused_where_a_command_writes_one() {
     std::fs::write(dir.join("corporate/x/.keep"), "").unwrap();
     std::fs::write(dir.join("secret.env"), "k").unwrap();
     let n = log_len(&dir);
-    refused(&dir, &["corporate", "mkdir", "corporate/x"], "git add --force -- corporate/x/.keep");
+    refused(&dir, &["corporate", "mkdir", "corporate/x"], "add --force -- corporate/x/.keep");
     assert_eq!(log_len(&dir), n);
     ok(&dir, &["corporate", "mkdir", "corporate/a"]);
     std::fs::create_dir_all(dir.join("corporate/b")).unwrap();
@@ -7867,8 +7867,8 @@ fn a_branch_whose_upstream_is_gone_is_not_offered() {
     git(&h, &["branch", "-m", "master", "books"]);
     git(&c, &["fetch", "-q", "--prune"]);
     let said = checked(&c);
-    assert!(said.contains("set it as the upstream of the branch checked out") && !said.contains("git checkout"), "{said}");
-    git(&c, &["branch", "-u", "origin/books"]);
+    assert!(said.contains("have this one follow it") && !said.contains("git checkout"), "{said}");
+    sh(&c, &named(&said, "git fetch ").replace("<remote>/<branch>", "origin/books"));
     assert!(ok(&c, &["check"]).contains("No problems"));
 }
 

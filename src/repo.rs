@@ -301,7 +301,7 @@ pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Resu
         let err = String::from_utf8_lossy(&out.stderr);
         // Said as what to do, not as git's dump of the machine's names.
         if err.contains("Author identity unknown") || err.contains("Committer identity unknown") {
-            bail!("git has no name and email to sign abo's commits with: give them for these books, git config user.name 'Your Name' and git config user.email you@example.com, run in the books' directory");
+            bail!("git has no name and email to sign abo's commits with: give them for these books, {}", crate::mend::Mend::Identity { everywhere: false });
         }
         // Said by what git was doing, not by every word abo gave it: a
         // commit's whole message, every path.
@@ -406,7 +406,7 @@ pub fn no_links(root: &Path) -> Result<()> {
             let m = std::fs::symlink_metadata(&path)?;
             let rel = path.strip_prefix(root).unwrap_or(&path).display();
             if m.is_symlink() {
-                bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out (with git rm, if it is committed)");
+                bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out, or, if it is committed, {}", crate::mend::Mend::TakeOut(rel.to_string()));
             } else if m.is_dir() {
                 todo.push(path);
             } else if names(&m) > 1 {

@@ -7,6 +7,7 @@ pub(crate) mod last;
 pub(crate) mod store;
 pub(crate) mod text;
 
+use crate::mend::Mend;
 use crate::model::{self, Files};
 use crate::repo;
 use crate::store::{HAND, LAST, OPENING};
@@ -39,13 +40,13 @@ pub fn upgrade(dir: &Path, change_closed: bool) -> Result<(String, Vec<String>)>
     if let Some(h) = crate::home::of(&root).filter(|h| h.remote != "." && !crate::home::is_own(&root)) {
         let b = h.branch.trim_start_matches("refs/heads/");
         bail!(
-            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with `git pull`. Upgrade the home; a bare one in a clone of it made its own home, `git config abo.home self`, then sent there with `git push {} HEAD:{b}`, and `abo receive --install` run in the home; then clone the home again, or here `git config --unset abo.home`, so that the books have one home",
-            h.url, h.remote
+            "these books are a clone, and their home is {} ({b}): `abo upgrade` gives the books a log once, in their home, and each clone takes it with {}. Upgrade the home; a bare one in a clone of it made its own home, {}, then sent there with {}, and {} run in the home; then clone the home again, or here {}, so that the books have one home",
+            h.url, Mend::Pull, Mend::OwnHome, Mend::Push { remote: h.remote.clone(), branch: b.into() }, Mend::Install, Mend::NotOwn
         );
     }
     // A shallow clone holds too little history to sign comments by (§9, 3).
     if repo::git_in(&root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
-        bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with {}, then upgrade", crate::mend::Mend::Unshallow);
+        bail!("these books are a shallow clone, without the history `abo upgrade` reads who wrote each comment from: fetch it whole with {}, then upgrade", Mend::Unshallow);
     }
     // A change not committed: mended first, with the abo that made the books.
     let status = repo::git_in(&root, &["status", "--porcelain", "--untracked-files=no", "--", "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"])?;

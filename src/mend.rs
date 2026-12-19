@@ -5,8 +5,9 @@
 
 use crate::command::quoted;
 
-/// A command that mends, with its values. Run in the books' directory, but
-/// for `Install` and `SetHead`, run in their home.
+/// A command that mends, with its values. Every command of git's that abo
+/// names is one, so that each is written out, for the books it is for, in one
+/// place (`Step::written`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mend {
     /// abo's files written again from the log.
@@ -40,9 +41,65 @@ pub enum Mend {
     CommitAll,
     /// Files git is to hold no more, kept on disk.
     Untrack(Vec<String>),
-    /// `git merge` and the like, called off.
+    /// `git merge` and the like, called off; and gone on with, once settled.
     CallOff(&'static str),
+    GoOn(&'static str),
     Unshallow,
+    /// A file a person wrote, committed by them: `force` where git may
+    /// ignore it.
+    Commit { file: String, force: bool },
+    /// A file taken out of the books, and off the disk.
+    TakeOut(String),
+    /// A file as a commit holds it, shown.
+    Show { commit: String, file: String },
+    /// Whose name commits bear, in these books or everywhere: theirs to fill
+    /// in.
+    Identity { everywhere: bool },
+    /// The home's branch followed, and the history of another copy taken:
+    /// which, the person knows.
+    Upstream,
+    TakeHistory,
+    /// The home's commits taken by a clone.
+    Pull,
+}
+
+/// Where a command runs.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Books,
+    Home,
+    Anywhere,
+}
+
+/// One command, its words as a shell takes each.
+struct Step {
+    program: &'static str,
+    at: At,
+    words: Vec<String>,
+}
+
+fn step(program: &'static str, at: At, words: &[&str]) -> Step {
+    Step { program, at, words: words.iter().map(|w| quoted(w)).collect() }
+}
+
+fn git(words: &[&str]) -> Step {
+    step("git", At::Books, words)
+}
+
+impl Step {
+    /// With `name` to be filled in, last.
+    fn blank(mut self, name: &str) -> Step {
+        self.words.push(format!("<{name}>"));
+        self
+    }
+
+    /// As it is run from where the person is: the one place that says which
+    /// books a command is for.
+    fn written(&self) -> String {
+        let there = THERE.with(|t| t.borrow().clone()).filter(|_| self.at == At::Books);
+        let of = there.map(|d| if self.program == "git" { format!(" -C {d}") } else { format!(" --dir={d}") }).unwrap_or_default();
+        format!("{}{of} {}", self.program, self.words.join(" "))
+    }
 }
 
 thread_local! {
@@ -62,52 +119,52 @@ pub(crate) fn given_from(from: &std::path::Path, named: bool) {
     THERE.with(|t| *t.borrow_mut() = there.map(|d| quoted(&d.to_string_lossy())));
 }
 
-/// `git`, for the books the command given is for.
-pub(crate) fn git() -> String {
-    THERE.with(|t| t.borrow().as_ref().map_or("git".into(), |d| format!("git -C {d}")))
-}
-
 impl Mend {
     /// The command, as a shell takes it, from where the person is.
     pub fn run(&self) -> String {
-        let here = self.here();
-        let Some(d) = THERE.with(|t| t.borrow().clone()) else { return here };
-        match self {
-            // Run in the home.
-            Mend::SetHead(_) | Mend::Install => here,
-            Mend::Restore => format!("abo --dir={d} restore"),
-            // ponytail: a path that itself holds ` && git ` would be split;
-            // each mend a list of commands, if one ever does.
-            _ => here.split(" && ").map(|c| c.strip_prefix("git ").map_or(c.to_string(), |c| format!("{} {c}", git()))).collect::<Vec<_>>().join(" && "),
-        }
+        self.steps().iter().map(Step::written).collect::<Vec<_>>().join(" && ")
     }
 
-    /// The command, as a shell at the books' root takes it.
-    fn here(&self) -> String {
+    fn steps(&self) -> Vec<Step> {
         match self {
-            Mend::Restore => "abo restore".into(), // not said
-            Mend::Checkout(b) => format!("git checkout {}", quoted(b)),
-            Mend::Track { remote, branch } => format!("git fetch {remote} && git checkout --track {remote}/{branch}"),
-            Mend::OwnHome => "git config abo.home self".into(),
-            Mend::NotOwn => "git config --unset abo.home".into(),
-            Mend::NoUpstream => "git branch --unset-upstream".into(),
-            Mend::Follow { remote, url } => format!("git remote set-url {remote} {}", quoted(url)),
-            Mend::BareHome { url, bare, remote } => format!("git clone --bare {0} {1} && abo --dir {1} receive --install && git remote set-url {remote} {1}", quoted(url), quoted(bare)), // not said
-            Mend::Install => "abo receive --install".into(), // not said
-            Mend::PushThere { remote, url } => format!("git remote set-url --push {remote} {}", quoted(url)),
-            Mend::GiveUp => "git update-ref -d refs/abo/sent".into(),
-            Mend::PushNew { remote, branch } => format!("git push -u {remote} HEAD:refs/heads/{branch}"),
-            Mend::SetHead(b) => format!("git symbolic-ref HEAD refs/heads/{}", quoted(b)),
-            Mend::Push { remote, branch } => format!("git push {remote} HEAD:{branch}"),
-            Mend::Rebase { remote, branch } => format!("git pull --rebase {remote} {branch} && git push {remote} HEAD:{branch}"),
+            Mend::Restore => vec![step("abo", At::Books, &["restore"])],
+            Mend::Checkout(b) => vec![git(&["checkout", b])],
+            Mend::Track { remote, branch } => vec![git(&["fetch", remote]), git(&["checkout", "--track", &format!("{remote}/{branch}")])],
+            Mend::OwnHome => vec![git(&["config", "abo.home", "self"])],
+            Mend::NotOwn => vec![git(&["config", "--unset", "abo.home"])],
+            Mend::NoUpstream => vec![git(&["branch", "--unset-upstream"])],
+            Mend::Follow { remote, url } => vec![git(&["remote", "set-url", remote, url])],
+            Mend::BareHome { url, bare, remote } => vec![git(&["clone", "--bare", url, bare]), step("abo", At::Anywhere, &["--dir", bare, "receive", "--install"]), git(&["remote", "set-url", remote, bare])],
+            Mend::Install => vec![step("abo", At::Home, &["receive", "--install"])],
+            Mend::PushThere { remote, url } => vec![git(&["remote", "set-url", "--push", remote, url])],
+            Mend::GiveUp => vec![git(&["update-ref", "-d", "refs/abo/sent"])],
+            Mend::PushNew { remote, branch } => vec![git(&["push", "-u", remote, &format!("HEAD:refs/heads/{branch}")])],
+            Mend::SetHead(b) => vec![step("git", At::Home, &["symbolic-ref", "HEAD", &format!("refs/heads/{b}")])],
+            Mend::Push { remote, branch } => vec![git(&["push", remote, &format!("HEAD:{branch}")])],
+            Mend::Rebase { remote, branch } => vec![git(&["pull", "--rebase", remote, branch]), git(&["push", remote, &format!("HEAD:{branch}")])],
             Mend::Aside { commit, home, hand } => {
-                let back = hand.as_ref().map(|f| format!(" && git checkout aside-{commit} -- {f}")).unwrap_or_default();
-                format!("git branch -f aside-{commit} && git reset --hard {home}{back}")
+                let aside = format!("aside-{commit}");
+                let mut v = vec![git(&["branch", "-f", &aside]), git(&["reset", "--hard", home])];
+                v.extend(hand.as_ref().map(|f| git(&["checkout", &aside, "--", f])));
+                v
             }
-            Mend::CommitAll => "git add -A && git commit -m 'The books'".into(),
-            Mend::Untrack(files) => format!("git --literal-pathspecs rm --cached -f -- {}", files.iter().map(|f| quoted(f)).collect::<Vec<_>>().join(" ")),
-            Mend::CallOff(what) => format!("git {what} --abort"),
-            Mend::Unshallow => "git fetch --unshallow".into(),
+            Mend::CommitAll => vec![git(&["add", "-A"]), git(&["commit", "-m", "The books"])],
+            Mend::Untrack(files) => vec![git(&[&["--literal-pathspecs", "rm", "--cached", "-f", "--"][..], &files.iter().map(String::as_str).collect::<Vec<_>>()].concat())],
+            Mend::CallOff(what) => vec![git(&[what, "--abort"])],
+            Mend::GoOn("merge") => vec![git(&["commit"])],
+            Mend::GoOn(what) => vec![git(&[what, "--continue"])],
+            Mend::Unshallow => vec![git(&["fetch", "--unshallow"])],
+            Mend::Commit { file, force } => {
+                let add: &[&str] = if *force { &["--literal-pathspecs", "add", "--force", "--"] } else { &["--literal-pathspecs", "add", "--"] };
+                vec![git(&[add, &[file]].concat()), git(&["--literal-pathspecs", "commit", "-m", "By hand", "--", file])]
+            }
+            Mend::TakeOut(file) => vec![git(&["--literal-pathspecs", "rm", "--", file])],
+            Mend::Show { commit, file } => vec![git(&["show", &format!("{commit}:{file}")])],
+            Mend::Identity { everywhere: true } => ["user.name", "user.email"].map(|k| step("git", At::Anywhere, &["config", "--global", k]).blank(&k[5..])).into(),
+            Mend::Identity { everywhere: false } => ["user.name", "user.email"].map(|k| git(&["config", k]).blank(&k[5..])).into(),
+            Mend::Upstream => vec![git(&["fetch"]), git(&["branch", "-u"]).blank("remote>/<branch")],
+            Mend::TakeHistory => vec![git(&["fetch"]).blank("copy"), git(&["reset", "--hard", "FETCH_HEAD"])],
+            Mend::Pull => vec![git(&["pull"])],
         }
     }
 }

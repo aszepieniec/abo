@@ -124,7 +124,8 @@ pub fn setup(root: &Path) -> std::result::Result<Setup, Problem> {
         let why = Problem::new(format!("these books are not their own home, and HEAD is {}{none}: abo changes a clone of a bare home only on the branch that follows the home's: ", at(&head)));
         let why = match follows.map(|w| w[0].to_string()) {
             Some(b) => why.with(Mend::Checkout(b), |c| format!("{c}, the branch that follows the home")),
-            None => why.and("fetch the home's branch, and set it as the upstream of the branch checked out, as `git branch --help` says of -u"),
+            None if git(root, &["remote"]).is_none() => return Err(why.with(Mend::OwnHome, |c| format!("these have no home to follow. Make them their own, {c}"))),
+            None => why.with(Mend::Upstream, |c| format!("have this one follow it, by the names it has there, {c}")),
         };
         return Err(match git(root, &["remote"]) {
             None => why.with(Mend::OwnHome, |c| format!(". Or make them their own home, {c}")),
@@ -578,7 +579,7 @@ fn apart(root: &Path, h: &Home) -> Option<Problem> {
             if back {
                 s += &format!(", which writes your {journal} back as these books hold it, the home's unchanged since they parted");
             } else if mine != home {
-                s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, `{g} show aside-{short}:{journal}`, into the home's, {journal}, by hand", g = crate::mend::git());
+                s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, {}, into the home's, {journal}, by hand", Mend::Show { commit: format!("aside-{short}"), file: journal.into() });
             }
             let lost = lost(root, &tip, &head);
             let filed = repo::git_in(root, &["diff", "--name-only", "--no-renames", "--diff-filter=A", &base, &head, "--", "bills", "contracts", "corporate"]).unwrap_or_default();

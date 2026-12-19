@@ -293,8 +293,8 @@ fn template_ok(root: &Path, at: &str, rel: &str) -> Result<()> {
     match all.iter().find(|p| disk.get(p.as_str()).is_some_and(|d| held.get(*p).is_none_or(|b| b.oid != *d))) {
         None => Ok(()),
         Some(f) => {
-            let (q, g) = (crate::command::quoted(f), crate::mend::git());
-            anyhow::bail!("{f} is not as the books hold it, and the invoice would be made from it: commit it yourself first ({g} add -- {q} && {g} commit -m '...' -- {q}), so that what the PDF is made from is in the books, or put it back as they hold it")
+            let c = crate::mend::Mend::Commit { file: f.to_string(), force: false };
+            anyhow::bail!("{f} is not as the books hold it, and the invoice would be made from it: commit it yourself first, {c}, so that what the PDF is made from is in the books, or put it back as they hold it")
         }
     }
 }

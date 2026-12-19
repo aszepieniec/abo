@@ -1661,6 +1661,77 @@ pub fn sentences_read(src: &Path) -> Vec<String> {
     wrong
 }
 
+/// The mends a sentence names, each run as written, its blanks filled in.
+#[test]
+fn the_mends_named_in_sentences_mend() {
+    use crate::mend::Mend;
+    let (parent, made) = opened();
+    let run = |at: &Path, m: Mend, blanks: &[(&str, &str)]| {
+        let cmd = blanks.iter().fold(m.run(), |c, (b, v)| {
+            assert!(c.contains(b), "{c}: no {b}");
+            c.replace(b, v)
+        });
+        let o = Command::new("sh").args(["-c", &cmd]).current_dir(at).env("HOME", &parent.0).env_remove("GIT_CONFIG_GLOBAL").env_remove("XDG_CONFIG_HOME").output().unwrap();
+        assert!(o.status.success(), "{cmd}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    for everywhere in [true, false] {
+        run(&made, Mend::Identity { everywhere }, &[("<name>", "Ann"), ("<email>", "ann@example.invalid")]);
+        let at = if everywhere { parent.0.join(".gitconfig") } else { made.join(".git/config") };
+        assert!(std::fs::read_to_string(at).unwrap().contains("email = ann@example.invalid"));
+    }
+    // A name that git would read as a pattern, or as ignored.
+    std::fs::write(made.join(".git/info/exclude"), "*.log\n").unwrap();
+    for (file, force) in [("my [a] note.txt", false), ("x.log", true)] {
+        std::fs::write(made.join(file), "mine").unwrap();
+        run(&made, Mend::Commit { file: file.into(), force }, &[]);
+        assert_eq!(run(&made, Mend::Show { commit: "HEAD".into(), file: file.into() }, &[]), "mine");
+        run(&made, Mend::TakeOut(file.into()), &[]);
+        assert!(!made.join(file).exists());
+    }
+    git_at(&made, &["commit", "-q", "-m", "Taken out"]);
+    let clone = parent.0.join("clone of");
+    git_at(&parent.0, &["clone", "-q", made.to_str().unwrap(), clone.to_str().unwrap()]);
+    let branch = git_at(&clone, &["symbolic-ref", "--short", "HEAD"]);
+    git_at(&clone, &["branch", "--unset-upstream"]);
+    run(&clone, Mend::Upstream, &[("<remote>", "origin"), ("<branch>", &branch)]);
+    git_at(&made, &["commit", "-q", "--allow-empty", "-m", "After"]);
+    run(&clone, Mend::Pull, &[]);
+    assert_eq!(git_at(&clone, &["rev-parse", "HEAD"]), git_at(&made, &["rev-parse", "HEAD"]));
+    git_at(&clone, &["reset", "-q", "--hard", "HEAD~2"]);
+    run(&clone, Mend::TakeHistory, &[("<copy>", &crate::command::quoted(made.to_str().unwrap()))]);
+    assert_eq!(git_at(&clone, &["rev-parse", "HEAD"]), git_at(&made, &["rev-parse", "HEAD"]));
+}
+
+/// Every command of git's that a sentence names is a `Mend`, written out for
+/// the books it is for in one place (G-O18): none is typed in a sentence.
+/// What git was doing as it failed is no command: `git show: ...`. The old
+/// books' reader says what the abo that kept them said.
+pub fn commands_typed(src: &Path) -> Vec<String> {
+    let typed = regex::Regex::new(r#"\bgit (-C|add|am|apply|branch|checkout|cherry-pick|clean|clone|commit|config|fetch|log|merge|mv|pull|push|rebase|remote|reset|restore|revert|rm|stash|switch|symbolic-ref|update-ref)\b[^:.]"#).unwrap();
+    let (mut dirs, mut wrong) = (vec![src.to_path_buf()], vec![]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            let name = p.to_string_lossy();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if name.ends_with(".rs") && !name.contains("tests") && !name.ends_with("src/mend.rs") && (!name.contains("/upgrade/") || name.ends_with("/mod.rs")) {
+                let text = std::fs::read_to_string(&p).unwrap();
+                // In a string, of a line that is no comment.
+                let said = |l: &str| !l.trim_start().starts_with("//") && l.split('"').skip(1).step_by(2).any(|s| typed.is_match(s));
+                wrong.extend(text.lines().enumerate().filter(|(_, l)| said(l)).map(|(i, l)| format!("{}:{}: {}", p.display(), i + 1, l.trim())));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn no_command_of_gits_is_typed_in_a_sentence() {
+    let wrong = commands_typed(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
+    assert!(wrong.is_empty(), "a command of git's in a sentence, and no Mend:\n{}", wrong.join("\n"));
+}
+
 #[test]
 fn no_sentence_is_read_back() {
     let wrong = sentences_read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
@@ -2582,7 +2653,8 @@ fn the_books_move_in_one_place() {
         // The tests of each file come last in it.
         let text = std::fs::read_to_string(&p).unwrap();
         let text = text.split("\nmod tests").next().unwrap();
-        if name.ends_with("tests.rs") {
+        // What a person is to run, which abo does not.
+        if name.ends_with("tests.rs") || name == "mend.rs" {
             continue;
         }
         for l in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
@@ -2620,7 +2692,9 @@ fn every_mend_mends() {
         Mend::CommitAll => "never committed",
         Mend::SetHead(_) => "a home whose branch is another",
         Mend::Untrack(_) => "a corporate file staged",
-        Mend::CallOff(_) => "a merge under way",
+        Mend::CallOff(_) | Mend::GoOn(_) => "a merge under way",
+        // Named in a sentence alone; `the_mends_named_in_sentences_mend` runs them.
+        Mend::Commit { .. } | Mend::TakeOut(_) | Mend::Show { .. } | Mend::Identity { .. } | Mend::Upstream | Mend::TakeHistory | Mend::Pull => "a sentence",
         Mend::Unshallow => "a shallow clone",
     };
     let (parent, made) = opened();
@@ -2743,6 +2817,12 @@ fn every_mend_mends() {
         assert!(mends.iter().any(|m| case(m) == name || name == "behind" && *m == Mend::Restore), "{name}: names {mends:?}");
         for mend in mends {
             let at = setup(name, &root);
+            // What it goes on with is settled first, by the person.
+            if matches!(mend, Mend::GoOn(_)) {
+                std::fs::write(at.join(hand), "; both\n").unwrap();
+                git_at(&at, &["add", "--", hand]);
+                git_at(&at, &["config", "core.editor", "true"]);
+            }
             let run_in = if matches!(mend, Mend::SetHead(_)) { root.join("home.git") } else { at.clone() };
             let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&run_in).env("PATH", &path).output().unwrap();
             assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
