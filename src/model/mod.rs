@@ -16,6 +16,8 @@ mod check;
 mod explain;
 mod ops;
 mod text;
+#[allow(dead_code)] // ponytail: not read yet; the postings take their worth from it next (FOUNDATION.md, 1)
+mod worth;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tests;
 

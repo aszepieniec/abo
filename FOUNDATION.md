@@ -269,26 +269,34 @@ those books.
 - A new cost method applies from then on. Today it changes the past.
 - An entry dated back changes no gain booked already.
 - An amount whose worth is not known is refused, until a price is given.
-- Gains are counted account by account: coins spent from one wallet cost what
+- Gains are counted account by account (decided by the user, 2026-12-19): coins spent from one wallet cost what
   that wallet's coins cost. Today all accounts are counted together.
 - A file of abo's edited by hand is written again, the edited one kept aside.
 - An offer is written in full, with the values the command took by default.
 
 ## 7. Books kept until now
+*Adds to §9.*
 
-Their logs hold commands and no worths, so replay settles the worths by the
-rules above, line by line. The figures are those shown today, except where
-today's depend on something later, or on several accounts counted together.
+No abo released has written a log: the one on master keeps the books in their
+files. So the only books to convert are those `abo upgrade` gives a log, and
+it settles their worths as it does. Nothing marks the log, and no abo from
+before reads it: the first line of `abo.toml` refuses it already (§7.5).
 
-`abo upgrade` works out both, shows each year that differs, by account, and
-then adds a line to the log, so that an abo from before refuses the books.
-Where a closed year would differ it stops, and goes on only if told to. A
-line that has no known worth, as abo no longer books any, is worth what its
-holdings gave up, else nought, and is named.
+The opening holds the entries as the abo before wrote them, without worths.
+Replay settles them by the rules above, in the order of their ids, by the
+opening's prices and its `company.cost_method`. An amount with no known worth,
+which abo no longer books, is worth what its holdings gave up in its entry,
+else nought.
 
-The code that works out today's figures stays in `upgrade/` for this alone.
-How it marks the log, and what an older clone does meanwhile, is still to be
-written.
+Before it makes anything, `abo upgrade` works out the figures both ways and
+shows each that differs: by year, the income and expenses of each account; at
+the end of each year, and at `closed_through`, the worth of each; and each
+entry with no known worth. Where a figure differs on a day on or before
+`closed_through`, it makes nothing and says so (decided by the user,
+2026-12-19). Told to, with `--change-closed`, it goes on. The code that works
+out today's figures stays in `upgrade/` for this alone.
+
+Books opened by a build of an unreleased branch are not converted.
 
 ---
 
