@@ -2414,7 +2414,7 @@ enum Event {
     Restore(bool),
     /// A push sent before arrives, for the first time or once more.
     #[weight(5)]
-    Arrives(proptest::sample::Index),
+    Arrives(u8),
 }
 
 /// Whatever is lost, late, refused or raced, between the abo people run, in
@@ -2424,6 +2424,29 @@ enum Event {
 #[cfg(unix)]
 #[proptest(cases(3))]
 fn a_change_is_in_the_log_once_or_refused(#[strategy(vec(any::<Event>(), 4..14))] events: Vec<Event>, #[strategy(vec(any::<Line>(), 0..14))] lines: Vec<Line>) {
+    given_over(&events, &lines)?;
+}
+
+/// The same, of the sequences chance seldom draws: both pushes of a change
+/// late, and one there before the home takes anything else, or after; and
+/// an answer lost of a change the home took, or refused as another's came.
+#[cfg(unix)]
+#[test]
+fn a_change_unheard_waits_until_the_home_is_heard() {
+    use Line::*;
+    let (first, post) = (Event::Arrives, Event::Post);
+    for (events, lines) in [
+        (vec![post(false), first(0), post(true)], vec![Late, Late]),
+        (vec![post(false), post(true), first(0), post(false)], vec![Late, Late]),
+        (vec![post(false), post(false)], vec![Unanswered]),
+        (vec![post(false), post(false)], vec![Raced, Late, Late]),
+    ] {
+        given_over(&events, &lines).unwrap_or_else(|e| panic!("{events:?} over {lines:?}: {e}"));
+    }
+}
+
+#[cfg(unix)]
+fn given_over(events: &[Event], lines: &[Line]) -> std::result::Result<(), TestCaseError> {
     use std::os::unix::fs::PermissionsExt as _;
     let (parent, books) = opened();
     all_taken(&books, &[&["partner", "add", "acme", "--name", "Acme", "--address", "Old Street"], &["account", "add", "Expenses:Car"]]);
@@ -2495,14 +2518,14 @@ eval "$c"
         }
         Ok(o)
     };
-    for e in &events {
+    for e in events {
         n += 1;
         let words: Vec<String> = match e {
             Event::Arrives(i) => {
                 let mut all: Vec<PathBuf> = std::fs::read_dir(&late).unwrap().flatten().map(|e| e.path()).collect();
                 all.sort();
                 if !all.is_empty() {
-                    arrives(i.get(&all));
+                    arrives(&all[*i as usize % all.len()]);
                 }
                 continue;
             }
@@ -2541,6 +2564,7 @@ eval "$c"
     }
     let o = abo(&clones[1], start(), &args(&["check"]));
     prop_assert!(o.ok, "{:?}", o.json);
+    Ok(())
 }
 
 /// §5.8: one function moves HEAD of books that are there, and one sends a
