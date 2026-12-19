@@ -8140,6 +8140,11 @@ fn what_became_of_a_change_not_heard_is_said() {
     assert!(said.contains("\"Book Rent\"") && said.contains("is made") && said.contains("No problems"), "{said}");
     assert!(!checked(&c).contains("Book Rent"));
     assert_eq!(rents(&h), 3);
+    // Under the number it has there, not the one it had (round 28, 9).
+    unheard(&["invoice", "--to", "acme", "--item", "1|100|x", "--date", "2027-02-01"]);
+    ok(&other, &["invoice", "--ni", "--to", "acme", "--item", "1|7|y", "--date", "2027-02-01"]);
+    next("is made now, as \"");
+    assert!(ok(&c, &["log"]).contains("2027-0002"));
     // What can no longer be, and what would replace another's: not made.
     unheard(&["account", "remove", "Expenses:Car"]);
     ok(&other, &["post", "--date", "2027-01-05", "--desc", "Taxi", "Expenses:Car 1", "Assets:Bank"]);
@@ -8147,6 +8152,11 @@ fn what_became_of_a_change_not_heard_is_said() {
     unheard(&["partner", "edit", "acme", "--address", "Mine 2"]);
     ok(&other, &["partner", "edit", "acme", "--address", "Theirs 3"]);
     next("given before, is not made: the books changed since this was given, in what it replaces");
+    // Given the value another gave it since: it is said to be there, as it is
+    // (round 28, 10).
+    unheard(&["partner", "edit", "acme", "--tax-id", "X1", "--address", "Mine 4"]);
+    ok(&other, &["partner", "edit", "acme", "--tax-id", "X1"]);
+    next("partner acme tax_id: blank then, X1 now");
     assert!(ok(&c, &["partner", "list", "--json"]).contains("Theirs 3"));
 }
 

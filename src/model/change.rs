@@ -1,12 +1,47 @@
 //! What a change replaces (MODEL.md §5.6), which tells whether it still
 //! applies to books other than those it was given on. `making` makes it.
 
-use super::{apply, Books, Date, Op};
+use super::{apply, Agreement, Amount, Books, Comment, Date, Document, Entry, Op, Statement};
+use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 /// What an operation takes out or gives another value: each part of the
 /// books by its name, with the value it had.
-pub type Replaced = BTreeMap<String, String>;
+pub type Replaced = BTreeMap<String, Value>;
+
+/// The value of a part, compared as what it is: -3 and -3.00 are one number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// It is there, and that is all there is of it.
+    There,
+    Text(String),
+    Number(Decimal),
+    Price(Amount),
+    Entry(std::sync::Arc<Entry>),
+    Statement(Statement),
+    Document(Document),
+    Agreement(Agreement),
+    Comment(Comment),
+    /// A file outside the state, by git's name for its bytes; none: no file.
+    File(Option<String>),
+}
+
+impl Value {
+    /// As a person reads it, where a few words say it.
+    pub fn said(&self) -> Option<String> {
+        match self {
+            Value::There => Some("there".into()),
+            Value::File(None) => Some("not there".into()),
+            Value::Number(n) => Some(n.normalize().to_string()),
+            Value::Price(a) => Some(format!("{} {}", a.quantity, a.commodity)),
+            Value::Text(t) if t.is_empty() => Some("blank".into()),
+            Value::Text(t) if t.chars().count() < 80 && !t.contains('\n') => Some(t.clone()),
+            Value::Statement(s) => Some(format!("balance {}", s.balance)),
+            Value::Entry(e) => Some(format!("{} {}", e.date, e.description)),
+            _ => None,
+        }
+    }
+}
 
 /// `ops` without the fields they give the value it has in `m`: a page sends
 /// each field it shows, and changes those that were typed over. One that
@@ -70,47 +105,61 @@ pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
 /// `R(op, m)`: the parts of `m` that are not in `n`, or have another value
 /// there, each with its value in `m`. What `n` adds is none of them.
 pub fn replaced(m: &Books, n: &Books) -> Replaced {
-    let mut out = Replaced::new();
-    for (i, e) in m.entries.iter().enumerate() {
-        // Shared between a state and the next, unless replaced.
-        if !n.entries.get(i).is_some_and(|x| std::sync::Arc::ptr_eq(x, e) || x == e) {
-            out.insert(format!("entry {}", i + 1), format!("{e:?}"));
-        }
-    }
     let (was, is) = (parts(m), parts(n));
-    out.extend(was.into_iter().filter(|(k, v)| is.get(k) != Some(v)));
-    out
+    was.into_iter().filter(|(k, v)| is.get(k) != Some(v)).collect()
 }
 
-/// The parts of the books but their entries, by name. Every field of `Books`
-/// is named: one added to it does not compile until it is here.
-fn parts(m: &Books) -> BTreeMap<String, String> {
-    let Books { config, accounts, commodities, prices, entries: _, statements, documents, partners, agreements, comments, moved, holdings: _ } = m;
+/// The parts of the books, by name, each with its value. Every field of
+/// `Books` is named: one added to it does not compile until it is here.
+pub fn parts(m: &Books) -> Replaced {
+    let Books { config, accounts, commodities, prices, entries, statements, documents, partners, agreements, comments, moved, holdings: _ } = m;
     let mut p = BTreeMap::new();
-    let mut put = |k: String, v: String| {
+    let mut put = |k: String, v: Value| {
         p.insert(k, v);
     };
+    let text = |s: &str| Value::Text(s.to_string());
     let json = serde_json::to_value(config).unwrap_or_default();
     let mut left = vec![("config".to_string(), &json)];
     while let Some((k, v)) = left.pop() {
         match v {
             serde_json::Value::Object(o) => left.extend(o.iter().map(|(f, v)| (format!("{k}.{f}"), v))),
-            _ => put(k, v.to_string()),
+            serde_json::Value::String(s) => match s.parse().ok().filter(|_| k.contains("vat")) {
+                Some(rate) => put(k, Value::Number(rate)),
+                None => put(k, text(s)),
+            },
+            _ => put(k, Value::Text(v.to_string())),
         }
     }
-    accounts.iter().for_each(|a| put(format!("account {a}"), String::new()));
-    commodities.iter().for_each(|(c, n)| put(format!("commodity {c}"), n.to_string()));
-    prices.iter().for_each(|((c, d), a)| put(format!("price {c} {d}"), format!("{a:?}")));
-    statements.iter().for_each(|((a, c, d), s)| put(format!("statement {a} {c} {d}"), format!("{s:?}")));
-    documents.iter().for_each(|(h, d)| put(format!("document {h}"), format!("{d:?}")));
+    entries.iter().enumerate().for_each(|(i, e)| put(format!("entry {}", i + 1), Value::Entry(e.clone())));
+    accounts.iter().for_each(|a| put(format!("account {a}"), Value::There));
+    commodities.iter().for_each(|(c, n)| put(format!("commodity {c}"), Value::Text(format!("{n} places"))));
+    prices.iter().for_each(|((c, d), a)| put(format!("price {c} {d}"), Value::Price(a.clone())));
+    statements.iter().for_each(|((a, c, d), s)| put(format!("statement {a} {c} {d}"), Value::Statement(s.clone())));
+    documents.iter().for_each(|(h, d)| put(format!("document {h}"), Value::Document(d.clone())));
     for (id, super::Partner { lines, tax_id, employee, shareholder }) in partners {
-        put(format!("partner {id} lines"), lines.clone());
-        put(format!("partner {id} tax_id"), tax_id.clone());
-        put(format!("partner {id} employee"), employee.to_string());
-        put(format!("partner {id} shareholder"), shareholder.to_string());
+        put(format!("partner {id} lines"), text(lines));
+        put(format!("partner {id} tax_id"), text(tax_id));
+        put(format!("partner {id} employee"), Value::Text(employee.to_string()));
+        put(format!("partner {id} shareholder"), Value::Text(shareholder.to_string()));
     }
-    agreements.iter().for_each(|(id, a)| put(format!("agreement {id}"), format!("{a:?}")));
-    comments.iter().for_each(|(id, c)| put(format!("comment {id}"), format!("{c:?}")));
-    moved.iter().for_each(|(a, b)| put(format!("moved {a}"), b.clone()));
+    agreements.iter().for_each(|(id, a)| put(format!("agreement {id}"), Value::Agreement(a.clone())));
+    comments.iter().for_each(|(id, c)| put(format!("comment {id}"), Value::Comment(c.clone())));
+    moved.iter().for_each(|(a, b)| put(format!("moved {a}"), text(b)));
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round 28, 12: the balance of a statement recorded again as -3.00, where
+    /// it was -3, was another, as their debug text is.
+    #[test]
+    fn a_part_is_compared_by_its_value() {
+        let price = |q: &str| Value::Price(Amount { quantity: q.parse().unwrap(), commodity: "EUR".into() });
+        assert_eq!(price("-3"), price("-3.00"));
+        assert_ne!(price("-3"), price("-3.01"));
+        let of = |b: &str| Value::Statement(Statement { balance: b.parse().unwrap(), clears: Default::default() });
+        assert_eq!(of("-3"), of("-3.00"));
+    }
 }

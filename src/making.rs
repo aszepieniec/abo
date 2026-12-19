@@ -5,7 +5,7 @@
 
 use crate::home::{self, NotTaken, Told};
 use crate::log::{self, Line};
-use crate::model::{self, change::replaced, change::Replaced, Books, Op};
+use crate::model::{self, change::{replaced, Replaced, Value}, Books, Op};
 use crate::repo::{self, Came, Stamp};
 use crate::store::{self, today, Store};
 use anyhow::{bail, Context as _, Result};
@@ -63,25 +63,29 @@ pub(crate) struct Plan {
     pub exec: Vec<String>,
 }
 
-/// A change refused, as it would replace other things than it was given on.
+/// A change refused, as it would replace other things than it was given on:
+/// each part, with its value in the books it was given on, where those are
+/// known, and in these. Read from the books, not from what it replaces, which
+/// holds no part that the change leaves as it is.
 #[derive(Debug)]
-pub struct Differs(Vec<(String, Option<String>, Option<String>)>);
+pub struct Differs(Vec<(String, Option<Option<Value>>, Option<Value>)>);
+
+/// The books a change was given on: what it replaces there, and what they
+/// hold; none where that is not known.
+struct Given {
+    replaces: Replaced,
+    on: Option<Store>,
+}
 
 impl std::fmt::Display for Differs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "the books changed since this was given, in what it replaces, and it is not made:")?;
         for (part, was, is) in &self.0 {
-            // Only a value a person reads as it stands is shown.
-            let plain = |v: &Option<String>| match v {
-                None => Some("not there".to_string()),
-                Some(v) if !v.is_empty() && v.chars().count() < 80 && !v.contains(['{', '(', '\n']) => Some(v.clone()),
-                _ => None,
-            };
             let part = part.strip_prefix("config.").unwrap_or(part);
-            match (plain(was), plain(is)) {
-                (Some(a), Some(b)) => write!(f, "\n  {part}: {a} then, {b} now")?,
-                (_, Some(b)) if is.is_none() => write!(f, "\n  {part}: {b} now")?,
-                (Some(a), _) if was.is_none() => write!(f, "\n  {part}: {a} then")?,
+            let said = |v: &Option<Value>| v.as_ref().map_or_else(|| Some("not there".into()), Value::said);
+            match (was.as_ref().and_then(said), said(is)) {
+                (Some(a), Some(b)) if a != b => write!(f, "\n  {part}: {a} then, {b} now")?,
+                (None, Some(b)) => write!(f, "\n  {part}: {b} now")?,
                 _ => write!(f, "\n  {part}: not as it was")?,
             }
         }
@@ -241,12 +245,19 @@ impl Store {
             // Where it goes is part of what it does; a `.keep` is not.
             let blob = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{at}:{f}")]).map(|b| b.trim().to_string()).ok();
             match blob {
-                Some(b) => drop(r.insert(f.clone(), b)),
                 None if f.ends_with("/.keep") => {}
-                None => drop(r.insert(f.clone(), String::new())),
+                b => drop(r.insert(f.clone(), Value::File(b))),
             }
         }
         r
+    }
+
+    /// What these books hold under the name `k` of a part of `R`.
+    fn part(&self, k: &str, parts: &Replaced) -> Option<Value> {
+        match k.starts_with("corporate/") {
+            true => Some(Value::File(repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{}:{k}", self.at())]).map(|b| b.trim().to_string()).ok())),
+            false => parts.get(k).cloned(),
+        }
     }
 
     /// Make `c`, given on these books: the commit that makes it, or none
@@ -267,7 +278,7 @@ impl Store {
         let given = repo::given(&c.id);
         let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
         came(Came::Judged);
-        let r = self.run(&mut c, given.as_ref().filter(|g| g.replaces_nothing).map(|_| Replaced::new()), false);
+        let r = self.run(&mut c, given.as_ref().filter(|g| g.replaces_nothing).map(|_| Given { replaces: Replaced::new(), on: None }), false);
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
         }
@@ -315,7 +326,7 @@ impl Store {
     /// what it replaced where it was given, where that is not here.
     /// `waiting`: it may have been sent before, and is not given up for
     /// what is wrong on this computer.
-    fn run(&mut self, c: &mut Change, mut replaces: Option<Replaced>, waiting: bool) -> Result<Option<String>> {
+    fn run(&mut self, c: &mut Change, mut given: Option<Given>, waiting: bool) -> Result<Option<String>> {
         let give_up = |root: &Path, e: anyhow::Error| {
             if !e.is::<NotTaken>() && (!waiting || ended(&e)) {
                 home::drop_sent(root);
@@ -332,15 +343,16 @@ impl Store {
                 }
             }
             if repo::head(&self.root) != self.at() {
-                if replaces.is_none() {
-                    replaces = Some(match self.plan(c, true, false, &mut vec![]) {
+                if given.is_none() {
+                    let replaces = match self.plan(c, true, false, &mut vec![]) {
                         Ok(Some(p)) => {
                             c.resolved(self, &p);
                             self.replaces(&p)
                         }
                         // Not defined there, or nothing to change: it replaces nothing.
                         _ => Replaced::new(),
-                    });
+                    };
+                    given = Some(Given { replaces, on: Some(self.clone()) });
                 }
                 *self = Store::open(&self.root)?;
                 if let Some(why) = &self.apart {
@@ -352,16 +364,18 @@ impl Store {
                 return self.made_before(c, k).map(Some);
             }
             let mut warnings = vec![];
-            let r = self.changeable().and_then(|()| self.plan(c, replaces.is_none(), true, &mut warnings));
+            let r = self.changeable().and_then(|()| self.plan(c, given.is_none(), true, &mut warnings));
             let Some(p) = r.map_err(|e| give_up(&self.root, e))? else {
                 home::drop_sent(&self.root);
                 return Ok(None);
             };
-            if let Some(was) = &replaces {
+            if let Some(Given { replaces: was, on }) = &given {
                 let is = self.replaces(&p);
                 if is != *was {
+                    let then = on.as_ref().map(|o| (o, model::change::parts(&o.books)));
+                    let now = model::change::parts(&self.books);
                     let parts: std::collections::BTreeSet<&String> = was.keys().chain(is.keys()).filter(|k| was.get(*k) != is.get(*k)).collect();
-                    let differs = Differs(parts.into_iter().map(|k| (k.clone(), was.get(k).cloned(), is.get(k).cloned())).collect());
+                    let differs = Differs(parts.into_iter().map(|k| (k.clone(), then.as_ref().map(|(o, p)| o.part(k, p)), self.part(k, &now))).collect());
                     return Err(give_up(&self.root, differs.into()));
                 }
             }
@@ -454,8 +468,12 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
         Ok(Some(p)) => parent.replaces(&p),
         _ => Replaced::new(),
     };
-    told.push(match s.run(&mut change, Some(was), true) {
-        Ok(_) => Told { made: true, said: format!("{what}, given before, whose answer was not heard then, is made now, on the books as their home holds them") },
+    told.push(match s.run(&mut change, Some(Given { replaces: was, on: Some(parent) }), true) {
+        // Named by what was made: a number or an id may be another there.
+        Ok(commit) => {
+            let now = commit.map(|c| home::what(root, &c)).filter(|n| *n != what).map(|n| format!(", as {n}")).unwrap_or_default();
+            Told { made: true, said: format!("{what}, given before, whose answer was not heard then, is made now{now}, on the books as their home holds them") }
+        }
         Err(e) if ended(&e) => Told { made: false, said: format!("{what}, given before, is not made: {e:#}") },
         Err(e) => return Err(e.context(format!("{what}, given before, waits still"))),
     });
