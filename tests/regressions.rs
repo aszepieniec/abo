@@ -8975,3 +8975,19 @@ fn upgrade_settles_what_was_worked_out_and_says_what_differs() {
     assert!(ok(&dir, &["upgrade", "--change-closed"]).contains("figures differ"));
     sound(&dir);
 }
+
+/// Round 28, 6 to 8: an invoice written elsewhere was left out wherever the
+/// kinds that are owed were listed by hand. What it says of what it is owed
+/// is asked of it as of any debt (`Kind::terms`, MODEL §2.4).
+#[test]
+fn an_invoice_written_elsewhere_names_its_partner() {
+    let dir = books("r28-external", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    let x = entry(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-01-10", "--partner", "acme", "--desc", "Work", "Assets:Receivable 70", "Income:Sales -70"]);
+    refused(&dir, &["partner", "remove", "acme"], "invoice X-1");
+    let p = json(&dir, &["partner", "list"]);
+    assert!(p.to_string().contains("invoice X-1"), "{p}");
+    // Refused for its text alone: an invoice holds comments.
+    let said = refused(&dir, &["comment", "add", &x, " "], "");
+    assert!(!said.contains("neither a bill nor an invoice"), "{said}");
+}

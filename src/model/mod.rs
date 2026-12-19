@@ -267,6 +267,18 @@ pub enum Kind {
     Gone,
 }
 
+/// What a bill or an invoice says of what it is owed, whichever of the
+/// three it is (MODEL.md §2.4). What is asked of every debt is asked of
+/// this, so that no list of kinds leaves one out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Terms<'a> {
+    /// The company owes it, on a bill; else it is owed to it.
+    pub to_pay: bool,
+    pub due: Option<Date>,
+    pub partner: Option<&'a Id>,
+    pub agreement: Option<&'a Id>,
+}
+
 /// What an entry booked by hand may say it is about: a partner, and an
 /// agreement, each if given; with both, the partner is a party to it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -825,6 +837,17 @@ impl Kind {
         }
     }
 
+    /// What it says of what it is owed, if it is a debt. Every kind is
+    /// written out: a new one does not compile until it is placed here.
+    pub fn terms(&self) -> Option<Terms<'_>> {
+        Some(match self {
+            Kind::Bill(_, more) => Terms { to_pay: true, due: more.due, partner: more.partner.as_ref(), agreement: None },
+            Kind::Invoice { content, .. } => Terms { to_pay: false, due: Some(content.due), partner: content.to.as_ref(), agreement: content.agreement.as_ref() },
+            Kind::External(_, more) => Terms { to_pay: false, due: more.due, partner: more.partner.as_ref(), agreement: more.agreement.as_ref() },
+            Kind::Plain(..) | Kind::CreditNote { .. } | Kind::Payment { .. } | Kind::Reversal { .. } | Kind::Gone => return None,
+        })
+    }
+
     /// The entry this one names.
     pub fn names(&self) -> Option<EntryId> {
         match self {
@@ -976,11 +999,7 @@ impl Books {
 
     /// The agreement invoice `id` is issued under.
     pub fn under(&self, id: EntryId) -> Option<&Id> {
-        match &self.entry(id)?.kind {
-            Kind::Invoice { content, .. } => content.agreement.as_ref(),
-            Kind::External(_, more) => more.agreement.as_ref(),
-            _ => None,
-        }
+        self.entry(id)?.kind.terms()?.agreement
     }
 
     /// The agreement entry `id` names: an invoice's, issued under it, or
@@ -1013,11 +1032,11 @@ impl Books {
     /// reversal, that of the entry it names.
     pub fn partner_of(&self, id: EntryId) -> Option<&Id> {
         match &self.entry(id)?.kind {
-            Kind::Bill(_, more) => more.partner.as_ref(),
-            Kind::Invoice { content, .. } => content.to.as_ref(),
-            Kind::External(_, more) => more.partner.as_ref(),
             Kind::Plain(_, link) => link.partner.as_ref(),
-            k => self.partner_of(k.names().filter(|of| *of < id)?),
+            k => match k.terms() {
+                Some(t) => t.partner,
+                None => self.partner_of(k.names().filter(|of| *of < id)?),
+            },
         }
     }
 
@@ -1035,7 +1054,7 @@ impl Books {
         for id in 1..=self.entries.len() {
             let (Some(debt), true) = (self.debt(id), self.partner_of(id).is_some_and(|x| x == p)) else { continue };
             let open = self.open(id, &standing);
-            let side = if matches!(self.entries[id - 1].kind, Kind::Bill(..)) { &mut to } else { &mut by };
+            let side = if self.is_to_pay(id) { &mut to } else { &mut by };
             *side.entry(debt.owed.commodity).or_insert(Decimal::ZERO) += open;
         }
         to.retain(|_, q: &mut Decimal| !q.is_zero());
@@ -1427,12 +1446,10 @@ impl Books {
     /// a credit on an invoice reduces its price, so takes income down, or
     /// goes to an expense as any write-off of it does.
     pub fn written_off_as(&self, d: EntryId, credit: bool) -> Option<&'static [&'static str]> {
-        match self.entry(d)?.kind {
-            Kind::Invoice { .. } | Kind::External(..) if credit => Some(&["Income", "Expenses"]),
-            Kind::Invoice { .. } | Kind::External(..) => Some(&["Expenses"]),
-            Kind::Bill(..) => Some(&["Income", "Expenses"]),
-            _ => None,
-        }
+        Some(match self.entry(d)?.kind.terms()?.to_pay || credit {
+            true => &["Income", "Expenses"],
+            false => &["Expenses"],
+        })
     }
 
     /// What a payment of debt `d` takes unless said: what is open, to its
@@ -1506,6 +1523,11 @@ impl Books {
             }
         }
         s
+    }
+
+    /// Whether entry `id` is a debt the company owes: a bill.
+    pub fn is_to_pay(&self, id: EntryId) -> bool {
+        self.entry(id).and_then(|e| e.kind.terms()).is_some_and(|t| t.to_pay)
     }
 
     pub fn debt(&self, d: EntryId) -> Option<Debt> {

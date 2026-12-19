@@ -816,7 +816,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             Op::Comment { of, text } => {
                 let mut v = vec![];
                 match m.entry(*of).map(|e| &e.kind) {
-                    Some(Kind::Bill(..) | Kind::Invoice { .. }) => {}
+                    Some(k) if k.terms().is_some() => {}
                     Some(_) => v.push(format!("{} is neither a bill nor an invoice: a comment goes on one", name(m, *of))),
                     None => v.push(format!("no entry has the id {of}")),
                 }
@@ -1274,9 +1274,11 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             // As `check` says them, the entry being added called by its kind.
             let this = |id: EntryId| match n.entry(id).map(|e| &e.kind) {
                 _ if id < next || !added => name(m, id),
-                Some(Kind::Invoice { .. }) => "this invoice".into(),
-                Some(Kind::Bill(..)) => "this bill".into(),
-                _ => "this entry".into(),
+                k => match k.and_then(Kind::terms) {
+                    Some(t) if t.to_pay => "this bill".into(),
+                    Some(_) => "this invoice".into(),
+                    None => "this entry".into(),
+                },
             };
             let plain = super::check::partners_and_agreements(n, &n_standing, &|id| name(n, id));
             let said = super::check::partners_and_agreements(n, &n_standing, &this);
@@ -1290,10 +1292,8 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
 fn naming_partner(m: &Books, p: &str) -> Vec<String> {
     let mut v: Vec<String> = (1..=m.entries.len())
         .filter(|&id| match m.entry(id).map(|e| &e.kind) {
-            Some(Kind::Bill(_, more)) => more.partner.as_deref() == Some(p),
-            Some(Kind::Invoice { content, .. }) => content.to.as_deref() == Some(p),
             Some(Kind::Plain(_, link)) => link.partner.as_deref() == Some(p),
-            _ => false,
+            k => k.and_then(Kind::terms).is_some_and(|t| t.partner.is_some_and(|x| x == p)),
         })
         .map(|id| name(m, id))
         .collect();

@@ -1311,7 +1311,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if *credit && exchange(m, to) {
             no!("N3", "{to} is where exchange gains and losses are booked, and a credit takes a price down at what the debt was booked at, realising none: credit it to the income or the expense the debt was booked to");
         }
-        let invoice = m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Invoice { .. } | Kind::External(..)));
+        let invoice = m.entry(*debt).and_then(|e| e.kind.terms()).is_some_and(|t| !t.to_pay);
         if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !w.contains(&class(to))) {
             match want {
                 ["Expenses"] if class(to) == "Income" => no!("N4", "{to} is income; what a customer never pays is written off to an expense, and a price reduced, a credit, is written off with --credit, to income"),

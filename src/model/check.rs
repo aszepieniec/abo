@@ -294,8 +294,8 @@ fn numbers(m: &Books) -> Vec<Decimal> {
 fn dates(m: &Books) -> Vec<Date> {
     let mut v: Vec<Date> = m.entries.iter().filter(|e| !matches!(e.kind, Kind::Gone)).map(|e| e.date).collect();
     v.extend(m.entries.iter().filter_map(|e| match &e.kind {
-        Kind::Bill(_, more) => more.due,
-        _ => None,
+        Kind::Invoice { .. } => None,
+        k => k.terms()?.due,
     }));
     for e in &m.entries {
         if let Kind::Invoice { content, .. } = &e.kind {
@@ -793,12 +793,13 @@ pub fn check(m: &Books) -> Vec<Violation> {
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         let own = match &e.kind {
-            Kind::Bill(..) | Kind::Invoice { .. } | Kind::External(..) => m.debt(id),
             Kind::Payment { of, .. } => m.debt(*of),
             Kind::Reversal { .. } | Kind::CreditNote { .. } | Kind::Gone => continue,
             // Reversed, it moves nothing there with its reversal.
             Kind::Plain(..) if !standing[id] => continue,
             Kind::Plain(..) => None,
+            // A debt.
+            _ => m.debt(id),
         };
         let there: Vec<Posting> = m.postings(id).into_iter().filter(|p| on_debt(&p.account)).collect();
         if there.len() > 1 || there.iter().any(|p| own.as_ref().is_none_or(|d| d.account != p.account)) {
@@ -860,7 +861,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
 
     // 4.11 Comments.
     for (id, c) in &m.comments {
-        if !matches!(m.entry(c.of).map(|e| &e.kind), Some(Kind::Bill(..) | Kind::Invoice { .. } | Kind::External(..))) {
+        if m.entry(c.of).is_none_or(|e| e.kind.terms().is_none()) {
             no!(@of Subject::Entry(c.of), "I-N1", "comment {id} is not on a bill or an invoice");
         }
         if c.text.trim().is_empty() || !lines_ok(&c.text) || c.text.contains(COLON) || c.text.chars().count() > COMMENT_MAX {
@@ -982,18 +983,13 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
     let agreement = |a: &str| m.agreements.contains_key(a);
     for id in 1..=m.entries.len() {
         let Some(e) = m.entry(id) else { continue };
-        let named: Option<(&str, &str)> = match &e.kind {
-            Kind::Bill(_, BillMore { partner: Some(p), .. }) => (!partner(p)).then_some(("partner", p.as_str())),
-            Kind::Invoice { content, .. } => match (&content.to, &content.agreement) {
-                (Some(p), _) if !partner(p) => Some(("partner", p.as_str())),
-                (_, Some(a)) if !agreement(a) => Some(("agreement", a.as_str())),
-                _ => None,
-            },
-            Kind::Plain(_, Link { partner: p, agreement: a }) | Kind::External(_, ExternalMore { partner: p, agreement: a, .. }) => match (p, a) {
-                (Some(p), _) if !partner(p) => Some(("partner", p.as_str())),
-                (_, Some(a)) if !agreement(a) => Some(("agreement", a.as_str())),
-                _ => None,
-            },
+        let links = match &e.kind {
+            Kind::Plain(_, link) => (link.partner.as_ref(), link.agreement.as_ref()),
+            k => k.terms().map_or((None, None), |t| (t.partner, t.agreement)),
+        };
+        let named: Option<(&str, &str)> = match links {
+            (Some(p), _) if !partner(p) => Some(("partner", p.as_str())),
+            (_, Some(a)) if !agreement(a) => Some(("agreement", a.as_str())),
             _ => None,
         };
         if let Some((what, x)) = named {
@@ -1059,12 +1055,7 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
     // I-T4: an invoice under an agreement is to one of its parties, on
     // any day: the agreement's period limits none.
     for id in 1..standing.len() {
-        let (a, to) = match m.entry(id).map(|e| &e.kind) {
-            Some(Kind::Invoice { content, .. }) => (&content.agreement, &content.to),
-            Some(Kind::External(_, more)) => (&more.agreement, &more.partner),
-            _ => continue,
-        };
-        let Some(a) = a else { continue };
+        let Some(Terms { agreement: Some(a), partner: to, .. }) = m.entry(id).and_then(|e| e.kind.terms()) else { continue };
         let Some(ag) = m.agreements.get(a) else { continue };
         match to {
             None => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, and to no partner; it is to one of its parties", who(id)),

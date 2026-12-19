@@ -2,7 +2,7 @@
 //! G-W6): each worked out here, from the books or from a report's own
 //! lines, so that abo-web adds up nothing.
 
-use crate::model::{self, Books as Model, Date, Kind};
+use crate::model::{self, Books as Model, Date};
 use crate::statement::{self, Bag, NET_INCOME as NET};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,17 +72,13 @@ pub fn open_debts(b: &Model, bills: bool) -> (Bag, Bag) {
     let today = crate::store::today().ok();
     let (mut open, mut overdue) = (Bag::new(), Bag::new());
     for id in 1..=b.entries.len() {
-        let due = match &b.entries[id - 1].kind {
-            Kind::Bill(_, more) if bills => more.due,
-            Kind::Invoice { content, .. } if !bills => Some(content.due),
-            _ => continue,
-        };
+        let Some(terms) = b.entries[id - 1].kind.terms().filter(|t| t.to_pay == bills) else { continue };
         let (Some(debt), left) = (b.debt(id), b.open(id, &standing)) else { continue };
         if left.is_zero() {
             continue;
         }
         *open.entry(debt.owed.commodity.clone()).or_default() += left;
-        if due.zip(today).is_some_and(|(d, t)| d < t) {
+        if terms.due.zip(today).is_some_and(|(d, t)| d < t) {
             *overdue.entry(debt.owed.commodity).or_default() += left;
         }
     }

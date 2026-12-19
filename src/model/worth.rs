@@ -238,7 +238,7 @@ impl Books {
     pub fn debt_of(&self, mut id: EntryId) -> Option<EntryId> {
         loop {
             match self.entry(id)?.kind {
-                Kind::Bill(..) | Kind::Invoice { .. } | Kind::External(..) => return Some(id),
+                ref k if k.terms().is_some() => return Some(id),
                 Kind::Payment { of, .. } | Kind::CreditNote { of, .. } => return Some(of),
                 Kind::Reversal { of, .. } if of < id => id = of,
                 _ => return None,

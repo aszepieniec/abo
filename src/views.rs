@@ -385,7 +385,7 @@ pub fn partners(b: &Books, today: model::Date) -> Vec<PartnerRow> {
             let last = of.iter().map(|a| a.last_day()).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().max());
             let former = p.employee && !of.is_empty() && last.is_some_and(|l| l < today);
             let until = last.filter(|&l| p.employee && l >= today).map(|l| l.to_string());
-            let entries = (1..=b.entries.len()).rev().filter(|&e| matches!(b.entries[e - 1].kind, model::Kind::Bill(..) | model::Kind::Invoice { .. } | model::Kind::Plain(..)) && b.partner_of(e) == Some(id)).map(|e| entry_row(b, e)).collect();
+            let entries = (1..=b.entries.len()).rev().filter(|&e| (matches!(b.entries[e - 1].kind, model::Kind::Plain(..)) || b.entries[e - 1].kind.terms().is_some()) && b.partner_of(e) == Some(id)).map(|e| entry_row(b, e)).collect();
             PartnerRow {
                 id: id.clone(),
                 name: p.lines.lines().next().unwrap_or_default().to_string(),

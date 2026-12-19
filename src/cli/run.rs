@@ -216,7 +216,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let of = (entry.is_some() || number.is_some()).then(|| input::debt_or_number(&s.books, entry.as_deref(), number.as_deref())).transpose()?;
             if let Some(o) = of {
                 match s.books.entry(o).map(|e| &e.kind) {
-                    Some(model::Kind::Bill(..) | model::Kind::Invoice { .. } | model::Kind::External(..)) => {}
+                    Some(k) if k.terms().is_some() => {}
                     Some(_) => anyhow::bail!("{} is neither a bill nor an invoice, which alone hold comments", model::name(&s.books, o)),
                     None => return Err(input::not_found(format!("there is no entry {o}"))),
                 }

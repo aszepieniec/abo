@@ -1445,14 +1445,23 @@ impl Store {
         Ok(None)
     }
 
-    /// An invoice's or credit note's PDF, by its number, if the books have it.
-    pub fn pdf(&self, number: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(model::invoice_path(number, "pdf"))).ok()
+    /// The PDF of invoice or credit note `id`, if the books have it.
+    pub fn pdf(&self, id: model::EntryId) -> Option<Vec<u8>> {
+        std::fs::read(self.pdf_path(id)?).ok()
+    }
+
+    /// Where that is: of an invoice written elsewhere, or its credit note,
+    /// the PDF filed with it.
+    fn pdf_path(&self, id: model::EntryId) -> Option<PathBuf> {
+        Some(self.root.join(match self.books.documents.iter().find(|(_, d)| d.invoice() == Some(id)) {
+            Some((hash, d)) => d.path(hash),
+            None => model::invoice_path(&self.books.number_text(id)?, "pdf"),
+        }))
     }
 
     /// Whether the books have that PDF, without reading it.
-    pub fn has_pdf(&self, number: &str) -> bool {
-        self.root.join(model::invoice_path(number, "pdf")).is_file()
+    pub fn has_pdf(&self, id: model::EntryId) -> bool {
+        self.pdf_path(id).is_some_and(|p| p.is_file())
     }
 
     /// A filed document's bytes, by the path it is filed at: only a document

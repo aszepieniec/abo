@@ -451,6 +451,12 @@ What today's tags say is derived, not stored:
 - `reconciled:` is the date of a statement, which is not an entry (§2.6).
 - `invoice:` — the number — is the invoice's place in its year (§2.7).
 
+**A debt** is a bill, an invoice or an external invoice. `terms(e)` is what it
+says of what it is owed: whether the company owes it or is owed it, the day it
+is due, its partner and its agreement, each if it says one. It is defined for
+every kind, as none for the others, and whatever is asked of debts is asked of
+it.
+
 ### 2.5 Bills' documents, and invoices' contents and PDFs
 
 Two kinds of file sit beside the journal, and have almost nothing in common:
