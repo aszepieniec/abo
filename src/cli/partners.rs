@@ -317,7 +317,7 @@ impl VersionFlags {
         let mut template = match &self.template_from {
             Some(e) => {
                 let id = input::debt(b, e)?;
-                if !matches!(b.entry(id).map(|x| &x.kind), Some(model::Kind::Invoice { .. })) {
+                if !b.entry(id).is_some_and(|x| x.kind.issued().is_some()) {
                     bail!("--template-from {e}: an invoice fills a template");
                 }
                 views::fields_of(b, id).unwrap_or_default()

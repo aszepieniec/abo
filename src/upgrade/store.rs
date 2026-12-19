@@ -140,7 +140,7 @@ impl Old {
         // Numbered anew by a hand edit, said already: not where its PDF is.
         let renumbered = problems.iter().any(|p| p.contains("an issued invoice never changes, so one was changed by hand") || p.contains("but an issued invoice never changes"));
         for id in (1..=books.entries.len()).filter(|_| !renumbered) {
-            if let (Some(n), model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. }) = (books.number_text(id), &books.entries[id - 1].kind) {
+            if let (Some(n), model::Kind::Debt(model::Debt::Issued { pdf, .. }) | model::Kind::Reversal { paper: Some(model::Paper::Issued { pdf, .. }), .. }) = (books.number_text(id), &books.entries[id - 1].kind) {
                 binaries.push((model::invoice_path(&n, "pdf"), pdf.clone()));
             }
         }
@@ -639,7 +639,7 @@ fn read_otherwise(root: &Path, files: &Files, books: &Noted, stopped: &mut Optio
     let derived = |t: &serde_json::Value| {
         // Its id as hledger reads the tag, `id:3` as `id: 3` (§7.2).
         let id = t["ttags"].as_array().into_iter().flatten().find(|p| p[0] == "id").and_then(|p| p[1].as_str()?.trim().parse::<usize>().ok());
-        id.and_then(|id| books.entry(id)).is_some_and(|e| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. }))
+        id.and_then(|id| books.entry(id)).is_some_and(|e| e.kind.numbered())
     };
     // Of those, what tidy does not write back: its dates and its postings'.
     let dates = |t: &serde_json::Value| -> String {

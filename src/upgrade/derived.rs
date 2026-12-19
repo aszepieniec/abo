@@ -36,7 +36,7 @@ impl Books {
             let Some(e) = n.entry(id) else { continue };
             // A reversal takes back what its entry is worth now; the
             // accounts of a credit note are where that abo booked it.
-            if let Kind::Reversal { of, .. } = e.kind {
+            if let Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } = e.kind {
                 let ps = n.postings(of).iter().map(Posting::negated).collect();
                 if let Some(own) = std::sync::Arc::make_mut(&mut n.entries[id - 1]).kind.postings_mut() {
                     *own = ps;
@@ -113,11 +113,11 @@ impl Books {
         for id in 1..=self.entries.len() {
             let date = self.entries[id - 1].date;
             let ps: Vec<Posting> = match &self.entries[id - 1].kind {
-                Kind::CreditNote { of, .. } if *of < id => self.postings(*of).iter().map(Posting::negated).map(|p| Posting { account: self.credited_to(id, date, &p), ..p }).collect(),
+                Kind::Reversal { of, paper: Some(Paper::Issued { .. }), .. } if *of < id => self.postings(*of).iter().map(Posting::negated).map(|p| Posting { account: self.credited_to(id, date, &p), ..p }).collect(),
                 Kind::Reversal { of, .. } if *of < id => remade(self, id).unwrap_or_else(|| self.postings(*of).iter().map(Posting::negated).collect()),
                 _ => continue,
             };
-            if let Kind::CreditNote { postings, .. } | Kind::Reversal { postings, .. } = &mut std::sync::Arc::make_mut(&mut self.entries[id - 1]).kind {
+            if let Kind::Reversal { postings, .. } = &mut std::sync::Arc::make_mut(&mut self.entries[id - 1]).kind {
                 *postings = ps;
             }
         }
@@ -452,7 +452,7 @@ impl Books {
             // another commodity is paid with, which its payment takes, at that
             // cost, as the debt's share of what was given.
             let paid_with_held = rests.iter().any(|(_, f, w, _)| w.is_none() && (f[0] < Decimal::ZERO || f[2] < Decimal::ZERO));
-            let tags = !average && matches!(self.entries[id - 1].kind, Kind::Bill(..));
+            let tags = !average && self.entries[id - 1].kind.owed(Side::ToPay);
             for (c, [a, l, r, p], worth, at) in rests {
                 let key = |side: usize| (c.clone(), side_of(side));
                 // The rest from elsewhere, at what that was worth; or, not
@@ -540,7 +540,7 @@ impl Books {
     fn as_reverted(&self, gone: &BTreeSet<EntryId>, costed: &mut BTreeMap<PostingRef, Decimal>) {
         // The entry a reversal, or a reversal of one, goes back to.
         let base = |mut id: EntryId| {
-            while let Some(Kind::Reversal { of, .. }) = self.entry(id).map(|e| &e.kind) {
+            while let Some(Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. }) = self.entry(id).map(|e| &e.kind) {
                 if *of >= id {
                     break;
                 }
@@ -596,7 +596,7 @@ impl Books {
         let mut gone: BTreeSet<EntryId> = BTreeSet::new();
         for id in (1..=self.entries.len()).rev() {
             let e = &self.entries[id - 1];
-            if let Kind::Reversal { of, .. } = e.kind {
+            if let Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } = e.kind {
                 if !gone.contains(&id) && to.is_none_or(|t| e.date <= t) {
                     gone.extend([id, of]);
                 }
@@ -624,7 +624,7 @@ impl Books {
         for j in 1..id {
             let Some(e) = self.entry(j) else { continue };
             let ps = match &e.kind {
-                Kind::CreditNote { of, .. } if *of < j => self.postings(*of).iter().map(Posting::negated).collect(),
+                Kind::Reversal { of, paper: Some(Paper::Issued { .. }), .. } if *of < j => self.postings(*of).iter().map(Posting::negated).collect(),
                 _ => self.postings(j),
             };
             on.extend(ps.into_iter().filter(|q| q.account == *a).map(|q| (e.date, q)));
@@ -735,7 +735,7 @@ fn parts_before(m: &Books, debt: EntryId, end: EntryId) -> Option<(Decimal, Amou
 /// its reversal, or the reversal of a reversal that does (§2.4).
 pub fn remakes(m: &Books, r: EntryId) -> Option<EntryId> {
     let (mut id, mut n) = (r, 0);
-    while let Some(Kind::Reversal { of, .. }) = m.entry(id).map(|e| &e.kind) {
+    while let Some(Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. }) = m.entry(id).map(|e| &e.kind) {
         if *of >= id {
             return None;
         }

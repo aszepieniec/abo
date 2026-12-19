@@ -163,9 +163,9 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let id_of = |b: &str| b.parse::<usize>().ok().filter(|_| !b.starts_with('0'));
             let printed = bill.as_deref().and_then(id_of).and_then(|id| {
                 let e = s.books.entry(id)?;
-                let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if matches!(s.books.entry(of).map(|x| &x.kind), Some(model::Kind::External(..))));
+                let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if s.books.entry(of).is_some_and(|x| x.kind.elsewhere().is_some()));
                 match &e.kind {
-                    model::Kind::External(..) => Some((model::Of::External(id), e.kind.printed().unwrap_or_default().to_string(), e.date)),
+                    model::Kind::Debt(model::Debt::Received(model::Received { side: model::Side::ToCollect, .. })) => Some((model::Of::External(id), e.kind.printed().unwrap_or_default().to_string(), e.date)),
                     _ if credit => Some((model::Of::Reversal(id), e.kind.printed().unwrap_or("credit note").to_string(), e.date)),
                     _ => None,
                 }
@@ -217,7 +217,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let of = (entry.is_some() || number.is_some()).then(|| input::debt_or_number(&s.books, entry.as_deref(), number.as_deref())).transpose()?;
             if let Some(o) = of {
                 match s.books.entry(o).map(|e| &e.kind) {
-                    Some(k) if k.terms().is_some() => {}
+                    Some(model::Kind::Debt(_)) => {}
                     Some(_) => anyhow::bail!("{} is neither a bill nor an invoice, which alone hold comments", model::name(&s.books, o)),
                     None => return Err(input::not_found(format!("there is no entry {o}"))),
                 }
@@ -347,7 +347,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let like = match &like {
                 Some(n) => {
                     let id = input::debt(&s.books, n)?;
-                    let Some(model::Kind::Invoice { content: c, .. }) = s.books.entry(id).map(|e| &e.kind) else { bail!("--like {n}: {n} is not an invoice") };
+                    let Some(model::Kind::Debt(model::Debt::Issued { content: c, .. })) = s.books.entry(id).map(|e| &e.kind) else { bail!("--like {n}: {n} is not an invoice") };
                     if agreement.is_none() {
                         agreement = c.agreement.clone();
                     }
@@ -425,7 +425,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 let vat = model::apply(&s.books, &op, store::today()?)
                     .ok()
                     .and_then(|n| match &n.entries.last()?.kind {
-                        model::Kind::Invoice { content, .. } => Some(vat_said(&n, content, vat_rate.is_some())),
+                        model::Kind::Debt(model::Debt::Issued { content, .. }) => Some(vat_said(&n, content, vat_rate.is_some())),
                         _ => None,
                     })
                     .unwrap_or_default();
@@ -1148,12 +1148,12 @@ fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
         let id = before + 1 + k;
         let Some(e) = b.entries.get(id - 1) else { continue };
         let postings = match &e.kind {
-            model::Kind::Plain(ps, _) | model::Kind::Bill(ps, _) => ps.clone(),
-            model::Kind::Payment { postings, .. } => postings.clone(),
-            _ => continue,
+            model::Kind::Reversal { .. } | model::Kind::Gone => continue,
+            // None of an invoice abo issues, whose accounts are none typed.
+            k => k.postings().to_vec(),
         };
         let named: Vec<(String, String)> = match op {
-            Op::Post { postings: ps, .. } | Op::Bill { postings: ps, .. } => ps.iter().zip(&postings).map(|(a, b)| (a.account.clone(), b.account.clone())).collect(),
+            Op::Post { postings: ps, .. } | Op::Bill { postings: ps, .. } | Op::External { postings: ps, .. } => ps.iter().zip(&postings).map(|(a, b)| (a.account.clone(), b.account.clone())).collect(),
             Op::Pay { from, .. } | Op::WriteOff { to: from, .. } => postings.get(1).map(|p| (from.clone(), p.account.clone())).into_iter().collect(),
             _ => vec![],
         };
@@ -1222,7 +1222,7 @@ fn exchanged(b: &model::Books, id: usize) -> String {
         .map(|p| {
             let loss = b.base_of(&p.account) == model::EXCHANGE_LOSSES;
             let (what, q, c) = (if loss { "loss" } else { "gain" }, p.amount.quantity.abs(), &p.amount.commodity);
-            let side = |d: &model::Debt| if d.sign > nought { ("brings in", if loss { "less" } else { "more" }) } else { ("costs", if loss { "more" } else { "less" }) };
+            let side = |d: &model::Owed| if d.sign > nought { ("brings in", if loss { "less" } else { "more" }) } else { ("costs", if loss { "more" } else { "less" }) };
             match &of {
                 _ if loss != (p.amount.quantity > nought) => format!("\nIt takes back an exchange {what} of {q} {c}, booked to {}.", p.account),
                 Some(d) => format!("\nIt {} {q} {c} {} than its debt was booked at: an exchange {what}, booked to {}.", side(d).0, side(d).1, p.account),
@@ -1270,9 +1270,9 @@ pub(crate) fn issue(s: &mut Store, op: impl Fn(String) -> Op, json: bool, given:
         eprintln!("Warning: {}", crate::model::answer::printed(w));
     }
     let e = &s.books.entries[r.entry - 1];
-    let what = if matches!(e.kind, model::Kind::CreditNote { .. }) { "Credit note" } else { "Invoice" };
+    let what = if e.kind.credits().is_some() { "Credit note" } else { "Invoice" };
     let vat = match &e.kind {
-        model::Kind::Invoice { content, .. } => vat_said(&s.books, content, given),
+        model::Kind::Debt(model::Debt::Issued { content, .. }) => vat_said(&s.books, content, given),
         _ => String::new(),
     };
     emit(json, &r, || format!("{what} {} for {}{vat}: {}\nCommitted {}.", r.number, r.total.text(" "), r.pdf, r.commit))

@@ -8595,3 +8595,15 @@ fn a_mend_offered_from_elsewhere_runs_there() {
     let o = Command::new(env!("CARGO_BIN_EXE_abo")).arg("check").current_dir(a.join("journal")).env("ABO_TODAY", TODAY).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("`abo --dir="), "{}", String::from_utf8_lossy(&o.stdout));
 }
+
+/// What is said of a bill is said of an invoice written elsewhere: where
+/// its amounts are booked in place of the accounts typed was said of bills
+/// and entries alone.
+#[test]
+fn an_invoice_written_elsewhere_says_where_it_is_booked() {
+    let dir = books("elsewhere-said", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
+    let said = ok(&dir, &["book-invoice", "--number", "INV-1", "--desc", "Work", "--date", "2027-01-05", "Assets:Receivable  100 USD @@ 90 EUR", "Income:Sales"]);
+    assert!(said.contains("Assets:Receivable is booked as Assets:Receivable:USD"), "{said}");
+}

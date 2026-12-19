@@ -327,7 +327,7 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             tags.extend(link.agreement.clone().map(|a| ("agreement", a)));
             tags.extend(link.partner.clone().map(|p| ("partner", p)));
         }
-        Kind::Bill(_, more) => {
+        Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) => {
             tags.push(("bill", String::new()));
             if !more.number.is_empty() {
                 tags.push(("number", more.number.clone()));
@@ -337,7 +337,7 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             }
             tags.extend(more.partner.clone().map(|p| ("partner", p)));
         }
-        Kind::Invoice { content, pdf } => {
+        Kind::Debt(Debt::Issued { content, pdf }) => {
             tags.push(("invoice", number.clone()));
             tags.extend(content.agreement.clone().map(|a| ("agreement", a)));
             tags.extend(partner.map(|p| ("partner", p)));
@@ -355,18 +355,20 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             let file = InvoiceFile { content, pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
-        Kind::CreditNote { of, note, pdf, .. } => {
+        Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {
             tags.push(("invoice", number.clone()));
             tags.push(("credits", of.to_string()));
             let file = CreditFile { note: note.clone(), pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
         Kind::Payment { of, .. } => tags.push(("pays", of.to_string())),
-        Kind::Reversal { of, number, .. } => {
+        Kind::Reversal { of, paper, .. } => {
             tags.push(("reverses", of.to_string()));
-            tags.extend(number.clone().map(|n| ("number", n)));
+            if let Some(Paper::Received(n)) = paper {
+                tags.push(("number", n.clone()));
+            }
         }
-        Kind::External(_, more) => {
+        Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. })) => {
             tags.push(("external-invoice", more.number.clone()));
             tags.extend(more.due.map(|d| ("due", d.to_string())));
             tags.extend(more.agreement.clone().map(|a| ("agreement", a)));
@@ -1306,21 +1308,20 @@ fn parse_block<'a>(
     let kind = match names[..] {
         _ if may(&["id", "bill"], &["number", "due", "partner"]) => {
             let due = tag("due").map(date).transpose()?;
-            Kind::Bill(postings, BillMore { number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from) })
+            Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from), agreement: None }))
         }
         ["id", "pays"] => Kind::Payment { of: id(tag("pays").unwrap())?, postings },
-        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, number: tag("number").map(String::from), postings: vec![] },
+        _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, paper: tag("number").map(|n| Paper::Received(n.into())), postings: vec![] },
         _ if may(&["id", "external-invoice"], &["due", "agreement", "partner"]) => {
-            let more = ExternalMore { number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) };
-            Kind::External(postings, more)
+            Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }))
         }
         _ if may(&["id", "invoice"], &["agreement", "partner"]) => {
             let file: InvoiceFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::Invoice { content: Box::new(file.content), pdf: file.pdf }
+            Kind::Debt(Debt::Issued { content: Box::new(file.content), pdf: file.pdf })
         }
         ["id", "invoice", "credits"] => {
             let file: CreditFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::CreditNote { of: id(tag("credits").unwrap())?, note: file.note, pdf: file.pdf, postings: vec![] }
+            Kind::Reversal { of: id(tag("credits").unwrap())?, postings: vec![], paper: Some(Paper::Issued { note: file.note, pdf: file.pdf }) }
         }
         _ if may(&["id"], &["agreement", "partner"]) => Kind::Plain(postings, Link { partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }),
         [] => return Err("an entry without an `; id:` line: abo writes an id, and what kind of entry it is, under every entry's date line".into()),

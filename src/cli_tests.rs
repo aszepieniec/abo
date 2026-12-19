@@ -633,7 +633,7 @@ fn what_abo_shows_is_the_models(#[strategy(vec(any::<Step>(), 1..20))] plan: Vec
     prop_assert_eq!(rows.len(), numbered.len());
     for (row, id) in rows.iter().zip(numbered) {
         prop_assert_eq!(row["number"].as_str().unwrap(), m.number_text(id).unwrap());
-        if let model::Kind::Invoice { content, .. } = &m.entries[id - 1].kind {
+        if let model::Kind::Debt(model::Debt::Issued { content, .. }) = &m.entries[id - 1].kind {
             let open: Decimal = row["open"]["quantity"].as_str().unwrap().parse().unwrap();
             prop_assert_eq!(open, m.open(id, &standing), "invoice {} in {}", id, content.commodity);
         }
@@ -1054,7 +1054,7 @@ fn record_all_clears_everything(#[strategy(plan())] plan: Vec<Step>) {
 fn a_document_filed_for_a_bill_names_it(#[strategy(plan())] plan: Vec<Step>, bill: proptest::sample::Index, #[strategy("%PDF-1.4\n[a-z0-9]{8,24}\n%%EOF")] bytes: String) {
     let (_parent, books, today) = after(&plan);
     let m = store::Store::open(&books).unwrap().books;
-    let bills: Vec<usize> = (1..=m.entries.len()).filter(|&d| matches!(m.entries[d - 1].kind, model::Kind::Bill(..))).collect();
+    let bills: Vec<usize> = (1..=m.entries.len()).filter(|&d| m.entries[d - 1].kind.owed(model::Side::ToPay)).collect();
     let Some(b) = mt::pick(&bill, &bills) else { return Ok(()) };
     let src = Dir::new();
     let path = src.0.join("bill.pdf");
@@ -1109,7 +1109,7 @@ fn refusals_in_words_name_their_rules(#[strategy(plan())] plan: Vec<Step>, next:
 /// the moment it was made.
 pub fn without_pdfs(mut m: Books) -> Books {
     for e in &mut m.entries {
-        if let model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. } = &mut std::sync::Arc::make_mut(e).kind {
+        if let model::Kind::Debt(model::Debt::Issued { pdf, .. }) | model::Kind::Reversal { paper: Some(model::Paper::Issued { pdf, .. }), .. } = &mut std::sync::Arc::make_mut(e).kind {
             pdf.clear();
         }
     }

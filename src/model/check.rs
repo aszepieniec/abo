@@ -264,7 +264,7 @@ fn numbers(m: &Books) -> Vec<Decimal> {
     let mut v = vec![];
     for e in &m.entries {
         match &e.kind {
-            Kind::Invoice { content, .. } => {
+            Kind::Debt(Debt::Issued { content, .. }) => {
                 for l in &content.lines {
                     v.extend([l.quantity, l.unit_price]);
                 }
@@ -294,11 +294,11 @@ fn numbers(m: &Books) -> Vec<Decimal> {
 fn dates(m: &Books) -> Vec<Date> {
     let mut v: Vec<Date> = m.entries.iter().filter(|e| !matches!(e.kind, Kind::Gone)).map(|e| e.date).collect();
     v.extend(m.entries.iter().filter_map(|e| match &e.kind {
-        Kind::Invoice { .. } => None,
-        k => k.terms()?.due,
+        Kind::Debt(Debt::Issued { .. }) => None,
+        k => k.debt()?.due(),
     }));
     for e in &m.entries {
-        if let Kind::Invoice { content, .. } = &e.kind {
+        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             v.push(content.due);
             v.extend(content.home.as_ref().map(|h| h.date));
             v.extend(content.period.iter().flat_map(|p| [p.from, p.to]));
@@ -394,7 +394,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         rates.push(rate);
     }
     for e in &m.entries {
-        if let Kind::Invoice { content, .. } = &e.kind {
+        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             if let InvoiceVat::Charged { rate } = content.vat {
                 rates.push(rate);
             }
@@ -407,7 +407,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     // What is owed is paid in amounts, so it is bounded as they are.
     let mut v = vec![];
     for (i, e) in m.entries.iter().enumerate() {
-        if let Kind::Invoice { content, .. } = &e.kind {
+        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             let big = |q: Decimal| q.abs() >= Decimal::from(BOUND);
             if m.checked_totals(content).is_none_or(|(net, _, total)| big(net) || big(total)) || m.checked_home_totals(content).is_none_or(|(net, vat)| big(net) || big(vat) || big(net + vat)) {
                 v.push(Violation { code: "I-K3", what: format!("invoice {}'s total is not below {BOUND} in magnitude", i + 1), of: Subject::Total(i + 1) });
@@ -505,7 +505,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     used.extend(m.prices.keys().map(|k| k.0.as_str()));
     used.insert(&m.config.company.currency);
     for e in &m.entries {
-        if let Kind::Invoice { content, .. } = &e.kind {
+        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             used.insert(&content.commodity);
             if let Some(h) = &content.home {
                 used.insert(&h.price.commodity);
@@ -581,7 +581,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
         // An invoice in another commodity is booked at its price in the
         // company's currency: its income and VAT are in it.
-        let invoiced = matches!(e.kind, Kind::Invoice { .. } | Kind::CreditNote { .. } | Kind::External(..));
+        let invoiced = matches!(e.kind, Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(Paper::Issued { .. }), .. } | Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. })));
         if let Some(p) = ps.iter().find(|p| invoiced && !matches!(class(&p.account), "Assets") && p.amount.commodity != *home) {
             no!(@of Subject::Entry(id), "I-E4", "{} posts {} {} to {}; an invoice's income and VAT are in the company currency, {home}", super::explain::name(m, id), p.amount.quantity, p.amount.commodity, p.account);
         }
@@ -610,8 +610,8 @@ pub fn check(m: &Books) -> Vec<Violation> {
         if let Some(of) = d.invoice() {
             let kind = m.entry(of).map(|e| &e.kind);
             let fits = match (&d.of, kind) {
-                (Some(Of::External(_)), Some(Kind::External(..))) => true,
-                (Some(Of::Reversal(_)), Some(Kind::Reversal { of: r, .. })) => matches!(m.entry(*r).map(|e| &e.kind), Some(Kind::External(..))),
+                (Some(Of::External(_)), Some(Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. })))) => true,
+                (Some(Of::Reversal(_)), Some(Kind::Reversal { of: r, .. })) => m.entry(*r).is_some_and(|e| e.kind.elsewhere().is_some()),
                 _ => false,
             };
             if !fits {
@@ -637,7 +637,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         }
     }
     for (i, e) in m.entries.iter().enumerate() {
-        if let Kind::Bill(_, more) = &e.kind {
+        if let Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) = &e.kind {
             if !text_ok(&more.number) || more.number.trim() != more.number || more.number.contains(',') {
                 no!(@of Subject::Entry(i + 1), "I-B3", "bill {}'s number of the supplier's is not one line, trimmed, without a comma or anything hidden", i + 1);
             }
@@ -645,7 +645,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
                 no!(@of Subject::Entry(i + 1), "I-B3", "bill {} is due before its own date", i + 1);
             }
         }
-        if matches!(e.kind, Kind::Bill(..)) && m.debt(i + 1).is_none() {
+        if e.kind.owed(Side::ToPay) && m.debt(i + 1).is_none() {
             no!(@of Subject::Entry(i + 1), "I-B2", "bill {} credits not exactly one liability", i + 1);
         }
     }
@@ -655,7 +655,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         match &e.kind {
-            Kind::Invoice { content: c, pdf } => {
+            Kind::Debt(Debt::Issued { content: c, pdf }) => {
                 let (_, vat, total) = m.totals(c);
                 let charged = matches!(c.vat, InvoiceVat::Charged { .. });
                 let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
@@ -688,8 +688,8 @@ pub fn check(m: &Books) -> Vec<Violation> {
                     no!(@of Subject::Entry(id), "I-I1", "invoice {id} {why}");
                 }
             }
-            Kind::CreditNote { of, note, pdf, .. } => {
-                if !matches!(m.entry(*of), Some(Entry { kind: Kind::Invoice { .. }, .. })) {
+            Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {
+                if !matches!(m.entry(*of), Some(Entry { kind: Kind::Debt(Debt::Issued { .. }), .. })) {
                     no!("I-I1", "credit note {id} is not of an invoice");
                 } else if !lines_ok(note) {
                     no!("I-I1", "credit note {id}'s note holds a hidden character");
@@ -715,18 +715,18 @@ pub fn check(m: &Books) -> Vec<Violation> {
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         let number = match &e.kind {
-            Kind::External(_, more) => {
+            Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. })) => {
                 if more.due.is_some_and(|d| d < e.date) {
                     no!(@of Subject::Entry(id), "I-I6", "{} is due before its own date", super::explain::name(m, id));
                 }
                 Some(&more.number)
             }
-            Kind::Reversal { of, number: Some(n), .. } => {
+            Kind::Reversal { of, paper: Some(Paper::Received(n)), .. } => {
                 match m.entry(*of).map(|e| &e.kind) {
-                    Some(Kind::External(_, more)) if fold(&more.number) == fold(n) => {
+                    Some(Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. }))) if fold(&more.number) == fold(n) => {
                         no!(@of Subject::Entry(id), "I-I6", "reversal {id}'s credit note prints the number of {}, which it reverses", super::explain::name(m, *of));
                     }
-                    Some(Kind::External(..)) => {}
+                    Some(Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. }))) => {}
                     _ => no!(@of Subject::Entry(id), "I-I6", "reversal {id} prints a credit note's number, and reverses no external invoice"),
                 }
                 Some(n)
@@ -737,15 +737,15 @@ pub fn check(m: &Books) -> Vec<Violation> {
             if n.is_empty() || !text_ok(n) || n.trim() != n || n.contains(',') {
                 no!(@of Subject::Entry(id), "I-I6", "entry {id}'s number is not one line, trimmed, not empty, without a comma or anything hidden");
             }
-            if standing[id] && matches!(e.kind, Kind::External(..)) {
+            if standing[id] && e.kind.elsewhere().is_some() {
                 if let Some(other) = printed.insert(fold(n), id) {
                     no!(@of Subject::Entry(id), "I-I6", "{} has the number {} has", super::explain::name(m, id), super::explain::name(m, other));
                 }
             }
         }
         let taken = match &e.kind {
-            Kind::External(..) if standing[id] => m.claims(id),
-            Kind::Reversal { .. } => m.claims(id),
+            Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. })) if standing[id] => m.claims(id),
+            Kind::Reversal { paper: Some(Paper::Received(_)), .. } => m.claims(id),
             _ => m.number(id),
         };
         if let Some(k) = taken {
@@ -794,7 +794,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         let id = i + 1;
         let own = match &e.kind {
             Kind::Payment { of, .. } => m.debt(*of),
-            Kind::Reversal { .. } | Kind::CreditNote { .. } | Kind::Gone => continue,
+            Kind::Reversal { .. } | Kind::Gone => continue,
             // Reversed, it moves nothing there with its reversal.
             Kind::Plain(..) if !standing[id] => continue,
             Kind::Plain(..) => None,
@@ -813,7 +813,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
         let id = i + 1;
         let target = |of| m.entry(of).map(|t| &t.kind);
         match &e.kind {
-            Kind::Reversal { of, .. } if matches!(target(*of), Some(Kind::Invoice { .. } | Kind::CreditNote { .. })) => {
+            Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } if matches!(target(*of), Some(Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(Paper::Issued { .. }), .. })) => {
                 no!("I-R1", "{id} reverts {of}: an invoice is credited, a credit note stands")
             }
             _ => {}
@@ -861,7 +861,7 @@ pub fn check(m: &Books) -> Vec<Violation> {
 
     // 4.11 Comments.
     for (id, c) in &m.comments {
-        if m.entry(c.of).is_none_or(|e| e.kind.terms().is_none()) {
+        if m.entry(c.of).is_none_or(|e| e.kind.debt().is_none()) {
             no!(@of Subject::Entry(c.of), "I-N1", "comment {id} is not on a bill or an invoice");
         }
         if c.text.trim().is_empty() || !lines_ok(&c.text) || c.text.contains(COLON) || c.text.chars().count() > COMMENT_MAX {
@@ -985,7 +985,7 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
         let Some(e) = m.entry(id) else { continue };
         let links = match &e.kind {
             Kind::Plain(_, link) => (link.partner.as_ref(), link.agreement.as_ref()),
-            k => k.terms().map_or((None, None), |t| (t.partner, t.agreement)),
+            k => k.debt().map_or((None, None), |d| (d.partner(), d.agreement())),
         };
         let named: Option<(&str, &str)> = match links {
             (Some(p), _) if !partner(p) => Some(("partner", p.as_str())),
@@ -1055,7 +1055,7 @@ pub(crate) fn partners_and_agreements(m: &Books, standing: &[bool], who: &dyn Fn
     // I-T4: an invoice under an agreement is to one of its parties, on
     // any day: the agreement's period limits none.
     for id in 1..standing.len() {
-        let Some(Terms { agreement: Some(a), partner: to, .. }) = m.entry(id).and_then(|e| e.kind.terms()) else { continue };
+        let Some((Some(a), to)) = m.entry(id).and_then(|e| e.kind.debt()).map(|d| (d.agreement(), d.partner())) else { continue };
         let Some(ag) = m.agreements.get(a) else { continue };
         match to {
             None => no!(@of Subject::Entry(id), "I-T4", "{} is issued under agreement {a}, and to no partner; it is to one of its parties", who(id)),

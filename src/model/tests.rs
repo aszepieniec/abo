@@ -416,7 +416,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             let versions: Vec<Of> = m.agreements.iter().flat_map(|(id, a)| (1..=a.versions.len() + 1).map(|n| Of::Version(id.clone(), n))).collect();
             let of = match version.and_then(|i| pick(&i, &versions)) {
                 Some(v) => Some(v),
-                None => bill.and_then(|i| pick(&i, &kind(|k| matches!(k, Kind::Bill(..) | Kind::Plain(..))))).map(Of::Entry),
+                None => bill.and_then(|i| pick(&i, &kind(|k| matches!(k, Kind::Debt(Debt::Received(Received { side: Side::ToPay, .. })) | Kind::Plain(..))))).map(Of::Entry),
             };
             Op::File { sha256, date: when.at(today), name, ext: "pdf".into(), of }
         }
@@ -451,7 +451,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             Op::Invoice { date: when.at(today), customer, commodity: usd(u).into(), lines, rate, reason, reference: String::new(), note: String::new(), pdf, more: InvoiceMore { to, ..Default::default() } }
         }
         Draw::Credit { invoice, pdf, when } => {
-            let invoice = pick(&invoice, &kind(|k| matches!(k, Kind::Invoice { .. }))).unwrap_or(1);
+            let invoice = pick(&invoice, &kind(|k| matches!(k, Kind::Debt(Debt::Issued { .. })))).unwrap_or(1);
             Op::Credit { invoice, date: when.at(today), note: "Wrong".into(), pdf }
         }
         Draw::Pay { debt, part, from_receivable, when } => {
@@ -1048,11 +1048,11 @@ fn vat_accounts_move_as_the_method_says(#[strategy(plan())] plan: Vec<Step>) {
         }
         let id = n.entries.len();
         let kind = &n.entries[id - 1].kind;
-        let by_hand = matches!(kind, Kind::Plain(..) | Kind::Reversal { .. } | Kind::CreditNote { .. });
+        let by_hand = matches!(kind, Kind::Plain(..) | Kind::Reversal { .. });
         let allowed = |a: &str| -> bool {
             match &m.config.vat {
-                Vat::Effective { input, .. } if a == input => by_hand || matches!(kind, Kind::Bill(..)),
-                Vat::Effective { output, .. } if a == output => by_hand || matches!(kind, Kind::Invoice { .. } | Kind::External(..)),
+                Vat::Effective { input, .. } if a == input => by_hand || matches!(kind, Kind::Debt(Debt::Received(Received { side: Side::ToPay, .. }))),
+                Vat::Effective { output, .. } if a == output => by_hand || matches!(kind, Kind::Debt(Debt::Issued { .. }) | Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. }))),
                 Vat::Flat { account, .. } if a == account => by_hand,
                 _ => true,
             }
@@ -1400,7 +1400,7 @@ fn invoice_numbers_run_without_gaps(#[strategy(plan())] plan: Vec<Step>) {
 fn invoices_post_what_they_say(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
         for (i, e) in n.entries.iter().enumerate() {
-            let Kind::Invoice { content: c, .. } = &e.kind else { continue };
+            let Kind::Debt(Debt::Issued { content: c, .. }) = &e.kind else { continue };
             let (net, vat, total) = n.totals(c);
             prop_assert_eq!(net + vat, total);
             let ps = n.postings(i + 1);
@@ -1549,7 +1549,7 @@ fn writing_off_settles(#[strategy(plan())] plan: Vec<Step>, debt: Index) {
 #[proptest]
 fn crediting_cancels(#[strategy(plan())] plan: Vec<Step>, invoice: Index) {
     let (m, today) = end(&plan);
-    let invoices: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| matches!(m.entries[i - 1].kind, Kind::Invoice { .. })).collect();
+    let invoices: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| m.entries[i - 1].kind.issued().is_some()).collect();
     let Some(i) = pick(&invoice, &invoices) else { return Ok(()) };
     let Ok(n) = apply(&m, &Op::Credit { invoice: i, date: today, note: "Wrong".into(), pdf: "0".repeat(64) }, today) else { return Ok(()) };
     let standing = n.standing();
@@ -1685,7 +1685,7 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
     let partner = m.partner_of(id).cloned();
     match &m.entries[id - 1].kind {
         Kind::Plain(_, link) => { t.extend(link.agreement.clone().map(|a| ("agreement", a))); t.extend(link.partner.clone().map(|p| ("partner", p))); }
-        Kind::Bill(_, more) => {
+        Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) => {
             t.push(("bill", String::new()));
             if !more.number.is_empty() {
                 t.push(("number", more.number.clone()));
@@ -1695,18 +1695,20 @@ fn tags(m: &Books, id: EntryId) -> BTreeSet<(String, String)> {
             }
             t.extend(more.partner.clone().map(|p| ("partner", p)));
         }
-        Kind::Invoice { content, .. } => {
+        Kind::Debt(Debt::Issued { content, .. }) => {
             t.push(("invoice", number));
             t.extend(content.agreement.clone().map(|a| ("agreement", a)));
             t.extend(partner.map(|p| ("partner", p)));
         }
-        Kind::CreditNote { of, .. } => t.extend([("invoice", number), ("credits", of.to_string())]),
+        Kind::Reversal { of, paper: Some(Paper::Issued { .. }), .. } => t.extend([("invoice", number), ("credits", of.to_string())]),
         Kind::Payment { of, .. } => t.push(("pays", of.to_string())),
-        Kind::Reversal { of, number, .. } => {
+        Kind::Reversal { of, paper, .. } => {
             t.push(("reverses", of.to_string()));
-            t.extend(number.clone().map(|n| ("number", n)));
+            if let Some(Paper::Received(n)) = paper {
+                t.push(("number", n.clone()));
+            }
         }
-        Kind::External(_, more) => {
+        Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. })) => {
             t.push(("external-invoice", more.number.clone()));
             t.extend(more.due.map(|d| ("due", d.to_string())));
             t.extend(more.agreement.clone().map(|a| ("agreement", a)));
@@ -1840,14 +1842,14 @@ fn hledger_catches_what_check_catches(#[strategy(plan())] plan: Vec<Step>, tampe
         }
         Tamper::Unbalance(i) => {
             let own: Vec<EntryId> = (1..=m.entries.len())
-                .filter(|&id| matches!(&m.entries[id - 1].kind, Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. } if ps[0].cost.is_none()))
+                .filter(|&id| matches!(&m.entries[id - 1].kind, Kind::Plain(ps, _) | Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings: ps, .. })) | Kind::Payment { postings: ps, .. } if ps[0].cost.is_none()))
                 .collect();
             let Some(id) = pick(&i, &own) else { return Ok(()) };
             let u = {
-                let (Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. }) = &m.entries[id - 1].kind else { unreachable!() };
+                let (Kind::Plain(ps, _) | Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings: ps, .. })) | Kind::Payment { postings: ps, .. }) = &m.entries[id - 1].kind else { unreachable!() };
                 unit(&m, &ps[0].amount.commodity)
             };
-            let (Kind::Plain(ps, _) | Kind::Bill(ps, _) | Kind::Payment { postings: ps, .. }) = &mut std::sync::Arc::make_mut(&mut m.entries[id - 1]).kind else { unreachable!() };
+            let (Kind::Plain(ps, _) | Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings: ps, .. })) | Kind::Payment { postings: ps, .. }) = &mut std::sync::Arc::make_mut(&mut m.entries[id - 1]).kind else { unreachable!() };
             ps[0].amount.quantity += u;
         }
         Tamper::Undeclare(i) => {
@@ -1896,7 +1898,7 @@ fn a_commodity_is_removable_iff_unused(#[strategy(plan())] plan: Vec<Step>, comm
         used.extend([of.clone(), p.commodity.clone()]);
     }
     for e in &m.entries {
-        if let Kind::Invoice { content, .. } = &e.kind {
+        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             used.insert(content.commodity.clone());
             if let Some(h) = &content.home {
                 used.insert(h.price.commodity.clone());
@@ -1952,7 +1954,7 @@ fn payments_are_reverted_first(#[strategy(plan())] plan: Vec<Step>, debt: Index)
     let paid: Vec<EntryId> = (1..=m.entries.len()).filter(|&d| standing[d] && m.debt(d).is_some() && !pays(d).is_empty() && !cleared(d) && !pays(d).into_iter().any(cleared)).collect();
     let Some(d) = pick(&debt, &paid) else { return Ok(()) };
     let cancel = match m.entries[d - 1].kind {
-        Kind::Invoice { .. } => Op::Credit { invoice: d, date: today, note: "Wrong".into(), pdf: "0".repeat(64) },
+        Kind::Debt(Debt::Issued { .. }) => Op::Credit { invoice: d, date: today, note: "Wrong".into(), pdf: "0".repeat(64) },
         _ => Op::Revert { entry: d, date: today, number: None, document: None },
     };
     let early = apply(&m, &cancel, today);
@@ -2088,7 +2090,7 @@ fn issuing_follows_the_configuration(#[strategy(plan())] plan: Vec<Step>, usd: b
         more: Default::default(),
     };
     let Ok(n) = apply(&m, &issue, today) else { return Ok(()) };
-    let Kind::Invoice { content: c, .. } = &n.entries.last().unwrap().kind else { unreachable!() };
+    let Kind::Debt(Debt::Issued { content: c, .. }) = &n.entries.last().unwrap().kind else { unreachable!() };
     let cfg = &m.config;
     prop_assert_eq!(&c.accounts.receivable, &super::ops::owed_on(&m, &cfg.invoice.receivable, &c.commodity));
     prop_assert_eq!(&c.accounts.income, &cfg.invoice.income);
@@ -2195,7 +2197,7 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     n.accounts = m.accounts.iter().map(|a| f(a)).collect();
     for e in &mut n.entries {
         match &mut std::sync::Arc::make_mut(e).kind {
-            Kind::Invoice { content, .. } => {
+            Kind::Debt(Debt::Issued { content, .. }) => {
                 let a = &mut content.accounts;
                 a.receivable = f(&a.receivable);
                 a.income = f(&a.income);
@@ -2314,7 +2316,7 @@ fn external_invoices_claim_numbers(#[strategy(plan())] plan: Vec<Step>) {
             let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
             let standing = m.standing();
             let taken = claimed(&more.number, date.year()).is_some_and(|k| (1..=m.entries.len()).any(|id| (m.number(id) == Some(k)) || (m.claims(id) == Some(k) && (standing[id] || matches!(m.entries[id - 1].kind, Kind::Reversal { .. })))));
-            let twice = (1..=m.entries.len()).any(|id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::External(_, x) if fold(&x.number) == fold(&more.number)));
+            let twice = (1..=m.entries.len()).any(|id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::Debt(Debt::Received(x @ Received { side: Side::ToCollect, .. })) if fold(&x.number) == fold(&more.number)));
             if taken || twice {
                 prop_assert!(outcome.as_ref().is_err_and(|v| v.iter().any(|v| matches!(v.code, "I-I7" | "I-I6" | "I-K3" | "I-D1"))), "{:?} claims a number taken: {:?}", more.number, outcome.as_ref().err());
             }
@@ -2636,7 +2638,7 @@ fn hledger_reads_these_characters() {
 fn an_invoice_is_booked_in_the_company_currency(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
         let home = &n.config.company.currency;
-        for id in (1..=n.entries.len()).filter(|&id| matches!(n.entries[id - 1].kind, Kind::Invoice { .. } | Kind::CreditNote { .. })) {
+        for id in (1..=n.entries.len()).filter(|&id| n.entries[id - 1].kind.numbered()) {
             for p in n.postings(id).iter().filter(|p| class(&p.account) != "Assets") {
                 prop_assert_eq!(&p.amount.commodity, home, "{:?}", p);
             }
@@ -2669,10 +2671,10 @@ fn statements_stay_whole(#[strategy(plan())] plan: Vec<Step>) {
 fn bills_alike_are_refused_unless_another(#[strategy(plan())] plan: Vec<Step>, bill: Index, #[strategy(0i64..30)] apart: i64) {
     let (m, today) = end(&plan);
     let standing = m.standing();
-    let bills: Vec<EntryId> = (1..=m.entries.len()).filter(|&b| standing[b] && matches!(m.entries[b - 1].kind, Kind::Bill(..))).collect();
+    let bills: Vec<EntryId> = (1..=m.entries.len()).filter(|&b| standing[b] && m.entries[b - 1].kind.owed(Side::ToPay)).collect();
     let Some(b) = pick(&bill, &bills) else { return Ok(()) };
     let e = &m.entries[b - 1];
-    let Kind::Bill(postings, _) = &e.kind else { unreachable!() };
+    let Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, .. })) = &e.kind else { unreachable!() };
     // Split otherwise among expenses, it owes the same: the same bill.
     let mut postings = postings.clone();
     postings.reverse();
@@ -2688,7 +2690,7 @@ fn bills_alike_are_refused_unless_another(#[strategy(plan())] plan: Vec<Step>, b
     prop_assert_eq!(n8(&once), alike, "{:?}", once.map(|_| ()));
     prop_assert!(!n8(&apply(&m, &twice(true), today)));
     // Under the bill's own number of the supplier's, the same whatever its date.
-    if let Kind::Bill(_, more) = &e.kind {
+    if let Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) = &e.kind {
         if !super::bill_number_key(&more.number).is_empty() {
             let numbered = Op::Bill { date, description: "Again".into(), postings: postings.clone(), document: None, again: false, more: BillMore { number: more.number.clone(), due: None, partner: None } };
             prop_assert!(n8(&apply(&m, &numbered, today)), "the same number {:?} and debt were not refused", more.number);
@@ -2757,9 +2759,9 @@ pub fn has_unwritable_date(text: &str) -> bool {
 /// they are a party to.
 fn names_partner(m: &Books, p: &str) -> bool {
     let entry = |id| match m.entry(id).map(|e| &e.kind) {
-        Some(Kind::Bill(_, more)) => more.partner.as_deref() == Some(p),
-        Some(Kind::Invoice { content, .. }) => content.to.as_deref() == Some(p),
-        Some(Kind::External(_, more)) => more.partner.as_deref() == Some(p),
+        Some(Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. }))) => more.partner.as_deref() == Some(p),
+        Some(Kind::Debt(Debt::Issued { content, .. })) => content.to.as_deref() == Some(p),
+        Some(Kind::Debt(Debt::Received(more @ Received { side: Side::ToCollect, .. }))) => more.partner.as_deref() == Some(p),
         _ => false,
     };
     (1..=m.entries.len()).any(entry) || m.agreements.values().any(|a| a.parties.iter().any(|x| x == p))
@@ -2928,7 +2930,7 @@ fn what_is_issued_keeps_its_version(#[strategy(plan())] plan: Vec<Step>) {
 fn partners_owe_what_their_debts_have_open(#[strategy(plan())] plan: Vec<Step>) {
     let m = last(&plan);
     let side = |bills: bool| -> BTreeSet<Account> {
-        (1..=m.entries.len()).filter(|&d| matches!(m.entries[d - 1].kind, Kind::Bill(..)) == bills).filter_map(|d| m.debt(d)).map(|d| d.account).collect()
+        (1..=m.entries.len()).filter(|&d| m.entries[d - 1].kind.owed(Side::ToPay) == bills).filter_map(|d| m.debt(d)).map(|d| d.account).collect()
     };
     let (payable, receivable) = (side(true), side(false));
     for p in m.partners.keys() {

@@ -82,17 +82,17 @@ pub struct ItemOut {
 /// What the template of invoice or credit note `id` reads, and whether it
 /// is a credit note.
 fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
-    use crate::model::{InvoiceVat, Kind};
+    use crate::model::{Debt, InvoiceVat, Kind, Paper};
     let e = m.entry(id).with_context(|| format!("there is no entry {id}"))?;
     let number = m.number_text(id).with_context(|| format!("entry {id} is not an invoice or a credit note"))?;
     let (invoice, note) = match &e.kind {
-        Kind::Invoice { content, .. } => (id, content.note.clone()),
-        Kind::CreditNote { of, note, .. } => (*of, note.clone()),
+        Kind::Debt(Debt::Issued { content, .. }) => (id, content.note.clone()),
+        Kind::Reversal { of, paper: Some(Paper::Issued { note, .. }), .. } => (*of, note.clone()),
         _ => bail!("entry {id} is not an invoice or a credit note"),
     };
     let credit = invoice != id;
     let inv = m.entry(invoice).context("the invoice is not there")?;
-    let Kind::Invoice { content: c, .. } = &inv.kind else { bail!("entry {invoice} is not an invoice") };
+    let Kind::Debt(Debt::Issued { content: c, .. }) = &inv.kind else { bail!("entry {invoice} is not an invoice") };
     let places = m.places(&c.commodity);
     let sign = if credit { -Decimal::ONE } else { Decimal::ONE };
     let cur = c.commodity.as_str();

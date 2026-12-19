@@ -238,8 +238,8 @@ impl Books {
     pub fn debt_of(&self, mut id: EntryId) -> Option<EntryId> {
         loop {
             match self.entry(id)?.kind {
-                ref k if k.terms().is_some() => return Some(id),
-                Kind::Payment { of, .. } | Kind::CreditNote { of, .. } => return Some(of),
+                Kind::Debt(_) => return Some(id),
+                Kind::Payment { of, .. } => return Some(of),
                 Kind::Reversal { of, .. } if of < id => id = of,
                 _ => return None,
             }
@@ -317,7 +317,7 @@ impl Books {
         let (day, home) = (e.date, self.config.company.currency.clone());
         let back = e.kind.reverses().filter(|of| *of < id);
         let on = On { id, day, undoes: e.kind.names(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
-        let issued = matches!(e.kind, Kind::Invoice { .. });
+        let issued = e.kind.issued().is_some();
         let mut ps = self.postings(id);
         if back.is_none() && rest.is_none() && !kept && !Books::balances_typed(&ps) {
             return false;

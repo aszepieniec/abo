@@ -72,13 +72,13 @@ pub fn open_debts(b: &Model, bills: bool) -> (Bag, Bag) {
     let today = crate::store::today().ok();
     let (mut open, mut overdue) = (Bag::new(), Bag::new());
     for id in 1..=b.entries.len() {
-        let Some(terms) = b.entries[id - 1].kind.terms().filter(|t| t.to_pay == bills) else { continue };
+        let Some(d) = b.entries[id - 1].kind.debt().filter(|d| (d.side() == model::Side::ToPay) == bills) else { continue };
         let (Some(debt), left) = (b.debt(id), b.open(id, &standing)) else { continue };
         if left.is_zero() {
             continue;
         }
         *open.entry(debt.owed.commodity.clone()).or_default() += left;
-        if terms.due.zip(today).is_some_and(|(d, t)| d < t) {
+        if d.due().zip(today).is_some_and(|(d, t)| d < t) {
             *overdue.entry(debt.owed.commodity).or_default() += left;
         }
     }

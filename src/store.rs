@@ -775,7 +775,7 @@ impl Store {
             return Err(refused_for(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone", last.name, last.email), instead(&["undo"])));
         }
         // An invoice issued is cancelled, whatever else holds the undo up.
-        let issued = self.books.number_text(self.books.entries.len()).filter(|_| matches!(self.books.entries.last().map(|e| &e.kind), Some(model::Kind::Invoice { .. })));
+        let issued = self.books.number_text(self.books.entries.len()).filter(|_| self.books.entries.last().is_some_and(|e| e.kind.issued().is_some()));
         let after = self.log.before.as_ref().map(|b| model::undo(&self.books, b)).transpose().map_err(|why| refused_for(why, issued.map_or(model::Subject::None, |n| instead(&["credit", &n]))))?;
         // Of these books as they were, where it was made before: made, it
         // was not refused.
@@ -853,7 +853,7 @@ impl Store {
 fn hashed(log: &str, m: &Books) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = m.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
     for id in 1..=m.entries.len() {
-        if let (Some(n), model::Kind::Invoice { pdf, .. } | model::Kind::CreditNote { pdf, .. }) = (m.number_text(id), &m.entries[id - 1].kind) {
+        if let (Some(n), model::Kind::Debt(model::Debt::Issued { pdf, .. }) | model::Kind::Reversal { paper: Some(model::Paper::Issued { pdf, .. }), .. }) = (m.number_text(id), &m.entries[id - 1].kind) {
             v.push((model::invoice_path(&n, "pdf"), pdf.clone()));
         }
     }

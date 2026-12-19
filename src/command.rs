@@ -255,7 +255,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             a = vec![s("comment")];
             match m.entry(*of).map(|e| &e.kind) {
                 // By --number where that names it, as `named` says.
-                Some(model::Kind::External(_, more)) if crate::input::external(m, &more.number).ok() == Some(*of) => a.extend([flag("number", &more.number), s("--")]),
+                Some(k) if k.elsewhere().is_some_and(|r| crate::input::external(m, &r.number).ok() == Some(*of)) => a.extend([flag("number", &k.printed().unwrap_or_default()), s("--")]),
                 _ => a.extend([s("--"), debt(m, *of)]),
             }
             a.push(text.clone());
@@ -405,7 +405,7 @@ fn debt(m: &Books, id: model::EntryId) -> String {
 /// reverted say; any other after `--`, by its id.
 fn named(m: &Books, id: model::EntryId) -> Vec<String> {
     match m.entry(id).map(|e| &e.kind) {
-        Some(model::Kind::External(_, more)) if crate::input::external(m, &more.number).ok() == Some(id) => vec![format!("--number={}", more.number)],
+        Some(k) if k.elsewhere().is_some_and(|r| crate::input::external(m, &r.number).ok() == Some(id)) => vec![format!("--number={}", k.printed().unwrap_or_default())],
         _ => vec!["--".into(), debt(m, id)],
     }
 }
@@ -413,10 +413,9 @@ fn named(m: &Books, id: model::EntryId) -> Vec<String> {
 /// A debt or an entry as a person names it.
 fn name(m: &Books, id: model::EntryId) -> String {
     match &m.entry(id).map(|e| &e.kind) {
-        Some(model::Kind::Invoice { .. }) => format!("invoice {}", debt(m, id)),
-        Some(model::Kind::CreditNote { .. }) => format!("credit note {}", debt(m, id)),
-        Some(model::Kind::External(_, more)) => format!("invoice {}", more.number),
-        Some(model::Kind::Bill(..)) => format!("bill {id}"),
+        Some(model::Kind::Debt(d)) if d.side() == model::Side::ToPay => format!("bill {id}"),
+        Some(model::Kind::Debt(_)) => format!("invoice {}", m.number_text(id).unwrap_or_default()),
+        Some(model::Kind::Reversal { paper: Some(model::Paper::Issued { .. }), .. }) => format!("credit note {}", debt(m, id)),
         _ => format!("entry {id}"),
     }
 }

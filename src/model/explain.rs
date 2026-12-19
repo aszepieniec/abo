@@ -14,10 +14,12 @@ use super::answer::{self, hidden};
 /// a bill by its id and description, anything else by its id.
 pub fn name(m: &Books, id: EntryId) -> String {
     match m.entry(id).map(|e| &e.kind) {
-        Some(Kind::Invoice { .. }) => format!("invoice {}", m.number_text(id).unwrap_or_default()),
-        Some(Kind::CreditNote { .. }) => format!("credit note {}", m.number_text(id).unwrap_or_default()),
-        Some(Kind::External(_, more)) => format!("invoice {} (written elsewhere, entry {id})", more.number),
-        Some(Kind::Bill(..)) => format!("bill {id} ({})", m.entries[id - 1].description),
+        Some(Kind::Debt(Debt::Issued { .. })) => format!("invoice {}", m.number_text(id).unwrap_or_default()),
+        Some(Kind::Debt(Debt::Received(r))) => match r.side {
+            Side::ToPay => format!("bill {id} ({})", m.entries[id - 1].description),
+            Side::ToCollect => format!("invoice {} (written elsewhere, entry {id})", r.number),
+        },
+        Some(Kind::Reversal { paper: Some(Paper::Issued { .. }), .. }) => format!("credit note {}", m.number_text(id).unwrap_or_default()),
         Some(_) => format!("entry {id}"),
         None => format!("no entry has the id {id}"),
     }
@@ -55,7 +57,7 @@ pub(crate) fn shown(s: &str) -> String {
 /// Why `id`, which does not stand, does not: what cancelled or reverted it.
 pub(crate) fn gone(m: &Books, id: EntryId) -> String {
     match (m.reversed_by(id, &m.standing()), &m.entries[id - 1].kind) {
-        (Some(r), Kind::Invoice { .. }) => format!("{} is cancelled by {}", name(m, id), name(m, r)),
+        (Some(r), Kind::Debt(Debt::Issued { .. })) => format!("{} is cancelled by {}", name(m, id), name(m, r)),
         (Some(r), _) => format!("{} is reverted by {}", name(m, id), name(m, r)),
         (None, _) => format!("{} does not stand", name(m, id)),
     }
@@ -64,8 +66,8 @@ pub(crate) fn gone(m: &Books, id: EntryId) -> String {
 /// What `kind` is called in a sentence about what pays or reverts it.
 fn called(m: &Books, id: EntryId) -> &'static str {
     match m.entry(id).map(|e| &e.kind) {
-        Some(Kind::Invoice { .. }) => "invoice",
-        Some(Kind::Bill(..)) => "bill",
+        Some(Kind::Debt(d)) if d.side() == Side::ToPay => "bill",
+        Some(Kind::Debt(_)) => "invoice",
         _ => "entry",
     }
 }
@@ -104,7 +106,7 @@ fn uses_commodity(m: &Books, c: &str) -> Vec<String> {
         v.push("entries post amounts in it".to_string());
     }
     if m.entries.iter().any(|e| match &e.kind {
-        Kind::Invoice { content, .. } => content.commodity == c || content.home.as_ref().is_some_and(|h| h.price.commodity == c),
+        Kind::Debt(Debt::Issued { content, .. }) => content.commodity == c || content.home.as_ref().is_some_and(|h| h.price.commodity == c),
         _ => false,
     }) {
         v.push("an invoice is in it".to_string());
@@ -216,7 +218,7 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
     let pay = matches!(op, Op::Pay { .. } | Op::WriteOff { .. });
     let paid_nothing = matches!(op, Op::Pay { amount, .. } if *amount <= Decimal::ZERO);
     // Crediting what is no invoice: all else follows from that.
-    let no_invoice = matches!(op, Op::Credit { invoice, .. } if !matches!(m.entry(*invoice).map(|e| &e.kind), Some(Kind::Invoice { .. }))) && has("I-I1");
+    let no_invoice = matches!(op, Op::Credit { invoice, .. } if !m.entry(*invoice).is_some_and(|e| e.kind.issued().is_some())) && has("I-I1");
     let removal = matches!(op, Op::AccountRemove(_) | Op::CommodityRemove(_)) && has("I-A1");
     let mut codes: Vec<&'static str> = vec![];
     for x in &new {
@@ -286,7 +288,7 @@ pub fn explain(m: &Books, op: &Op, n: &Books, v: Vec<Violation>) -> Vec<Violatio
         let of: Vec<Subject> = match (code, op) {
             // An invoice is cancelled by a credit note; a bill paid when it
             // came needs a payable set.
-            ("I-R1", Op::Revert { entry, .. }) if matches!(m.entry(*entry).map(|e| &e.kind), Some(Kind::Invoice { .. })) => {
+            ("I-R1", Op::Revert { entry, .. }) if m.entry(*entry).is_some_and(|e| e.kind.issued().is_some()) => {
                 vec![Subject::Do(vec![words(&["credit", &m.number_text(*entry).unwrap_or_default()])]); said.len()]
             }
             ("I-B2", Op::Bill { .. }) if m.payable().is_none() => vec![payable_set(m); said.len()],
@@ -477,9 +479,9 @@ fn of_this(m: &Books, n: &Books, what: &str) -> String {
     let next = m.entries.len() + 1;
     let Some(e) = n.entries.get(next - 1).filter(|_| n.entries.len() > m.entries.len()) else { return what.to_string() };
     let this = match e.kind {
-        Kind::Invoice { .. } | Kind::External(..) => "this invoice",
-        Kind::CreditNote { .. } => "this credit note",
-        Kind::Bill(..) => "this bill",
+        Kind::Debt(ref d) if d.side() == Side::ToPay => "this bill",
+        Kind::Debt(_) => "this invoice",
+        Kind::Reversal { paper: Some(Paper::Issued { .. }), .. } => "this credit note",
         Kind::Reversal { .. } => "this reversal",
         _ => "this entry",
     };
@@ -495,7 +497,7 @@ fn of_this(m: &Books, n: &Books, what: &str) -> String {
 /// is of.
 fn invoice_problem(m: &Books, n: &Books, op: &Op) -> Option<(String, Subject)> {
     let Op::Invoice { date, .. } = op else { return None };
-    let Some(Kind::Invoice { content: c, pdf }) = n.entries.get(m.entries.len()).map(|e| &e.kind) else { return None };
+    let Some(Kind::Debt(Debt::Issued { content: c, pdf })) = n.entries.get(m.entries.len()).map(|e| &e.kind) else { return None };
     let (_, vat, total) = n.totals(c);
     let exempt = match &c.vat {
         InvoiceVat::Exempt { reason } => Some(reason.as_str()),
@@ -816,7 +818,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             Op::Comment { of, text } => {
                 let mut v = vec![];
                 match m.entry(*of).map(|e| &e.kind) {
-                    Some(k) if k.terms().is_some() => {}
+                    Some(Kind::Debt(_)) => {}
                     Some(_) => v.push(format!("{} is neither a bill nor an invoice: a comment goes on one", name(m, *of))),
                     None => v.push(format!("no entry has the id {of}")),
                 }
@@ -846,12 +848,12 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             let mut v = vec![];
             if code == "I-I6" {
                 match op {
-                    Op::Revert { entry, .. } if !matches!(m.entry(*entry).map(|e| &e.kind), Some(Kind::External(..))) => v.push(format!("{} was not written elsewhere: only an invoice written elsewhere is corrected by a credit note with a number of its own", name(m, *entry))),
+                    Op::Revert { entry, .. } if !m.entry(*entry).is_some_and(|e| e.kind.elsewhere().is_some()) => v.push(format!("{} was not written elsewhere: only an invoice written elsewhere is corrected by a credit note with a number of its own", name(m, *entry))),
                     _ if number.is_empty() || !text_ok(number) || number.contains(',') => v.push(format!("the number {} is empty, or holds a comma or a hidden character, where hledger would end it", shown(number))),
                     Op::External { more, .. } if more.due.is_some_and(|d| d < date) => v.push(format!("it would be due on {}, before its own date, {date}", more.due.unwrap_or(date))),
                     _ => {}
                 }
-                if let (Op::External { .. }, Some(other)) = (op, (1..=m.entries.len()).find(|&id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::External(_, x) if fold(&x.number) == fold(number)))) {
+                if let (Op::External { .. }, Some(other)) = (op, (1..=m.entries.len()).find(|&id| standing[id] && matches!(&m.entries[id - 1].kind, Kind::Debt(Debt::Received(x @ Received { side: Side::ToCollect, .. })) if fold(&x.number) == fold(number)))) {
                     v.push(format!("{} is numbered so already", name(m, other)));
                 }
             } else if let Some((y, k)) = claimed(number, date.year()) {
@@ -993,9 +995,9 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             }
         }
         "I-I1" => match (op, new_kind) {
-            (Op::Invoice { .. }, Some(Kind::Invoice { .. })) => invoice_problem(m, n, op).map(|(said, _)| said).into_iter().collect(),
-            (Op::Credit { invoice, .. }, Some(Kind::CreditNote { note, pdf, .. })) => {
-                vec![if !matches!(m.entry(*invoice), Some(Entry { kind: Kind::Invoice { .. }, .. })) {
+            (Op::Invoice { .. }, Some(Kind::Debt(Debt::Issued { .. }))) => invoice_problem(m, n, op).map(|(said, _)| said).into_iter().collect(),
+            (Op::Credit { invoice, .. }, Some(Kind::Reversal { paper: Some(Paper::Issued { note, pdf }), .. })) => {
+                vec![if !matches!(m.entry(*invoice), Some(Entry { kind: Kind::Debt(Debt::Issued { .. }), .. })) {
                     format!("{} is not an invoice", name(m, *invoice))
                 } else if !lines_ok(note) {
                     "the note holds a hidden character".into()
@@ -1071,13 +1073,13 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             if let Op::Revert { entry, .. } = op {
                 match m.entry(*entry).map(|e| &e.kind) {
                     // Cancelled already, it is said below by what cancels it.
-                    Some(Kind::Invoice { .. }) if !m.standing()[*entry] => {}
-                    Some(Kind::Invoice { .. }) => {
+                    Some(Kind::Debt(Debt::Issued { .. })) if !m.standing()[*entry] => {}
+                    Some(Kind::Debt(Debt::Issued { .. })) => {
                         // Paid, it is not credited yet either: what is to be
                         // reverted first is said below (I-R3).
                         v.push(format!("{} cannot be reverted: an invoice is cancelled by a credit note", name(m, *entry)))
                     }
-                    Some(Kind::CreditNote { .. }) => v.push(format!("{} cannot be reverted: a credit note stands", name(m, *entry))),
+                    Some(Kind::Reversal { paper: Some(Paper::Issued { .. }), .. }) => v.push(format!("{} cannot be reverted: a credit note stands", name(m, *entry))),
                     _ => {}
                 }
             }
@@ -1091,7 +1093,7 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
                 if by.len() < 2 {
                     continue;
                 }
-                let verb = if matches!(m.entries[t - 1].kind, Kind::Invoice { .. }) { "cancelled" } else { "reverted" };
+                let verb = if m.entries[t - 1].kind.issued().is_some() { "cancelled" } else { "reverted" };
                 match m.reversed_by(t, &m.standing()) {
                     Some(r) if target == Some(t) => v.push(format!("{} is already {verb} by {}", name(m, t), name(m, r))),
                     _ => v.push(format!("{} would be {verb} by both {}", name(m, t), and(&by.iter().filter(|&&r| r < next).map(|&r| name(m, r)).collect::<Vec<_>>()))),
@@ -1274,8 +1276,8 @@ fn say(m: &Books, n: &Books, op: &Op, code: &str, these: &[&Violation]) -> Vec<S
             // As `check` says them, the entry being added called by its kind.
             let this = |id: EntryId| match n.entry(id).map(|e| &e.kind) {
                 _ if id < next || !added => name(m, id),
-                k => match k.and_then(Kind::terms) {
-                    Some(t) if t.to_pay => "this bill".into(),
+                k => match k.and_then(Kind::debt) {
+                    Some(d) if d.side() == Side::ToPay => "this bill".into(),
                     Some(_) => "this invoice".into(),
                     None => "this entry".into(),
                 },
@@ -1293,7 +1295,7 @@ fn naming_partner(m: &Books, p: &str) -> Vec<String> {
     let mut v: Vec<String> = (1..=m.entries.len())
         .filter(|&id| match m.entry(id).map(|e| &e.kind) {
             Some(Kind::Plain(_, link)) => link.partner.as_deref() == Some(p),
-            k => k.and_then(Kind::terms).is_some_and(|t| t.partner.is_some_and(|x| x == p)),
+            k => k.and_then(Kind::debt).is_some_and(|d| d.partner().is_some_and(|x| x == p)),
         })
         .map(|id| name(m, id))
         .collect();

@@ -235,7 +235,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             Some(d) if d.entry().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
             Some(d) => {
                 let of = d.entry().unwrap_or_default();
-                let what = if matches!(m.entry(of).map(|e| &e.kind), Some(Kind::Bill(..))) { "bill" } else { "entry" };
+                let what = if m.entry(of).is_some_and(|e| e.kind.owed(Side::ToPay)) { "bill" } else { "entry" };
                 return Err(No::from(format!("{} is the document of {}; revert the {what} first", d.path(&sha256), name(m, of))));
             }
             None => return Err(No { what: "no document is filed with this hash".into(), of: Subject::Unfiled }),
@@ -254,7 +254,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     p.account = suffixed_on(m, &p.account, &p.amount.commodity, Some(date));
                 }
             }
-            n.entries.push(entry(date, description, Kind::Bill(postings, more)).into());
+            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: more.number, due: more.due, partner: more.partner, agreement: None }))).into());
             if let Some(h) = document {
                 booked_with(m, &mut n, &h, date, "bill")?;
             }
@@ -320,7 +320,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
             let content = Content { to: more.to, agreement: more.agreement, period: more.period, customer, customer_tax_id: more.customer_tax_id, commodity, home, lines, vat, due, pay_to, reference, note, accounts };
-            n.entries.push(entry(date, String::new(), Kind::Invoice { content: Box::new(content), pdf }).into());
+            n.entries.push(entry(date, String::new(), Kind::Debt(Debt::Issued { content: Box::new(content), pdf })).into());
             // The number first: a name may begin with what the date line
             // reads as a status or a code, `*` or `(`; and `;` would begin a
             // comment. The name itself is kept as given, in the content.
@@ -336,7 +336,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     n.accounts.insert(p.account.clone());
                 }
             }
-            n.entries.push(entry(date, String::new(), Kind::CreditNote { of: invoice, note, pdf, postings }).into());
+            n.entries.push(entry(date, String::new(), Kind::Reversal { of: invoice, postings, paper: Some(Paper::Issued { note, pdf }) }).into());
             std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
         }
         Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?.into()),
@@ -356,7 +356,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     suffixed_on(m, &p.account, &p.amount.commodity, Some(date))
                 };
             }
-            n.entries.push(entry(date, description, Kind::External(postings, more)).into());
+            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: more.number, due: more.due, partner: more.partner, agreement: more.agreement }))).into());
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
         Op::WriteOff { debt, date, to, amount, credit, document } => {
@@ -387,7 +387,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
         }
         Op::Revert { entry: id, date, number, document } => {
-            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, number: number.map(|t| t.trim().to_string()), postings: m.postings(id).iter().map(Posting::negated).collect() }).into());
+            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, paper: number.map(|t| Paper::Received(t.trim().to_string())), postings: m.postings(id).iter().map(Posting::negated).collect() }).into());
             filed_with(m, &mut n, document, date, Of::Reversal(next))?;
         }
         Op::Record { account, commodity, date, balance, clears } => {
@@ -738,8 +738,8 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
     for id in before.entries.len() + 1..=after.entries.len() {
         let number = after.number_text(id).unwrap_or_default();
         match after.entry(id).map(|e| &e.kind) {
-            Some(Kind::Invoice { .. }) => return Err(format!("the last change issued invoice {number}, which may be with the customer already; an issued invoice is not taken back, but cancelled by a credit note")),
-            Some(Kind::CreditNote { .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again")),
+            Some(Kind::Debt(Debt::Issued { .. })) => return Err(format!("the last change issued invoice {number}, which may be with the customer already; an issued invoice is not taken back, but cancelled by a credit note")),
+            Some(Kind::Reversal { paper: Some(Paper::Issued { .. }), .. }) => return Err(format!("the last change issued credit note {number}, which may be with the customer already; it is not taken back: issue the invoice again")),
             _ => {}
         }
     }
@@ -1195,7 +1195,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if let Some(e) = added.filter(|_| !matches!(op, Op::AccountMove { .. })) {
         let id = n.entries.len();
         let follows: Box<dyn Fn(&Posting) -> bool> = match &e.kind {
-            Kind::Reversal { .. } | Kind::CreditNote { .. } => Box::new(|_| true),
+            Kind::Reversal { .. } => Box::new(|_| true),
             Kind::Payment { of, .. } => {
                 let own = n.debt(*of).map(|d| d.account);
                 Box::new(move |p: &Posting| own.as_deref() == Some(p.account.as_str()))
@@ -1311,7 +1311,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         if *credit && exchange(m, to) {
             no!("N3", "{to} is where exchange gains and losses are booked, and a credit takes a price down at what the debt was booked at, realising none: credit it to the income or the expense the debt was booked to");
         }
-        let invoice = m.entry(*debt).and_then(|e| e.kind.terms()).is_some_and(|t| !t.to_pay);
+        let invoice = m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToCollect));
         if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !w.contains(&class(to))) {
             match want {
                 ["Expenses"] if class(to) == "Income" => no!("N4", "{to} is income; what a customer never pays is written off to an expense, and a price reduced, a credit, is written off with --credit, to income"),
@@ -1321,7 +1321,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             }
         }
         // Against an expense, only the one the bill was booked to: what it takes back.
-        if m.entry(*debt).is_some_and(|e| matches!(e.kind, Kind::Bill(..)) && class(to) == "Expenses") && !m.postings(*debt).iter().any(|p| p.account == *to || m.base_of(&p.account) == to.as_str()) {
+        if m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToPay) && class(to) == "Expenses") && !m.postings(*debt).iter().any(|p| p.account == *to || m.base_of(&p.account) == to.as_str()) {
             let booked: Vec<String> = m.postings(*debt).into_iter().map(|p| p.account).filter(|a| class(a) == "Expenses").collect();
             no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
         }
@@ -1519,25 +1519,25 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let again: Vec<EntryId> = if matches!(op, Op::Revert { .. }) { (1..=m.entries.len()).filter(|&id| !standing[id] && stands[id]).collect() } else { vec![] };
     let booked = match op {
         Op::Bill { again, .. } if added.is_some() => vec![(n.entries.len(), *again)],
-        _ => again.iter().filter(|&&id| matches!(m.entries[id - 1].kind, Kind::Bill(..))).map(|&id| (id, true)).collect(),
+        _ => again.iter().filter(|&&id| m.entries[id - 1].kind.owed(Side::ToPay)).map(|&id| (id, true)).collect(),
     };
     for (id, again) in booked {
         let (Some(new), e) = (n.debt(id), &n.entries[id - 1]) else { continue };
         let near = |d: Date| (d - e.date).get_days().abs() <= BILL_WEEK;
         let (number, partner) = match &e.kind {
-            Kind::Bill(_, more) => (more.number.as_str(), more.partner.as_ref()),
+            Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) => (more.number.as_str(), more.partner.as_ref()),
             _ => ("", None),
         };
         // Bills of two partners: their numbers say nothing of each other.
         let number_key = bill_number_key(number);
-        let same_number = |k: &Kind| matches!(k, Kind::Bill(_, more) if !number_key.is_empty() && bill_number_key(&more.number) == number_key && !matches!((partner, &more.partner), (Some(a), Some(b)) if a != b));
-        let owes_same = |id: EntryId| standing[id] && matches!(m.entries[id - 1].kind, Kind::Bill(..)) && m.debt(id).as_ref() == Some(&new);
+        let same_number = |k: &Kind| matches!(k, Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) if !number_key.is_empty() && bill_number_key(&more.number) == number_key && !matches!((partner, &more.partner), (Some(a), Some(b)) if a != b));
+        let owes_same = |id: EntryId| standing[id] && m.entries[id - 1].kind.owed(Side::ToPay) && m.debt(id).as_ref() == Some(&new);
         // Of one partner, under one number of theirs, whatever either owes.
-        let same_partner = |id: EntryId| partner.is_some() && standing[id] && matches!(&m.entries[id - 1].kind, Kind::Bill(_, more) if more.partner.as_ref() == partner);
+        let same_partner = |id: EntryId| partner.is_some() && standing[id] && matches!(&m.entries[id - 1].kind, Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) if more.partner.as_ref() == partner);
         let q = super::padded(new.owed.quantity, m.places(&new.owed.commodity));
         // The standing bill's number as it holds it, which `abo bills` shows.
         let theirs = |id: EntryId| match &m.entries[id - 1].kind {
-            Kind::Bill(_, more) => more.number.clone(),
+            Kind::Debt(Debt::Received(more @ Received { side: Side::ToPay, .. })) => more.number.clone(),
             _ => number.to_string(),
         };
         if let Some(id) = (1..=m.entries.len()).find(|&id| same_partner(id) && same_number(&m.entries[id - 1].kind)) {

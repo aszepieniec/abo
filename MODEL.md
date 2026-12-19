@@ -345,56 +345,65 @@ What follows, with no rule of its own:
 
 ### 2.4 Kinds
 
-What an entry *is* is its kind. Every kind but an invoice, whose postings
-follow from what it says, holds its postings as they were settled (§2.3).
+What an entry *is* is its kind. Every kind but an invoice abo issued, whose
+postings follow from what it says, holds its postings as they were settled
+(§2.3).
 
 ```rust
 enum Kind {
-    /// Booked by hand: anything that balances. Whom and what it is
-    /// about, if said: a salary, a rent, a payment without a bill.
-    Plain(Vec<Posting>, Link),
-    /// A supplier's bill. A debt. What the supplier says of it besides.
-    Bill(Vec<Posting>, BillMore),
-    /// An invoice abo issued: what it says, and its PDF's hash (a check).
-    /// A debt.
-    Invoice { content: Content, pdf: Hash },
-    /// Cancels invoice `of` in full. Numbered in the invoices' series.
-    CreditNote { of: EntryId, note: Text, pdf: Hash, postings: Vec<Posting> },
-    /// Something taken off debt `of`, a `Bill`, `Invoice` or `External`
-    /// entry: money paid, or the rest written off to an account for it.
-    Payment { of: EntryId, postings: Vec<Posting> },
-    /// The opposite of `of`. Of an external invoice, the credit note that
-    /// corrects it, by the number that note prints, if it has one.
-    Reversal { of: EntryId, number: Option<Text>, postings: Vec<Posting> },
-    /// An invoice the company wrote and issued without abo. A debt.
-    External(Vec<Posting>, ExternalMore),
+    Plain(Vec<Posting>, Link),                 // booked by hand: anything that balances
+    Debt(Debt),
+    Payment { of: EntryId, postings: Vec<Posting> },   // taken off debt `of`
+    Reversal { of: EntryId, postings: Vec<Posting>, paper: Option<Paper> },
+    Gone,                                      // a gap (§2.3)
 }
 
-struct ExternalMore {
-    number:    Text,          // as its PDF prints it: not empty
+enum Debt {
+    Issued { content: Content, pdf: Hash },    // by abo; its PDF's hash is a check
+    Received(Received),                        // written elsewhere, booked as it says
+}
+
+struct Received {
+    side:      Side,          // ToPay or ToCollect
+    postings:  Vec<Posting>,
+    number:    Text,          // as printed; empty on a bill that gives none
     due:       Option<Date>,  // on or after its date
-    partner:   Option<Id>,    // whom it is to (§2.9)
+    partner:   Option<Id>,    // who sent it, or whom it is to (§2.9)
     agreement: Option<Id>,    // what it is issued under, if any (§2.9)
 }
+
+enum Paper {                                   // the credit note a reversal is
+    Issued { note: Text, pdf: Hash },          // by abo, numbered in the invoices' series
+    Received(Text),                            // written elsewhere, by its number
+}
 ```
+
+A **debt** is an entry of kind `Debt`. Of every debt are defined:
+
+| | `Issued` | `Received` |
+|---|---|---|
+| `side` | `ToCollect` | `side` |
+| `due` | `content.due` | `due` |
+| `partner` | `content.to` | `partner` |
+| `agreement` | `content.agreement` | `agreement` |
+
+and what it owes, `debt(e)` (§2.7). What is asked of debts is asked of these:
+what is owed, when, and by or to whom. Which of the two it is decides only
+where its postings come from, and what abo guarantees of its number and its
+PDF.
+
+A **bill** is a debt with `side = ToPay`; an **invoice**, one with `side =
+ToCollect`. An **external invoice** is an invoice received. A **credit note**
+is a reversal with a paper. Only abo issues an invoice, so a debt issued is to
+collect. A bill has no agreement.
 
 A `Link` is a partner and an agreement, each optional: `Link { partner:
 Option<Id>, agreement: Option<Id> }`. It says only whom the entry is about;
 no schedule follows from it, and nothing is due by it. With both, the
 partner is a party to the agreement (I-T4).
 
-A bill may say, besides its postings, what the supplier's own number for it
-is and when it is due; either, both or neither, as the bill gives them:
-
-```rust
-struct BillMore {
-    number:  Text,          // as the bill prints it; empty where it has none
-    due:     Option<Date>,  // on or after the bill's date
-    partner: Option<Id>,    // who sent it (§2.9)
-}
-```
-
-They are inputs, said by whoever books the bill. The partner is said when
+A bill may say, besides its postings, its supplier's own number for it, the day
+it is due and who sent it; each or none, as the bill gives them. They are inputs, said by whoever books the bill. The partner is said when
 the bill is booked, or never: the entry does not change after. A bill booked
 without one, or with the wrong one, is reverted and booked again. A bill with something open
 past its due date is overdue, as an invoice is.
@@ -407,16 +416,15 @@ has and an external one does not, content abo reads, a PDF abo made and a
 number abo counted, are what abo needs to make the PDF and to guarantee its
 arithmetic (G-I1); of an external invoice, abo guarantees what it guarantees
 of a bill: that it balances, that what it owes is what is open, and that its
-document is the one filed. It is cancelled by a `Reversal`, as a bill is: the
+document is the one filed. It is cancelled by a reversal, as a bill is: the
 credit note that cancels it whole is written where it was, and booked here as its
 reversal, with that note's printed number and its PDF, if given. A credit
 note for a part is a credit, `write_off` with `credit`, to the income the
 invoice was booked to (N4), its PDF filed with it; the invoice stands, and
 what is open on it is what stands.
 
-`postings(e)` is the entry's own postings for `Plain`, `Bill`, `Payment` and
-`External`.
-For the others it is defined:
+`postings(e)` is the entry's own postings, as booked. Of these they are worked
+out, as the entry is added:
 
 - **An invoice's**: the receivable debited with the total; then income
   credited with the net and output VAT with the VAT, or, where the invoice
@@ -433,10 +441,8 @@ For the others it is defined:
 The amounts are those of §2.5. An entry so defined balances by construction,
 and cannot disagree with what the invoice says or with what it reverses.
 
-A **debt** is a `Bill`, `Invoice` or `External` entry. Whether one is settled is not
-stored: it is settled when its payments have taken off all it owes (§2.7). A
-debt is cancelled when it is reversed: a bill's booking by a `Reversal`, an
-invoice by a `CreditNote`.
+Whether a debt is settled is not stored: it is settled when its payments have
+taken off all it owes (§2.7). It is cancelled when it is reversed.
 
 What today's tags say is derived, not stored:
 
@@ -450,12 +456,6 @@ What today's tags say is derived, not stored:
   it.
 - `reconciled:` is the date of a statement, which is not an entry (§2.6).
 - `invoice:` — the number — is the invoice's place in its year (§2.7).
-
-**A debt** is a bill, an invoice or an external invoice. `terms(e)` is what it
-says of what it is owed: whether the company owes it or is owed it, the day it
-is due, its partner and its agreement, each if it says one. It is defined for
-every kind, as none for the others, and whatever is asked of debts is asked of
-it.
 
 ### 2.5 Bills' documents, and invoices' contents and PDFs
 
@@ -517,7 +517,7 @@ postings it clears. What the set of documents says:
   booked; one that names a standing entry may not be taken out, but for a
   credit note's, as nothing reverts a credit note (I-R1): taken out, the
   right one is filed for it.
-- **Booked, document missing:** a `Bill` or `Plain` entry no document names.
+- **Booked, document missing:** a bill or a `Plain` entry no document names.
   An ordinary state, not an error: filing the document later, for that
   booking, sets its `of`.
 - **Booked again:** a document whose entry is reversed may name another, so
@@ -670,7 +670,7 @@ same.
 | `number(e)` | of an invoice or credit note abo issued: its year, and the lowest number above nought that no entry of that year with a smaller id claims or has: `2026-0017` |
 | `path(document)` | §2.5 |
 | `balance(account, commodity, period)` | the sum of the postings, in that commodity and period, to the accounts under it; hledger computes the same (§1) |
-| `reversed(e)` | a standing `Reversal` or `CreditNote` names `e` |
+| `reversed(e)` | a standing `Reversal` names `e` |
 | `standing(e)` | `e` is not reversed |
 | `account(d)` | the debt's account: the one liability a bill's booking credits (I-B2), an invoice's receivable, the one account an external invoice debits (I-I5) |
 | `owed(d)` | what the debt's entry put on `account(d)`: the credit, the total, or the debit |
@@ -1240,7 +1240,7 @@ not reused: those missing below were rules about a value now derived.
 
 - **I-B1** A document's name and extension are well formed, and no two
   documents have one path — which takes two of one issuer and day whose hashes
-  share their first 32 bits. Its `of`, when an entry, names a `Bill` or
+  share their first 32 bits. Its `of`, when an entry, names a bill or
   `Plain` entry, or a credit, dated as the document, and no two documents name the same
   entry; when a version, one the agreement has (I-T2). A credit is held as a
   write-off: a `Payment` whose second posting, what takes it off its debt,
@@ -1310,7 +1310,7 @@ not reused: those missing below were rules about a value now derived.
 
 - **I-R1** An entry is reversed by at most one standing entry. An invoice abo
   issued is reversed by a credit note alone, and an external invoice, as a
-  bill, by a `Reversal` alone — it is corrected by a credit note, DESIGN
+  bill, by a reversal alone — it is corrected by a credit note, DESIGN
   M3 — and a credit note by nothing.
 - **I-R3** An entry is not reversed while another standing entry, other than
   its reversal, names it. So a bill's booking is not reverted, nor an invoice
@@ -1501,7 +1501,7 @@ undo, while nothing has happened since.
 
 ### 4.11 Comments
 
-- **I-N1** A comment is on a `Bill`, an `Invoice` or an `External` entry;
+- **I-N1** A comment is on a debt;
   its text is not blank, holds nothing hidden but newlines, no U+A789, which the journal
   writes for a colon (§7.2), and at most 10 000 characters, so that its
   command fits in its line of the log and its commit's message (§5.4).
@@ -1532,15 +1532,15 @@ Violations the books held before the operation are kept as `check` says them.
 | Operation | Adds or changes |
 |---|---|
 | `post(date, description, postings, link)` | a `Plain` entry; with an agreement and no partner, the partner is its party, if it has one alone |
-| `file(bytes, date, issuer, for)` | a `Document`, by the bytes' hash; `for`, when given, a `Bill` or `Plain` entry, an agreement's version, or an external invoice or its credit note, it is the document of: that one's dated as its entry and named after its number |
+| `file(bytes, date, issuer, for)` | a `Document`, by the bytes' hash; `for`, when given, a bill or a `Plain` entry, an agreement's version, or an external invoice or its credit note, it is the document of: that one's dated as its entry and named after its number |
 | `unfile(document)` | removes a `Document` that names no standing bill and no version: one filed by mistake, or a reverted bill's |
-| `bill(document, description, postings)` | a `Bill` entry, its partner, when given, among what it says besides; `document`, when given — filed already, naming no bill or a reversed one — now names it |
-| `invoice(customer, lines, rate, …)` | an `Invoice` entry with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
-| `credit(invoice, note)` | a `CreditNote` entry, reversing the invoice, and its PDF |
+| `bill(document, description, postings)` | a bill, its partner, when given, among what it says besides; `document`, when given — filed already, naming no bill or a reversed one — now names it |
+| `invoice(customer, lines, rate, …)` | an invoice issued, with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
+| `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
 | `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
-| `external(date, description, number, postings, more, document?)` | an `External` entry, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
+| `external(date, description, number, postings, more, document?)` | an external invoice, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
 | `unrecord(account, commodity)` | removes the latest statement of the account in the commodity; an earlier one cannot go, since later ones count what it cleared (I-S3) |
 | `config_set(key, value)`, `config_unset(key)` | `config` (§5.2) |
@@ -2226,11 +2226,11 @@ The kind is written as tags, and read back from them:
 | Kind | Tags |
 |---|---|
 | `Plain` | `agreement: <id>` and `partner: <id>`, where its link has them |
-| `Bill` | `bill:`, then `number: <text>`, `due: <date>` and `partner: <id>` where given; then its comments |
-| `Invoice` | `invoice: <number>`, then `agreement: <id>` and `partner: <id>` where it has them; then its comments; its content in its `.json` |
-| `CreditNote` | `invoice: <number>`, `credits: <id>` |
+| a bill | `bill:`, then `number: <text>`, `due: <date>` and `partner: <id>` where given; then its comments |
+| an invoice issued | `invoice: <number>`, then `agreement: <id>` and `partner: <id>` where it has them; then its comments; its content in its `.json` |
+| a credit note issued | `invoice: <number>`, `credits: <id>` |
 | `Payment` | `pays: <id>` |
-| `Reversal` | `reverses: <id>` |
+| any other `Reversal` | `reverses: <id>` |
 
 A bill's or an invoice's comments follow its tags, by id: each the tag
 `comment: <id>`, then a line for each line of its text, `    ;   <line>`,

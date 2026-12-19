@@ -248,35 +248,89 @@ pub enum Kind {
     /// Booked by hand: anything that balances. Whom and what it is about,
     /// if said.
     Plain(Vec<Posting>, Link),
-    /// A supplier's bill. A debt. What the supplier says of it besides.
-    Bill(Vec<Posting>, BillMore),
-    /// An invoice abo issued, and its PDF's hash (a check). A debt.
-    Invoice { content: Box<Content>, pdf: Hash },
-    /// Cancels invoice `of` in full: its postings negated.
-    CreditNote { of: EntryId, note: String, pdf: Hash, postings: Vec<Posting> },
+    /// What is owed: a bill, or an invoice, whoever wrote it.
+    Debt(Debt),
     /// Takes something off debt `of`.
     Payment { of: EntryId, postings: Vec<Posting> },
-    /// The opposite of `of`. Of an external invoice, the credit note that
-    /// corrects it, by the number that note prints, if it has one.
-    Reversal { of: EntryId, number: Option<String>, postings: Vec<Posting> },
-    /// An invoice the company wrote itself, elsewhere, and issued without
-    /// abo: its postings as written, and what it prints besides. A debt.
-    External(Vec<Posting>, ExternalMore),
+    /// The opposite of `of`; with its paper, where it is a credit note.
+    Reversal { of: EntryId, postings: Vec<Posting>, paper: Option<Paper> },
     /// An id given and taken back by undo: no entry, and no other entry
     /// ever has it (MODEL.md §2.3).
     Gone,
 }
 
-/// What a bill or an invoice says of what it is owed, whichever of the
-/// three it is (MODEL.md §2.4). What is asked of every debt is asked of
-/// this, so that no list of kinds leaves one out.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Terms<'a> {
-    /// The company owes it, on a bill; else it is owed to it.
-    pub to_pay: bool,
+/// Something owed (MODEL.md §2.4). What is asked of a debt is asked of all:
+/// its side, its day, whose it is. Who wrote it decides what abo guarantees
+/// of its number and its PDF, and nothing else.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Debt {
+    /// Written by abo: an invoice, and its PDF's hash (a check). Its number
+    /// is counted, and its postings follow from what it says.
+    Issued { content: Box<Content>, pdf: Hash },
+    /// Written elsewhere, and booked as it says: a supplier's bill, or an
+    /// invoice of the company's that abo did not issue.
+    Received(Received),
+}
+
+/// Who owes a debt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The company.
+    ToPay,
+    /// A customer.
+    ToCollect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Received {
+    pub side: Side,
+    pub postings: Vec<Posting>,
+    /// As printed: one line, trimmed, nothing hidden, no comma. Empty on a
+    /// bill that gives none.
+    pub number: String,
+    /// On or after its own date.
     pub due: Option<Date>,
-    pub partner: Option<&'a Id>,
-    pub agreement: Option<&'a Id>,
+    pub partner: Option<Id>,
+    pub agreement: Option<Id>,
+}
+
+/// The credit note a reversal is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paper {
+    /// Issued by abo: what it says, and its PDF's hash (a check).
+    Issued { note: String, pdf: Hash },
+    /// Written elsewhere, by the number it prints.
+    Received(String),
+}
+
+impl Debt {
+    pub fn side(&self) -> Side {
+        match self {
+            Debt::Issued { .. } => Side::ToCollect,
+            Debt::Received(r) => r.side,
+        }
+    }
+
+    pub fn due(&self) -> Option<Date> {
+        match self {
+            Debt::Issued { content, .. } => Some(content.due),
+            Debt::Received(r) => r.due,
+        }
+    }
+
+    pub fn partner(&self) -> Option<&Id> {
+        match self {
+            Debt::Issued { content, .. } => content.to.as_ref(),
+            Debt::Received(r) => r.partner.as_ref(),
+        }
+    }
+
+    pub fn agreement(&self) -> Option<&Id> {
+        match self {
+            Debt::Issued { content, .. } => content.agreement.as_ref(),
+            Debt::Received(r) => r.agreement.as_ref(),
+        }
+    }
 }
 
 /// What an entry booked by hand may say it is about: a partner, and an
@@ -686,7 +740,7 @@ impl Status {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Debt {
+pub struct Owed {
     pub account: Account,
     pub owed: Amount,
     pub sign: Decimal,
@@ -820,62 +874,95 @@ impl Entry {
 }
 
 impl Kind {
-    /// Its own postings: none of an invoice, whose follow from what it says.
+    /// Its own postings: none of an invoice abo issued, whose follow from
+    /// what it says.
     pub fn postings(&self) -> &[Posting] {
         match self {
-            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::External(p, _) => p,
-            Kind::Payment { postings, .. } | Kind::CreditNote { postings, .. } | Kind::Reversal { postings, .. } => postings,
-            Kind::Invoice { .. } | Kind::Gone => &[],
+            Kind::Plain(p, _) | Kind::Debt(Debt::Received(Received { postings: p, .. })) => p,
+            Kind::Payment { postings, .. } | Kind::Reversal { postings, .. } => postings,
+            Kind::Debt(Debt::Issued { .. }) | Kind::Gone => &[],
         }
     }
 
     pub(crate) fn postings_mut(&mut self) -> Option<&mut Vec<Posting>> {
         match self {
-            Kind::Plain(p, _) | Kind::Bill(p, _) | Kind::External(p, _) => Some(p),
-            Kind::Payment { postings, .. } | Kind::CreditNote { postings, .. } | Kind::Reversal { postings, .. } => Some(postings),
-            Kind::Invoice { .. } | Kind::Gone => None,
+            Kind::Plain(p, _) | Kind::Debt(Debt::Received(Received { postings: p, .. })) => Some(p),
+            Kind::Payment { postings, .. } | Kind::Reversal { postings, .. } => Some(postings),
+            Kind::Debt(Debt::Issued { .. }) | Kind::Gone => None,
         }
     }
 
-    /// What it says of what it is owed, if it is a debt. Every kind is
-    /// written out: a new one does not compile until it is placed here.
-    pub fn terms(&self) -> Option<Terms<'_>> {
-        Some(match self {
-            Kind::Bill(_, more) => Terms { to_pay: true, due: more.due, partner: more.partner.as_ref(), agreement: None },
-            Kind::Invoice { content, .. } => Terms { to_pay: false, due: Some(content.due), partner: content.to.as_ref(), agreement: content.agreement.as_ref() },
-            Kind::External(_, more) => Terms { to_pay: false, due: more.due, partner: more.partner.as_ref(), agreement: more.agreement.as_ref() },
-            Kind::Plain(..) | Kind::CreditNote { .. } | Kind::Payment { .. } | Kind::Reversal { .. } | Kind::Gone => return None,
-        })
+    pub fn debt(&self) -> Option<&Debt> {
+        match self {
+            Kind::Debt(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a debt, owed by `side`.
+    pub fn owed(&self, side: Side) -> bool {
+        self.debt().is_some_and(|d| d.side() == side)
+    }
+
+    /// What an invoice abo issued says, if it is one.
+    pub fn issued(&self) -> Option<&Content> {
+        match self {
+            Kind::Debt(Debt::Issued { content, .. }) => Some(content),
+            _ => None,
+        }
+    }
+
+    /// An invoice of the company's that abo did not issue.
+    pub fn elsewhere(&self) -> Option<&Received> {
+        match self {
+            Kind::Debt(Debt::Received(r)) if r.side == Side::ToCollect => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The hash of the PDF abo made of it: of an invoice or a credit note.
+    pub fn pdf(&self) -> Option<&Hash> {
+        match self {
+            Kind::Debt(Debt::Issued { pdf, .. }) | Kind::Reversal { paper: Some(Paper::Issued { pdf, .. }), .. } => Some(pdf),
+            _ => None,
+        }
+    }
+
+    /// The invoice a credit note abo issued cancels.
+    pub fn credits(&self) -> Option<EntryId> {
+        match self {
+            Kind::Reversal { of, paper: Some(Paper::Issued { .. }), .. } => Some(*of),
+            _ => None,
+        }
     }
 
     /// The entry this one names.
     pub fn names(&self) -> Option<EntryId> {
         match self {
-            Kind::Payment { of, .. } | Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } => Some(*of),
-            _ => None,
+            Kind::Payment { of, .. } | Kind::Reversal { of, .. } => Some(*of),
+            Kind::Plain(..) | Kind::Debt(_) | Kind::Gone => None,
         }
     }
 
     /// The entry this one reverses.
     pub fn reverses(&self) -> Option<EntryId> {
         match self {
-            Kind::CreditNote { of, .. } | Kind::Reversal { of, .. } => Some(*of),
+            Kind::Reversal { of, .. } => Some(*of),
             _ => None,
         }
     }
 
-    /// The number an external invoice or its credit note prints.
+    /// The number an invoice written elsewhere, or its credit note, prints.
     pub fn printed(&self) -> Option<&str> {
         match self {
-            Kind::External(_, more) => Some(&more.number),
-            Kind::Reversal { number, .. } => number.as_deref(),
-            _ => None,
+            Kind::Reversal { paper: Some(Paper::Received(number)), .. } => Some(number),
+            k => k.elsewhere().map(|r| r.number.as_str()),
         }
     }
 
-    /// Numbered in the invoices' series.
+    /// Numbered in the invoices' series: what abo issued.
     pub fn numbered(&self) -> bool {
-        matches!(self, Kind::Invoice { .. } | Kind::CreditNote { .. })
+        self.pdf().is_some()
     }
 }
 
@@ -999,7 +1086,7 @@ impl Books {
 
     /// The agreement invoice `id` is issued under.
     pub fn under(&self, id: EntryId) -> Option<&Id> {
-        self.entry(id)?.kind.terms()?.agreement
+        self.entry(id)?.kind.debt()?.agreement()
     }
 
     /// The agreement entry `id` names: an invoice's, issued under it, or
@@ -1016,8 +1103,8 @@ impl Books {
     /// force then: November's, sent in December, under November's terms.
     pub fn invoice_day(&self, id: EntryId) -> Option<Date> {
         match &self.entry(id)?.kind {
-            Kind::Invoice { content, .. } => Some(content.period.map_or(self.entries[id - 1].date, |p| p.from)),
-            Kind::External(..) => Some(self.entries[id - 1].date),
+            Kind::Debt(Debt::Issued { content, .. }) => Some(content.period.map_or(self.entries[id - 1].date, |p| p.from)),
+            Kind::Debt(Debt::Received(r)) if r.side == Side::ToCollect => Some(self.entries[id - 1].date),
             _ => None,
         }
     }
@@ -1033,8 +1120,8 @@ impl Books {
     pub fn partner_of(&self, id: EntryId) -> Option<&Id> {
         match &self.entry(id)?.kind {
             Kind::Plain(_, link) => link.partner.as_ref(),
-            k => match k.terms() {
-                Some(t) => t.partner,
+            k => match k.debt() {
+                Some(d) => d.partner(),
                 None => self.partner_of(k.names().filter(|of| *of < id)?),
             },
         }
@@ -1075,7 +1162,7 @@ impl Books {
     pub fn postings(&self, id: EntryId) -> Vec<Posting> {
         let Some(e) = self.entry(id) else { return vec![] };
         match &e.kind {
-            Kind::Invoice { content, .. } => self.invoice_postings(content),
+            Kind::Debt(Debt::Issued { content, .. }) => self.invoice_postings(content),
             k => k.postings().to_vec(),
         }
     }
@@ -1339,7 +1426,7 @@ impl Books {
     /// or an expense, as no payment from money does (N4).
     pub fn takes_document(&self, id: EntryId) -> bool {
         match self.entry(id).map(|e| &e.kind) {
-            Some(Kind::Bill(..) | Kind::Plain(..)) => true,
+            Some(Kind::Plain(..) | Kind::Debt(Debt::Received(Received { side: Side::ToPay, .. }))) => true,
             Some(Kind::Payment { postings, .. }) => postings.get(1).is_some_and(|p| matches!(class(&p.account), "Income" | "Expenses")),
             _ => false,
         }
@@ -1408,7 +1495,7 @@ impl Books {
     pub fn sales_accounts(&self) -> BTreeSet<&str> {
         let mut v: BTreeSet<&str> = BTreeSet::from([self.config.invoice.income.as_str()]);
         for e in &self.entries {
-            if let Kind::Invoice { content, .. } = &e.kind {
+            if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
                 v.insert(content.accounts.income.as_str());
             }
         }
@@ -1446,7 +1533,7 @@ impl Books {
     /// a credit on an invoice reduces its price, so takes income down, or
     /// goes to an expense as any write-off of it does.
     pub fn written_off_as(&self, d: EntryId, credit: bool) -> Option<&'static [&'static str]> {
-        Some(match self.entry(d)?.kind.terms()?.to_pay || credit {
+        Some(match self.entry(d)?.kind.debt()?.side() == Side::ToPay || credit {
             true => &["Income", "Expenses"],
             false => &["Expenses"],
         })
@@ -1527,27 +1614,27 @@ impl Books {
 
     /// Whether entry `id` is a debt the company owes: a bill.
     pub fn is_to_pay(&self, id: EntryId) -> bool {
-        self.entry(id).and_then(|e| e.kind.terms()).is_some_and(|t| t.to_pay)
+        self.entry(id).is_some_and(|e| e.kind.owed(Side::ToPay))
     }
 
-    pub fn debt(&self, d: EntryId) -> Option<Debt> {
+    pub fn debt(&self, d: EntryId) -> Option<Owed> {
         match &self.entry(d)?.kind {
-            Kind::Bill(ps, _) => match &ps.iter().filter(|p| class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO).collect::<Vec<_>>()[..] {
-                [p] => Some(Debt {
+            Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings: ps, .. })) => match &ps.iter().filter(|p| class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO).collect::<Vec<_>>()[..] {
+                [p] => Some(Owed {
                     account: p.account.clone(),
                     owed: Amount { quantity: -p.amount.quantity, commodity: p.amount.commodity.clone() },
                     sign: -Decimal::ONE,
                 }),
                 _ => None,
             },
-            Kind::Invoice { content, .. } => Some(Debt {
+            Kind::Debt(Debt::Issued { content, .. }) => Some(Owed {
                 account: content.accounts.receivable.clone(),
                 owed: Amount { quantity: self.totals(content).2, commodity: content.commodity.clone() },
                 sign: Decimal::ONE,
             }),
             // Its one debit: what the customer owes (I-I5).
-            Kind::External(ps, _) => match &ps.iter().filter(|p| p.amount.quantity > Decimal::ZERO).collect::<Vec<_>>()[..] {
-                [p] => Some(Debt { account: p.account.clone(), owed: p.amount.clone(), sign: Decimal::ONE }),
+            Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings: ps, .. })) => match &ps.iter().filter(|p| p.amount.quantity > Decimal::ZERO).collect::<Vec<_>>()[..] {
+                [p] => Some(Owed { account: p.account.clone(), owed: p.amount.clone(), sign: Decimal::ONE }),
                 _ => None,
             },
             _ => None,
@@ -1705,7 +1792,7 @@ impl Books {
 
     /// What payment `id` takes off its debt: its one posting to the debt's
     /// account, in the debt's commodity.
-    pub fn takes_off(&self, id: EntryId, debt: &Debt) -> Option<Decimal> {
+    pub fn takes_off(&self, id: EntryId, debt: &Owed) -> Option<Decimal> {
         match &self.postings(id).iter().filter(|p| p.account == debt.account).collect::<Vec<_>>()[..] {
             [p] if p.amount.commodity == debt.owed.commodity => Some(-p.amount.quantity * debt.sign),
             _ => None,

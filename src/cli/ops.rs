@@ -37,8 +37,8 @@ pub(crate) fn ops(argv: &[String], m: &Books, file: Option<&str>) -> Result<Vec<
             // id, as `abo file` reads it.
             let id = bill.as_deref().and_then(|b| b.parse::<usize>().ok().filter(|_| !b.starts_with('0')));
             let printed = id.and_then(|id| match &m.entry(id)?.kind {
-                model::Kind::External(..) => Some(model::Of::External(id)),
-                model::Kind::Reversal { of, .. } if matches!(m.entry(*of).map(|x| &x.kind), Some(model::Kind::External(..))) => Some(model::Of::Reversal(id)),
+                model::Kind::Debt(model::Debt::Received(model::Received { side: model::Side::ToCollect, .. })) => Some(model::Of::External(id)),
+                model::Kind::Reversal { of, .. } if m.entry(*of).is_some_and(|x| x.kind.elsewhere().is_some()) => Some(model::Of::Reversal(id)),
                 _ => None,
             });
             let of = match (printed, bill.as_deref().map(|b| b.rsplit_once('/'))) {

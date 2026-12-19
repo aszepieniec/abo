@@ -58,56 +58,31 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
         .filter_map(|id| {
             let e = &b.entries[id - 1];
             let number = b.number_text(id)?;
-            // Written elsewhere: what it owes, and whom to, as booked; its
-            // credit note, a reversal printing a number, or none.
-            let external = |x: model::EntryId| match &b.entry(x)?.kind {
-                Kind::External(_, more) => Some(more),
-                _ => None,
-            };
-            let elsewhere = match &e.kind {
-                Kind::External(..) => Some((id, false)),
-                Kind::Reversal { of, number: Some(_), .. } if external(*of).is_some() => Some((*of, true)),
-                _ => None,
-            };
-            if let Some((inv, credit)) = elsewhere {
-                let (more, debt) = (external(inv)?, b.debt(inv)?);
-                let money = |d: Decimal| Amount::new(b, d, &debt.owed.commodity);
-                let open = if credit { Decimal::ZERO } else { b.open(id, &standing) };
-                let customer = more.partner.as_ref().and_then(|p| b.partners.get(p)).map_or_else(|| b.entries[inv - 1].description.clone(), |p| p.lines.lines().next().unwrap_or_default().to_string());
-                return Some(InvoiceRow {
-                    entry: id,
-                    number,
-                    date: e.date.to_string(),
-                    customer,
-                    total: money(debt.owed.quantity * if credit { -Decimal::ONE } else { Decimal::ONE }),
-                    due: if credit { String::new() } else { more.due.map(|d| d.to_string()).unwrap_or_default() },
-                    open: (!credit).then(|| money(open)),
-                    status: if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) },
-                    overdue: !credit && standing[id] && !open.is_zero() && more.due.is_some_and(|d| d < today),
-                    credits: credit.then(|| more.number.clone()),
-                    has_open: !open.is_zero(),
-                });
-            }
+            // What a customer owes, whoever wrote the invoice; or the credit
+            // note of one.
             let (inv, credit) = match &e.kind {
-                Kind::Invoice { .. } => (id, false),
-                Kind::CreditNote { of, .. } => (*of, true),
+                Kind::Reversal { of, paper: Some(_), .. } => (*of, true),
+                k if k.owed(model::Side::ToCollect) => (id, false),
                 _ => return None,
             };
-            let Kind::Invoice { content: c, .. } = &b.entry(inv)?.kind else { return None };
-            let money = |d: Decimal| Amount::new(b, d, &c.commodity);
-            let total = b.totals(c).2 * if credit { -Decimal::ONE } else { Decimal::ONE };
+            let (what, debt) = (b.entry(inv)?.kind.debt()?, b.debt(inv)?);
+            let money = |d: Decimal| Amount::new(b, d, &debt.owed.commodity);
             let open = if credit { Decimal::ZERO } else { b.open(id, &standing) };
-            let status = if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) };
+            let customer = match what {
+                model::Debt::Issued { content, .. } => content.customer.clone(),
+                model::Debt::Received(r) => r.partner.as_ref().and_then(|p| b.partners.get(p)).map_or_else(|| b.entries[inv - 1].description.clone(), |p| p.lines.clone()),
+            };
+            let due = what.due();
             Some(InvoiceRow {
                 entry: id,
                 number,
                 date: e.date.to_string(),
-                customer: c.customer.lines().next().unwrap_or("").trim().to_string(),
-                total: money(total),
-                due: if credit { String::new() } else { c.due.to_string() },
+                customer: customer.lines().next().unwrap_or_default().trim().to_string(),
+                total: money(debt.owed.quantity * if credit { -Decimal::ONE } else { Decimal::ONE }),
+                due: due.filter(|_| !credit).map(|d| d.to_string()).unwrap_or_default(),
                 open: (!credit).then(|| money(open)),
-                status,
-                overdue: !credit && standing[id] && !open.is_zero() && c.due < today,
+                status: if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) },
+                overdue: !credit && standing[id] && !open.is_zero() && due.is_some_and(|d| d < today),
                 credits: credit.then(|| b.number_text(inv).unwrap_or_default()),
                 has_open: !open.is_zero(),
             })
@@ -226,11 +201,13 @@ pub struct BillRow {
 pub fn bills(b: &Books, today: model::Date) -> Vec<BillRow> {
     let standing = b.standing();
     (1..=b.entries.len())
-        .filter(|&id| matches!(b.entries[id - 1].kind, model::Kind::Bill(..)))
         .filter_map(|id| {
             let d = b.debt(id)?;
             let e = &b.entries[id - 1];
-            let model::Kind::Bill(_, more) = &e.kind else { return None };
+            let model::Kind::Debt(model::Debt::Received(more)) = &e.kind else { return None };
+            if more.side != model::Side::ToPay {
+                return None;
+            }
             let open = b.open(id, &standing);
             Some(BillRow {
                 entry: id,
@@ -385,7 +362,7 @@ pub fn partners(b: &Books, today: model::Date) -> Vec<PartnerRow> {
             let last = of.iter().map(|a| a.last_day()).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().max());
             let former = p.employee && !of.is_empty() && last.is_some_and(|l| l < today);
             let until = last.filter(|&l| p.employee && l >= today).map(|l| l.to_string());
-            let entries = (1..=b.entries.len()).rev().filter(|&e| (matches!(b.entries[e - 1].kind, model::Kind::Plain(..)) || b.entries[e - 1].kind.terms().is_some()) && b.partner_of(e) == Some(id)).map(|e| entry_row(b, e)).collect();
+            let entries = (1..=b.entries.len()).rev().filter(|&e| (matches!(b.entries[e - 1].kind, model::Kind::Plain(..) | model::Kind::Debt(_))) && b.partner_of(e) == Some(id)).map(|e| entry_row(b, e)).collect();
             PartnerRow {
                 id: id.clone(),
                 name: p.lines.lines().next().unwrap_or_default().to_string(),
@@ -406,9 +383,9 @@ pub fn partners(b: &Books, today: model::Date) -> Vec<PartnerRow> {
 
 fn entry_row(b: &Books, e: usize) -> PartnerEntry {
     let what = match &b.entries[e - 1].kind {
-        model::Kind::Bill(..) => format!("bill {e}"),
-        model::Kind::Plain(..) => format!("entry {e}"),
-        _ => format!("invoice {}", b.number_text(e).unwrap_or_default()),
+        model::Kind::Debt(d) if d.side() == model::Side::ToPay => format!("bill {e}"),
+        model::Kind::Debt(_) => format!("invoice {}", b.number_text(e).unwrap_or_default()),
+        _ => format!("entry {e}"),
     };
     PartnerEntry { entry: e, date: b.entries[e - 1].date.to_string(), what, description: b.entries[e - 1].description.clone() }
 }
@@ -525,7 +502,7 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
         }
     };
     match &e.kind {
-        Kind::Invoice { content: c, .. } => {
+        Kind::Debt(model::Debt::Issued { content: c, .. }) => {
             put("items", c.lines.iter().map(|l| format!("{}|{}|{}", l.quantity.normalize(), l.unit_price.normalize(), l.description)).collect::<Vec<_>>().join("\n"));
             put("reference", c.reference.clone());
             put("note", c.note.clone());

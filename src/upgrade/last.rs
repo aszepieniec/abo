@@ -411,7 +411,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, dis
     let (then, now) = (blocks(&h.files), blocks(files));
     let closed = h.books.config.company.closed_through;
     let given = given(&h.files);
-    let name = |m: &Books, id: usize, e: &model::Entry| match m.number_text(id).filter(|_| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. })) {
+    let name = |m: &Books, id: usize, e: &model::Entry| match m.number_text(id).filter(|_| e.kind.numbered()) {
         Some(n) => format!("entry {id}, invoice {n} on {}", e.date),
         None => format!("entry {id}, {:?} on {}", e.description, e.date),
     };
@@ -424,7 +424,7 @@ fn found(root: &Path, last: &str, files: &Files, books: &Noted, abos: usize, dis
         let text = |of: &BTreeMap<Key, (String, String)>| of.get(&key).map(|(_, t)| bare(t));
         // An invoice's postings, which its entry does not hold, follow
         // from what it says: as written, compared too.
-        let derived = |e: &model::Entry| matches!(e.kind, model::Kind::Invoice { .. } | model::Kind::CreditNote { .. });
+        let derived = |e: &model::Entry| e.kind.numbered();
         // A value given by hand to a tag abo writes with none, `; bill:
         // urgent`, is no form: abo reads it nowhere, and tidy would drop it.
         let valued = now.get(&key).and_then(|(_, t)| valued(t));

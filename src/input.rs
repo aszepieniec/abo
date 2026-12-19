@@ -353,7 +353,7 @@ pub fn debt(b: &Books, text: &str) -> Result<usize> {
 pub fn external(b: &Books, number: &str) -> Result<usize> {
     let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     let standing = b.standing();
-    let all: Vec<usize> = (1..=b.entries.len()).filter(|&id| matches!(b.entry(id).map(|e| &e.kind), Some(model::Kind::External(_, more)) if fold(&more.number) == fold(number))).collect();
+    let all: Vec<usize> = (1..=b.entries.len()).filter(|&id| b.entry(id).and_then(|e| e.kind.elsewhere()).is_some_and(|r| fold(&r.number) == fold(number))).collect();
     all.iter().rev().find(|&&id| standing[id]).or(all.last()).copied().ok_or_else(|| not_found(format!("no invoice written elsewhere is numbered {number}: `abo invoices` lists them")))
 }
 
