@@ -43,7 +43,9 @@ pub(crate) fn tree(root: &Path, at: &str) -> Result<Tree> {
     Ok(out.split('\0').filter_map(read).collect())
 }
 
-/// The books' commit, and how this copy is set up.
+/// The books' commit, and how this copy is set up, as git says now. Kept by
+/// nothing: books read hold the commit they were read from alone
+/// (`Store::at`), and what moves the books reads this anew.
 #[derive(Clone, Debug)]
 pub(crate) struct Base {
     /// The last commit of the books' home: in books that are their own home,
@@ -57,14 +59,6 @@ pub(crate) struct Base {
     pub own: bool,
     /// The ref it was read from, HEAD, and what each held.
     pub refs: (String, String, String),
-}
-
-impl Base {
-    /// Whether it is still what the refs say.
-    pub fn stands(&self, root: &Path) -> bool {
-        let (name, held, head) = &self.refs;
-        rev(root, name).unwrap_or_default() == *held && repo::head(root) == *head
-    }
 }
 
 fn rev(root: &Path, r: &str) -> Option<String> {
@@ -116,6 +110,15 @@ pub(crate) fn base(root: &Path) -> Result<Base> {
             Base { at, apart: Some(why), own: home::is_own(root), refs: (LAST.into(), rev(root, LAST).unwrap_or_default(), head) }
         }
     })
+}
+
+/// The same, of a copy abo changes; else refused, for why it does not.
+pub(crate) fn changed_here(root: &Path) -> Result<Base> {
+    let base = base(root)?;
+    match &base.apart {
+        Some(why) => anyhow::bail!("{why}"),
+        None => Ok(base),
+    }
 }
 
 /// The commit the books of the copy at `root` are read from; blank where

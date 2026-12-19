@@ -196,7 +196,7 @@ impl Store {
                 let trial = model::apply(&n, &blank, today()?).map_err(|v| self.held(v))?;
                 let id = trial.entries.len();
                 let number = trial.number_text(id).context("what was issued is not numbered")?;
-                let (bytes, seeded, warned) = crate::invoice::pdf_of(&self.root, &self.base.at, &trial, id)?;
+                let (bytes, seeded, warned) = crate::invoice::pdf_of(&self.root, &self.at(), &trial, id)?;
                 warnings.extend(warned);
                 op = with_pdf(&op, &store::sha256(&bytes)).unwrap_or(op);
                 next = model::apply(&n, &op, today()?).map_err(|v| self.held(v))?;
@@ -215,7 +215,7 @@ impl Store {
             let path = d.path(h);
             if made && self.books.documents.get(h).is_none_or(|was| was.path(h) != path) {
                 let bytes = c.files.iter().find(|(_, b)| store::sha256(b) == *h).map(|(_, b)| b.clone());
-                let moved = || self.books.documents.get(h).and_then(|was| store::bytes_of(&self.root, &self.base.at, &was.path(h), h));
+                let moved = || self.books.documents.get(h).and_then(|was| store::bytes_of(&self.root, &self.at(), &was.path(h), h));
                 puts.push((path.clone(), bytes.or_else(moved).with_context(|| format!("{path}: its bytes are not given, and the books do not hold them"))?));
             }
         }
@@ -270,9 +270,7 @@ impl Store {
             return Ok(self.plan(&c, true, false, &mut vec![])?.and_then(|p| self.tried(p)));
         }
         // By a setup abo does not work in; what the home holds, it is asked.
-        if let Some(why) = &self.base.apart {
-            bail!("{why}");
-        }
+        crate::files::changed_here(&self.root)?;
         self.apart = None;
         before_this(&self.root, &c.id)?;
         let given = repo::given(&c.id);
@@ -342,7 +340,7 @@ impl Store {
                     seen.forward(&self.root);
                 }
             }
-            if !self.base.stands(&self.root) {
+            if self.last()?.is_none() {
                 if given.is_none() {
                     let replaces = match self.plan(c, true, false, &mut vec![]) {
                         Ok(Some(p)) => {
@@ -416,7 +414,7 @@ impl Store {
             *g.came.lock().unwrap_or_else(|e| e.into_inner()) = Came::Before { last };
         }
         if !last {
-            *self = self.as_of_line(k + 1)?;
+            *self = self.as_of(&commit)?;
         }
         Ok(commit)
     }
