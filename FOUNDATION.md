@@ -1,165 +1,317 @@
-# Foundation: the log, and files abo writes
+# The foundation, rewritten: text for MODEL.md
 
-Swarm rounds 9–18 found 6–10 wrong or stuck results a round. Almost all of
-them came from two choices: abo's journals were both its database and the
-person's editing surface, owned line by line; and git's history was a second
-place the books' state was read from. MODEL.md on this branch replaces both.
-This file is the plan.
+Proposed 2026-12-19, after swarm round 28. No code follows it yet. Each part
+says which sections of MODEL.md it replaces; once agreed, it goes into them
+with the code that keeps it, and this file goes.
 
-## Decisions
+One rule of §1 is changed, and the rest follows from it.
 
-Decided by the user on 2026-12-13, then settled here; each the simplest choice that is exact.
+**A fact is held where it was settled.** A field of the state is an input, a
+check (§1), or a value **settled** by an operation: a function of the
+operation and of the books it was applied to. Nothing booked, set or declared
+later is an argument of that function, so nothing later changes its value.
+What is left to derive is a sum of such values, or a question about the books
+as they now stand, such as what is open on a debt.
 
-1. **Ownership per file**: abo's files are the log, the opening, every file `render` writes, and all under `bills/`, `contracts/`, `invoices/` — a line has one owner only if its file has.
-2. **A difference is mended one way**: abo writes the file again (`abo restore`, or the next change) — no state is read from those files, so nothing is lost.
-3. **`abo.log` is the state**: `replay(log)`, the journals rendered from it — replay is guaranteed already (G-O8), so it needs no second format.
-4. **Line**: seven tab-separated fields, date, name, email, gateway user, `before`, file, command — the command is the commit message's text, one string for G-O8 and replay.
-5. **Append-only, hash-chained**: `before` is 16 hex digits of the SHA-256 of the line above — catches lines merged, moved, changed or taken out without reading git's history.
-6. **Commands are logged resolved**: every default the CLI or a form read from the books or the day written out, so `command::ops` (the inverse of `command::argv`) replays the live state — G-O8 asks every part written out already; property `replay_gives_the_live_state`.
-7. **Comment writers from the log line**; `; by:`/`; user:`/`; at:` leave `render` — the line already holds name, email, user and date.
-8. **`refs/abo/last` stays, for a reset in books that are their own home alone**: there the log read must extend its log — a reset would give ids and invoice numbers again, and no commit HEAD holds tells it (round 19); a copy with a home has the home's last commit instead (24).
-9. **Line and commit agree by construction**: both written from one value, checked by a property (`each_commit_holds_its_line`); at run time abo reads the message of the commits that changed the log, back to the last of abo's (22).
-10. **Undo is the line `abo undo`**, replayed as `undo(after, before)`, so undo of undo is redo; other files as the commit before holds them; defined while HEAD appended the last line.
-11. **`abo restore` writes abo's files from replay**, appends no line; `abo tidy` is retired in its favour (decided by the user).
-12. **The hand journal `journal/hand.journal` is an inbox, not part of the books** (decided by the user): no journal includes it, no report reads it — so abo never writes it, and reports are abo's books alone.
-13. **abo reads it alone (`hledger print -f journal/hand.journal`) and says, for each entry, the full command that books it**: `abo bill …` where it reads as a bill (as G-O13), else `abo post …`; the person runs it and deletes the entry — a full command line needs no new flag, so `post --from` is dropped.
-14. **Duplicate check kept** (decided by the user): an entry abo's books already hold — same date, accounts and amounts — is said as booked, to delete from the file. Nothing about the hand journal is a problem of the books or holds anything up.
-15. **Notes: kept by the person in the hand journal if they wish, read by no one**; `abo comment` stays on bills and invoices.
-16. **Documents**: the command names the path, the file field the full hash of a document, PDF or opening — replay needs only the hash.
-17. **Closed periods, prices, declarations: lines like any**, their conditions checked when made, not in replay; the hand journal declares nothing.
-18. **Copies by fast-forward only**, held so by the home (24); P0–P4 and the `: abo-tree` message line go.
-19. **Replay on every command**, lines applied unchecked and `check` once; past about a second, the state kept in `.abo/`, keyed by the log's hash.
-20. **A logged command keeps its meaning in every later abo** — replaces `abo.toml`'s rules across versions, as `abo.toml` is no longer read.
-21. **`abo upgrade`, once**: `opening.json` (old state rendered, writer lines in, notes out), first line `abo init --from=opening.json`; hand entries and notes to the hand journal; unsigned comments signed from history.
-22. **The commits guard the log** (decided by the user, round 19): a commit of abo's is one whose message holds the command of its log's last line, and whose log holds its chain; restore's message holds that line too. The log read is that of the last commit of abo's from HEAD back, along first parents, so a hand change of the log is one in every copy, a clone's too; restore writes that log back whole, with the opening and documents its commit's tree holds, and cuts no line. No merge is read. Where no commit of abo's holds a log, HEAD's is read as it stands, and `abo restore` takes it as the books.
-23. **Upgraded books are refused by the abo before the log**: abo.toml's first line, `log = "abo.log"`, a key that abo refuses, and with it every command.
-24. **The books have one home** (decided by the user, round 20). The home of a copy is the upstream of its branch, where it has one; a copy with none is its own home. A change in a copy with a home is made on the home's last commit: abo fetches it, brings HEAD forward where it is behind, refuses where HEAD holds a commit the home does not or the home cannot be reached, and pushes its commit before it moves HEAD to it, so that a change is made once the home takes it. The home's hooks take a push only where it is a fast-forward adding no merge, its log extends the home's, and each commit it adds that changes abo's files is abo's. The home's log so only grows, and no number is given twice by two copies. A copy apart from its home is told to push, or to set its commits aside and take the home's, with each change of the books they hold said by what it did (MODEL.md §8).
-25. **Two setups** (decided by the user, round 21): books that are their own home, set so by `abo.home=self` in git's configuration and changed on the one branch recorded, taking no push; and a clone of a bare home holding `refs/abo/home`, on the one branch the home holds. Every other setup is refused with its mend; losing an upstream never makes a copy its own home (MODEL.md §8).
-26. **Every command is atomic, and pages read the home** (decided by the user, after round 23): a change is made at one instant, and a kill anywhere is ended by the next abo (MODEL.md §5); abo-web pulls before each read, pushes after each write, and off the books' branch serves them to look at alone (MODEL.md §8).
+---
 
-## Plan
+## 1. Worth
+*Replaces: cost in §2.3; the exchange part of §5.2; "the opposite" in §2.4;
+I-E1, I-E2, I-E4's last clause, N14; G-H3, G-H5, G-H6, G-P1.*
 
-The full suite, abo-web's included, passes at the end of each phase.
+```rust
+struct Posting {
+    account: Account,
+    amount:  Amount,    // what moves in the account
+    worth:   Decimal,   // the same in the company's currency, settled when booked
+    lots:    Lots,      // what it took out of a holding, and what it put in
+}
+struct Lot { day: Date, quantity: Decimal, worth: Decimal }
+```
 
-**Phase 1, the log beside the books (only adds).** `src/log.rs`: the line,
-the chain, append, read. Every commit appends a line: `init` the first,
-`undo` its own, `tidy` and `restore` none. `command::ops(argv, &Books, file,
-writer) -> Vec<Op>`; `replay(log) -> Books`, in place, unchecked, `check`
-once. New properties `commands_read_back_as_written`,
-`each_commit_holds_its_line`, `the_log_replays_to_the_books` (replay equals
-`read` of the files after every step of every plan), and
-`replay_gives_the_live_state` (the log, replayed in fresh books on a later
-day, gives the state each live run gave, CLI and forms alike). G-O8's `replayed` reads
-`abo.log`. Replay timed on a 5 000-line log.
+**A holding** is what is held, or owed, in one commodity other than the
+company's: each asset or liability account has one for each such commodity,
+and each debt has one of its own. A holding is a list of **lots**, all above
+nought or all below it. Its quantity and its worth are the sums of theirs.
+Income, expenses and equity have none.
 
-**Phase 2, the log is the state.** `Store::open` replays; abo's files
-compared byte for byte with `render`; `abo restore` rewritten; `abo tidy`,
-the offer gate, protected differences, notes and writer lines in journals
-go. Hand journal: read alone, each entry offered its full command, the duplicate check. `abo
-upgrade`: the old reader (`store/last.rs` and the parts of `text.rs` and
-`store.rs` below) moves whole into `src/upgrade/`, called by upgrade alone.
-abo-web switches in the same change; WORKFLOWS (A2, F2, F8), DESIGN and
-README follow.
+**The worth of a posting** `p` of quantity `q` in commodity `c`, of an entry
+on day `d`, is settled on the books before the entry:
 
-**Phase 3, removal, once the user's books and the abo.money deployment are upgraded** (decided by the user). `src/upgrade/`,
-`from_history`, the `.abo/log.jsonl` reader and `lines_at`'s two-line
-commands go; books with no log are refused, naming the release that
-upgrades them.
+1. `c` is the company's currency: `q`.
+2. `p` is to a holding whose lots have the other sign. `p` takes lots out
+   until `q` or the holding is used up, and is worth what they were worth.
+   Where `p` undoes part of an earlier entry (a reversal, a credit note, the
+   VAT a credit takes back), the lots that entry put in go first. Then, by
+   `company.cost_method` as it is set at that moment: `fifo`, the earliest
+   day first; `average`, the same share of each lot. Part of a lot is worth
+   its share of the lot, rounded to the currency's places and no more than is
+   left of it; the whole of what is left is worth all that is left. No share
+   is of more than is still to be taken.
+3. What remains of `q` is **new**, and is worth the first of these there is:
+   - what was typed as its cost, `@@`; a cost in a third commodity, at that
+     commodity's price on `d`;
+   - to a holding, what another holding gave up of `c` in the same entry:
+     the same lots, with their days;
+   - its quantity at the latest price of `c` on or before `d`. Of several
+     such in one entry, with `Sᵢ` the sum of the first `i` quantities and `k`
+     the price, the `i`th is worth `round(k·Sᵢ) − round(k·Sᵢ₋₁)`: what they
+     come to together is rounded once, and is nought where they sum to nought.
+   Where there is none, the entry is refused, and the price is wanted (N14).
+   New in a holding, it is a lot of it.
 
-## Code expected to go or be rewritten
+**The exchange posting.** Let `s` be the sum of the worths of an entry's
+postings. Where `s` is not nought, the entry has one posting more, of `−s`:
+to `Income:ExchangeGains` where `−s` is below nought, else to
+`Expenses:ExchangeLosses`. It comes last, so no other posting's place
+changes.
 
-- `src/store/last.rs`, all 1183 lines: to `upgrade/` (2), gone (3);
-  replaced by about 100 lines of `log.rs` (chain, extends, write back).
-- `src/cli/offers.rs`, all 483 lines (`gate`, `gated`, `runs`, `tried`,
-  `tried_all`, `Ran`, `checked`, `unplaced`, `of_a_file`, `clause`): offers
-  are fixed now, `abo restore` and `abo upgrade`, and run on readable books.
-  `copy_books` moves to the tests using it; the calls go from `lib.rs:150`
-  and `cli/run.rs`.
-- `src/store.rs`, about half of 2488 lines. Deleted: `held_up`,
-  `restore_mend`, `restore_at`, `broken_by_hand`, `taken_in`, `tidy`,
-  `by_hand_first`, `waits`, `set_aside`, `read_otherwise`, `hledger_differs`,
-  `read_files`, `shows`, `breaks`, `forward`, `forwards`, `rescues`,
-  `unreadable_mend`, `endings_only`, `unlike`, `treed`, `named`, `abos`,
-  `retreed`, `paths_tree`; `from_history` to `upgrade/`. Rewritten small:
-  `open`, `restore`, `hand_edit` (a change not committed in abo's files),
-  `mends` (its form half goes), `write_lines` (appends the line, stamps no
-  writer), `undo`, `undo_refused`, `lines`/`lines_at` (read `abo.log`).
-  `hledger_entries` to `src/hand.rs`, which reads the hand journal alone and
-  writes each entry's command.
-  Kept: `commit_as`, `recover`, `begin`, `end`, `converts`, `under_way`,
-  `init` (writes the first line), `import`, `update`.
-- `src/model/text.rs`, about 900 of 1656 lines: `parse_noting` (becomes
-  canonical `parse`), `own_tags`, `unsigned`, `by_hand`, `roles`,
-  `tag_form`, `hand_entries`, `comment_line`, `commented`, `hand_comments`,
-  `json_hand`, `json_said`, `unasked`, `differs`, `at_defaults_dropped`,
-  `place`, `derived`, `included`, `is_include`, `glob`, `read_year`,
-  `toml_comment`, `comments_above`, and `read`/`read_with`'s problems of
-  form. `render`/`entry` write no notes or writer lines; `parse` keeps
-  `WRITER` for openings.
-- `src/model/mod.rs`: `Notes`, `EntryNotes`, `Said`, `Decl`, `DeclNotes`,
-  `Books::notes`; `Writer`'s refusals become tab and newline.
-- `src/command.rs` gains `ops`; `src/cli/run.rs` loses `tidy`, changes
-  `restore` and `check`, gains (then loses) `upgrade`. New: `src/log.rs`,
-  `src/hand.rs`, `src/upgrade/` (phases 2–3).
+**A reversal** has each posting of the entry it names, the exchange posting
+too, with its quantity negated. A posting to a holding gives back the lots it
+took, with their days and worths, and takes out the lots it put in. Each
+other posting is worth the opposite of what it was. Where those lots have
+been used since, rule 2 takes others, and the difference is an exchange
+posting of the reversal, on its own day.
 
-## Tests expected to go, by family
+**The first price.** An exchange of a commodity against the company's
+currency, where no price of that commodity can be worked out for its day,
+declares one: what one unit cost. It is a price like any other, and stays if
+the entry is reverted.
 
-- `tests/regressions.rs`, about 190 of 482 by name, some rewritten rather
-  than deleted: hand edits inside abo's entries and restore by entry (~85);
-  git's history — merge, rebase, reword, amend, squash, clone, reset, two
-  lines (~34); form and `abo tidy` (~32); the offer gate (~26); notes and
-  tags in comments (~24); writers read from history or the journal (~13);
-  changes not committed (~19, rewritten for abo's files alone).
-- `src/model/tests.rs`: `comments_are_kept_and_read_by_nothing` and
-  `tidying_is_idempotent` go; `edits_are_noticed` rewritten;
-  `a_comments_writer_reads_back_as_written` becomes
-  `comments_are_signed_by_their_line`, `abo_toml_reads_across_versions`
-  `old_logs_replay_as_made`.
-- `src/cli_tests.rs`: `a_command_over_two_lines_is_read_whole` goes;
-  `hand_edits_are_checked_and_tidied` becomes `…_restored`;
-  `comments_are_signed_by_their_commit` rewritten; `offered` and
-  `every_command_check_offers_runs` shrink to the fixed offers.
-- `tests/fuzz/history.py`: its hand-edit cases go; it replays `abo.log`.
-- New: `restoring_is_idempotent`, `a_broken_log_is_written_back`,
-  `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command`,
-  `replay_gives_the_live_state`, `old_logs_replay_as_made` and upgrade
-  fixtures (old books in; opening, hand journal and log out).
+**Rules.**
+- **I-E1** The worths of an entry's postings sum to nought.
+- **I-E2** A worth has the sign of its quantity, or is nought.
+- **I-E5** A holding has lots of one sign; where its quantity is nought, so
+  is its worth.
+- **N14** An entry holding an amount whose worth is not known is refused.
+- **N17** What is typed balances as typed: for each commodity, amounts
+  without a cost and the costs of the others sum to nought. A slip in an
+  amount is so refused, and never booked as an exchange difference.
 
-## abo-web
+**What follows, with no rule of its own:**
 
-- `store::lines` reads the log; a line's "what" is `command::subject` of its
-  operation in replay, as abo reads no commit message; its diff is that of
-  its `git blame` commit.
-- `Store::written` already reads `Comment::by`; only its origin changes, so
-  G-N3's `wrote` and `may_uncomment` stay.
-- Banner and `AmissKind`: "Not as abo writes them" and "Changed outside
-  abo" become one case, abo's files differing, with **Write them again**
-  (`/restore`, admin) in place of `/tidy`; hand-journal problems a line of
-  their own: each entry's command, holding nothing up.
-- `change_as`, `undo`, `undo_refused`, `update`, `import`, `init` keep
-  their signatures; `tests/props.rs`'s `the_web_is_the_model` also checks
-  one log line per change.
+| | By |
+|---|---|
+| A booked figure never changes | no later entry, price or setting is an argument |
+| The balance sheet comes out nil, on any day | sums of entries, each summing to nought |
+| Months add up to their quarter, lines to their total | the same sums, taken in parts |
+| An entry reverted leaves nothing, where its lots were not used since | it takes out what it put in, and gives back what it took |
+| A bill in another commodity books no exchange difference, over however many lines | its lines and its debt sum to nought, and so do their worths |
+| A transfer between own accounts realises nothing | the lots go across as they are |
+| A debt paid in parts holds no worth once paid | the last part takes all that is left |
+| More spent than is held | the part beyond is new, at the day's price |
+| `company.cost_method` changed | later entries alone take lots by it |
 
-## Risks
+**Reports.** The journal writes each amount in another commodity as `0.01 BTC
+@@ 800.00 EUR`, its worth. Profit and loss is the sum of worths over the
+period, which is hledger's `-B`. The balance sheet is that sum through the
+day; beside it, what is held at the latest price, and as one line for each
+commodity the difference between the two, not realised. That difference is a
+question about the day asked for, and is never booked.
 
-- **A command's meaning is frozen**: a change to rounding, a default or N12
-  silently changes every old log's state. Guard: fixture logs with their
-  rendered files (`old_logs_replay_as_made`).
-- **Commands must be logged resolved**: a default the CLI or a form reads
-  from the books and does not write out — a template, a partner's address,
-  a prompt's answer — makes replay drift. MODEL §5.4 makes it a rule; guard:
-  `replay_gives_the_live_state` over CLI plans and web forms.
-- **Cost**: `apply` clones `Books` per operation today, so replay is O(n²)
-  unless applied in place; phase 1 measures before phase 2 relies on it.
-- **The upgrade runs once on real books**: run on a copy first; the old
-  reader stays until done.
-- **An entry typed but not yet booked counts nowhere**: the person must run
-  the offered command; `abo check` lists every such entry until then.
-- **A home abo cannot reach as a path**, a bare repository on a server,
-  holds its hooks only once `abo receive --install` runs there; until then
-  it takes any push git takes. A hook runs the `abo` it names, or the one
-  on the home's PATH.
-- **`abo.log` matches common `*.log` ignore patterns**: abo adds it with
-  `--force`, and a tracked file stays tracked.
-- **Git still serves undo** for documents, PDFs and corporate files, read
-  from HEAD's parent.
+**Example.** 0.01 BTC bought for 800 and 0.01 for 1,000; 0.01 spent on
+servers at a price of 100,000:
+
+```
+2026-03-01 Servers
+    Expenses:Servers:BTC       0.01000000 BTC @@ 1000.00 EUR
+    Assets:Wallet:BTC         -0.01000000 BTC @@ 800.00 EUR
+    Income:ExchangeGains        -200.00 EUR
+```
+
+**Tried.** A throwaway program of these rules booked 457,083 random entries in
+12,000 books: purchases, sales, spending, transfers, loans, bills of several
+lines, debts paid in parts, reversals and reversals of reversals, dated in and
+out of order, under both methods, the method changed now and then. No booked
+figure moved, each entry balanced, I-E2 and I-E5 held throughout, no bill
+booked an exchange difference, and an entry reverted at once left nothing.
+hledger read 1,020 of the books and gave the same balances. The program broken
+on purpose in one line failed. It found four faults in the wordings before
+this one, mended above: transfers between overdrawn accounts, reversals of an
+entry that crossed nought, average shares adding up to more than was taken,
+and bills of several lines a cent apart. It did not try credits, credit notes,
+`account move`, a cost in a third commodity or the first price.
+
+---
+
+## 2. What a copy reads
+*Replaces: kinds 1 to 3 of problem, "The two setups" and "A clone apart from
+its home" in §8; ways 3 and 4 of §5.8; `.git/abo-changing` in §5; G-F2, G-F3,
+G-O18.*
+
+**The books' commit** `B` of a copy is the last commit of the books' home: in
+books that are their own home, the commit `refs/abo/last` names; in a clone,
+the home's branch as last fetched. The books a copy shows, checks and changes
+are `replay(log of B)`, and its documents, its PDFs and the invoice template
+are those `B` holds. A command reads all of these from git. It reads no file
+on disk as the books, neither git's index nor HEAD.
+
+A change is made on `B` and moves `B` (§5.6). Nothing on disk is part of it.
+
+**The working files** are `B`'s files, written out so that a person can read
+them. Writing them out is one function of `B` and of the disk:
+
+1. HEAD is on the books' branch and at `B` or behind it; else nothing is
+   written, and abo says why.
+2. A file of abo's that differs from `B`'s is written again. Where it is
+   neither as `B` holds it nor as abo last wrote it, a person edited it: it
+   is first copied to `.abo/aside/<time>/`, and abo says so, with the path.
+3. A file that is not abo's (`templates/`, `corporate/`, the hand journal)
+   with a change not committed, where `B` has another version: nothing is
+   written, HEAD stays, and abo names the file.
+
+It runs after every change and as `abo restore`. Stopped half way, it is run
+again by the next command that changes the books. It decides nothing: a
+change already made is made whether or not it succeeds, and no edited file,
+branch or commit in a copy holds a change up. There are three exceptions,
+each asked of the one command it concerns:
+- `abo corporate` refuses a path that holds a change not committed;
+- an invoice or a credit note is refused while the template on disk differs
+  from `B`'s, as what is issued cannot be taken back;
+- on another branch than the books', abo reads HEAD's commit, to look at
+  alone, and changes nothing.
+
+**Commits made by hand.** In books that are their own home, commits on top of
+`B` that change none of abo's files are taken in: `B` is then the last of
+them. Any other state of the branch, a reset or a commit that changes abo's
+files, is left as the branch `aside-<commit>`, and the books' branch is put
+back at `B` with the next change. In a clone, commits its home does not hold
+are the person's, to push or to drop; abo neither reads nor moves them.
+
+**How a copy stands to its home** is one function of five facts, with a case
+for each combination, so that none is left out:
+
+| The home | The books hold | abo |
+|---|---|---|
+| this repository (`abo.home` is `self`) | anything | changes the books |
+| is not set, or cannot be reached | – | shows the books as last fetched; changes wait for the home |
+| is not marked as a home of abo's | – | changes nothing; names how it is made one, or the clone its own home |
+| holds the branch its HEAD names | – | changes the books |
+| holds no branch at all | the books | changes nothing; `git push <remote> B:refs/heads/<its HEAD's branch>` |
+| holds branches, not the one its HEAD names | – | changes nothing; `git symbolic-ref HEAD refs/heads/<branch>`, to run in the home |
+
+**A problem** is what is left of §8 that holds a change up: the row above that
+the copy is in; a document or PDF that `B` itself does not hold as its hash
+says; or a state that breaks a rule. Files on disk that differ are told by
+`abo check` as a note.
+
+---
+
+## 3. An offer
+*Replaces: the second half of §5.7; G-O16.*
+
+**An offer** is a list of operations `o₁ … oₙ`, with the books `b` they are
+for, such that each is defined on the state the one before leaves, the first
+on `b`'s. `oₙ` is the operation refused, as given or with fields of it
+changed; or, for a problem, any operation after which the problem is gone.
+
+It is shown as `command(b, oᵢ)`, the function that writes the log's lines, led
+by `--dir` where `b` is not found from the directory the person is in. So what
+is shown is what was tried, and for the same books.
+
+A candidate changes a field by its type: an account for an account, a
+commodity for a commodity. No code replaces a word in text a person typed. A
+command that could not be read as an operation is a usage error, and is
+offered nothing but its help.
+
+A mend that is a git command is shown the same way, `git -C <copy> …` where
+the person is elsewhere.
+
+---
+
+## 4. A debt
+*Replaces: `Bill`, `Invoice`, `External`, `CreditNote` in §2.4.*
+
+```rust
+enum Kind {
+    Plain(Vec<Posting>, Link),
+    Debt(Debt),
+    Payment { of: EntryId, postings: Vec<Posting> },
+    Reversal { of: EntryId, paper: Option<Paper> },   // its credit note, if any
+}
+struct Debt {
+    side:   Side,            // ToPay or ToCollect
+    number: Option<Text>,    // as printed; abo's own is counted (§2.7)
+    due:    Option<Date>,
+    partner: Option<Id>, agreement: Option<Id>,
+    postings: Vec<Posting>,
+    origin: Origin,          // Issued { content, pdf }, by abo; or Received, its document filed
+}
+```
+
+A bill is a debt to pay, received. An invoice is a debt to collect, issued.
+An external invoice is a debt to collect, received. What is asked of a debt is
+asked of its fields: who owes whom, of `side`; when, of `due`; whose, of
+`partner`; which document, of `origin`. There is no list of kinds to leave one
+out of. `origin` alone decides what abo guarantees of the number and the PDF.
+
+---
+
+## 5. What a change did
+*Adds to §5.6.*
+
+A command's result is data, settled as the change ends: its id, and one of
+**made**, with the ids and numbers given; **refused**, with the rule and its
+values; **waits**; or **not made**, with what stood in its way. Where the
+command ended another change first, that change has a result of its own.
+Every sentence, line of JSON and notice is written from it, and nothing read
+afterwards changes it.
+
+`R(op, m)` compares values: −3 and −3.00 are one number. Where 3 of §5.6
+fails, each part is shown with its value in `m₀` and in `m`, both read from
+those books.
+
+---
+
+## 6. What someone using abo notices
+
+- An exchange gain or loss is a posting of the entry that made it.
+- A new cost method applies from then on. Today it changes the past.
+- An entry dated back changes no gain booked already.
+- An amount whose worth is not known is refused, until a price is given.
+- Gains are counted account by account: coins spent from one wallet cost what
+  that wallet's coins cost. Today all accounts are counted together.
+- A file of abo's edited by hand is written again, the edited one kept aside.
+- An offer is written in full, with the values the command took by default.
+
+## 7. Books kept until now
+
+Their logs hold commands and no worths, so replay settles the worths by the
+rules above, line by line. The figures are those shown today, except where
+today's depend on something later, or on several accounts counted together.
+
+`abo upgrade` works out both, shows each year that differs, by account, and
+then adds a line to the log, so that an abo from before refuses the books.
+Where a closed year would differ it stops, and goes on only if told to. A
+line that has no known worth, as abo no longer books any, is worth what its
+holdings gave up, else nought, and is named.
+
+The code that works out today's figures stays in `upgrade/` for this alone.
+How it marks the log, and what an older clone does meanwhile, is still to be
+written.
+
+---
+
+## 8. The findings of rounds 23 to 28, against this text
+
+All 76, doubtful ones included. This is worked out on paper: it says which
+text leaves no place for the finding, not that code has been tested.
+
+| Round | 1 Worth | 2 What is read | 3 Offers | 4 Debt | 5 Result | Text agreed before (§5.4, §5.6, §5.8) | Out of scope, or decided | None |
+|---|---|---|---|---|---|---|---|---|
+| 23 | 18 | 2, 4, 7, 10, 11, 12 | | | | 1, 3, 8, 9, 13, 14 | | 5, 6, 15, 16, 17 |
+| 24 | 5, 6 | | 7, 8 | | | 1, 2, 3, 4 | | 9 |
+| 25 | 1 | 4 | 8, 10 | | | 2, 3, 5, 6, 7, 9 | | |
+| 26 | | 5 | 3, 4 | | 7 | 1 | | 2, 6, both doubtful |
+| 27 | | 5 | 9 | | 2 | 3, 4 | 1, 6, 7, 8, 12 | 10, 11 |
+| 28 | 1 to 5, 18 | 11, 13, 16, 17 | 14, 15 | 6, 7, 8 | 9, 10, 12 | | | |
+| **76** | **10** | **13** | **9** | **3** | **5** | **19** | **5** | **12** |
+
+**The twelve no text removes.** Ten were mended on their own, each with a
+test: `abo init` stopped (23.5), an undo stopped (23.6), a blank name
+(23.15), a merge offered (23.16), a reversal that skipped two rules (23.17),
+a home's hook not written (24.9) or written in place (26.6), a list of fields
+kept twice (26.2), and hledger's numbers and date ranges (27.10, 27.11). The
+two doubtful ones of round 26 stand: the fate of a change not heard of is said
+once, to whichever terminal asks first; and abo killed just after a change is
+made says nothing of it next time.
