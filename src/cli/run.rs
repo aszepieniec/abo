@@ -153,7 +153,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
         }
         Cmd::File { date, issuer, bill, src } => {
             let mut s = Store::open(&here)?;
-            let bytes = std::fs::read(&src).with_context(|| format!("{}", src.display()))?;
+            let bytes = super::read(&src)?;
             // What it is, from what it holds, not from its name.
             let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
             // An invoice written elsewhere, or its credit note: its PDF, named
@@ -255,7 +255,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             // A scan filed with it, dated as the bill: filed and booked as one change.
             let filing = match &scan {
                 Some(src) => {
-                    let bytes = std::fs::read(src).with_context(|| format!("{}", src.display()))?;
+                    let bytes = super::read(src)?;
                     let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
                     let name = repo::slug(issuer.as_deref().unwrap_or_default());
                     if name.is_empty() {
@@ -323,7 +323,8 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                         Some(f) => model::apply(&s.books, f, store::today()?).map_err(store::Refused::of)?,
                         None => s.books.clone(),
                     };
-                    model::apply(&filed, &Op::Bill { date, description, postings, document, again, more }, store::today()?).map_err(store::Refused::of)?;
+                    let bill = Op::Bill { date, description, postings, document, again, more };
+                    model::apply(&filed, &bill, store::today()?).map_err(|v| s.offered(store::Refused::of(v), scanned(&s, &bill, paid_on)))?;
                     bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
                 }
                 _ => {
@@ -414,8 +415,13 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             };
             if let Some(path) = preview {
                 outside(&s, &path, "a preview")?;
-                let number = crate::invoice::preview(&s, &op("0".repeat(64)), &path)?;
-                let vat = model::apply(&s.books, &op("0".repeat(64)), store::today()?)
+                let op = op("0".repeat(64));
+                let given = || [crate::command::argv(&op, &s.books), vec![format!("--preview={}", path.display())]].concat();
+                let number = crate::invoice::preview(&s, &op, &path).map_err(|e| match e.downcast::<store::Refused>() {
+                    Ok(r) => s.offered(r, given()).into(),
+                    Err(e) => e,
+                })?;
+                let vat = model::apply(&s.books, &op, store::today()?)
                     .ok()
                     .and_then(|n| match &n.entries.last()?.kind {
                         model::Kind::Invoice { content, .. } => Some(vat_said(&n, content, vat_rate.is_some())),
@@ -760,7 +766,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                     let k = find(&id)?;
                     let what = format!("there is no payment option {id}: {k} is, and an option is removed by its whole id");
                     let of = model::Subject::Do(vec![["payment-options", "remove", &k].iter().map(|w| w.to_string()).collect()]);
-                    return Err(store::Refused::of(vec![model::Violation { of, ..model::Violation::new("OP", what) }]).into());
+                    return Err(s.offered(store::Refused::of(vec![model::Violation { of, ..model::Violation::new("OP", what) }]), ["payment-options", "remove", &id].map(String::from).into()).into());
                 }
                 Some(PaymentCmd::Remove { id }) => Some(Op::OptionRemove { id }),
             };
@@ -1183,7 +1189,7 @@ fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
 /// named after the number it prints and dated as its entry.
 fn pdf(src: Option<&std::path::Path>, date: model::Date, number: &str, of: model::Of) -> Result<(Option<(String, String)>, Vec<(String, Vec<u8>)>)> {
     let Some(src) = src else { return Ok((None, vec![])) };
-    let bytes = std::fs::read(src).with_context(|| format!("{}", src.display()))?;
+    let bytes = super::read(src)?;
     let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
     let sha256 = store::sha256(&bytes);
     let path = model::Document { date, name: model::number_name(number), ext: ext.clone(), of: Some(of) }.path(&sha256);

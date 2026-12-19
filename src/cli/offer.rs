@@ -1,5 +1,5 @@
 //! What abo offers after a refusal (MODEL.md §5.7): commands with no blank,
-//! the last of them the one refused, as typed or with values replaced, each
+//! the last of them the one refused, as given or with values replaced, each
 //! taken by the books the one before it leaves. A rule names candidates,
 //! from the values that break it; each is tried, and only what is taken is
 //! shown.
@@ -10,9 +10,8 @@ use crate::{command, input};
 /// The commands to run in turn, as words without `abo`.
 pub type Offer = Vec<Vec<String>>;
 
-/// The ways out of a refusal: the command refused, and what to run instead,
-/// or first. A page's refusal carries them; the command line works them out
-/// from what was typed.
+/// The ways out of a refusal, which carries them: the command refused,
+/// written out in full, and what to run instead, or first.
 #[derive(Clone, Debug, Default)]
 pub struct Ways {
     pub typed: Vec<String>,
@@ -71,7 +70,7 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
     let mut found: Vec<Offer> = vec![];
     let mut seen = std::collections::BTreeSet::from([vec![typed.to_vec()]]);
     // Each offer begun, with what refuses it still: first those fewest
-    // steps from the command as typed.
+    // steps from the command as given.
     let mut todo = std::collections::VecDeque::from([(vec![typed.to_vec()], v.to_vec())]);
     while let Some((offer, v)) = todo.pop_front() {
         // Whole: commands that do it between them, of which none is spare.
@@ -184,17 +183,34 @@ fn account_of(posting: &str) -> &str {
     posting.split([' ', '=']).next().unwrap_or_default()
 }
 
-/// The words typed, each `of` that stands in them as a name by itself
-/// replaced: not within another name, nor in what is said in words.
+/// Whether word `i` of a command, as `command::argv` writes it, holds an
+/// account or a commodity: by its flag, or where it stands. What is not
+/// named here is text, an id or a number, and no offer changes it.
+fn names(words: &[String], i: usize) -> bool {
+    let verb = words.first().map_or("", String::as_str);
+    let flag = words[i].starts_with("--").then(|| words[i].split_once('=').map_or("", |(f, _)| f));
+    match (verb, flag) {
+        ("post" | "bill" | "book-invoice", None) => i > 0,
+        ("account" | "commodity" | "price", None) => i > 1,
+        ("config", None) => i + 1 == words.len() && i > 2,
+        ("pay", Some("--from" | "--cost")) => true,
+        ("write-off", Some("--to")) => true,
+        ("record" | "unrecord", Some("--account" | "--commodity")) => true,
+        ("invoice", Some("--currency" | "--income")) => true,
+        ("payment-options", Some("--account")) => true,
+        _ => false,
+    }
+}
+
+/// `words`, as `command::argv` writes them, with `to` for each `of` that is
+/// an account or a commodity by itself, in a field that holds one.
 fn swapped(words: &[String], of: &str, to: &str) -> Vec<String> {
-    const SAID: [&str; 6] = ["--desc", "--note", "--text", "--vat-reason", "--reference", "--item"];
     let part = |c: char| c.is_alphanumeric() || ":-_".contains(c);
     words
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            let flag = |w: &str| SAID.contains(&w);
-            if i > 0 && flag(&words[i - 1]) || w.split_once('=').is_some_and(|(f, _)| flag(f)) {
+            if !names(words, i) {
                 return w.clone();
             }
             let (mut out, mut at) = (String::new(), 0);
@@ -213,8 +229,9 @@ fn swapped(words: &[String], of: &str, to: &str) -> Vec<String> {
 }
 
 /// `offer` as it is read, where `typed` is what was refused.
-pub(crate) fn said(offer: &Offer, typed: &[String]) -> String {
-    let shown: Vec<String> = offer.iter().map(|c| format!("`{}`", command::shell(&c.iter().map(String::as_str).collect::<Vec<_>>()))).collect();
+pub(crate) fn said(offer: &Offer, typed: &[String], dir: Option<&std::path::Path>) -> String {
+    let at = dir.map(|d| format!("--dir={}", d.display()));
+    let shown: Vec<String> = offer.iter().map(|c| format!("`{}`", command::shell(&at.iter().chain(c).map(String::as_str).collect::<Vec<_>>()))).collect();
     match shown.split_last() {
         Some((_, first)) if offer.last().is_some_and(|l| l == typed) => format!("{} first, then this again", first.join(", then ")),
         _ => shown.join(", then "),
@@ -277,18 +294,19 @@ impl std::fmt::Display for Wanted {
     }
 }
 
-/// The lines below a refusal: what was offered, and what is wanted.
-pub(crate) fn after(m: &Books, typed: &[String], v: &[Violation], taken: impl FnMut(&[Vec<String>]) -> Option<Vec<Violation>>) -> Option<String> {
-    let found = offers(m, typed, v, taken);
+/// What is said after a refusal for `v`: the offers of `ways`, each run in
+/// the books at `dir`, where the person named it, and what is wanted.
+pub(crate) fn after(m: &Books, ways: &Ways, v: &[Violation], dir: Option<&std::path::Path>) -> Option<String> {
     let mut out = vec![];
-    if !found.is_empty() {
-        out.push(format!("Try:\n  {}", found.iter().map(|o| said(o, typed)).collect::<Vec<_>>().join("\n  ")));
+    if !ways.offers.is_empty() {
+        let each = ways.offers.iter().map(|o| said(&o.iter().map(|(c, _)| c.clone()).collect(), &ways.typed, dir));
+        out.push(format!("Try:\n  {}", each.collect::<Vec<_>>().join("\n  ")));
     }
     let wanted = wanted(v);
     if !wanted.is_empty() {
         out.push(format!("Wanted:\n  {}", wanted.iter().map(Wanted::to_string).collect::<Vec<_>>().join("\n  ")));
     }
-    if found.is_empty() && !model::check(m).is_empty() {
+    if ways.offers.is_empty() && !model::check(m).is_empty() {
         out.push("The books hold a problem already, which abo mends first: `abo check` says how".into());
     }
     (!out.is_empty()).then(|| out.join("\n"))

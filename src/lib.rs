@@ -143,7 +143,8 @@ pub fn cli_main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let json = cli.json;
-    let dir = cli.dir.clone().or_else(|| std::env::current_dir().ok());
+    let named = cli.dir.clone();
+    let dir = named.clone().or_else(|| std::env::current_dir().ok());
     let r = cli::run(cli);
     // A commit not abo's written over: said, whatever the command.
     for o in store::notes() {
@@ -175,11 +176,8 @@ pub fn cli_main() -> std::process::ExitCode {
                 match e.downcast_ref::<store::Refused>() {
                     Some(r) => {
                         eprintln!("{}", model::answer::printed(&r.to_string()));
-                        // Judged on the books as they stand, which may have
-                        // come forward since.
                         if let Some(s) = dir.as_deref().and_then(|d| store::Store::open(d).ok()) {
-                            let typed: Vec<String> = std::env::args().skip(1).collect();
-                            if let Some(said) = cli::offer::after(&s.books, &typed, &r.0, |commands| cli::tried(&s, commands)) {
+                            if let Some(said) = cli::offer::after(&s.books, &r.1, &r.0, named.as_deref()) {
                                 eprintln!("{}", model::answer::printed(&said));
                             }
                         }

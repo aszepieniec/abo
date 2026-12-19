@@ -2057,9 +2057,17 @@ An **offer** is a list of commands `o₁ … oₙ`, with no blank in any, such t
 each is defined on the books the one before leaves, the first on `m`; and
 `oₙ` is
 
-- for a refusal, the command refused, as given, or with values of it
-  replaced, taken out or added;
+- for a refusal, the command refused, as given, or with fields of it
+  replaced, taken out or added: an account in a field that holds an account,
+  a commodity in one that holds a commodity. What a person typed as text is in
+  neither, and no offer changes it;
 - for a problem (§8), any command, after which the problem is gone.
+
+It is shown as `command(m, oᵢ)`, the function that writes the log's lines, with
+every value the command took by default; led by `--dir` where the person named
+the books so; and with a document at the path it was read from, as the books
+that refused it do not hold it. So what is shown is what was tried, for the
+same books.
 
 A rule may name candidates, from its values. Each is applied, in memory, and
 only an offer, so defined, is shown: `oₙ` too where a value is replaced, and

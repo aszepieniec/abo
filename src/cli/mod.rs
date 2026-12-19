@@ -14,6 +14,33 @@ pub(crate) use args::PASSED_HELP;
 pub(crate) use run::{run, tried};
 pub use prompt::{confirm, NI};
 
+/// The files a command read to file them, each by the start of its hash, as
+/// its path in the books has it, and by the path it was given at.
+static READ: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+/// The bytes of the file at `path`, given to be filed.
+pub(crate) fn read(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context as _;
+    let bytes = std::fs::read(path).with_context(|| format!("{}", path.display()))?;
+    let start = crate::store::sha256(&bytes).chars().take(8).collect();
+    READ.lock().unwrap_or_else(|e| e.into_inner()).push((start, path.to_string_lossy().into_owned()));
+    Ok(bytes)
+}
+
+/// `words` with each file this command read named where it was read: the
+/// books, which refused it, hold it nowhere.
+pub(crate) fn where_read(words: Vec<String>) -> Vec<String> {
+    let read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let at = |v: &str| read.iter().find(|(h, _)| ["bills/", "invoices/", "contracts/"].iter().any(|d| v.starts_with(d)) && v.contains(&format!("-{h}."))).map(|(_, p)| p.clone());
+    words
+        .into_iter()
+        .map(|w| match w.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => at(v).map_or(w.clone(), |p| format!("{f}={p}")),
+            _ => at(&w).unwrap_or(w),
+        })
+        .collect()
+}
+
 /// The words of a command, `abo` left off, as clap reads them.
 pub(crate) fn parsed(argv: &[String]) -> Result<Cli, String> {
     use clap::FromArgMatches as _;

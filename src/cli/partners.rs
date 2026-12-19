@@ -222,7 +222,7 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
 /// `signed` or else `from`, in the name of `party`: the operation and the
 /// file, as `abo file --for` files it.
 fn scanned(path: &std::path::Path, signed: Option<&str>, from: model::Date, id: &str, n: usize, party: &str) -> Result<(Op, (String, Vec<u8>))> {
-    let bytes = std::fs::read(path).with_context(|| format!("{}", path.display()))?;
+    let bytes = super::read(path)?;
     let ext = store::sniff(&bytes).with_context(|| format!("{}", path.display()))?.0.to_string();
     let name = crate::repo::slug(party);
     if name.is_empty() {

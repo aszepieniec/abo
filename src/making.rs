@@ -271,26 +271,9 @@ impl Store {
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
         }
-        // A page's refusal carries the ways out of it, tried on these books;
-        // the command line works out its own, from what was typed.
-        let r = r.map_err(|e| match (e.downcast::<store::Refused>(), &given) {
-            (Ok(mut r), Some(_)) => {
-                let typed = match &c.work {
-                    Work::Ops(_, Some(argv)) | Work::Corporate(argv) => argv.clone(),
-                    Work::Ops(ops, None) => ops.first().map(|op| crate::command::argv(op, &self.books)).unwrap_or_default(),
-                    Work::Undo(_) => vec!["undo".into()],
-                };
-                let typed = crate::cli::offer::plain(typed);
-                let offers = crate::cli::offer::offers(&self.books, &typed, &r.0, |o| crate::cli::tried(self, o));
-                let read = |c: Vec<String>| {
-                    let ops = crate::command::ops(&c, &self.books, None).unwrap_or_default();
-                    (c, ops)
-                };
-                r.1 = crate::cli::offer::Ways { typed, offers: offers.into_iter().map(|o| o.into_iter().map(read).collect()).collect() };
-                r.into()
-            }
-            (Ok(r), None) => r.into(),
-            (Err(e), _) => e,
+        let r = r.map_err(|e| match e.downcast::<store::Refused>() {
+            Ok(r) => self.with_ways(r, &c.work).into(),
+            Err(e) => e,
         });
         if let Ok(Some(commit)) = &r {
             store::made(commit);
@@ -298,6 +281,33 @@ impl Store {
                 came(Came::Made(String::new()));
             }
         }
+        r
+    }
+
+    /// `r`, which refuses `work` on these books, with the ways out of it, each
+    /// tried on them (MODEL.md §5.7).
+    pub(crate) fn with_ways(&self, r: store::Refused, work: &Work) -> store::Refused {
+        let given = match work {
+            Work::Ops(_, Some(argv)) | Work::Corporate(argv) => argv.clone(),
+            Work::Ops(ops, None) => ops.first().map(|op| crate::command::argv(op, &self.books)).unwrap_or_default(),
+            Work::Undo(name) => vec!["undo".into(), name.clone()],
+        };
+        self.offered(r, given)
+    }
+
+    /// As `with_ways`, of the command `given`.
+    pub(crate) fn offered(&self, mut r: store::Refused, given: Vec<String>) -> store::Refused {
+        // Itself one tried: only whether it is refused is asked.
+        if store::trying() {
+            return r;
+        }
+        let typed = crate::cli::where_read(crate::cli::offer::plain(given));
+        let offers = crate::cli::offer::offers(&self.books, &typed, &r.0, |o| crate::cli::tried(self, o));
+        let read = |c: Vec<String>| {
+            let ops = crate::command::ops(&c, &self.books, None).unwrap_or_default();
+            (c, ops)
+        };
+        r.1 = crate::cli::offer::Ways { typed, offers: offers.into_iter().map(|o| o.into_iter().map(read).collect()).collect() };
         r
     }
 

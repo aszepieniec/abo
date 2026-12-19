@@ -2012,7 +2012,7 @@ fn bal_takes_ytd_as_pl_does() {
 #[test]
 fn a_bill_without_its_debt_says_what_to_add() {
     let dir = books("bill-debt", &[]);
-    refused(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=400.00", "Assets:VAT:Input=40.00"], "Assets:VAT:Input=40.00 Liabilities:Payable`");
+    refused(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=400.00", "Assets:VAT:Input=40.00"], "'Assets:VAT:Input  40.00 EUR' Liabilities:Payable`");
 }
 
 /// Booking to an account with accounts under it gave the hint for declaring one.
@@ -3172,7 +3172,7 @@ fn a_name_in_capitals_is_no_commodity_until_declared() {
     let dir = books("capitals", &[]);
     ok(&dir, &["account", "add", "Assets:Bank:ZKB"]);
     ok(&dir, &["account", "move", "Assets:Bank:ZKB", "Assets:ZKB"]);
-    refused(&dir, &["bill", "--date", "2027-02-27", "--desc", "Migros", "Expenses:General 39", "Liabilities:Payable:CHF"], "'Expenses:General 39' Liabilities:Payable`");
+    refused(&dir, &["bill", "--date", "2027-02-27", "--desc", "Migros", "Expenses:General 39", "Liabilities:Payable:CHF"], "'Expenses:General  39 EUR' 'Liabilities:Payable  -39 EUR'`");
     ok(&dir, &["commodity", "add", "CHF", "2"]);
 }
 
@@ -3249,10 +3249,10 @@ fn a_command_tried_leaves_no_file_and_says_nothing() {
     let dir = books("tried-quiet", &[]);
     let out = dir.join("../tried.pdf");
     let o = run(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--income", "Income:Slaes", "--preview", out.to_str().unwrap()]);
-    assert!(err(&o).contains("--income Income:Sales"), "{}", err(&o));
+    assert!(err(&o).contains("--income=Income:Sales"), "{}", err(&o));
     assert!(!out.exists() && o.stdout.is_empty());
     let o = run(&dir, &["record", "--account", "Assets:Bnak", "--date", "2026-03-01", "--balance", "0"]);
-    assert!(err(&o).contains("--account Assets:Bank"), "{}", err(&o));
+    assert!(err(&o).contains("--account=Assets:Bank"), "{}", err(&o));
     assert!(o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
 }
 
@@ -3577,9 +3577,9 @@ fn a_trial_never_runs_on_the_books_whatever_dir_is_typed() {
     let at = dir.to_string_lossy().to_string();
     let before = subjects(&dir);
     let o = run(dir.parent().unwrap(), &["post", "--dir", &at, "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(!o.status.success() && err(&o).contains("--desc Pens 'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
+    assert!(!o.status.success() && err(&o).contains(&format!("`abo --dir={at} post ")) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
     let o = run(dir.parent().unwrap(), &["--dir", &at, "post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(err(&o).contains("--desc Pens 'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
+    assert!(err(&o).contains(&format!("`abo --dir={at} post ")) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
     assert_eq!(subjects(&dir), before);
 }
 
@@ -3594,7 +3594,7 @@ fn a_trial_runs_no_hook() {
     Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
     // Not by `refused`, which types what is offered.
     let o = run(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(!o.status.success() && err(&o).contains("'Expenses:General 5' Assets:Cash`"), "{}", err(&o));
+    assert!(!o.status.success() && err(&o).contains("'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
     assert!(!mark.exists());
 }
 
@@ -3715,7 +3715,7 @@ fn a_trial_copy_of_a_read_only_directory_is_taken_out() {
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["post", "--date", "2027-01-05", "--desc", "P", "Expenses:Genral 1", "Assets:Cash"]).current_dir(&dir).env("ABO_TODAY", TODAY).env("TMPDIR", &tmp).output().unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(err(&o).contains("'Expenses:General 1' Assets:Cash`"), "{}", err(&o));
+    assert!(err(&o).contains("'Expenses:General  1 EUR' 'Assets:Cash  -1 EUR'`"), "{}", err(&o));
     assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
 }
 
@@ -4079,7 +4079,7 @@ fn a_unit_cost_is_multiplied_out_exactly() {
     assert!(said.contains("`abo account add Expenses:ExchangeLosses`, then `abo post"), "{said}");
     ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
     let said = refused(&dir, &typed, "I-E1");
-    assert!(said.contains("Try:\n  `abo post --date 2026-03-02 --desc 'Buy USD' 'Assets:Wise 1234.57 USD @ 0.9213 EUR' 'Assets:Bank -1137.41' 'Expenses:ExchangeLosses 0.000659 EUR'`"), "{said}");
+    assert!(said.contains("Try:\n  `abo post --date=2026-03-02 '--desc=Buy USD' 'Assets:Wise  1234.57 USD @@ 1137.409341 EUR' 'Assets:Bank  -1137.41 EUR' 'Expenses:ExchangeLosses 0.000659 EUR'`"), "{said}");
     ok(&dir, &[&typed[..], &["Expenses:ExchangeLosses 0.000659 EUR"]].concat());
     assert!(read(&dir, "journal/2026.journal").contains("Expenses:ExchangeLosses                     0.000659 EUR"), "{}", read(&dir, "journal/2026.journal"));
     // Paid more than whole cents: a gain.
@@ -8990,4 +8990,31 @@ fn an_invoice_written_elsewhere_names_its_partner() {
     // Refused for its text alone: an invoice holds comments.
     let said = refused(&dir, &["comment", "add", &x, " "], "");
     assert!(!said.contains("neither a bill nor an invoice"), "{said}");
+}
+
+/// Round 28, 14 and 15: a value was replaced wherever its word stood in what
+/// was typed, the books' directory and a customer's name with it; and the
+/// commands offered first left `--dir` out. A value is replaced in a field
+/// that holds an account or a commodity, and every command offered names the
+/// books where the person did (MODEL §5.7).
+#[test]
+fn an_offer_changes_the_field_meant_in_the_books_meant() {
+    let dir = books("r28-offer-chf", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "CHF", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05"]);
+    let chf = dir.parent().unwrap().join("chf");
+    copy_dir(&dir, &chf);
+    let base = dir.parent().unwrap().to_path_buf();
+    // In the currency alone: not the directory, the customer or the line.
+    let o = abo(&base, &["--dir", "chf", "invoice", "--ni", "--to", "chf", "--currency", "chf", "--item", "1|5|chf"]);
+    let said = err(&o);
+    let offer = said.split("Try:\n").nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(offer.contains("--dir=chf invoice") && offer.contains("--to=chf") && offer.contains("--currency=CHF") && offer.contains("|chf"), "{said}");
+    // What is run first is run in those books too.
+    let o = abo(&base, &["--dir", "chf", "bill", "--date", "2027-02-01", "--desc", "Pens", "Expenses:Pens 5", "Liabilities:Payable"]);
+    assert!(err(&o).contains("`abo --dir=chf account add Expenses:Pens` first, then this again"), "{}", err(&o));
+    // A document is named where it was read, not where it would be filed.
+    std::fs::write(base.join("scan.pdf"), "%PDF-1.4\n%%EOF\n").unwrap();
+    let o = abo(&base, &["--dir", "chf", "bill", "--date", "2027-02-01", "--desc", "Pens", "--scan", "scan.pdf", "--issuer", "pens", "Expenses:Genral 5", "Liabilities:Payable"]);
+    assert!(err(&o).contains("--scan=scan.pdf") && err(&o).contains("Expenses:General"), "{}", err(&o));
 }
