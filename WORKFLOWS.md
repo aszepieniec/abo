@@ -283,8 +283,9 @@ and only plain files, no link or submodule.
   kept elsewhere** clones the file there, with the name and email for its
   commits (the gateway names them itself). Opened, it is the Log, which says the
   history came with them. Refused, the directory is left empty.
-- **On Backups, Bring the books up to date**, admin only: a newer copy
-  brought in, only forward: when the file holds every change these do and
+- **On Backups, Bring the books up to date**, admin only, and only where the
+  books are their own home (a clone takes changes from its home alone): a
+  newer copy brought in, only forward: when the file holds every change these do and
   more since. The page then names each change brought in. A file of the
   same books says nothing to bring in; an older one, nothing brought in.
   When each has changes of its own, nothing is brought in, and the page

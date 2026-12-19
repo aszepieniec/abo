@@ -2362,8 +2362,12 @@ impl Store {
     /// Bring the books forward to those in `bundle`: taken in only when the
     /// file holds every change these do and more after them, so that
     /// nothing here is lost, and then checked as any books are. Anything
-    /// else changes nothing.
+    /// else changes nothing. Only where the books are their own home: to a
+    /// clone, every change comes from its home.
     pub fn update(&mut self, bundle: &Path) -> Result<Update> {
+        if let Ok(crate::home::Setup::Clone(h)) = crate::home::setup(&self.root) {
+            bail!("these books follow a home, {}, and changes come to them from there alone: a file of them is taken in only where the books are their own home", h.url);
+        }
         // As any change: on the books' branch, at the home's last commit.
         self.home()?;
         self.changeable()?;
@@ -2392,17 +2396,8 @@ impl Store {
         let _ = std::fs::remove_dir_all(&tried.0);
         let who = Stamp::now(&self.root).map_err(|_| NoIdentity)?;
         import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
-        // The home first, as every change (MODEL.md §8).
-        let sent = crate::home::send(&self.root, &new, false)?;
-        // Taken by the home, they are brought up to date, whatever fails here.
-        match forward(&self.root, &head, &new) {
-            Err(e) if sent => unfinished(&e),
-            r => r?,
-        }
+        forward(&self.root, &head, &new)?;
         made(&new);
-        if sent {
-            crate::home::drop_sent(&self.root);
-        }
         *self = Store::open(&self.root)?;
         Ok(Update::Newer(n))
     }
