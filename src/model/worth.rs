@@ -1,5 +1,5 @@
 //! What each posting of an entry is worth in the company's currency, settled
-//! once, on the books before the entry (FOUNDATION.md, 1). Nothing booked,
+//! once, on the books before the entry (MODEL.md §2.3). Nothing booked,
 //! set or declared later is an argument here, so nothing later changes it.
 
 use super::{check::BOUND, class, ops, round, Account, Amount, Books, Commodity, CostMethod, Date, EntryId, Kind, Posting};
@@ -544,7 +544,7 @@ mod tests {
         prop::collection::vec((0u8..10, any::<bool>(), any::<bool>(), 1i64..300_000, 0i64..90_000, 0i16..330, any::<prop::sample::Index>()), 1..40)
     }
 
-    /// The steps booked, each claim of FOUNDATION.md checked as it is.
+    /// The steps booked, each claim of MODEL.md §2.3 checked as it is.
     fn run(steps: &[Step]) -> Ledger {
         let mut l = Ledger::default();
         let mut before = l.sums();
@@ -657,7 +657,7 @@ mod tests {
         }
     }
 
-    /// FOUNDATION.md's example; and a price wanted changes nothing.
+    /// MODEL.md's example; and a price wanted changes nothing.
     #[test]
     fn a_coin_spent_is_worth_its_price_and_costs_its_lot() {
         let d = |m| Date::constant(2026, m, 1);

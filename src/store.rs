@@ -399,15 +399,15 @@ impl Store {
         // Everything the books say is read from this commit, and nothing of
         // it from a file on disk (MODEL.md §8).
         let base = crate::files::base(&root)?;
-        let path = crate::log::PATH;
+        let (path, g) = (crate::log::PATH, crate::mend::git());
         let Some(text) = log_at(&root, &base.at) else {
             return Err(amiss(AmissKind::Unreadable, match upgraded(&root, &base.at) {
                 false => "these books have no log, abo.log: an abo before the log kept them. `abo upgrade` gives them one, once, and every command reads them after (MODEL §9)".to_string(),
-                true => format!("{path} is in no commit of abo's: take the history of a copy that holds the books (`git fetch <copy> && git reset --hard FETCH_HEAD`)"),
+                true => format!("{path} is in no commit of abo's: take the history of a copy that holds the books (`{g} fetch <copy> && {g} reset --hard FETCH_HEAD`)"),
             }));
         };
         if let Some(e) = crate::log::read(&text).1 {
-            return Err(amiss(AmissKind::Unreadable, format!("{path} does not read as commit {} holds it: {e}. Take the history of a copy that holds the books (`git fetch <copy> && git reset --hard FETCH_HEAD`)", &base.at[..7])));
+            return Err(amiss(AmissKind::Unreadable, format!("{path} does not read as commit {} holds it: {e}. Take the history of a copy that holds the books (`{g} fetch <copy> && {g} reset --hard FETCH_HEAD`)", &base.at[..7])));
         }
         let held = std::sync::Arc::new(crate::files::tree(&root, &base.at)?);
         let mut problems: Vec<Problem> = base.apart.iter().cloned().collect();

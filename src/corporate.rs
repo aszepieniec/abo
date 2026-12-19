@@ -378,7 +378,7 @@ fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
             return Err(refused(if !last && t.is_file(&at) {
                 format!("{at} is a file, not a directory")
             } else {
-                format!("{at} is there, and not committed: commit it yourself (`git add --force -- {q}`, then `git commit`), or move it out of the books first, and add it from there if it is the file given", q = crate::command::quoted(&at))
+                format!("{at} is there, and not committed: commit it yourself (`{g} add --force -- {q}`, then `{g} commit`), or move it out of the books first, and add it from there if it is the file given", q = crate::command::quoted(&at), g = crate::mend::git())
             }));
         }
     }

@@ -8571,3 +8571,27 @@ fn a_change_given_on_earlier_books_is_made_on_the_last() {
     assert!(log.contains("--desc=Second") && log.contains("Expenses:Rent"), "{log}");
     as_the_books(&dir, "after");
 }
+
+/// What abo offers for books named by `--dir` runs from where the person is:
+/// git's commands went to whatever repository they were in.
+#[test]
+fn a_mend_offered_from_elsewhere_runs_there() {
+    let home = bare_home(&books("mend-elsewhere", &[]));
+    let a = clone_of(&home, "a b", false);
+    let there = home.parent().unwrap();
+    std::fs::write(a.join("templates.txt"), "mine").unwrap();
+    git(&a, &["add", "templates.txt"]);
+    by_hand(&a, "a file of mine");
+    let from = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_abo")).args(["--dir", a.to_str().unwrap()]).args(args).current_dir(there).env("ABO_TODAY", TODAY).output().unwrap();
+    let o = from(&["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!o.status.success(), "{said}");
+    sh(there, named(&said, "git -C "));
+    assert!(ok(&a, &["check"]).contains("No problems"));
+    // abo's own, and from a directory of the books.
+    std::fs::write(a.join("abo.toml"), "mine").unwrap();
+    let said = String::from_utf8_lossy(&from(&["check"]).stdout).into_owned();
+    assert!(named(&said, "abo --dir=").ends_with(" restore"), "{said}");
+    let o = Command::new(env!("CARGO_BIN_EXE_abo")).arg("check").current_dir(a.join("journal")).env("ABO_TODAY", TODAY).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("`abo --dir="), "{}", String::from_utf8_lossy(&o.stdout));
+}

@@ -44,6 +44,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             _ => anyhow::anyhow!("the working directory is gone, taken out as a change emptied it, or by another program: cd into the books, or give them with --dir"),
         })?,
     };
+    crate::mend::given_from(&here, cli.dir.is_some());
     // One command at a time in a company's books, whoever runs it; abo-web's
     // server takes the lock per change instead, and init has no books yet.
     // ponytail: held for the whole command, questions asked on the terminal

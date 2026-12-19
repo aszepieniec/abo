@@ -937,7 +937,7 @@ None changes what the books hold. Recorded here, to mend together:
 ## Swarm round 28, on abo's commands and abo-web (fceaf52): found 2026-12-19
 
 abo-web at c58a382. Each finding counted was made again from fresh books.
-12 wrong, 3 stuck, 3 doubtful; none mended yet. What they share: abo knows a
+12 wrong, 3 stuck, 3 doubtful; mended, see below. What they share: abo knows a
 fact at one moment, does not keep it, and works it out again later from
 something else.
 
@@ -996,6 +996,23 @@ something else.
 against hledger or an independent working; 6,400 faulted runs, no change half
 made; 1,100 random steps in clones over a failing line, none lost, made twice
 or given another's id; 335 offers taken inside the books.
+
+**Mended, by what made them possible, not one by one** (2026-12-19). A fact is
+held where it was settled, and MODEL says so for each:
+- 1 to 5 and 18: what a posting is worth is settled as its entry is added, and
+  held in the state (§2.3). Gains are counted account by account (the user).
+- 6 to 8: what is owed, when and by whom is asked of a debt in one place,
+  whatever kind of entry it is (§2.4).
+- 9, 10 and 12: what a change did is data, settled as it ends, and values are
+  compared as what they are (§5.6).
+- 11, 13, 16 and 17: the books are those of one commit, read from git, and the
+  files on disk are written out of it and never read back (§8). An edited file
+  or a commit by hand holds nothing up, and is kept aside.
+- 14 and 15: an offer is the operation refused with a field of it changed, as
+  it was tried, and not the words typed with one replaced (§5.7).
+
+Each has a test, in `tests/regressions.rs`. No swarm round has looked at this
+yet.
 
 ## One question answered in more than one place: found by reading, 2026-12-19
 

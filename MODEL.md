@@ -2042,7 +2042,8 @@ It is shown as `command(m, oᵢ)`, the function that writes the log's lines, wit
 every value the command took by default; led by `--dir` where the person named
 the books so; and with a document at the path it was read from, as the books
 that refused it do not hold it. So what is shown is what was tried, for the
-same books.
+same books. A command of git's is shown the same way: where the person is not
+at the books' root, as `git -C <books> …`.
 
 A rule may name candidates, from its values. Each is applied, in memory, and
 only an offer, so defined, is shown: `oₙ` too where a value is replaced, and

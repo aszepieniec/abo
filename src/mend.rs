@@ -45,9 +45,45 @@ pub enum Mend {
     Unshallow,
 }
 
+thread_local! {
+    /// The books the command given is for, where the person is not at their
+    /// root.
+    static THERE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A command given from `from`, naming the books by `--dir` where `named`:
+/// what is offered for them is written to run from there.
+pub(crate) fn given_from(from: &std::path::Path, named: bool) {
+    let full = |p: &std::path::Path| p.canonicalize().ok();
+    let there = crate::repo::books_root(from).ok().flatten().and_then(|root| match full(&root) == full(from) {
+        true => named.then(|| from.to_path_buf()),
+        false => full(&root),
+    });
+    THERE.with(|t| *t.borrow_mut() = there.map(|d| quoted(&d.to_string_lossy())));
+}
+
+/// `git`, for the books the command given is for.
+pub(crate) fn git() -> String {
+    THERE.with(|t| t.borrow().as_ref().map_or("git".into(), |d| format!("git -C {d}")))
+}
+
 impl Mend {
-    /// The command, as a shell takes it.
+    /// The command, as a shell takes it, from where the person is.
     pub fn run(&self) -> String {
+        let here = self.here();
+        let Some(d) = THERE.with(|t| t.borrow().clone()) else { return here };
+        match self {
+            // Run in the home.
+            Mend::SetHead(_) | Mend::Install => here,
+            Mend::Restore => format!("abo --dir={d} restore"),
+            // ponytail: a path that itself holds ` && git ` would be split;
+            // each mend a list of commands, if one ever does.
+            _ => here.split(" && ").map(|c| c.strip_prefix("git ").map_or(c.to_string(), |c| format!("{} {c}", git()))).collect::<Vec<_>>().join(" && "),
+        }
+    }
+
+    /// The command, as a shell at the books' root takes it.
+    fn here(&self) -> String {
         match self {
             Mend::Restore => "abo restore".into(), // not said
             Mend::Checkout(b) => format!("git checkout {}", quoted(b)),

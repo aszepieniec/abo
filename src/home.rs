@@ -578,7 +578,7 @@ fn apart(root: &Path, h: &Home) -> Option<Problem> {
             if back {
                 s += &format!(", which writes your {journal} back as these books hold it, the home's unchanged since they parted");
             } else if mine != home {
-                s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, `git show aside-{short}:{journal}`, into the home's, {journal}, by hand");
+                s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, `{g} show aside-{short}:{journal}`, into the home's, {journal}, by hand", g = crate::mend::git());
             }
             let lost = lost(root, &tip, &head);
             let filed = repo::git_in(root, &["diff", "--name-only", "--no-renames", "--diff-filter=A", &base, &head, "--", "bills", "contracts", "corporate"]).unwrap_or_default();
