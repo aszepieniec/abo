@@ -75,6 +75,104 @@ pub enum Op {
     Uncomment { id: usize },
 }
 
+/// Whether the configuration's `key` holds an account or a commodity, or a
+/// table of keys that do.
+fn holds_name(key: &str) -> bool {
+    let last = key.rsplit('.').next().unwrap_or(key);
+    HOLD_ACCOUNTS.contains(&last) || key == "company.currency" || key == "vat"
+}
+
+/// The keys of the configuration that hold an account, by their last part.
+const HOLD_ACCOUNTS: [&str; 6] = ["receivable", "income", "payable", "input", "output", "account"];
+
+impl Op {
+    /// The operation with what it leaves to the books `m` written out: the
+    /// one place its defaults are. What it makes and the command the log
+    /// holds are both of it, so that neither takes another default.
+    pub fn filled(mut self, m: &Books) -> Op {
+        match &mut self {
+            Op::Invoice { customer, rate, more, .. } => {
+                // The partner's name and address, and tax number, each where
+                // not given: an address given keeps the partner's tax number.
+                if let Some(p) = more.to.as_ref().and_then(|p| m.partners.get(p)) {
+                    if customer.trim().is_empty() {
+                        *customer = p.lines.clone();
+                    }
+                    if more.customer_tax_id.trim().is_empty() {
+                        more.customer_tax_id = p.tax_id.clone();
+                    }
+                }
+                let c = &m.config.invoice;
+                // None where the sale is known to be taxed elsewhere.
+                rate.get_or_insert_with(|| if m.untaxed(&more.customer_tax_id).is_some() { Decimal::ZERO } else { c.vat_rate });
+                more.due_days.get_or_insert(c.terms_days);
+                more.income.get_or_insert_with(|| c.income.clone());
+            }
+            // All that is open.
+            Op::WriteOff { debt, amount, .. } => {
+                amount.get_or_insert_with(|| m.open(*debt, &m.standing()));
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// What a person typed as text, and each id and hash: all it is given but
+    /// accounts, commodities, amounts and days. Every field of every
+    /// operation is named here, so that none is added and not said to be
+    /// text or no text: an offer changes none of these (MODEL.md §5.7).
+    pub fn texts(&self) -> Vec<String> {
+        let list = |v: Vec<&String>| v.into_iter().cloned().collect::<Vec<String>>();
+        let version = |v: &Version| {
+            let Version { from: _, until: _, template } = v;
+            template.iter().flatten().filter(|(k, _)| !["currency", "income"].contains(&k.as_str())).flat_map(|(k, x)| [k.clone(), x.clone()]).collect::<Vec<_>>()
+        };
+        let paper = |d: &Option<(Hash, String)>| d.iter().flat_map(|(h, e)| [h.clone(), e.clone()]).collect::<Vec<_>>();
+        match self {
+            Op::Post { date: _, description, postings: _, link: Link { partner, agreement }, document } => list([Some(description), partner.as_ref(), agreement.as_ref(), document.as_ref()].into_iter().flatten().collect()),
+            Op::File { sha256, date: _, name, ext, of } => [sha256.clone(), name.clone(), ext.clone(), format!("{of:?}")].into(),
+            Op::Unfile { sha256 } => vec![sha256.clone()],
+            Op::Bill { date: _, description, postings: _, document, again: _, more: BillMore { number, due: _, partner } } => list([Some(description), document.as_ref(), Some(number), partner.as_ref()].into_iter().flatten().collect()),
+            Op::Invoice { date: _, customer, commodity: _, lines, rate: _, reason, reference, note, pdf, more: InvoiceMore { customer_tax_id, income: _, due_days: _, pay_to, to, agreement, period: _ } } => {
+                let mut v = vec![customer, reason, reference, note, pdf, customer_tax_id];
+                v.extend(lines.iter().map(|Line { description, quantity: _, unit_price: _ }| description));
+                v.extend(pay_to);
+                v.extend(to);
+                v.extend(agreement);
+                list(v)
+            }
+            Op::Credit { invoice: _, date: _, note, pdf } => list(vec![note, pdf]),
+            Op::Pay { debt: _, date: _, amount: _, from: _, cost: _ } => vec![],
+            Op::WriteOff { debt: _, date: _, to: _, amount: _, credit: _, document } => document.iter().cloned().collect(),
+            Op::Revert { entry: _, date: _, number, document } => number.iter().cloned().chain(paper(document)).collect(),
+            Op::External { date: _, description, postings: _, more: ExternalMore { number, due: _, partner, agreement }, document } => {
+                let v = [Some(description), Some(number), partner.as_ref(), agreement.as_ref()].into_iter().flatten().collect();
+                [list(v), paper(document)].concat()
+            }
+            Op::Record { account: _, commodity: _, date: _, balance: _, clears: _ } | Op::Unrecord { account: _, commodity: _ } => vec![],
+            Op::ConfigSet { key, value, after_today: _ } => [Some(key), Some(value).filter(|_| !holds_name(key))].into_iter().flatten().cloned().collect(),
+            Op::ConfigUnset { key } => vec![key.clone()],
+            Op::Company { name, address, country, tax_id } => list([name, address, country, tax_id].into_iter().flatten().collect()),
+            Op::OptionAdd { id, option: PayOption { kind: _, label, holder, iban, bic, network, address, bank, details, account: _ } } => list(vec![id, label, holder, iban, bic, network, address, bank, details]),
+            Op::OptionEdit { id, new_id, change: OptionChange { kind: _, label, holder, iban, bic, bank, network, address, details, account: _ } } => {
+                let mut v = vec![id];
+                v.extend([new_id, label, holder, iban, bic, bank, network, address, details].into_iter().flatten());
+                list(v)
+            }
+            Op::OptionRemove { id } | Op::PartnerRemove { id } | Op::AgreementRemove { id } => vec![id.clone()],
+            Op::AccountAdd(_) | Op::AccountRemove(_) | Op::AccountMove { from: _, to: _, date: _ } | Op::CommodityAdd(_, _) | Op::CommodityRemove(_) => vec![],
+            Op::PriceAdd { of: _, date: _, price: _ } | Op::PriceRemove { of: _, date: _ } => vec![],
+            Op::PartnerAdd { id, partner: Partner { lines, tax_id, employee: _, shareholder: _ } } => list(vec![id, lines, tax_id]),
+            Op::PartnerEdit { id, lines, tax_id, employee: _, shareholder: _ } => list([Some(id), lines.as_ref(), tax_id.as_ref()].into_iter().flatten().collect()),
+            Op::AgreementAdd { id, parties, version: v } => [vec![id.clone()], parties.clone(), version(v)].concat(),
+            Op::Amend { id, version: v } => [vec![id.clone()], version(v)].concat(),
+            Op::AgreementEnd { id, status } => vec![id.clone(), format!("{status:?}")],
+            Op::Comment { of: _, text } => vec![text.clone()],
+            Op::Uncomment { id: _ } => vec![],
+        }
+    }
+}
+
 /// What an invoice may say besides, each with its default: the customer's
 /// tax number, none; its terms, the configured; the payment options it
 /// prints, by id, all.
@@ -197,7 +295,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
     let entry = |date: Date, description: String, kind| Entry { date, description, kind, lots: BTreeMap::new() };
     // The posting that takes what the others leave, where one does.
     let mut rest = None;
-    match op.clone() {
+    match op.clone().filled(m) {
         Op::Post { date, description, postings, mut link, document } => {
             if let (None, Some([p])) = (&link.partner, link.agreement.as_ref().and_then(|a| m.agreements.get(a)).map(|a| &a.parties[..])) {
                 link.partner = Some(p.clone());
@@ -217,7 +315,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 let booked = match &d.of {
                     Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
                     Some(Of::Version(a, v)) => format!(", the document of version {v} of agreement {a}"),
-                    _ => String::new(),
+                    _ => ", and nothing that stands books it: book it by that path, as its document".into(),
                 };
                 return Err(No::from(format!("this document is filed already, as {}{booked}", d.path(&sha256))));
             } else {
@@ -261,21 +359,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 booked_with(m, &mut n, &h, date, "bill")?;
             }
         }
-        Op::Invoice { date, mut customer, commodity, lines, rate, reason, reference, note, pdf, mut more } => {
+        Op::Invoice { date, customer, commodity, lines, rate, reason, reference, note, pdf, more } => {
             let c = &m.config;
-            // The partner's name and address, and tax number, each where
-            // not given: an address given keeps the partner's tax number.
-            if let Some(p) = more.to.as_ref().and_then(|p| m.partners.get(p)) {
-                if customer.trim().is_empty() {
-                    customer = p.lines.clone();
-                }
-                if more.customer_tax_id.trim().is_empty() {
-                    more.customer_tax_id = p.tax_id.clone();
-                }
-            }
-            // Unless given: none where the sale is known to be taxed elsewhere.
-            let rate = rate.unwrap_or_else(|| if m.untaxed(&more.customer_tax_id).is_some() { Decimal::ZERO } else { c.invoice.vat_rate });
-            let vat = match (&c.vat, rate) {
+            let vat = match (&c.vat, rate.unwrap_or_default()) {
                 (Vat::None, r) if r.is_zero() => InvoiceVat::NotRegistered,
                 (Vat::None, _) => return Err(No::from("the company is not VAT registered, so an invoice charges none")),
                 (_, r) if r.is_zero() => InvoiceVat::Exempt { reason },
@@ -292,7 +378,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 (Vat::Effective { output, .. }, InvoiceVat::Charged { .. }) => Some(output.clone()),
                 _ => None,
             };
-            let days = more.due_days.unwrap_or(c.invoice.terms_days);
+            let days = more.due_days.unwrap_or_default();
             if days < 0 {
                 return Err(No::from(format!("an invoice is due on its date or after, not {} days before", -days)));
             }
@@ -317,7 +403,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 }
                 a
             };
-            let income = to(more.income.as_deref().unwrap_or(&c.invoice.income));
+            let income = to(more.income.as_deref().unwrap_or_default());
             let output = output.map(|o| to(&o));
             let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
@@ -1153,7 +1239,7 @@ fn config_edited(c: &Config, key: &str, value: Option<&str>) -> Result<Config, S
                 Shape::Table => toml::from_str::<toml::Table>(&format!("v = {value}")).ok().and_then(|t| t.get("v").cloned()).filter(toml::Value::is_table).ok_or(format!("{shown_key} takes keys, such as {{ name = value, ... }}"))?,
                 Shape::WholeNumber => toml::Value::Integer(value.parse().map_err(|_| format!("{shown_key} takes a whole number"))?),
                 // An account named empty: said as such, not as one not declared.
-                Shape::Text if value.trim().is_empty() && ["receivable", "income", "payable", "input", "output", "account"].contains(last) => {
+                Shape::Text if value.trim().is_empty() && HOLD_ACCOUNTS.contains(last) => {
                     return Err(format!("{shown_key} is empty: name a declared account"));
                 }
                 Shape::Text => toml::Value::String(value.into()),

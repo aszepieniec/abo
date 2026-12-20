@@ -1349,7 +1349,7 @@ fn every_guarantee_is_tested() {
         .flat_map(|l| l.rsplit('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .filter(|n| !n.contains("::"))
         .collect();
-    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs"), include_str!("change.rs"), include_str!("worth.rs")].concat();
+    let code = [include_str!("tests.rs"), include_str!("../cli_tests.rs"), include_str!("change.rs"), include_str!("worth.rs"), include_str!("../input.rs"), include_str!("../cli/offer.rs")].concat();
     let mut tests = BTreeSet::new();
     // Spelled apart, so as not to find themselves.
     let (proptest, test) = (["#[", "proptest"].concat(), ["#[", "test]"].concat());

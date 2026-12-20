@@ -119,7 +119,7 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
     let first = |op: Op| -> Offer { [before, &[plain(command::argv(&op, m)), last.clone()]].concat() };
     let with = |words: Vec<String>| -> Offer { [before, &[words]].concat() };
     let instead = |of: &str, to: &str| -> Option<Offer> {
-        let words = swapped(last, of, to);
+        let words = swapped(m, last, of, to);
         (words != *last).then(|| with(words))
     };
     match (x.code, &x.of) {
@@ -183,49 +183,45 @@ fn account_of(posting: &str) -> &str {
     posting.split([' ', '=']).next().unwrap_or_default()
 }
 
-/// Whether word `i` of a command, as `command::argv` writes it, holds an
-/// account or a commodity: by its flag, or where it stands. What is not
-/// named here is text, an id or a number, and no offer changes it.
-fn names(words: &[String], i: usize) -> bool {
-    let verb = words.first().map_or("", String::as_str);
-    let flag = words[i].starts_with("--").then(|| words[i].split_once('=').map_or("", |(f, _)| f));
-    match (verb, flag) {
-        ("post" | "bill" | "book-invoice", None) => i > 0,
-        ("account" | "commodity" | "price", None) => i > 1,
-        ("config", None) => i + 1 == words.len() && i > 2,
-        ("pay", Some("--from" | "--cost")) => true,
-        ("write-off", Some("--to")) => true,
-        ("record" | "unrecord", Some("--account" | "--commodity")) => true,
-        ("invoice", Some("--currency" | "--income")) => true,
-        ("payment-options", Some("--account")) => true,
-        _ => false,
+/// `words`, as `command::argv` writes them, with `to` for each `of` that is
+/// an account or a commodity by itself, where the command takes one. Which
+/// words do is asked of what the command makes: with the word changed it
+/// makes something else, and no text of it has changed (`Op::texts`).
+fn swapped(m: &Books, words: &[String], of: &str, to: &str) -> Vec<String> {
+    let made = |w: &[String]| {
+        // The hash of a file it writes, which no name is in.
+        let ops = command::ops(w, m, Some(&"0".repeat(64))).ok().filter(|o| !o.is_empty())?;
+        Some((format!("{ops:?}"), ops.iter().flat_map(Op::texts).collect::<std::collections::BTreeSet<String>>()))
+    };
+    let mut words = words.to_vec();
+    let Some(mut was) = made(&words) else { return words };
+    for i in 0..words.len() {
+        let mut next = words.clone();
+        next[i] = replaced(&words[i], of, to);
+        if next[i] == words[i] {
+            continue;
+        }
+        if let Some(now) = made(&next).filter(|now| now.0 != was.0 && now.1 == was.1) {
+            (words, was) = (next, now);
+        }
     }
+    words
 }
 
-/// `words`, as `command::argv` writes them, with `to` for each `of` that is
-/// an account or a commodity by itself, in a field that holds one.
-fn swapped(words: &[String], of: &str, to: &str) -> Vec<String> {
+/// `w` with `to` for each `of` in it that is no part of a longer name.
+fn replaced(w: &str, of: &str, to: &str) -> String {
     let part = |c: char| c.is_alphanumeric() || ":-_".contains(c);
-    words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            if !names(words, i) {
-                return w.clone();
-            }
-            let (mut out, mut at) = (String::new(), 0);
-            while let Some(i) = w[at..].find(of).map(|i| at + i) {
-                let end = i + of.len();
-                // A commodity may stand against its number: `5usd`, `€5`.
-                let before = w[..i].chars().next_back().is_some_and(|c| part(c) && !(c.is_ascii_digit() && !of.contains(':')));
-                let after = w[end..].chars().next().is_some_and(|c| part(c) && !(c.is_ascii_digit() && !of.chars().next_back().is_some_and(char::is_alphanumeric)));
-                out += &w[at..i];
-                out += if before || after { of } else { to };
-                at = end;
-            }
-            out + &w[at..]
-        })
-        .collect()
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(i) = w[at..].find(of).map(|i| at + i) {
+        let end = i + of.len();
+        // A commodity may stand against its number: `5usd`, `€5`.
+        let before = w[..i].chars().next_back().is_some_and(|c| part(c) && !(c.is_ascii_digit() && !of.contains(':')));
+        let after = w[end..].chars().next().is_some_and(|c| part(c) && !(c.is_ascii_digit() && !of.chars().next_back().is_some_and(char::is_alphanumeric)));
+        out += &w[at..i];
+        out += if before || after { of } else { to };
+        at = end;
+    }
+    out + &w[at..]
 }
 
 /// `offer` as it is read, where `typed` is what was refused.
@@ -310,4 +306,16 @@ pub(crate) fn after(m: &Books, ways: &Ways, v: &[Violation], dir: Option<&std::p
         out.push("The books hold a problem already, which abo mends first: `abo check` says how".into());
     }
     (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// A name is swapped where the command takes one, and in no text, whatever
+/// flag or place it stands in.
+#[test]
+fn a_name_is_swapped_in_no_text() {
+    let m = crate::store::opening(model::tests::fresh().config);
+    let to = |words: &[&str], of: &str, to: &str| swapped(&m, &words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), of, to).join(" ");
+    assert_eq!(to(&["post", "--date=2026-01-02", "--desc=Sold USD", "--", "Assets:Bnk 5 USD", "Income:Sales -5 USD"], "USD", "EUR"), "post --date=2026-01-02 --desc=Sold USD -- Assets:Bnk 5 EUR Income:Sales -5 EUR");
+    assert_eq!(to(&["config", "set", "--", "invoice.income", "Income:Sale"], "Income:Sale", "Income:Sales"), "config set -- invoice.income Income:Sales");
+    assert_eq!(to(&["config", "set", "--", "company.name", "USD"], "USD", "EUR"), "config set -- company.name USD");
+    assert_eq!(to(&["comment", "--", "1", "USD"], "USD", "EUR"), "comment -- 1 USD");
 }

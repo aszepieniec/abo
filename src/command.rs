@@ -12,7 +12,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
     let s = |x: &str| x.to_string();
     let flag = |k: &str, v: &dyn std::fmt::Display| format!("--{k}={v}");
     let mut a: Vec<String>;
-    match op {
+    match &op.clone().filled(m) {
         Op::Post { date, description, postings, link, document } => {
             a = vec![s("post"), flag("date", date), flag("desc", description)];
             a.extend(document.iter().map(|d| flag("document", d)));
@@ -67,34 +67,18 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             if let Some(p) = &more.period {
                 a.push(flag("period", &period(p)));
             }
-            // What it copied from the partner, written out: run again after
-            // their address changed, it issues the same invoice (G-O8).
-            let party = more.to.as_ref().and_then(|p| m.partners.get(p));
-            let copied = party.filter(|_| customer.trim().is_empty());
-            let customer = copied.map_or(customer.as_str(), |p| p.lines.as_str());
-            let tax_id = match copied {
-                Some(p) if more.customer_tax_id.trim().is_empty() => &p.tax_id,
-                _ => &more.customer_tax_id,
-            };
+            // What it took from the books, written out: run again after the
+            // partner's address or the configuration changed, it issues the
+            // same invoice (G-O8).
             a.extend(customer.split('\n').map(|l| flag("to", &l)));
             a.push(flag("currency", commodity));
-            // The rate it took, written out: a default follows from the
-            // configuration and the company's tax number, which may change.
-            let r = rate.unwrap_or_else(|| if m.untaxed(tax_id).is_some() { rust_decimal::Decimal::ZERO } else { m.config.invoice.vat_rate });
-            a.push(flag("vat-rate", &r.normalize()));
-            if let Some(d) = more.due_days {
-                a.push(flag("due-days", &d));
-            }
-            // Written out, so that the command books where it booked, however
-            // invoice.income is set by then.
-            a.push(flag("income", more.income.as_ref().unwrap_or(&m.config.invoice.income)));
+            a.extend(rate.map(|r| flag("vat-rate", &r.normalize())));
+            a.extend(more.due_days.map(|d| flag("due-days", &d)));
+            a.extend(more.income.iter().map(|i| flag("income", i)));
             // Under an agreement, what is left blank is said so: else its
             // template's would be taken, run again.
             let drafted = more.agreement.is_some();
-            if drafted && more.due_days.is_none() {
-                a.push(flag("due-days", &m.config.invoice.terms_days));
-            }
-            for (k, v) in [("vat-reason", reason), ("reference", reference), ("note", note), ("customer-tax-id", tax_id)] {
+            for (k, v) in [("vat-reason", reason), ("reference", reference), ("note", note), ("customer-tax-id", &more.customer_tax_id)] {
                 if !v.is_empty() || (drafted && k != "customer-tax-id") {
                     a.push(flag(k, v));
                 }
@@ -118,9 +102,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
         }
         Op::WriteOff { debt: d, date, to, amount, credit, document } => {
             a = vec![s("write-off"), flag("to", to), flag("date", date)];
-            // All that is open, where no amount is given: on these books.
-            let all = m.open(*d, &m.standing());
-            a.push(flag("amount", &amount.unwrap_or(all)));
+            a.extend(amount.map(|x| flag("amount", &x)));
             if *credit {
                 a.push(s("--credit"));
             }
@@ -308,10 +290,9 @@ fn version_flags(v: &model::Version) -> Vec<String> {
 /// and `--issuer`, where its document is filed with it, named where it is
 /// filed. The one command of the change, which makes it again as one
 /// (MODEL.md §5.4).
-pub fn bill(bill: &Op, typed: &[model::Posting], paid_on: Option<model::Date>, scan: Option<(&str, &str)>, m: &Books) -> Vec<String> {
-    let Op::Bill { date, description, document, again, more, .. } = bill else { return argv(bill, m) };
-    let op = Op::Bill { date: *date, description: description.clone(), postings: typed.to_vec(), document: document.clone().filter(|_| scan.is_none()), again: *again, more: more.clone() };
-    let mut a = argv(&op, m);
+pub fn bill(bill: &Op, paid_on: Option<model::Date>, scan: Option<(&str, &str)>, m: &Books) -> Vec<String> {
+    let Op::Bill { date, .. } = bill else { return argv(bill, m) };
+    let mut a = argv(bill, m);
     let mut flags = vec![];
     if let Some((path, issuer)) = scan {
         flags.extend([format!("--scan={path}"), format!("--issuer={issuer}")]);

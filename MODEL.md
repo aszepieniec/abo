@@ -1101,7 +1101,7 @@ does, and that the books do not depend on the tree.
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
-| G-O16 | Every command abo offers is complete, with no blank but in a command of git's, for what the person alone knows: their name, another copy, the home's branch; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command` |
+| G-O16 | Every command abo offers is complete, with no blank but in a command of git's, for what the person alone knows: their name, another copy, the home's branch; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `a_name_is_swapped_in_no_text`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command` |
 | G-O18 | Each mend named for a setup abo refuses, run as written, leaves a setup abo takes; every command in the list of mends, run where it is named, does what it is named for. No command of git's is typed in a sentence: each is one of the list, written out for the books it is for in one place | §8 | `the_mend_of_a_setup_mends_it`, `every_mend_mends`, `the_mends_named_in_sentences_mend`, `no_command_of_gits_is_typed_in_a_sentence` |
 | G-O20 | Books move by a change, an opening, commits taken in or being brought forward, and in no other way: one function moves them, and one sends them | §5.8 | `the_books_move_in_one_place` |
 | G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after | §5 | `a_change_made_is_never_said_to_have_failed`; killed at each git command, in the regression tests |
@@ -1114,7 +1114,7 @@ operations, each logged as the command that makes the same change.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-W1 | A form does what its operation does in the model: taken exactly when the model takes it, and then the files say the model's state; refused, the page names the model's rules, and nothing changes | §5 | `abo-web::the_web_is_the_model` |
+| G-W1 | A form does what its operation does in the model: taken exactly when the model takes it, and then the files say the model's state; refused, the page names the model's rules, and nothing changes. What a form is given is read by the functions that read the command line (`input`), and what it makes as several operations is read from its command (§5.4) | §5, §5.4 | `abo-web::the_web_is_the_model`, `a_document_is_filed_as_what_it_is_of`, `postings_as_hledger_writes_them` |
 | G-W2 | Every page answers, whatever the books hold: none fails | §5 | `abo-web::every_page_answers` |
 | G-W3 | A form sent twice is one change, abo-web started anew between the two or not: the change's id is the form's (§5.6) | §5.6 | `abo-web::a_form_sent_twice_changes_once`, `abo-web::a_form_sent_again_after_a_restart_is_made_once` |
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
@@ -1789,7 +1789,10 @@ the CLI or a form read from the books or the day — a date, a default, a
 template's field, a partner's address, a price, an answer to a question —
 is written out in it, a document named by the path it is filed at. So the
 command makes the same change on any later day, on the same state, and
-replaying the log gives the state the live run gave. A name,
+replaying the log gives the state the live run gave. The values `apply` takes
+from the books where the operation names none are written into it by one
+function, `filled(op, m)`: `apply` makes `filled(op, m)`, and the command
+written is of `filled(op, m)`. A name,
 email or user that holds a tab or a newline is refused, as no line could
 hold it. A document is known to the state by its hash, which the file field
 gives; its bytes are not needed to replay the log, only to write the file
@@ -1818,6 +1821,9 @@ text; then the gateway's user, where there is one, as git's trailer
 `Gateway-User:`. One function writes an operation as its command, another as
 its commit's subject; both the line and the message are written from the one
 value, and a property checks that they agree (`each_commit_holds_its_line`).
+Before the commit is made, the line's command is read back and applied to the
+books before it; where that gives other books than the change, nothing is
+made, and abo says that it is a bug in abo.
 
 **A commit of abo's** is one whose message holds, as a line of its own, the
 command of the last line of the log its tree holds, and whose log holds its
@@ -1842,7 +1848,9 @@ Two or three operations may be made as one change: each applied to the
 state the one before leaves, each checked as if alone, none made if any is
 refused. The change is one commit and one line of the log, the one command
 that makes it all, so that replay makes it as one change, and an undo of it
-takes back all:
+takes back all. The operations are `ops(command)`, read from the command by
+the function that replays the log. The command line and a form write the
+command, and neither makes the operations itself:
 
 - a bill paid when it came (G-O13), the `bill` and the `pay` of what the
   money account paid, dated as the bill or `--paid-on`, logged with the
@@ -2043,7 +2051,10 @@ each is defined on the books the one before leaves, the first on `m`; and
 - for a refusal, the command refused, as given, or with fields of it
   replaced, taken out or added: an account in a field that holds an account,
   a commodity in one that holds a commodity. What a person typed as text is in
-  neither, and no offer changes it;
+  neither, and no offer changes it: `texts(op)` is every text, id and hash an
+  operation holds, written with every field of every operation named, and a
+  name is replaced in a word of the command only where the command then makes
+  another operation of the same `texts`;
 - for a problem (§8), any command, after which the problem is gone.
 
 It is shown as `command(m, oᵢ)`, the function that writes the log's lines, with

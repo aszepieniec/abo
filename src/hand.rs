@@ -293,7 +293,7 @@ fn candidates(n: &Books, date: model::Date, description: &str, code: &str, posti
     let bill = Op::Bill { date, description: description.to_string(), postings: postings.to_vec(), document: None, again: false, more: model::BillMore::default() };
     let again = Op::Bill { date, description: description.to_string(), postings: postings.to_vec(), document: None, again: true, more: model::BillMore::default() };
     let post = Op::Post { date, description: description.to_string(), postings: postings.to_vec(), link: model::Link::default(), document: None };
-    let mut out = vec![crate::command::bill(&bill, postings, None, None, n), crate::command::bill(&again, postings, None, None, n), crate::command::argv(&post, n)];
+    let mut out = vec![crate::command::argv(&bill, n), crate::command::argv(&again, n), crate::command::argv(&post, n)];
     if !code.is_empty() {
         let more = model::ExternalMore { number: code.to_string(), ..Default::default() };
         out.push(crate::command::argv(&Op::External { date, description: description.to_string(), postings: postings.to_vec(), more, document: None }, n));

@@ -22,6 +22,7 @@ static READ: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec
 pub(crate) fn read(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context as _;
     let bytes = std::fs::read(path).with_context(|| format!("{}", path.display()))?;
+    crate::store::sniff(&bytes).with_context(|| format!("{}", path.display()))?;
     let start = crate::store::sha256(&bytes).chars().take(8).collect();
     READ.lock().unwrap_or_else(|e| e.into_inner()).push((start, path.to_string_lossy().into_owned()));
     Ok(bytes)

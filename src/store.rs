@@ -538,18 +538,17 @@ impl Store {
     /// Refused, nothing is written. None where the change changes nothing:
     /// no commit, no line.
     pub fn change(&mut self, op: &Op, also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
-        self.make(Change::new(Work::Ops(vec![op.clone()], None), also.to_vec())?)
+        self.make(Change::new(Work::Op(op.clone()), also.to_vec())?)
     }
 
-    /// Operations as one change, logged as the one command `argv` that makes
-    /// them all, so that the log, run again, makes it as one change, which
-    /// one undo takes back (G-O8): a bill paid when it came, a bill filed
-    /// with its scan. With what each operation did, in turn.
-    pub fn change_as(&mut self, ops: &[&Op], also: &[(String, Vec<u8>)], one: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
-        if ops.is_empty() {
-            return Ok((None, vec![]));
-        }
-        let commit = self.make(Change::new(Work::Ops(ops.iter().map(|o| (*o).clone()).collect(), Some(one)), also.to_vec())?)?;
+    /// The change the command `argv` makes, of several operations it may be:
+    /// a bill paid when it came, a bill filed with its scan. They are read
+    /// from its words, as the log's are, so that what is made is what the
+    /// log says, and one undo takes it back (G-O8). `also` is the document it
+    /// names, if one. With what each operation did, in turn.
+    pub fn change_as(&mut self, argv: Vec<String>, also: &[(String, Vec<u8>)]) -> Result<(Option<String>, Vec<String>)> {
+        let file = also.first().map(|(_, b)| sha256(b));
+        let commit = self.make(Change::new(Work::Command(argv, file), also.to_vec())?)?;
         Ok((commit, self.did.clone()))
     }
 

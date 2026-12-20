@@ -4,7 +4,7 @@
 //! functions; what cannot be read is `Unreadable`, and what names nothing
 //! there is `NotFound`.
 
-use crate::model::{self, Books};
+use crate::model::{self, Books, Op};
 use crate::store::today;
 use anyhow::{bail, Result};
 use rust_decimal::Decimal;
@@ -392,6 +392,52 @@ pub fn filed(b: &Books, text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
+/// The document `bytes`, filed: the operation, and the file at the path it
+/// is filed at. What it is, is told from what it holds, not from its name.
+/// Named after `issuer`, and dated `date`; an invoice written elsewhere, or
+/// its credit note, after the number it prints, and dated as it unless said.
+pub fn filing(b: &Books, bytes: Vec<u8>, date: Option<model::Date>, issuer: &str, of: Option<model::Of>) -> Result<(Op, (String, Vec<u8>))> {
+    let ext = crate::store::sniff(&bytes)?.0.to_string();
+    let printed = match &of {
+        Some(model::Of::Entry(id)) => b.entry(*id).and_then(|e| {
+            let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if b.entry(of).is_some_and(|x| x.kind.elsewhere().is_some()));
+            match e.kind.printed() {
+                number if credit => Some((model::Of::Reversal(*id), number.unwrap_or("credit note").to_string(), e.date)),
+                number if e.kind.elsewhere().is_some() => Some((model::Of::External(*id), number.unwrap_or_default().to_string(), e.date)),
+                _ => None,
+            }
+        }),
+        _ => None,
+    };
+    let (name, date, of) = match printed {
+        Some((of, number, day)) => (model::number_name(&number), date.unwrap_or(day), Some(of)),
+        None => {
+            let name = crate::repo::slug(issuer);
+            let Some(date) = date.filter(|_| !name.is_empty()) else {
+                bail!("the date on it, and who issued it, are needed: an issuer with letters or digits, to name the file after");
+            };
+            (name, date, of)
+        }
+    };
+    let sha256 = crate::store::sha256(&bytes);
+    let path = model::Document { date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(&sha256);
+    Ok((Op::File { sha256, date, name, ext, of }, (path, bytes)))
+}
+
+/// What is paid or written off of the debt `id`, as typed: in what it is
+/// owed in, written or not. None where `id` is no debt: paying it is refused
+/// as it is. `cost`: where what was paid in another commodity is given.
+pub fn amount_owed(b: &Books, id: usize, text: &str, cost: Option<&str>) -> Result<Option<Decimal>> {
+    let Some(d) = b.debt(id) else { return Ok(None) };
+    let owed = d.owed.commodity;
+    let x = amount_in(Some(&owed), text)?;
+    if x.commodity != owed {
+        let also = cost.map(|c| format!("; what was paid in {} is {c}", x.commodity)).unwrap_or_default();
+        bail!("the amount {text} is in {}, and {} is owed in {owed}: give the amount in {owed}{also}", x.commodity, model::name(b, id));
+    }
+    Ok(Some(x.quantity))
+}
+
 /// `ENTRY.N`: posting N of entry ENTRY, from 0, as `abo reconcile` gives it.
 pub fn posting_ref(text: &str) -> Result<model::PostingRef> {
     let bad = || unreadable(format!("{text} is not ENTRY.N, as `abo reconcile` gives it"));
@@ -472,4 +518,20 @@ fn postings_as_hledger_writes_them() {
     assert_eq!(read(&["Expenses:General 10", "Assets:Bank:USD 5 USD @@ 4 EUR", "Assets:Shares 2 ACME", "Assets:Bank"]).unwrap()[3..], ["Assets:Bank|-2 ACME|None", "Assets:Bank|-14 EUR|None"]);
     assert_eq!(read(&["Expenses:General 10", "Assets:Bank  -10", "Equity:Opening"]).unwrap()[2], "Equity:Opening|0 EUR|None");
     assert!(read(&["Expenses:General 10", "Assets:Bank", "Assets:Cash"]).is_err());
+}
+
+/// A document given for an invoice written elsewhere is filed as its PDF,
+/// under the number it prints, whoever asks: the command line or a form.
+#[test]
+fn a_document_is_filed_as_what_it_is_of() {
+    let mut b = model::tests::fresh();
+    let postings = postings(&b, ["Assets:Receivable 10 EUR", "Income:Sales -10 EUR"]).unwrap();
+    let more = model::ExternalMore { number: "A-7".into(), ..Default::default() };
+    let day: model::Date = "2026-03-01".parse().unwrap();
+    b = model::apply(&b, &Op::External { date: day, description: "Sold".into(), postings, more, document: None }, "2026-12-01".parse().unwrap()).unwrap();
+    let pdf = || b"%PDF-1.4\n%%EOF\n".to_vec();
+    let (op, (path, _)) = filing(&b, pdf(), None, "Anyone", Some(model::Of::Entry(1))).unwrap();
+    assert!(matches!(op, Op::File { date, of: Some(model::Of::External(1)), .. } if date == day), "{op:?}");
+    assert!(path.starts_with("invoices/"), "{path}");
+    assert!(filing(&b, pdf(), Some(day), "??", None).is_err());
 }

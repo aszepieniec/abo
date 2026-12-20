@@ -43,12 +43,10 @@ impl Value {
     }
 }
 
-/// `ops` without the fields they give the value it has in `m`: a page sends
+/// `op` without the fields it gives the value it has in `m`: a page sends
 /// each field it shows, and changes those that were typed over. One that
-/// changes none is left as it is, and changes nothing. Of several made as
-/// one, the later are given on books not there yet: they are left too.
-pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
-    let [op] = &mut ops[..] else { return ops };
+/// changes none is left as it is, and changes nothing.
+pub fn lean(mut op: Op, m: &Books, today: Date) -> Op {
     // Given alone, it gives the books back: it is the value they have.
     let held = |alone: Op| apply(m, &alone, today).is_ok_and(|n| n == *m);
     macro_rules! lean {
@@ -70,7 +68,7 @@ pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
             let mut f = Fields { name, address, country, tax_id };
             lean!(f, of; name address country tax_id);
             if f.name.is_some() || f.address.is_some() || f.country.is_some() || f.tax_id.is_some() {
-                *op = of(f);
+                op = of(f);
             }
         }
         Op::PartnerEdit { id, lines, tax_id, employee, shareholder } => {
@@ -85,7 +83,7 @@ pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
             let mut f = Fields { lines, tax_id, employee, shareholder };
             lean!(f, of; lines tax_id employee shareholder);
             if f.lines.is_some() || f.tax_id.is_some() || f.employee.is_some() || f.shareholder.is_some() {
-                *op = of(f);
+                op = of(f);
             }
         }
         Op::OptionEdit { id, new_id, change } => {
@@ -94,12 +92,12 @@ pub fn lean(mut ops: Vec<Op>, m: &Books, today: Date) -> Vec<Op> {
             let mut f = change;
             lean!(f, of; kind label holder iban bic bank network address details account);
             if new_id.is_some() || f != Fields::default() {
-                *op = Op::OptionEdit { id: id.clone(), new_id, change: f };
+                op = Op::OptionEdit { id: id.clone(), new_id, change: f };
             }
         }
         _ => {}
     }
-    ops
+    op
 }
 
 /// `R(op, m)`: the parts of `m` that are not in `n`, or have another value

@@ -155,45 +155,17 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
         Cmd::File { date, issuer, bill, src } => {
             let mut s = Store::open(&here)?;
             let bytes = super::read(&src)?;
-            // What it is, from what it holds, not from its name.
-            let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
-            // An invoice written elsewhere, or its credit note: its PDF, named
-            // after the number it prints, and dated as it.
             // `06` is no id, as abo writes none so (MODEL.md §2.7).
             let id_of = |b: &str| b.parse::<usize>().ok().filter(|_| !b.starts_with('0'));
-            let printed = bill.as_deref().and_then(id_of).and_then(|id| {
-                let e = s.books.entry(id)?;
-                let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if s.books.entry(of).is_some_and(|x| x.kind.elsewhere().is_some()));
-                match &e.kind {
-                    model::Kind::Debt(model::Debt::Received(model::Received { side: model::Side::ToCollect, .. })) => Some((model::Of::External(id), e.kind.printed().unwrap_or_default().to_string(), e.date)),
-                    _ if credit => Some((model::Of::Reversal(id), e.kind.printed().unwrap_or("credit note").to_string(), e.date)),
-                    _ => None,
-                }
-            });
-            if let Some((of, number, day)) = printed {
-                let date = date.as_deref().map(|d| input::day(Some(d))).transpose()?.unwrap_or(day);
-                let doc = model::Document { date, name: model::number_name(&number), ext, of: Some(of) };
-                let sha256 = store::sha256(&bytes);
-                let path = doc.path(&sha256);
-                let op = Op::File { sha256, date, name: doc.name.clone(), ext: doc.ext.clone(), of: doc.of.clone() };
-                return changed(&mut s, &op, &[(path, bytes)], cli.json);
-            }
-            let (Some(date), Some(issuer)) = (date, issuer) else { bail!("--date and --issuer are needed: the date on it, and who issued it") };
-            let name = repo::slug(&issuer);
-            if name.is_empty() {
-                bail!("an issuer is needed, with letters or digits to name the file after");
-            }
-            let sha256 = store::sha256(&bytes);
-            // A bill's id, or an agreement's version: `acme-hosting/2`.
+            // An entry's id, or an agreement's version: `acme-hosting/2`.
             let of = match bill.as_deref().map(|b| b.rsplit_once('/')) {
                 None => None,
                 Some(Some((a, n))) => Some(model::Of::Version(a.to_string(), n.parse().map_err(|_| anyhow::anyhow!("--for {a}/{n}: {n} is not a version's number, such as 1"))?)),
                 Some(None) => Some(model::Of::Entry(bill.as_deref().and_then(id_of).ok_or_else(|| input::Unreadable(format!("--for {} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
             };
-            let doc = model::Document { date: input::day(Some(&date))?, name, ext, of };
-            let path = doc.path(&sha256);
-            let op = Op::File { sha256, date: doc.date, name: doc.name.clone(), ext: doc.ext.clone(), of: doc.of.clone() };
-            changed(&mut s, &op, &[(path.clone(), bytes)], cli.json)
+            let date = date.map(|d| input::day(Some(&d))).transpose()?;
+            let (op, file) = input::filing(&s.books, bytes, date, issuer.as_deref().unwrap_or_default(), of)?;
+            changed(&mut s, &op, &[file], cli.json)
         }
         Cmd::Comment { entry, text, number } => {
             let mut s = Store::open(&here)?;
@@ -255,35 +227,11 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let mut s = Store::open(&here)?;
             // A scan filed with it, dated as the bill: filed and booked as one change.
             let filing = match &scan {
-                Some(src) => {
-                    let bytes = super::read(src)?;
-                    let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
-                    let name = repo::slug(issuer.as_deref().unwrap_or_default());
-                    if name.is_empty() {
-                        bail!("--issuer: an issuer is needed, with letters or digits to name the file after");
-                    }
-                    let (sha256, day) = (store::sha256(&bytes), input::day(date.as_deref())?);
-                    // Filed already and waiting to be booked, or its bill
-                    // reverted: booked by --document.
-                    let standing = s.books.standing();
-                    if let Some(d) = s.books.documents.get(&sha256).filter(|d| match d.of {
-                        None => true,
-                        Some(model::Of::Entry(b)) => !standing.get(b).copied().unwrap_or(false),
-                        _ => false,
-                    }) {
-                        let path = d.path(&sha256);
-                        let why = format!("this document is filed already, as {path}, and no standing bill books it: book it with --document {path}");
-                        return Err(store::Refused::of(vec![model::Violation::new("OP", why)]).into());
-                    }
-                    let path = model::Document { date: day, name: name.clone(), ext: ext.clone(), of: None }.path(&sha256);
-                    Some((Op::File { sha256, date: day, name, ext, of: None }, path, bytes))
-                }
+                Some(src) => Some(input::filing(&s.books, super::read(src)?, Some(input::day(date.as_deref())?), issuer.as_deref().unwrap_or_default(), None)?.1),
                 None => None,
             };
-            let document = match &filing {
-                Some((Op::File { sha256, .. }, ..)) => Some(sha256.clone()),
-                _ => document.map(|d| input::filed(&s.books, &d)).transpose()?,
-            };
+            let name = repo::slug(issuer.as_deref().unwrap_or_default());
+            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
             // Dated as its document, unless said; the model refuses another
             // date, and a document not filed.
             let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
@@ -295,49 +243,26 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             // Paid when it came: the bill and its payment, as one change; the
             // payment dated --paid-on, else as the bill.
             let paid_on = paid_on.map(|d| input::day(Some(&d))).transpose()?;
-            let typed = postings.clone();
-            let (file, also): (Option<Op>, Vec<(String, Vec<u8>)>) = match filing {
-                Some((op, path, bytes)) => (Some(op), vec![(path, bytes)]),
-                None => (None, vec![]),
-            };
-            // Logged as typed, the one command of all it makes (MODEL.md §5.4).
-            let scanned = |s: &Store, bill: &Op, paid: Option<model::Date>| {
-                let at = also.first().map(|(p, _)| p.as_str());
-                let name = match &file {
-                    Some(Op::File { name, .. }) => name.as_str(),
-                    _ => "",
-                };
-                crate::command::bill(bill, &typed, paid, at.map(|p| (p, name)), &s.books)
-            };
-            match s.books.paid_at_once(&postings) {
-                Ok(Some(p)) => {
-                    let bill = Op::Bill { date, description, postings: p.postings, document, again, more };
-                    let pay = Op::Pay { debt: s.books.entries.len() + 1, date: paid_on.unwrap_or(date), amount: p.amount, from: p.from, cost: p.cost };
-                    let argv = scanned(&s, &bill, paid_on);
-                    let ops: Vec<&Op> = file.iter().chain([&bill, &pay]).collect();
-                    changed_as(&mut s, &ops, &also, argv, cli.json)
+            let also: Vec<(String, Vec<u8>)> = filing.into_iter().collect();
+            let scan = also.first().map(|(p, _)| (p.as_str(), name.as_str()));
+            let paid = matches!(s.books.paid_at_once(&postings), Ok(Some(_)));
+            let bill = Op::Bill { date, description, postings, document, again, more };
+            // As typed, the one command of all it makes (MODEL.md §5.4).
+            let argv = crate::command::bill(&bill, paid_on, scan, &s.books);
+            // Nothing for --paid-on to date: refused as the bill alone
+            // would be, in its own words, or else said so.
+            if paid_on.is_some() && !paid {
+                let alone = crate::command::bill(&bill, None, scan, &s.books);
+                let file = also.first().map(|(_, b)| store::sha256(b));
+                let mut n = s.books.clone();
+                for op in crate::command::ops(&alone, &s.books, file.as_deref()).map_err(anyhow::Error::msg)? {
+                    n = model::apply(&n, &op, store::today()?).map_err(|v| s.offered(store::Refused::of(v), argv.clone()))?;
                 }
-                // Nothing for --paid-on to date: refused as the bill alone
-                // would be, in its own words, or else said so.
-                _ if paid_on.is_some() => {
-                    let filed = match &file {
-                        Some(f) => model::apply(&s.books, f, store::today()?).map_err(store::Refused::of)?,
-                        None => s.books.clone(),
-                    };
-                    let bill = Op::Bill { date, description, postings, document, again, more };
-                    model::apply(&filed, &bill, store::today()?).map_err(|v| s.offered(store::Refused::of(v), scanned(&s, &bill, paid_on)))?;
-                    bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
-                }
-                _ => {
-                    let bill = Op::Bill { date, description, postings, document, again, more };
-                    match &file {
-                        Some(f) => {
-                            let argv = scanned(&s, &bill, None);
-                            changed_as(&mut s, &[f, &bill], &also, argv, cli.json)
-                        }
-                        None => changed(&mut s, &bill, &[], cli.json),
-                    }
-                }
+                bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
+            }
+            match paid || !also.is_empty() {
+                true => changed_as(&mut s, argv, &also, cli.json),
+                false => changed(&mut s, &bill, &[], cli.json),
             }
         }
         Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, pay_to, note, mut customer_tax_id, income, preview, vat_reason } => {
@@ -894,7 +819,7 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                     let ops = super::ops::moves(&names, date)?;
                     match &ops[..] {
                         [op] => changed(&mut s, op, &[], cli.json),
-                        _ => changed_as(&mut s, &ops.iter().collect::<Vec<_>>(), &[], crate::command::moves(&names, date), cli.json),
+                        _ => changed_as(&mut s, crate::command::moves(&names, date), &[], cli.json),
                     }
                 }
             }
@@ -1077,8 +1002,10 @@ pub(crate) fn statement(
 
 /// Operations as one change logged as one command (`Store::change_as`),
 /// each said as done.
-pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)], argv: Vec<String>, json: bool) -> Result<()> {
-    let (commit, what) = s.change_as(ops, also, argv)?;
+pub(crate) fn changed_as(s: &mut Store, argv: Vec<String>, also: &[(String, Vec<u8>)], json: bool) -> Result<()> {
+    let file = also.first().map(|(_, b)| store::sha256(b));
+    let ops = crate::command::ops(&argv, &s.books, file.as_deref()).map_err(anyhow::Error::msg)?;
+    let (commit, what) = s.change_as(argv, also)?;
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     // The entries it made: the first as `entry`, as a change of one says it.
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
@@ -1087,7 +1014,7 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
     let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
     emit(json, &r, || match &commit {
         None => "Nothing to change: the books say that already.".to_string(),
-        Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, ops, before)),
+        Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, &ops.iter().collect::<Vec<_>>(), before)),
     })?;
     still_after(s);
     Ok(())
@@ -1102,16 +1029,9 @@ pub(crate) fn changed_as(s: &mut Store, ops: &[&Op], also: &[(String, Vec<u8>)],
 /// paying it, or writing it off, is refused as it is. `cost`: what was
 /// paid in another commodity is `--cost`, as the refusal says.
 pub(crate) fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
-    let (Some(a), Some(d)) = (amount, b.debt(id)) else { return Ok(None) };
-    let owed = d.owed.commodity;
-    match input::amount_in(Some(&owed), a) {
-        Ok(x) if x.commodity == owed => Ok(Some(x.quantity)),
-        Ok(x) => {
-            let also = if cost { format!("; what was paid in {} is --cost '{a}'", x.commodity) } else { String::new() };
-            bail!("--amount {a} is in {}, and {} is owed in {owed}: give the amount in {owed}{also}", x.commodity, model::name(b, id))
-        }
-        Err(e) => bail!("--amount {a}: {e}"),
-    }
+    let Some(a) = amount else { return Ok(None) };
+    let how = format!("--cost '{a}'");
+    input::amount_owed(b, id, a, Some(how.as_str()).filter(|_| cost)).context("--amount")
 }
 
 fn statement_account(b: &model::Books, account: String, commodity: Option<String>, cmd: &str) -> Result<(String, String)> {

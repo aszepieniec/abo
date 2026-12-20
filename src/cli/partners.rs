@@ -180,17 +180,13 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
         Some(AgreementCmd::Add { id, parties, version, scan, signed, replaces }) => {
             let v = version.version(&s.books, None, false)?;
             // Added, its signed copy filed, the one it replaces ended: one change.
-            let filed = scan.as_ref().map(|p| scanned(p, signed.as_deref(), v.from, &id, 1, parties.first().map_or("", String::as_str))).transpose()?;
-            let ended = replaces.clone().map(|old| -> Result<Op> { Ok(Op::AgreementEnd { id: old, status: model::AgreementStatus::Subsumed { by: id.clone(), on: v.from.yesterday()? } }) }).transpose()?;
+            let filed = scan.as_ref().map(|p| scanned(&s.books, p, signed.as_deref(), v.from, &id, 1, parties.first().map_or("", String::as_str))).transpose()?;
             let from = v.from;
             let add = Op::AgreementAdd { id, parties, version: v };
-            let mut ops: Vec<&Op> = vec![&add];
-            ops.extend(filed.as_ref().map(|(op, _)| op));
-            ops.extend(ended.as_ref());
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
             // Logged as the one command of all it makes (MODEL.md §5.4).
             let argv = crate::command::agreement(&add, filed.as_ref().map(|(op, _)| op), replaces.as_deref(), &s.books);
-            changed_as(&mut s, &ops, &also, argv, json)?;
+            changed_as(&mut s, argv, &also, json)?;
             dated(scan.is_some() && signed.is_none(), from);
             return Ok(());
         }
@@ -201,13 +197,11 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let base = a.and_then(|a| a.versions.get(a.in_force(from).unwrap_or(a.versions.len()).checked_sub(1)?)).cloned();
             let (n, party) = a.map_or((1, String::new()), |a| (a.versions.len() + 1, a.parties.first().cloned().unwrap_or_default()));
             // Of no agreement: refused as without a scan, not for its name.
-            let filed = scan.as_ref().filter(|_| a.is_some()).map(|p| scanned(p, signed.as_deref(), from, &id, n, &party)).transpose()?;
+            let filed = scan.as_ref().filter(|_| a.is_some()).map(|p| scanned(&s.books, p, signed.as_deref(), from, &id, n, &party)).transpose()?;
             let amend = Op::Amend { version: version.version(&s.books, base.as_ref(), no_template)?, id };
-            let mut ops: Vec<&Op> = vec![&amend];
-            ops.extend(filed.as_ref().map(|(op, _)| op));
             let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
             let argv = crate::command::agreement(&amend, filed.as_ref().map(|(op, _)| op), None, &s.books);
-            changed_as(&mut s, &ops, &also, argv, json)?;
+            changed_as(&mut s, argv, &also, json)?;
             dated(filed.is_some() && signed.is_none(), from);
             return Ok(());
         }
@@ -221,21 +215,9 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
 /// The scan at `path`, filed as version `n`'s of agreement `id`, dated
 /// `signed` or else `from`, in the name of `party`: the operation and the
 /// file, as `abo file --for` files it.
-fn scanned(path: &std::path::Path, signed: Option<&str>, from: model::Date, id: &str, n: usize, party: &str) -> Result<(Op, (String, Vec<u8>))> {
-    let bytes = super::read(path)?;
-    let ext = store::sniff(&bytes).with_context(|| format!("{}", path.display()))?.0.to_string();
-    let name = crate::repo::slug(party);
-    if name.is_empty() {
-        bail!("a party is needed, to name the signed copy after");
-    }
-    let date = match signed {
-        Some(d) => input::day(Some(d))?,
-        None => from,
-    };
-    let sha256 = store::sha256(&bytes);
-    let of = Some(model::Of::Version(id.into(), n));
-    let path = model::Document { date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(&sha256);
-    Ok((Op::File { sha256, date, name, ext, of }, (path, bytes)))
+fn scanned(b: &model::Books, path: &std::path::Path, signed: Option<&str>, from: model::Date, id: &str, n: usize, party: &str) -> Result<(Op, (String, Vec<u8>))> {
+    let date = signed.map_or(Ok(from), |d| input::day(Some(d)))?;
+    input::filing(b, super::read(path)?, Some(date), party, Some(model::Of::Version(id.into(), n)))
 }
 
 fn status(a: &views::AgreementView) -> String {

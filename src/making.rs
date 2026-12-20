@@ -14,10 +14,12 @@ use std::path::Path;
 /// What a change does.
 #[derive(Clone, Debug)]
 pub(crate) enum Work {
-    /// Operations made as one; and, of several, the one command that makes
-    /// them all, which says them anew on other books: a payment of the bill
-    /// before it by the id that has there.
-    Ops(Vec<Op>, Option<Vec<String>>),
+    Op(Op),
+    /// A command that makes several operations as one change, and the hash of
+    /// the file it writes, if one: what it makes is read from its words, by
+    /// what reads the log, and is said nowhere else. So is it on other
+    /// books: a payment of the bill before it, by the id that has there.
+    Command(Vec<String>, Option<String>),
     /// The change of this name (`Line::name`) taken back.
     Undo(String),
     /// A command under `corporate/`, outside the state.
@@ -142,9 +144,12 @@ impl Change {
                 Work::Corporate(argv)
             }
             _ => {
-                let Ok(ops) = crate::command::ops(&argv, &parent.books, Some(file.as_str()).filter(|f| !f.is_empty())) else { return Ok(Err(UNREAD)) };
-                let one = (ops.len() > 1).then_some(argv);
-                Work::Ops(ops, one)
+                let file = Some(file).filter(|f| !f.is_empty());
+                let Ok(mut ops) = crate::command::ops(&argv, &parent.books, file.as_deref()) else { return Ok(Err(UNREAD)) };
+                match ops.len() {
+                    1 => Work::Op(ops.remove(0)),
+                    _ => Work::Command(argv, file),
+                }
             }
         };
         Ok(Ok((Change { id, work, files, who: Some(who) }, parent)))
@@ -153,9 +158,9 @@ impl Change {
     /// Written out for books other than those it was given on: each value
     /// it took from them without naming it, named.
     fn resolved(&mut self, on: &Store, p: &Plan) {
-        if let Work::Ops(ops, None) = &mut self.work {
-            if let Ok(named) = crate::command::ops(&p.argv, &on.books, p.file.as_deref()) {
-                *ops = named;
+        if let Work::Op(op) = &mut self.work {
+            if let Some(named) = crate::command::ops(&p.argv, &on.books, p.file.as_deref()).ok().and_then(|o| o.into_iter().next()) {
+                *op = named;
             }
         }
     }
@@ -175,15 +180,12 @@ impl Store {
     /// `c` worked out on these books, refused where its operation is. None
     /// where it changes nothing. `made`: to be made, with its files; else
     /// what it replaces is all that is wanted.
-    fn plan(&self, c: &Change, given_here: bool, made: bool, warnings: &mut Vec<String>) -> Result<Option<Plan>> {
-        let (ops, one) = match &c.work {
+    fn plan(&self, c: &Change, made: bool, warnings: &mut Vec<String>) -> Result<Option<Plan>> {
+        let ops = match &c.work {
             Work::Corporate(argv) => return crate::corporate::plan(self, argv, &c.files, made).map(Some),
             Work::Undo(name) => return self.plan_undo(name).map(Some),
-            Work::Ops(ops, Some(argv)) if !given_here => {
-                let file = log::file_of(&ops.iter().collect::<Vec<_>>());
-                (crate::command::ops(argv, &self.books, file.as_deref()).map_err(anyhow::Error::msg)?, Some(argv))
-            }
-            Work::Ops(ops, one) => (ops.clone(), one.as_ref()),
+            Work::Command(argv, file) => crate::command::ops(argv, &self.books, file.as_deref()).map_err(anyhow::Error::msg)?,
+            Work::Op(op) => vec![op.clone()],
         };
         let (mut n, mut whats, mut done) = (self.books.clone(), vec![], vec![]);
         let mut puts: Vec<(String, Vec<u8>)> = vec![];
@@ -227,12 +229,24 @@ impl Store {
         if n == self.books && puts.is_empty() && gone.is_empty() {
             return Ok(None);
         }
-        let argv = match (one, &done[..]) {
-            (Some(argv), _) => argv.clone(),
-            (None, [op]) => crate::command::argv(op, &self.books),
-            _ => bail!("several operations, and no command that makes them all; this is a bug in abo"),
+        let argv = match &c.work {
+            Work::Op(_) => crate::command::argv(&done[0], &self.books),
+            Work::Command(argv, _) | Work::Corporate(argv) => argv.clone(),
+            Work::Undo(_) => vec![],
         };
         let file = log::file_of(&done.iter().collect::<Vec<_>>());
+        // The log is what the books are read from: a line that would be read
+        // as another change is not written.
+        if made {
+            let mut read = self.books.clone();
+            for op in crate::command::ops(&argv, &self.books, file.as_deref()).map_err(anyhow::Error::msg)? {
+                model::apply_in_place(&mut read, &op).map_err(anyhow::Error::msg)?;
+            }
+            if read != n {
+                let line = crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+                bail!("the line the log would hold makes other books than this change, and nothing is made; this is a bug in abo: {line}");
+            }
+        }
         Ok(Some(Plan { after: n, argv, file, whats, puts, gone, exec: vec![] }))
     }
 
@@ -263,11 +277,11 @@ impl Store {
     /// Make `c`, given on these books: the commit that makes it, or none
     /// where it changes nothing. These books are then the home's, with it.
     pub(crate) fn make(&mut self, mut c: Change) -> Result<Option<String>> {
-        if let Work::Ops(ops, None) = &mut c.work {
-            *ops = model::change::lean(std::mem::take(ops), &self.books, today()?);
+        if let Work::Op(op) = &mut c.work {
+            *op = model::change::lean(op.clone(), &self.books, today()?);
         }
         if store::trying() {
-            return Ok(self.plan(&c, true, false, &mut vec![])?.and_then(|p| self.tried(p)));
+            return Ok(self.plan(&c, false, &mut vec![])?.and_then(|p| self.tried(p)));
         }
         // By a setup abo does not work in; what the home holds, it is asked.
         crate::files::changed_here(&self.root)?;
@@ -297,8 +311,8 @@ impl Store {
     /// tried on them (MODEL.md §5.7).
     pub(crate) fn with_ways(&self, r: store::Refused, work: &Work) -> store::Refused {
         let given = match work {
-            Work::Ops(_, Some(argv)) | Work::Corporate(argv) => argv.clone(),
-            Work::Ops(ops, None) => ops.first().map(|op| crate::command::argv(op, &self.books)).unwrap_or_default(),
+            Work::Command(argv, _) | Work::Corporate(argv) => argv.clone(),
+            Work::Op(op) => crate::command::argv(op, &self.books),
             Work::Undo(name) => vec!["undo".into(), name.clone()],
         };
         self.offered(r, given)
@@ -342,7 +356,7 @@ impl Store {
             }
             if self.last()?.is_none() {
                 if given.is_none() {
-                    let replaces = match self.plan(c, true, false, &mut vec![]) {
+                    let replaces = match self.plan(c, false, &mut vec![]) {
                         Ok(Some(p)) => {
                             c.resolved(self, &p);
                             self.replaces(&p)
@@ -362,7 +376,7 @@ impl Store {
                 return self.made_before(c, k).map(Some);
             }
             let mut warnings = vec![];
-            let r = self.changeable().and_then(|()| self.plan(c, given.is_none(), true, &mut warnings));
+            let r = self.changeable().and_then(|()| self.plan(c, true, &mut warnings));
             let Some(p) = r.map_err(|e| give_up(&self.root, e))? else {
                 home::drop_sent(&self.root);
                 return Ok(None);
@@ -403,7 +417,7 @@ impl Store {
         let before = self.as_of(&format!("{commit}^"))?;
         // The files it wrote, whose bytes its line does not hold.
         let wrote = |p: &Plan| !matches!(c.work, Work::Corporate(_)) || p.puts.iter().all(|(f, b)| repo::git_bytes(&self.root, &format!("{commit}:{f}")).is_ok_and(|was| was == *b));
-        let same = match before.plan(c, false, false, &mut vec![]) {
+        let same = match before.plan(c, false, &mut vec![]) {
             Ok(Some(p)) => lines[k].argv().as_deref() == Some(&p.argv[..]) && wrote(&p) && (p.file.is_none() || with_file(c) || p.file.as_deref() == Some(lines[k].file.as_str())),
             _ => false,
         };
@@ -422,7 +436,7 @@ impl Store {
 
 /// Whether `c` has a PDF made for it, whose hash is not given.
 fn with_file(c: &Change) -> bool {
-    matches!(&c.work, Work::Ops(ops, _) if ops.iter().any(|o| matches!(o, Op::Invoice { .. } | Op::Credit { .. })))
+    matches!(&c.work, Work::Op(Op::Invoice { .. } | Op::Credit { .. }))
 }
 
 /// `current`, before the change `id` is made: what became of one that waited
@@ -462,7 +476,7 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
             return Ok(told);
         }
     };
-    let was = match parent.plan(&change, true, false, &mut vec![]) {
+    let was = match parent.plan(&change, false, &mut vec![]) {
         Ok(Some(p)) => parent.replaces(&p),
         _ => Replaced::new(),
     };
