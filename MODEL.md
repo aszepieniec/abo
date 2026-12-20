@@ -1877,6 +1877,11 @@ part's last line, by the SHA-256 of that part: then the lines after it are put
 onto it. No rule is in it, so it is the same whichever abo wrote it. It is
 working state, never committed, and not read where it does not match.
 
+A line is about 490 bytes long, of which its result is 300, measured on 2 000
+changes: bills, payments, entries, invoices and comments. Without `what` and
+the result the log would be 2.6 times shorter, and 1.5 times as git compresses
+it.
+
 Two or three operations may be made as one change: each applied to the
 state the one before leaves, each checked as if alone, none made if any is
 refused. The change is one commit and one line of the log, the one command
