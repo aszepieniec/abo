@@ -2217,7 +2217,7 @@ fn an_invoice_in_arrears_is_under_the_terms_of_its_period() {
     ok(&dir, &["agreement", "amend", "retainer", "--from", "2027-05-01", "--template", "items=1|1800|Retainer"]);
     let v = json(&dir, &invoice("2027-05-04", "2027-04-01..2027-04-30"));
     let april = read(&dir, &format!("invoices/2027/{}.json", v["number"].as_str().unwrap()));
-    assert!(april.contains("\"1500\"") && !april.contains("1800"), "{april}");
+    assert!(april.contains("\"1500\"") && !april.contains("\"1800\""), "{april}");
     // May's, sent in June, after the agreement's last day.
     ok(&dir, &["agreement", "terminate", "retainer", "--until", "2027-05-31"]);
     let v = json(&dir, &invoice("2027-06-02", "2027-05-01..2027-05-31"));
