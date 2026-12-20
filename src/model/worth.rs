@@ -42,6 +42,7 @@ pub struct Part {
 /// and for the company's currency, whose worth is its quantity.
 #[derive(Clone, Debug)]
 pub struct Given {
+    pub account: Account,
     pub commodity: Commodity,
     pub holding: Option<Key>,
     pub parts: Vec<Part>,
@@ -133,10 +134,11 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lo
 }
 
 impl Holdings {
-    /// Holdings whose lots are not of one sign, or of nought (I-E5).
-    pub(super) fn amiss(&self) -> Vec<(&Key, &'static str)> {
-        let mixed = |l: &[(LotId, Lot)]| l.iter().any(|x| x.1.quantity.is_zero() || x.1.quantity.is_sign_negative() != l[0].1.quantity.is_sign_negative());
-        self.0.iter().filter(|(_, l)| mixed(l)).map(|(k, _)| (k, "has lots on both sides of nought")).collect()
+    /// Holdings with a lot of nought or off their side, and what each
+    /// holds (I-E5).
+    pub(super) fn amiss(&self) -> Vec<(&Key, Decimal)> {
+        let off = |k: &Key, l: &[(LotId, Lot)]| l.iter().any(|x| x.1.quantity.is_zero() || above(x.1.quantity) != side(k));
+        self.0.iter().filter(|(k, l)| off(k, l)).map(|(k, l)| (k, l.iter().map(|x| x.1.quantity).sum())).collect()
     }
 
     /// What posting `n` of an entry settled before put in this holding.
@@ -170,21 +172,20 @@ impl Holdings {
             held.entry(k).or_insert_with(|| self.0.get(k).cloned().unwrap_or_default());
         }
         // Those each holding is added to and taken from by, the first before
-        // the second; a holding's sign is its lots', or that of what the
-        // entry posts to it. What a holding only added to gets may be of
-        // them, so it comes after; what one only taken from gives, before
-        // (MODEL.md §2.3).
+        // the second; a holding's side is its account's. What a holding only
+        // added to gets may be of them, so it comes after; what one only
+        // taken from gives, before; within each, by account (MODEL.md §2.3).
         let sum = |n: usize| given[n].parts.iter().map(|p| p.quantity).sum::<Decimal>();
         let mut both: Vec<usize> = vec![];
-        for (k, lots) in &held {
+        for k in held.keys() {
             let of: Vec<usize> = (0..given.len()).filter(|&n| given[n].holding.as_ref() == Some(*k) && !sum(n).is_zero()).collect();
-            let plus = above(lots.first().map_or_else(|| of.iter().map(|&n| sum(n)).sum(), |l| l.1.quantity));
-            let (adds, takes): (Vec<usize>, Vec<usize>) = of.into_iter().partition(|&n| above(sum(n)) == plus);
+            let (adds, takes): (Vec<usize>, Vec<usize>) = of.into_iter().partition(|&n| above(sum(n)) == side(k));
             if !adds.is_empty() && !takes.is_empty() {
                 both.extend(adds.into_iter().chain(takes));
             }
         }
-        let others: Vec<usize> = (0..given.len()).filter(|n| !both.contains(n)).collect();
+        let mut others: Vec<usize> = (0..given.len()).filter(|n| !both.contains(n)).collect();
+        others.sort_by_key(|&n| (&given[n].account, n));
         let mut r = Settling { given, on, held, gave: BTreeMap::new(), priced: BTreeMap::new(), out: vec![Settled::default(); given.len()], rest: vec![vec![]; given.len()] };
         others.iter().for_each(|&n| r.take(n));
         for n in both {
@@ -286,6 +287,12 @@ impl Settling<'_> {
 /// Whether `q` is above nought.
 fn above(q: Decimal) -> bool {
     q.is_sign_positive()
+}
+
+/// The side of nought a holding keeps to: above for an asset, below for a
+/// liability (I-E5).
+fn side(k: &Key) -> bool {
+    class(&k.0) == "Assets"
 }
 
 impl Books {
@@ -409,7 +416,7 @@ impl Books {
                         vec![Part { day, quantity: p.amount.quantity, worth: p.cost.as_ref().and_then(|k| value(&p.amount, k)) }]
                     }
                 };
-                Given { commodity: p.amount.commodity.clone(), holding: self.holding(id, p), parts }
+                Given { account: p.account.clone(), commodity: p.amount.commodity.clone(), holding: self.holding(id, p), parts }
             })
             .collect();
         let mut held = std::mem::take(&mut self.holdings);
@@ -502,11 +509,11 @@ mod tests {
                     let holds = a.starts_with("Assets") || a.starts_with("Liabilities");
                     let of = debt.as_ref().filter(|d| d.1 == a).map(|d| d.0);
                     let holding = holds.then(|| (a.clone(), c.to_string(), of));
-                    (a, Given { commodity: c.into(), holding, parts })
+                    (a.clone(), Given { account: a, commodity: c.into(), holding, parts })
                 })
                 .collect();
             let mut all: Vec<Given> = given.iter().map(|g| g.1.clone()).collect();
-            all.extend(home.iter().map(|(_, q)| Given { commodity: HOME.into(), holding: None, parts: vec![Part { day, quantity: *q, worth: None }] }));
+            all.extend(home.iter().map(|(a, q)| Given { account: a.clone(), commodity: HOME.into(), holding: None, parts: vec![Part { day, quantity: *q, worth: None }] }));
             let on = On { id, day, undoes, method: self.method, home: HOME, places: 2 };
             let (settled, exchange) = self.held.settle(&all, &on, |c| Some(price(c, day))).unwrap();
             assert!((settled.iter().map(|s| s.worth).sum::<Decimal>() + exchange).is_zero());
@@ -714,6 +721,7 @@ mod tests {
         let d = |m| Date::constant(2026, m, 1);
         let coin = Decimal::new(1, 2);
         let given = |a: &str, held: bool, day, quantity, worth: Option<i64>| Given {
+            account: a.to_string(),
             commodity: "BTC".into(),
             holding: held.then(|| (a.to_string(), "BTC".to_string(), None)),
             parts: vec![Part { day, quantity, worth: worth.map(Decimal::from) }],
@@ -721,7 +729,7 @@ mod tests {
         let on = |id, day| On { id, day, undoes: None, method: CostMethod::Fifo, home: HOME, places: 2 };
         let mut h = Holdings::default();
         for (id, cost) in [(1, 800), (2, 1000)] {
-            let bank = Given { commodity: HOME.into(), holding: None, parts: vec![Part { day: d(id), quantity: Decimal::from(-cost), worth: None }] };
+            let bank = Given { account: "Assets:Bank".into(), commodity: HOME.into(), holding: None, parts: vec![Part { day: d(id), quantity: Decimal::from(-cost), worth: None }] };
             h.settle(&[given("W", true, d(id), coin, Some(cost)), bank], &on(id as usize, d(id)), |_| None).unwrap();
         }
         let spend = [given("Servers", false, d(3), coin, None), given("W", true, d(3), -coin, None)];

@@ -350,9 +350,10 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
         Cmd::GiveUp => {
             let root = repo::books_root(&here)?.context("not in a company's books")?;
             let what = crate::home::given_up(&root)?;
-            emit(cli.json, &serde_json::json!({ "given_up": what }), || match &what {
+            emit(cli.json, &serde_json::json!({ "given_up": what.as_ref().map(|w| &w.0), "made": what.as_ref().map(|w| w.1) }), || match &what {
                 None => "No change waits.".to_string(),
-                Some(w) => format!("{w} was not in the books when they were last read. abo no longer tries to make it. If it turns up in them later, it is made: `abo log` shows it."),
+                Some((w, true)) => format!("{w} is made: the books' home holds it."),
+                Some((w, false)) => format!("{w} was not in the books when they were last read. abo no longer tries to make it. If it turns up in them later, it is made: `abo log` shows it."),
             })
         }
         Cmd::Restore => {
@@ -726,7 +727,7 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
     let commit = &asked.commit;
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
-    let warnings = commit.as_ref().map(|_| s.books.cautions(entries.last().copied())).unwrap_or_default();
+    let warnings: Vec<String> = vec![];
     let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
     // One that may make more than one entry says each: the first as `entry`,
     // as a change of one says it.

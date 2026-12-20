@@ -10,7 +10,7 @@ use anyhow::{bail, Context as _, Result};
 use std::path::{Path, PathBuf};
 
 /// The key of git's configuration that makes books their own home, set to
-/// `self` by `abo init` or by hand: `Mend::OwnHome`.
+/// `self` by `abo init`, or by hand.
 const KEY: &str = "abo.home";
 /// The branch books that are their own home are changed on, recorded.
 const BRANCH: &str = "abo.branch";
@@ -105,42 +105,30 @@ pub fn setup(root: &Path) -> std::result::Result<Setup, Problem> {
     if is_own(root) {
         return match (git(root, &["config", "--get", BRANCH]).or_else(|| head.clone()), &head) {
             (Some(b), Some(h)) if b == *h && (!unborn || rev(root, crate::store::LAST).is_some()) => Ok(Setup::Own(b)),
-            (Some(b), Some(h)) if b == *h => Err(Problem::new(format!("these books are their own home, and their branch {b} holds no commit: commit their files ")).with(Mend::CommitAll, |c| format!("({c})"))),
-            (Some(b), _) => Err(Problem::new(format!("these books are their own home, and abo changes them on their branch {b} alone; HEAD is {}", at(&head))).with(Mend::Checkout(b), |c| format!(": {c}"))),
-            (None, _) => Err(Problem::new(format!("these books are their own home, and abo changes them on one branch alone; HEAD is {}: check out the branch that holds them", at(&head)))),
+            (Some(b), Some(h)) if b == *h => Err(unusable(format!("these books are their own home, and their branch {b} holds no commit"))),
+            (Some(b), _) => Err(unusable(format!("these books are their own home, and abo changes them on their branch {b} alone; HEAD is {}", at(&head)))),
+            (None, _) => Err(unusable(format!("these books are their own home, and abo changes them on one branch alone; HEAD is {}", at(&head)))),
         };
     }
     let Some(h) = of(root) else {
-        // The branch that follows a home, which a clone is changed on: not
-        // one whose upstream is gone, the home's branch renamed say.
-        let follows = git(root, &["for-each-ref", "--format=%(refname:short) %(upstream) %(upstream:track)", "refs/heads"]).unwrap_or_default();
-        let follows = follows.lines().map(|l| l.split(' ').collect::<Vec<_>>()).find(|w| w.get(1).is_some_and(|u| !u.is_empty()) && w.get(2) != Some(&"[gone]"));
-        let none = match &head {
-            Some(_) if !unborn => ", which follows no home",
-            _ => "",
-        };
-        // Books with no remote follow no home: making them their own is
-        // the mend that is left.
-        let why = Problem::new(format!("these books are not their own home, and HEAD is {}{none}: abo changes a clone of a bare home only on the branch that follows the home's: ", at(&head)));
-        let why = match follows.map(|w| w[0].to_string()) {
-            Some(b) => why.with(Mend::Checkout(b), |c| format!("{c}, the branch that follows the home")),
-            None if git(root, &["remote"]).is_none() => return Err(why.with(Mend::OwnHome, |c| format!("these have no home to follow. Make them their own, {c}"))),
-            None => why.with(Mend::Upstream, |c| format!("have this one follow it, by the names it has there, {c}")),
-        };
-        return Err(match git(root, &["remote"]) {
-            None => why.with(Mend::OwnHome, |c| format!(". Or make them their own home, {c}")),
-            Some(_) => why,
-        });
+        let none = if head.is_some() && !unborn { ", which follows no home" } else { "" };
+        return Err(unusable(format!("these books are not their own home, and HEAD is {}{none}: abo changes a clone of a bare home only on the branch that follows the home's", at(&head))));
     };
     if let Some(dir) = &h.local {
         if !bare(dir) {
             return Err(not_bare(&h, dir));
         }
         if let Some(held) = git(dir, &["symbolic-ref", "-q", "HEAD"]).filter(|b| *b != h.branch && rev(dir, b).is_some()) {
-            return Err(other_branch(root, &h, &held));
+            return Err(other_branch(&h, &held));
         }
     }
     Ok(Setup::Clone(h))
+}
+
+/// A setup abo does not change books in, said as what it is: setting git up
+/// is git's, and abo names no command of git's for it (MODEL.md §8).
+fn unusable(said: String) -> Problem {
+    Problem::new(format!("{said}. abo's README says how books are set up"))
 }
 
 fn bare(dir: &Path) -> bool {
@@ -148,26 +136,16 @@ fn bare(dir: &Path) -> bool {
 }
 
 fn not_bare(h: &Home, dir: &Path) -> Problem {
-    // A clone of a clone: its home is the home of the clone it follows.
-    if let Some(up) = of(dir).filter(|u| u.remote != "." && !is_own(dir)) {
+    let whose = of(dir).filter(|u| u.remote != "." && !is_own(dir)).map(|up| {
         let url = up.local.and_then(|p| p.canonicalize().ok()).map_or(up.url, |p| p.display().to_string());
-        return Problem::new(format!("the books' home, {}, is a clone with a working tree, and its home is {url}: abo changes a clone of that home alone. Follow it: ", h.named())).with(Mend::Follow { remote: h.remote.clone(), url }, Mend::to_string);
-    }
-    let bare = format!("{}.git", h.url.trim_end_matches('/').trim_end_matches("/.git"));
-    Problem::new(format!("the books' home, {}, has a working tree: abo changes a clone only where its home is a bare repository, as a push would change the files under whoever works there. Make a bare home of it, ", h.named()))
-        .with(Mend::BareHome { url: h.url.clone(), bare, remote: h.remote.clone() }, |c| format!("{c}, and work in clones of that alone"))
-        .with(Mend::OwnHome, |c| format!("; or make these books their own home, {c}, and their home takes no change of theirs"))
+        format!(", and its home is {url}")
+    });
+    unusable(format!("the books' home, {}, has a working tree{}: abo changes a clone only where its home is a bare repository", h.named(), whose.unwrap_or_default()))
 }
 
-fn other_branch(root: &Path, h: &Home, held: &str) -> Problem {
+fn other_branch(h: &Home, held: &str) -> Problem {
     let b = held.trim_start_matches("refs/heads/");
-    // The clone's branch of that name, where it has one; else one made,
-    // which follows the home's.
-    let mend = match rev(root, held) {
-        Some(_) => Mend::Checkout(b.into()),
-        None => Mend::Track { remote: h.remote.clone(), branch: b.into() },
-    };
-    Problem::new(format!("the books' home, {}, holds the books on its branch {b} alone, and HEAD follows {}: abo changes a clone on the home's branch alone: ", h.url, h.branch.trim_start_matches("refs/heads/"))).with(mend, Mend::to_string)
+    unusable(format!("the books' home, {}, holds the books on its branch {b} alone, and HEAD follows {}: abo changes a clone on the home's branch alone", h.url, h.branch.trim_start_matches("refs/heads/")))
 }
 
 fn unreached(root: &Path, h: &Home, e: impl std::fmt::Display) -> String {
@@ -201,31 +179,26 @@ pub fn judge(root: &Path) -> std::result::Result<Setup, Problem> {
         Setup::Clone(h) => h,
         Setup::Own(b) => {
             if let Some(h) = of(root).filter(|h| h.remote != ".").filter(|h| read(root, &h.remote).is_ok_and(|t| t.abos)) {
-                return Err(Problem::new(format!("these books are their own home, and their branch {b} follows {}, a bare home of abo's: two homes give one number twice. Where they are a clone of that home, ", h.named()))
-                    .with(Mend::NotOwn, Mend::to_string)
-                    .with(Mend::NoUpstream, |c| format!("; where they are books of their own, {c}")));
+                return Err(unusable(format!("these books are their own home, and their branch {b} follows {}, a bare home of abo's: two homes give one number twice", h.named())));
             }
             return Ok(Setup::Own(b));
         }
     };
-    let there = read(root, &h.remote).map_err(|e| Problem::new(unreached(root, &h, e)))?;
+    let there = read(root, &h.remote).map_err(|e| Problem::new(unreached(root, &h, e)).unread())?;
     if !there.abos {
-        return Err(Problem::new(format!("the books' home, {}, is not a bare home of abo's: abo changes a clone only where its home is a bare repository that takes abo's history alone. Where it is one, run ", h.named()))
-            .with(Mend::Install, |c| format!("{c} in it"))
-            .with(Mend::OwnHome, |c| format!("; else make these books their own home, {c}, and their home takes no change of theirs")));
+        return Err(unusable(format!("the books' home, {}, is not a bare home of abo's: abo changes a clone only where its home is a bare repository that takes abo's history alone", h.named())));
     }
     // The home holds the books on the branch its HEAD names, as a case of
     // each: that one there, another alone, or none at all.
     let short = |b: &str| b.trim_start_matches("refs/heads/").to_string();
     match there.head {
         Some(held) if there.branches.contains(&held) && held == h.branch => {}
-        Some(held) if there.branches.contains(&held) => return Err(other_branch(root, &h, &held)),
+        Some(held) if there.branches.contains(&held) => return Err(other_branch(&h, &held)),
         held => {
             let Some(b) = there.branches.iter().find(|b| **b == h.branch).or(there.branches.first()) else {
-                let to = held.unwrap_or_else(|| h.branch.clone());
-                return Err(Problem::new(format!("the books' home, {}, holds no branch, and so no books: push the books there first, ", h.named())).with(Mend::PushNew { remote: h.remote.clone(), branch: short(&to) }, Mend::to_string));
+                return Err(unusable(format!("the books' home, {}, holds no branch, and so no books", h.named())));
             };
-            return Err(Problem::new(format!("the books' home, {}, names {} as its branch, which it does not hold; it holds {}. Run ", h.named(), held.as_deref().map_or("no branch".into(), short), short(b))).with(Mend::SetHead(short(b)), |c| format!("{c} in it")));
+            return Err(unusable(format!("the books' home, {}, names {} as its branch, which it does not hold; it holds {}", h.named(), held.as_deref().map_or("no branch".into(), short), short(b))));
         }
     }
     Ok(Setup::Clone(h))
@@ -271,18 +244,26 @@ pub(crate) fn what(root: &Path, c: &str) -> String {
 }
 
 /// The change that waits forgotten: it is ended, or given up. False where it
-/// is there still, and the next command looks for it again.
+/// is there still, and the next command looks for it again. Taken out only
+/// where it holds what was read there: a git of an abo gone, run late, takes
+/// out no later record (MODEL.md §5.6).
 pub(crate) fn drop_sent(root: &Path) -> bool {
-    rev(root, SENT).is_none() || repo::git_in(root, &["update-ref", "-d", SENT]).is_ok()
+    rev(root, SENT).is_none_or(|c| repo::git_in(root, &["update-ref", "-d", SENT, &c]).is_ok())
 }
 
 /// `abo give-up`: abo no longer tries to make the change that waits. What it
-/// is, said; none where none waits. Whether it is in the books is not known.
-pub(crate) fn given_up(root: &Path) -> Result<Option<String>> {
+/// is, and whether the home's log holds it, read now where the home can be
+/// read, else as last fetched; none where none waits.
+pub(crate) fn given_up(root: &Path) -> Result<Option<(String, bool)>> {
     let Some(c) = rev(root, SENT) else { return Ok(None) };
     let what = what(root, &c);
-    repo::git_in(root, &["update-ref", "-d", SENT])?;
-    Ok(Some(what))
+    let tip = match fetched(root) {
+        Ok(Ok((_, _, tip))) => Some(tip),
+        _ => of(root).and_then(|h| rev(root, &h.tracking)),
+    };
+    let made = tip.is_some_and(|t| fate(root, &c, &t) == Fate::Made);
+    repo::git_in(root, &["update-ref", "-d", SENT, &c])?;
+    Ok(Some((what, made)))
 }
 
 /// The id of the change that waits, if one does.
@@ -296,7 +277,7 @@ pub(crate) fn waits(root: &Path) -> Option<String> {
 fn elsewhere(root: &Path, h: &Home) -> Option<String> {
     let url = |a: &[&str]| repo::git_in(root, &[&["remote", "get-url"][..], a, &["--", &h.remote]].concat()).map(|u| u.trim().to_string()).ok();
     let (to, home) = (url(&["--push"])?, url(&[])?);
-    (to != home).then(|| format!("git pushes to {to}, and not to the home: {} has it push there", Mend::PushThere { remote: h.remote.clone(), url: home }))
+    (to != home).then(|| format!("git pushes to {to}, and not to the home"))
 }
 
 /// What is done of a change that waits, and how it is given up.
@@ -322,7 +303,7 @@ fn fetched(root: &Path) -> Result<std::result::Result<(Home, String, String), St
     };
     let was = rev(root, &h.tracking).unwrap_or_default();
     let spec = format!("+{}:{}", h.branch, h.tracking);
-    repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(|e| anyhow::anyhow!(unreached(root, &h, e)))?;
+    repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(|e| Problem::new(unreached(root, &h, e)).unread())?;
     // Fetched just now.
     let tip = rev(root, &h.tracking).with_context(|| format!("{} was fetched, and is not there", h.tracking))?;
     Ok(Ok((h, was, tip)))
@@ -422,17 +403,15 @@ pub enum Pulled {
 
 /// Commit `c` handed to git, to move the home's branch to it: what git and
 /// the home said, for whoever runs them to read. Nothing turns on it.
-fn push(root: &Path, h: &Home, c: &str) -> String {
-    let out = match repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &format!("{c}:{}", h.branch)]).output() {
-        Ok(o) => o,
-        Err(e) => return format!("git could not be run: {e}"),
-    };
+/// None where a signal came while git ran: the wait is ended.
+fn push(root: &Path, h: &Home, c: &str, since: usize) -> Option<String> {
+    let out = repo::waited(repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &format!("{c}:{}", h.branch)]), since)?;
     // The home's words are on stderr; git's reason, which `--porcelain`
     // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
     let (err, said) = (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     let words = err.lines().map(|l| l.trim_start_matches("remote:").trim()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:"));
     let reasons = said.lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l));
-    words.chain(reasons).collect::<Vec<_>>().join(" ")
+    Some(words.chain(reasons).collect::<Vec<_>>().join(" "))
 }
 
 /// Why a change's commit, handed to git, is not known to be in the home.
@@ -471,26 +450,38 @@ pub(crate) fn send(root: &Path, c: &str) -> Result<Option<String>> {
     // Neither: never taken for books that are their own home, whose change
     // would be made here alone.
     let h = of(root).context("abo could not read which home these books have, so the change is not made; run the command again")?;
-    repo::git_in(root, &["update-ref", SENT, c])?;
+    // Written only where it holds what was read there: none, or this one.
+    repo::git_in(root, &["update-ref", SENT, c, &rev(root, SENT).unwrap_or_default()])?;
     let spec = format!("+{}:{}", h.branch, h.tracking);
+    // A signal that comes while abo waits for the home ends the wait: the
+    // home is then one that cannot be read now (MODEL.md §5).
+    let since = repo::signals();
+    let stopped = |root: &Path| Problem::new(format!("the books' home, {}, cannot be read now, so abo does not know whether {} is in the books (stopped while waiting for it).", h.named(), what(root, c))).with(Mend::GiveUp, give_up).unread();
     for tries in 1.. {
-        let git = push(root, &h, c);
-        let waits = |known: String, why: String| {
+        let Some(git) = push(root, &h, c, since) else { return Err(NotTaken::Waits(stopped(root)).into()) };
+        let waits = |known: String, why: String, unread: bool| {
             let why = if why.is_empty() { why } else { format!(" ({why})") };
-            Err(NotTaken::Waits(Problem::new(format!("{known}{why}.")).with(Mend::GiveUp, give_up)).into())
+            let p = Problem::new(format!("{known}{why}.")).with(Mend::GiveUp, give_up);
+            Err(NotTaken::Waits(if unread { p.unread() } else { p }).into())
         };
         let words = |git: String| if git.is_empty() { git } else { format!("git: {git}") };
         // Whatever git said of it.
-        let tip = repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).and_then(|_| rev(root, &h.tracking).context("the home's branch is not there"));
+        let Some(got) = repo::waited(repo::git().current_dir(root).args(["fetch", "-q", "--no-tags", "--", &h.remote, &spec]), since) else {
+            return Err(NotTaken::Waits(stopped(root)).into());
+        };
+        let tip = match got.status.success() {
+            true => rev(root, &h.tracking).context("the home's branch is not there"),
+            false => Err(anyhow::anyhow!("git fetch: {}", String::from_utf8_lossy(&got.stderr).trim())),
+        };
         let tip = match tip {
             Ok(tip) => tip,
-            Err(e) => return waits(format!("the books' home, {}, cannot be read now, so abo does not know whether {} is in the books", h.named(), what(root, c)), if git.is_empty() { format!("{e:#}") } else { words(git) }),
+            Err(e) => return waits(format!("the books' home, {}, cannot be read now, so abo does not know whether {} is in the books", h.named(), what(root, c)), if git.is_empty() { format!("{e:#}") } else { words(git) }, true),
         };
         match fate(root, c, &tip) {
             Fate::Made => return Ok(Some(tip)),
             Fate::Not => return Err(NotTaken::Moved.into()),
             Fate::Open if tries < HANDED => std::thread::sleep(std::time::Duration::from_millis(50 << (tries - 1))),
-            Fate::Open => return waits(format!("{} is not in the books, as their home, {}, holds them now", what(root, c), h.named()), elsewhere(root, &h).unwrap_or_else(|| words(git))),
+            Fate::Open => return waits(format!("{} is not in the books, as their home, {}, holds them now", what(root, c), h.named()), elsewhere(root, &h).unwrap_or_else(|| words(git)), false),
         }
     }
     unreachable!("each try past the last returns")
@@ -512,46 +503,17 @@ fn apart(root: &Path, h: &Home) -> Option<Problem> {
         s += &format!(", and it {} they do not", commits(theirs));
     }
     s += ": the books are the home's, and abo writes the files here again once these are sent there, or put aside";
-    let (remote, branch) = (h.remote.clone(), h.branch.trim_start_matches("refs/heads/").to_string());
-    match (theirs, admits(root, Some(&tip), &head)) {
-        (0, Ok(())) => Some(Problem::new(s + ". The home takes them, as each is abo's or leaves abo's files as they were: send them, ").with(Mend::Push { remote, branch }, Mend::to_string)),
-        (_, why) => {
-            if let Err(why) = why {
-                s += &format!(". The home would not take them: {why}");
-            }
-            let journal = crate::store::HAND;
-            // Commits that change the hand journal alone: put on the home's.
-            let files = repo::git_in(root, &["log", "--format=", "--name-only", &format!("{tip}..{head}")]).unwrap_or_default();
-            if files.lines().all(|f| f.is_empty() || f == journal) {
-                return Some(Problem::new(s + &format!(". They change {journal} alone: put them on the home's, ")).with(Mend::Rebase { remote, branch }, Mend::to_string));
-            }
-            let short = &head[..head.len().min(7)];
-            // The hand journal is the person's, not the books': written
-            // back where the home's is as it was when the two parted, else
-            // merged by hand.
-            let hand = |r: &str| repo::git_bytes(root, &format!("{r}:{journal}")).ok();
-            let base = repo::git_in(root, &["merge-base", &tip, &head]).map(|b| b.trim().to_string()).unwrap_or_default();
-            let (mine, home) = (hand(&head), hand(&tip));
-            let back = mine != home && home == hand(&base);
-            let aside = Mend::Aside { commit: short.into(), home: h.short(), hand: back.then(|| journal.into()) };
-            let why = Problem::new(s + ". Keep them aside and take the home's: ").with(aside, |c| format!("{c}, once anything not committed is committed or taken out"));
-            let mut s = String::new();
-            if back {
-                s += &format!(", which writes your {journal} back as these books hold it, the home's unchanged since they parted");
-            } else if mine != home {
-                s += &format!(". The home's {journal} and yours both changed since they parted: merge yours, {}, into the home's, {journal}, by hand", Mend::Show { commit: format!("aside-{short}"), file: journal.into() });
-            }
-            let lost = lost(root, &tip, &head);
-            let filed = repo::git_in(root, &["diff", "--name-only", "--no-renames", "--diff-filter=A", &base, &head, "--", "bills", "contracts", "corporate"]).unwrap_or_default();
-            let docs = if filed.lines().any(|f| !f.ends_with("/index")) { format!(". The documents they filed are on aside-{short}") } else { String::new() };
-            if lost.is_empty() {
-                s += "; no change of the books is in them but the home's";
-            } else {
-                s += &format!("; then make again what the home does not hold, each as the books then stand: an id or a number said here is of the books kept aside, and the home's may be another's{docs}:\n  {}", lost.join("\n  "));
-            }
-            Some(why.and(s))
-        }
+    if let Err(why) = admits(root, Some(&tip), &head) {
+        s += &format!(". The home would not take them: {why}");
     }
+    // What becomes of them is git's (MODEL.md §8): abo says what they hold.
+    let lost = lost(root, &tip, &head);
+    if lost.is_empty() {
+        s += "; no change of the books is in them but the home's";
+    } else {
+        s += &format!(". The changes of the books in them that the home does not hold, each as the books then stood: an id or a number said here is of these books, and the home's may be another's:\n  {}", lost.join("\n  "));
+    }
+    Some(Problem::new(s))
 }
 
 /// The changes `head` holds that `tip` does not, oldest first: each said by
@@ -644,7 +606,7 @@ pub fn admits(root: &Path, old: Option<&str>, new: &str) -> std::result::Result<
 pub fn receive() -> Result<()> {
     let root = PathBuf::from(".");
     if !bare(&root) {
-        bail!("these books have a working tree, and take no push: books that are their own home are changed in them alone, and a clone pushes to a bare home (MODEL.md §8). Make the copy that pushes its own home, {}, or keep the books in a bare home and clone it", Mend::OwnHome);
+        bail!("these books have a working tree, and take no push: books that are their own home are changed in them alone, and a clone pushes to a bare home (MODEL.md §8). abo's README says how books are set up");
     }
     let held = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     let mut input = String::new();
@@ -745,7 +707,7 @@ pub fn own(root: &Path, branch: Option<&str>) {
 /// with a working tree are made their own home otherwise.
 pub fn install(dir: &Path) -> Result<()> {
     if !bare(dir) {
-        bail!("{} has a working tree: {} makes a bare repository the home of its clones. Books with a working tree are their own home, by `abo init` or {}", dir.display(), Mend::Install, Mend::OwnHome);
+        bail!("{} has a working tree: `abo receive --install` makes a bare repository the home of its clones. abo's README says how books are set up", dir.display());
     }
     // The hook before the ref that makes it a home: without the one, no
     // clone takes it for one.

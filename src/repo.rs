@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context as _, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Who does an operation and when, as git records it: the author git would
 /// name, and the second the operation first needed it. Every commit the
@@ -69,9 +69,8 @@ tokio::task_local! {
 pub struct Given {
     /// Its id, drawn as the form's page was made.
     pub id: String,
-    /// Read on later books than its page showed, as on those it was none:
-    /// it is made where it replaces nothing.
-    pub replaces_nothing: bool,
+    /// The books' commit its page showed: it is made on those alone.
+    pub on: Option<String>,
     /// What became of it.
     pub came: std::sync::Mutex<Came>,
 }
@@ -85,7 +84,7 @@ pub enum Came {
     Judged,
     /// Made, whatever fails after it, which is said here.
     Made(String),
-    /// Refused, as it would replace other things than its page showed: which.
+    /// Refused, as the books changed after its page was shown: why.
     Differs(String),
     /// Made before, by the same form: as the log's last change, or not.
     Before { last: bool },
@@ -301,7 +300,7 @@ pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Resu
         let err = String::from_utf8_lossy(&out.stderr);
         // Said as what to do, not as git's dump of the machine's names.
         if err.contains("Author identity unknown") || err.contains("Committer identity unknown") {
-            bail!("git has no name and email to sign abo's commits with: give them for these books, {}", crate::mend::Mend::Identity { everywhere: false });
+            bail!("git has no name and email to sign abo's commits with: give git its user.name and user.email");
         }
         // Said by what git was doing, not by every word abo gave it: a
         // commit's whole message, every path.
@@ -428,7 +427,7 @@ pub fn no_links(root: &Path) -> Result<()> {
             let m = std::fs::symlink_metadata(&path)?;
             let rel = path.strip_prefix(root).unwrap_or(&path).display();
             if m.is_symlink() {
-                bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out, or, if it is committed, {}", crate::mend::Mend::TakeOut(rel.to_string()));
+                bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out");
             } else if m.is_dir() {
                 todo.push(path);
             } else if names(&m) > 1 {
@@ -494,29 +493,62 @@ pub fn git_identity() -> (String, String) {
     (git_global("user.name").unwrap_or_default(), git_global("user.email").unwrap_or_default())
 }
 
-/// While held, Ctrl-C and the signals a terminal or a shutdown sends are
-/// ignored by abo, and do not reach the git that moves the books (`git_input`):
-/// a change is not stopped between its commit and abo's answer, but by
-/// SIGKILL (MODEL.md §5). Each signal's action is put back whole when dropped, a
-/// server's handler too.
+/// While held, Ctrl-C and the signals a terminal or a shutdown sends do not
+/// stop abo, nor reach the git that moves the books (`git_input`): a change is
+/// not stopped between its commit and abo's answer, but by SIGKILL (MODEL.md
+/// §5). Each is counted (`signals`), so that a wait for the home ends on one
+/// (`waited`); and the last held, once none is, is raised again, to the
+/// action put back: a server stops once its change is answered.
 pub(crate) struct Unstopped(#[cfg(unix)] Vec<(nix::sys::signal::Signal, nix::sys::signal::SigAction)>);
 
-impl Unstopped {
-    pub(crate) fn new() -> Unstopped {
-        #[cfg(unix)]
-        {
-            use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
-            let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
-            let held = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT];
-            // SAFETY: SIG_IGN, no handler run.
-            Unstopped(held.into_iter().filter_map(|s| unsafe { sigaction(s, &ignore) }.ok().map(|was| (s, was))).collect())
+static HEARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(unix)]
+extern "C" fn heard(s: std::ffi::c_int) {
+    LAST.store(s, std::sync::atomic::Ordering::SeqCst);
+    HEARD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How many signals were heard while held, so far.
+pub(crate) fn signals() -> usize {
+    HEARD.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `cmd` run to its end, its output kept; or, where a signal is heard after
+/// `since` (`signals`), stopped, and none.
+pub(crate) fn waited(cmd: &mut Command, since: usize) -> Option<std::process::Output> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    loop {
+        if signals() != since {
+            let _ = child.kill(); // ended already, it has nothing to kill
+            let _ = child.wait(); // reaped only: what it said is not wanted
+            return None;
         }
-        #[cfg(not(unix))]
-        Unstopped()
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => return None,
+        }
     }
 }
 
 impl Unstopped {
+    pub(crate) fn new() -> Unstopped {
+        HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+            let count = SigAction::new(SigHandler::Handler(heard), SaFlags::SA_RESTART, SigSet::empty());
+            let held = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT];
+            // SAFETY: the handler only stores to atomics.
+            Unstopped(held.into_iter().filter_map(|s| unsafe { sigaction(s, &count) }.ok().map(|was| (s, was))).collect())
+        }
+        #[cfg(not(unix))]
+        Unstopped()
+    }
+
     /// As `new`; and, where one command is all this process does, till it
     /// ends, its answer printed.
     pub(crate) fn till_answered() -> Unstopped {
@@ -533,6 +565,13 @@ impl Drop for Unstopped {
         for (s, was) in &self.0 {
             // SAFETY: the action that was there put back.
             let _ = unsafe { nix::sys::signal::sigaction(*s, was) };
+        }
+        if HELD.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            let s = LAST.swap(0, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(unix)]
+            if let Ok(s) = nix::sys::signal::Signal::try_from(s) {
+                let _ = nix::sys::signal::raise(s); // a signal that cannot be raised was heard all the same
+            }
         }
     }
 }

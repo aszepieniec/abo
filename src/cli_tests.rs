@@ -1584,11 +1584,11 @@ fn a_change_made_is_never_said_to_have_failed() {
     assert!(after > 0, "nothing failed after a change was made");
 }
 
-/// The commands a setup's refusal names, each run as written in a copy of
-/// that setup: abo then changes the books (G-O18).
+/// A setup abo refuses is said as what it is, with no command to run:
+/// setting git up is git's (G-O18).
 #[cfg(unix)]
 #[test]
-fn the_mend_of_a_setup_mends_it() {
+fn a_setup_refused_names_no_command() {
     let (parent, made) = opened();
     // Each in a directory of its own, where `at` is the copy refused.
     let setup = |name: &str, root: &Path| {
@@ -1634,30 +1634,13 @@ fn the_mend_of_a_setup_mends_it() {
         }
         at
     };
-    let path = format!("{}:{}", exe().parent().unwrap().display(), std::env::var("PATH").unwrap());
     let add = args(&["account", "add", "Expenses:Car"]);
-    let mut run = 0;
     for name in ["own, detached", "own, on another branch", "clone of books", "clone of a backup", "clone of a clone", "clone, detached", "clone on a branch of its own", "clone on another branch of the home's", "made its own home, following one"] {
-        let root = parent.0.join("setup");
-        let said = {
-            let o = abo(&setup(name, &root), start(), &add);
-            assert!(!o.ok, "{name}: taken");
-            o.json.unwrap()["error"].as_str().unwrap().to_string()
-        };
-        let mends: Vec<&str> = said.split('`').skip(1).step_by(2).filter(|c| !c.ends_with("--help")).collect();
-        assert!(!mends.is_empty(), "{name}: {said}");
-        for mend in mends {
-            let at = setup(name, &root);
-            // Said to be run in the home.
-            let dir = if mend == "abo receive --install" { root.join("home.git") } else { at.clone() };
-            let o = Command::new("sh").args(["-c", mend]).current_dir(&dir).env("PATH", &path).output().unwrap();
-            assert!(o.status.success(), "{name}: `{mend}`: {}\n{said}", String::from_utf8_lossy(&o.stderr));
-            let o = abo(&at, start(), &add);
-            assert!(o.ok, "{name}: after `{mend}`, refused: {:?}\nsaid: {said}", o.json);
-            run += 1;
-        }
+        let o = abo(&setup(name, &parent.0.join("setup")), start(), &add);
+        assert!(!o.ok, "{name}: taken");
+        let said = o.json.unwrap()["error"].as_str().unwrap().to_string();
+        assert!(said.contains("README") && !said.contains('`'), "{name}: {said}");
     }
-    assert!(run >= 9, "{run}");
 }
 
 /// But where a line ends in `// shown`, as it shortens the words to show
@@ -1683,50 +1666,7 @@ pub fn sentences_read(src: &Path) -> Vec<String> {
     wrong
 }
 
-/// The mends a sentence names, each run as written, its blanks filled in.
-#[test]
-fn the_mends_named_in_sentences_mend() {
-    use crate::mend::Mend;
-    let (parent, made) = opened();
-    let run = |at: &Path, m: Mend, blanks: &[(&str, &str)]| {
-        let cmd = blanks.iter().fold(m.run(), |c, (b, v)| {
-            assert!(c.contains(b), "{c}: no {b}");
-            c.replace(b, v)
-        });
-        let o = Command::new("sh").args(["-c", &cmd]).current_dir(at).env("HOME", &parent.0).env_remove("GIT_CONFIG_GLOBAL").env_remove("XDG_CONFIG_HOME").output().unwrap();
-        assert!(o.status.success(), "{cmd}: {}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stdout).into_owned()
-    };
-    for everywhere in [true, false] {
-        run(&made, Mend::Identity { everywhere }, &[("<name>", "Ann"), ("<email>", "ann@example.invalid")]);
-        let at = if everywhere { parent.0.join(".gitconfig") } else { made.join(".git/config") };
-        assert!(std::fs::read_to_string(at).unwrap().contains("email = ann@example.invalid"));
-    }
-    // A name that git would read as a pattern, or as ignored.
-    std::fs::write(made.join(".git/info/exclude"), "*.log\n").unwrap();
-    for (file, force) in [("my [a] note.txt", false), ("x.log", true)] {
-        std::fs::write(made.join(file), "mine").unwrap();
-        run(&made, Mend::Commit { file: file.into(), force }, &[]);
-        assert_eq!(run(&made, Mend::Show { commit: "HEAD".into(), file: file.into() }, &[]), "mine");
-        run(&made, Mend::TakeOut(file.into()), &[]);
-        assert!(!made.join(file).exists());
-    }
-    git_at(&made, &["commit", "-q", "-m", "Taken out"]);
-    let clone = parent.0.join("clone of");
-    git_at(&parent.0, &["clone", "-q", made.to_str().unwrap(), clone.to_str().unwrap()]);
-    let branch = git_at(&clone, &["symbolic-ref", "--short", "HEAD"]);
-    git_at(&clone, &["branch", "--unset-upstream"]);
-    run(&clone, Mend::Upstream, &[("<remote>", "origin"), ("<branch>", &branch)]);
-    git_at(&made, &["commit", "-q", "--allow-empty", "-m", "After"]);
-    run(&clone, Mend::Pull, &[]);
-    assert_eq!(git_at(&clone, &["rev-parse", "HEAD"]), git_at(&made, &["rev-parse", "HEAD"]));
-    git_at(&clone, &["reset", "-q", "--hard", "HEAD~2"]);
-    run(&clone, Mend::TakeHistory, &[("<copy>", &crate::command::quoted(made.to_str().unwrap()))]);
-    assert_eq!(git_at(&clone, &["rev-parse", "HEAD"]), git_at(&made, &["rev-parse", "HEAD"]));
-}
-
-/// Every command of git's that a sentence names is a `Mend`, written out for
-/// the books it is for in one place (G-O18): none is typed in a sentence.
+/// No sentence names a command of git's (G-O18).
 /// What git was doing as it failed is no command: `git show: ...`. The old
 /// books' reader says what the abo that kept them said.
 pub fn commands_typed(src: &Path) -> Vec<String> {
@@ -1737,7 +1677,7 @@ pub fn commands_typed(src: &Path) -> Vec<String> {
             let name = p.to_string_lossy();
             if p.is_dir() {
                 dirs.push(p);
-            } else if name.ends_with(".rs") && !name.contains("tests") && !name.ends_with("src/mend.rs") {
+            } else if name.ends_with(".rs") && !name.contains("tests") {
                 let text = std::fs::read_to_string(&p).unwrap();
                 // In a string, of a line that is no comment.
                 let said = |l: &str| !l.trim_start().starts_with("//") && l.split('"').skip(1).step_by(2).any(|s| typed.is_match(s));
@@ -1751,7 +1691,7 @@ pub fn commands_typed(src: &Path) -> Vec<String> {
 #[test]
 fn no_command_of_gits_is_typed_in_a_sentence() {
     let wrong = commands_typed(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
-    assert!(wrong.is_empty(), "a command of git's in a sentence, and no Mend:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "a command of git's in a sentence:\n{}", wrong.join("\n"));
 }
 
 #[test]
@@ -2430,9 +2370,9 @@ fn cloned(parent: &Path, books: &Path, n: usize) -> (PathBuf, Vec<PathBuf>) {
     (home, clones)
 }
 
-/// Each row of MODEL.md §5.6's table: given in a clone that does not hold a
-/// teammate's change yet, so on the books before it, and judged on those
-/// after it.
+/// Each row of MODEL.md §5.6's table: a command given in a clone that does
+/// not hold a teammate's change yet, read on the home's last commit, which
+/// does, fetched first.
 #[cfg(unix)]
 #[test]
 fn a_change_given_before_anothers_stands_as_the_table_says() {
@@ -2448,13 +2388,14 @@ fn a_change_given_before_anothers_stands_as_the_table_says() {
     type Row = (&'static [&'static str], &'static [&'static str], Result<&'static str, &'static str>);
     let rows: [Row; 10] = [
         (&["undo"], &["account", "add", "Expenses:Car"], Err("OP")),
-        (&["unrecord"], &["record", "--date", "2025-11-04", "--balance=-70", "3.1"], Err("")),
-        // Forty open as it was given, a hundred now: forty are written off.
-        (&["write-off", "2", "--to", "Income:Sales"], &["revert", "3"], Ok("40.00")),
-        (&["pay", "2"], &["pay", "2", "--amount", "10"], Err("I-P2")),
+        // The teammate's statement, the last there.
+        (&["unrecord"], &["record", "--date", "2025-11-04", "--balance=-70", "3.1"], Ok("2025-11-04")),
+        // A hundred open on the home's books: a hundred are written off.
+        (&["write-off", "2", "--to", "Income:Sales"], &["revert", "3"], Ok("100.00")),
+        (&["pay", "2"], &["pay", "2", "--amount", "10"], Ok("30.00")),
         (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--tax-id", "DE123456789"], Ok("New Street")),
-        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--address", "Third Street"], Err("")),
-        (&["corporate", "rm", "corporate/minutes"], &["corporate", "mkdir", "corporate/minutes/2025"], Err("")),
+        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--address", "Third Street"], Ok("New Street")),
+        (&["corporate", "rm", "corporate/minutes"], &["corporate", "mkdir", "corporate/minutes/2025"], Ok("corporate/minutes")),
         (&["post", "--date", "2025-11-05", "--desc", "Mine", "Expenses:Other 5", "Assets:Bank"], &["post", "--date", "2025-11-05", "--desc", "Theirs", "Expenses:Other 6", "Assets:Bank"], Ok("Mine")),
         (&["account", "remove", "Expenses:Hosting"], &["post", "--date", "2025-11-05", "--desc", "Host", "Expenses:Hosting 6", "Assets:Bank"], Err("OP")),
         (&["account", "add", "Expenses:Car"], &["account", "add", "Expenses:Van"], Ok("Expenses:Car")),
@@ -2704,8 +2645,7 @@ fn the_books_move_in_one_place() {
 }
 
 /// Every command in the list of mends, run as written where it is named,
-/// ends what it is named for (G-O18). Those of a setup are run by
-/// `the_mend_of_a_setup_mends_it`.
+/// ends what it is named for (G-O18).
 #[cfg(unix)]
 #[test]
 fn every_mend_mends() {
@@ -2714,20 +2654,7 @@ fn every_mend_mends() {
     // The case that shows each: a mend added to the list is added here.
     let case = |m: &Mend| match m {
         Mend::Restore => "a file of abo's changed",
-        Mend::Checkout(_) | Mend::Track { .. } | Mend::OwnHome | Mend::NotOwn | Mend::NoUpstream | Mend::Follow { .. } | Mend::BareHome { .. } | Mend::Install => "a setup",
-        Mend::PushThere { .. } => "pushes go elsewhere",
         Mend::GiveUp => "a change waits",
-        Mend::PushNew { .. } => "a home with no branch",
-        Mend::Push { .. } => "ahead",
-        Mend::Rebase { .. } => "parted, the hand journal alone",
-        Mend::Aside { .. } => "parted",
-        Mend::CommitAll => "never committed",
-        Mend::SetHead(_) => "a home whose branch is another",
-        Mend::Untrack(_) => "a corporate file staged",
-        Mend::CallOff(_) | Mend::GoOn(_) => "a merge under way",
-        // Named in a sentence alone; `the_mends_named_in_sentences_mend` runs them.
-        Mend::Commit { .. } | Mend::TakeOut(_) | Mend::Show { .. } | Mend::Identity { .. } | Mend::Upstream | Mend::TakeHistory | Mend::Pull => "a sentence",
-        Mend::Unshallow => "a shallow clone",
     };
     let (parent, made) = opened();
     all_taken(&made, &[&["corporate", "mkdir", "corporate/minutes"]]);
@@ -2739,9 +2666,6 @@ fn every_mend_mends() {
     git_at(&made, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "Hand"]);
     all_taken(&made, &[&["account", "add", "Expenses:Van"]]);
     let add = ["account", "add", "Expenses:Car"];
-    let by_hand = |d: &Path, what: &str| {
-        git_at(d, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-am", what]);
-    };
     let setup = |name: &str, root: &Path| -> PathBuf {
         let _ = std::fs::remove_dir_all(root);
         std::fs::create_dir(root).unwrap();
@@ -2760,57 +2684,10 @@ fn every_mend_mends() {
         let write = |p: &Path, t: &str| std::fs::write(p, t).unwrap();
         match name {
             "a file of abo's changed" => write(&own.join("abo.toml"), "nothing"),
-            "a corporate file staged" => {
-                write(&own.join("corporate/minutes/new.txt"), "Two\n");
-                git_at(&own, &["add", "corporate/minutes/new.txt"]);
-            }
-            "a merge under way" => {
-                let was = git_at(&own, &["rev-parse", "HEAD"]);
-                for (branch, text) in [("side", "; a\n"), ("other", "; b\n")] {
-                    git_at(&own, &["checkout", "-q", "-B", branch, &was]);
-                    write(&own.join(hand), text);
-                    by_hand(&own, branch);
-                }
-                let first = git_at(&made, &["symbolic-ref", "--short", "HEAD"]);
-                git_at(&own, &["checkout", "-q", "-B", &first, "side"]);
-                assert!(!Command::new("git").args(["merge", "-q", "other"]).current_dir(&own).output().unwrap().status.success());
-            }
-            "never committed" => {
-                std::fs::remove_dir_all(own.join(".git")).unwrap();
-                git_at(&own, &["init", "-q"]);
-                git_at(&own, &["config", "abo.home", "self"]);
-                git_at(&own, &["config", "user.name", "t"]);
-                git_at(&own, &["config", "user.email", "t@example.invalid"]);
-            }
             _ => {
                 let (home, a, b) = clone();
                 match name {
                     "behind" => all_taken(&b, &[&add]),
-                    "ahead" => {
-                        write(&a.join(hand), "; a\n");
-                        by_hand(&a, "Hand");
-                    }
-                    "parted, the hand journal alone" => {
-                        all_taken(&b, &[&add]);
-                        write(&a.join(hand), "; a\n");
-                        by_hand(&a, "Hand");
-                    }
-                    "parted" => {
-                        all_taken(&b, &[&add]);
-                        write(&a.join("corporate/minutes/notes.txt"), "Two\n");
-                        write(&a.join("abo.log"), "nothing\n");
-                        by_hand(&a, "Both");
-                    }
-                    "a home with no branch" => {
-                        let first = git_at(&b, &["symbolic-ref", "--short", "HEAD"]);
-                        git_at(&home, &["update-ref", "-d", &format!("refs/heads/{first}")]);
-                    }
-                    "a home whose branch is another" => drop(git_at(&home, &["symbolic-ref", "HEAD", "refs/heads/another"])),
-                    "pushes go elsewhere" => {
-                        let elsewhere = root.join("elsewhere.git");
-                        git_at(root, &["clone", "-q", "--bare", home.to_str().unwrap(), elsewhere.to_str().unwrap()]);
-                        git_at(&a, &["remote", "set-url", "--push", "origin", elsewhere.to_str().unwrap()]);
-                    }
                     "a change waits" => {
                         let ssh = root.join("ssh");
                         write(&ssh, &format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) git-receive-pack --http-backend-info-refs '{}'; timeout 0.2 cat > /dev/null; exit 255;; esac\neval \"$c\"\n", home.display()));
@@ -2842,20 +2719,14 @@ fn every_mend_mends() {
         all
     };
     let mut ran = BTreeSet::new();
-    let cases = ["a file of abo's changed", "a merge under way", "never committed", "behind", "ahead", "parted, the hand journal alone", "parted", "a home with no branch", "a home whose branch is another", "a change waits"];
+    let cases = ["a file of abo's changed", "behind", "a change waits"];
     for name in cases {
         let root = parent.0.join("mend");
         let mends = named(&setup(name, &root));
         assert!(mends.iter().any(|m| case(m) == name || name == "behind" && *m == Mend::Restore), "{name}: names {mends:?}");
         for mend in mends {
             let at = setup(name, &root);
-            // What it goes on with is settled first, by the person.
-            if matches!(mend, Mend::GoOn(_)) {
-                std::fs::write(at.join(hand), "; both\n").unwrap();
-                git_at(&at, &["add", "--", hand]);
-                git_at(&at, &["config", "core.editor", "true"]);
-            }
-            let run_in = if matches!(mend, Mend::SetHead(_)) { root.join("home.git") } else { at.clone() };
+            let run_in = at.clone();
             let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&run_in).env("PATH", &path).output().unwrap();
             assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
             let left = named(&at);
@@ -2863,25 +2734,7 @@ fn every_mend_mends() {
             ran.insert(if name == "behind" { name } else { case(&mend) });
         }
     }
-    // Named in a sentence alone, not by a problem: run as they stand.
-    let root = parent.0.join("mend");
-    for name in ["pushes go elsewhere", "a corporate file staged"] {
-        let at = setup(name, &root);
-        let mend = match name {
-            "pushes go elsewhere" => Mend::PushThere { remote: "origin".into(), url: root.join("home.git").display().to_string() },
-            _ => Mend::Untrack(vec!["corporate/minutes/new.txt".into()]),
-        };
-        let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&at).env("PATH", &path).output().unwrap();
-        assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
-        all_taken(&at, &[&add]);
-        ran.insert(name);
-    }
-    let shallow = root.join("shallow");
-    git_at(&root, &["clone", "-q", "--depth", "1", &format!("file://{}", made.display()), shallow.to_str().unwrap()]);
-    git_at(&shallow, &["fetch", "-q", "--unshallow"]);
-    assert_eq!(Mend::Unshallow.run(), "git fetch --unshallow");
-    ran.insert(case(&Mend::Unshallow));
-    assert_eq!(ran.len(), cases.len() + 3, "{ran:?}");
+    assert_eq!(ran.len(), 3, "{ran:?}");
 }
 
 /// Every figure `figures` works out is hledger's, of the journal the books

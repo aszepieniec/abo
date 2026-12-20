@@ -5,7 +5,7 @@
 
 use crate::home::{self, NotTaken, Told};
 use crate::log::{self, Line};
-use crate::model::{self, change::{replaced, Replaced, Value}, Books, Op};
+use crate::model::{self, Books, Op};
 use crate::repo::{self, Came, Stamp};
 use crate::cli::ops::Asked;
 use crate::store::{self, today, Made, Store};
@@ -51,6 +51,9 @@ pub(crate) struct Change {
     pub files: Vec<(String, Vec<u8>)>,
     /// None where it is made now, by whoever runs this.
     pub who: Option<Who>,
+    /// For a form, the books' commit its page showed: it is made only on
+    /// those (MODEL.md §5.6).
+    pub on: Option<String>,
 }
 
 /// What a change comes to on some books, worked out and not yet made.
@@ -66,33 +69,14 @@ pub(crate) struct Plan {
     pub exec: Vec<String>,
 }
 
-/// A change refused, as it would replace other things than it was given on:
-/// each part, with its value in the books it was given on, where those are
-/// known, and in these. Read from the books, not from what it replaces, which
-/// holds no part that the change leaves as it is.
+/// A form refused, as the books changed after its page was shown (MODEL.md
+/// §5.6): it is shown again, as it was filled in, on the books as they are.
 #[derive(Debug)]
-pub struct Differs(Vec<(String, Option<Option<Value>>, Option<Value>)>);
-
-/// The books a change was given on: what it replaces there, and what they
-/// hold; none where that is not known.
-struct Given {
-    replaces: Replaced,
-    on: Option<Store>,
-}
+pub struct Differs;
 
 impl std::fmt::Display for Differs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "the books changed since this was given, in what it replaces, and it is not made:")?;
-        for (part, was, is) in &self.0 {
-            let part = part.strip_prefix("config.").unwrap_or(part);
-            let said = |v: &Option<Value>| v.as_ref().map_or_else(|| Some("not there".into()), Value::said);
-            match (was.as_ref().and_then(said), said(is)) {
-                (Some(a), Some(b)) if a != b => write!(f, "\n  {part}: {a} then, {b} now")?,
-                (None, Some(b)) => write!(f, "\n  {part}: {b} now")?,
-                _ => write!(f, "\n  {part}: not as it was")?,
-            }
-        }
-        write!(f, "\nLook at them as they are now, and give it again if it is still what is meant")
+        write!(f, "the books changed after this form's page was shown, so it is not made; it is shown again as it was filled in, on the books as they are now. Send it again if it is still what is meant")
     }
 }
 
@@ -107,7 +91,7 @@ fn ended(e: &anyhow::Error) -> bool {
 impl Change {
     /// A change given now, by whoever runs this.
     pub fn new(work: Work, files: Vec<(String, Vec<u8>)>) -> Result<Change> {
-        Ok(Change { id: store::change_id()?, work, files, who: None })
+        Ok(Change { id: store::change_id()?, work, files, who: None, on: None })
     }
 
     /// The change whose commit `c` is, read back with the books it was given
@@ -153,7 +137,9 @@ impl Change {
                 }
             }
         };
-        Ok(Ok((Change { id, work, files, who: Some(who) }, parent)))
+        // A form's, which is made on the books its page showed alone.
+        let on = repo::git_in(root, &["log", "-1", &format!("--format=%(trailers:key={},valueonly)", store::FORM_ON), c]).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        Ok(Ok((Change { id, work, files, who: Some(who), on }, parent)))
     }
 
     /// Written out for books other than those it was given on: each value
@@ -251,34 +237,16 @@ impl Store {
         Ok(Some(Plan { after: n, argv, file, whats, puts, gone, exec: vec![] }))
     }
 
-    /// `R(op, m)`: what `p` takes out of these books, or gives another value.
-    fn replaces(&self, p: &Plan) -> Replaced {
-        let mut r = replaced(&self.books, &p.after);
-        let at = self.at();
-        let outside = |f: &String| !store::ours(f) && !f.starts_with("templates/");
-        for f in p.gone.iter().chain(p.puts.iter().map(|(f, _)| f)).filter(|f| outside(f)) {
-            // Where it goes is part of what it does; a `.keep` is not.
-            let blob = repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{at}:{f}")]).map(|b| b.trim().to_string()).ok();
-            match blob {
-                None if f.ends_with("/.keep") => {}
-                b => drop(r.insert(f.clone(), Value::File(b))),
-            }
-        }
-        r
-    }
-
-    /// What these books hold under the name `k` of a part of `R`.
-    fn part(&self, k: &str, parts: &Replaced) -> Option<Value> {
-        match k.starts_with("corporate/") {
-            true => Some(Value::File(repo::git_in(&self.root, &["rev-parse", "--verify", "-q", &format!("{}:{k}", self.at())]).map(|b| b.trim().to_string()).ok())),
-            false => parts.get(k).cloned(),
-        }
-    }
-
     /// Make the change `words` ask for, with the bytes of the file they name,
     /// if one: the one way a change of the state is made, so that none has
     /// another reader (MODEL.md §5.6).
     pub fn make(&mut self, words: Vec<String>, file: Option<Vec<u8>>) -> Result<Made> {
+        // A command is read on the home's last commit, fetched first; a form
+        // on the books its page showed (MODEL.md §5.6).
+        // ponytail: `make_change` fetches again; one fetch, if clones' commands are ever slow.
+        if repo::GIVEN.try_with(|_| ()).is_err() && !store::trying() {
+            self.home()?;
+        }
         let Asked { ops, words: whole } = self.asked(&words, file.as_deref())?;
         let work = match (whole, &ops[..]) {
             (Some(argv), _) => Work::Command(argv, file.as_deref().map(store::sha256)),
@@ -317,7 +285,8 @@ impl Store {
         let given = repo::given(&c.id);
         let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
         came(Came::Judged);
-        let r = self.run(&mut c, given.as_ref().filter(|g| g.replaces_nothing).map(|_| Given { replaces: Replaced::new(), on: None }), false);
+        c.on = given.as_ref().and_then(|g| g.on.clone());
+        let r = self.run(&mut c, false);
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
         }
@@ -361,11 +330,10 @@ impl Store {
         r
     }
 
-    /// The steps of §5.6, till `c` is made, refused, or waits. `replaces`:
-    /// what it replaced where it was given, where that is not here.
-    /// `waiting`: it may have been sent before, and is not given up for
-    /// what is wrong on this computer.
-    fn run(&mut self, c: &mut Change, mut given: Option<Given>, waiting: bool) -> Result<Option<String>> {
+    /// The steps of §5.6, till `c` is made, refused, or waits. `waiting`: it
+    /// may have been sent before, and is not given up for what is wrong on
+    /// this computer.
+    fn run(&mut self, c: &mut Change, waiting: bool) -> Result<Option<String>> {
         let give_up = |root: &Path, e: anyhow::Error| {
             if !e.is::<NotTaken>() && (!waiting || ended(&e)) {
                 home::drop_sent(root);
@@ -382,16 +350,11 @@ impl Store {
                 }
             }
             if self.last()?.is_none() {
-                if given.is_none() {
-                    let replaces = match self.plan(c, false, &mut vec![]) {
-                        Ok(Some(p)) => {
-                            c.resolved(self, &p);
-                            self.replaces(&p)
-                        }
-                        // Not defined there, or nothing to change: it replaces nothing.
-                        _ => Replaced::new(),
-                    };
-                    given = Some(Given { replaces, on: Some(self.clone()) });
+                // Each value it took from the books it was given on, named.
+                if tries == 0 && !waiting {
+                    if let Ok(Some(p)) = self.plan(c, false, &mut vec![]) {
+                        c.resolved(self, &p);
+                    }
                 }
                 *self = Store::open(&self.root)?;
                 if let Some(why) = &self.apart {
@@ -402,22 +365,16 @@ impl Store {
                 home::drop_sent(&self.root);
                 return self.made_before(c, k).map(Some);
             }
+            // A form, on the books its page showed alone.
+            if c.on.as_ref().is_some_and(|on| *on != self.at()) {
+                return Err(give_up(&self.root, Differs.into()));
+            }
             let mut warnings = vec![];
             let r = self.changeable().and_then(|()| self.plan(c, true, &mut warnings));
             let Some(p) = r.map_err(|e| give_up(&self.root, e))? else {
                 home::drop_sent(&self.root);
                 return Ok(None);
             };
-            if let Some(Given { replaces: was, on }) = &given {
-                let is = self.replaces(&p);
-                if is != *was {
-                    let then = on.as_ref().map(|o| (o, model::change::parts(&o.books)));
-                    let now = model::change::parts(&self.books);
-                    let parts: std::collections::BTreeSet<&String> = was.keys().chain(is.keys()).filter(|k| was.get(*k) != is.get(*k)).collect();
-                    let differs = Differs(parts.into_iter().map(|k| (k.clone(), then.as_ref().map(|(o, p)| o.part(k, p)), self.part(k, &now))).collect());
-                    return Err(give_up(&self.root, differs.into()));
-                }
-            }
             let who = match &c.who {
                 Some(w) => w.clone(),
                 None => Who::now(&self.root)?,
@@ -503,11 +460,8 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
             return Ok(told);
         }
     };
-    let was = match parent.plan(&change, false, &mut vec![]) {
-        Ok(Some(p)) => parent.replaces(&p),
-        _ => Replaced::new(),
-    };
-    told.push(match s.run(&mut change, Some(Given { replaces: was, on: Some(parent) }), true) {
+    drop(parent);
+    told.push(match s.run(&mut change, true) {
         // Named by what was made: a number or an id may be another there.
         Ok(commit) => {
             let now = commit.map(|c| home::what(root, &c)).filter(|n| *n != what).map(|n| format!(", as {n}")).unwrap_or_default();

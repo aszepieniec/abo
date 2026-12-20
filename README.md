@@ -53,6 +53,26 @@ abo log
 `abo help` lists every command. `--json` gives any command's output as JSON,
 and `--ni` makes a command ask nothing, for scripts.
 
+## Setting the books up
+
+abo changes books in one of two setups, and in no other. Setting git up is
+git's; abo says only which setup it found where it is neither.
+
+- **Books that are their own home.** `abo init`, or books opened from a
+  downloaded file, are set up so. abo changes them on the branch they were
+  made on.
+- **A clone of a bare home**, for several people. Make a bare repository of
+  the books, make it a home of abo's, and have each person clone it:
+
+  ```sh
+  git clone --bare acme /srv/acme.git
+  abo --dir /srv/acme.git receive --install
+  git clone /srv/acme.git my-acme
+  ```
+
+  abo changes each clone on the branch that follows the home's, and a change
+  is made once the home's log holds it.
+
 MODEL.md defines what the books are, DESIGN.md how abo is built and why, and
 WORKFLOWS.md what it is for. IMPORT.md is how books kept in hledger by hand
 are brought in.

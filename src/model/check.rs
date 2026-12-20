@@ -180,7 +180,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-I1", "an invoice has what it needs", &["I-T2"]),
     ("I-E0", "a description, one hledger reads as written", &["I-I1"]),
     ("I-E1", "an entry balances", &["I-I1"]),
-    ("I-E5", "what is held is of one sign, and worth nothing once it is nought", &[]),
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &[]),
     ("N4", "money moves through a money account; a write-off through income or expenses", &[]),
     ("I-P1", "a payment pays one debt that stands", &["N4"]),
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
@@ -722,8 +722,9 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         }
     }
 
-    for ((a, c, _), why) in m.holdings.amiss() {
-        say!(@of Subject::Account(a.clone()), "I-E5", "what {a} holds of {c} {why}");
+    for ((a, c, _), q) in m.holdings.amiss() {
+        let (kind, side) = if class(a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
+        say!(@of Subject::Account(a.clone()), "I-E5", "{a} holds {} {c}, and {kind} holds nothing {side} nought of another commodity than the company's", super::grouped(q, m.places(c), c, " "));
     }
 
     // 3.3 Bills.

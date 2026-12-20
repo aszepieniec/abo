@@ -2,7 +2,7 @@
 //! change is an `Op`, applied by `model::apply`, written as `render` writes
 //! it, and committed with the line of the log that says what made it.
 
-use crate::mend::{listed, Mend, Problem};
+use crate::mend::{listed, Problem};
 use crate::model::{self, Books, Files, Violation};
 use crate::making::{Change, Plan, Who, Work};
 use crate::repo::{self, Stamp};
@@ -119,7 +119,7 @@ pub struct NoIdentity;
 
 impl std::fmt::Display for NoIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "git has no name and email to put on commits: give --git-name and --git-email, or set them for every repository, {}", crate::mend::Mend::Identity { everywhere: true })
+        write!(f, "git has no name and email to put on commits: give --git-name and --git-email, or give git its user.name and user.email")
     }
 }
 
@@ -400,11 +400,11 @@ impl Store {
         let Some(text) = log_at(&root, &base.at) else {
             return Err(amiss(AmissKind::Unreadable, match keyed(&root, &base.at) {
                 false => "these books have no log, abo.log: an abo before the log kept them, and this one does not read them (MODEL §9)".to_string(),
-                true => format!("{path} is in no commit of abo's: take the history of a copy that holds the books, {}", Mend::TakeHistory),
+                true => format!("{path} is in no commit of abo's: take the history of a copy that holds the books"),
             }));
         };
         if let Some(e) = crate::log::read(&text).1 {
-            return Err(amiss(AmissKind::Unreadable, format!("{path} does not read as commit {} holds it: {e}. Take the history of a copy that holds the books, {}", &base.at[..7], Mend::TakeHistory)));
+            return Err(amiss(AmissKind::Unreadable, format!("{path} does not read as commit {} holds it: {e}. Take the history of a copy that holds the books", &base.at[..7])));
         }
         let held = std::sync::Arc::new(crate::files::tree(&root, &base.at)?);
         let mut problems: Vec<Problem> = base.apart.iter().cloned().collect();
@@ -509,7 +509,7 @@ impl Store {
     /// The books on their home's last commit, a change that waits made
     /// first, for what is no change of the log's: files written again, a
     /// file of books taken in (MODEL.md §5.6, §8).
-    fn home(&mut self) -> Result<crate::files::Base> {
+    pub(crate) fn home(&mut self) -> Result<crate::files::Base> {
         crate::files::changed_here(&self.root)?;
         crate::making::before_this(&self.root, "")?;
         match self.last()? {
@@ -957,7 +957,7 @@ pub(crate) fn under_way(root: &Path) -> Option<Problem> {
     } else {
         return None;
     };
-    Some(Problem::new(format!("finish the {what}: settle each file it names, add it to git's index, then ")).with(Mend::GoOn(what), Mend::to_string).with(Mend::CallOff(what), |c| format!("; or call it off, {c}")))
+    Some(Problem::new(format!("git is in the middle of a {what}: finish it, or call it off")))
 }
 
 pub(crate) fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
@@ -1009,11 +1009,22 @@ pub(crate) fn message(subject: &str, argv: &[String], user: Option<&str>) -> Str
     m += &format!("{}\n", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()));
     // Whom the gateway says made it, as git's trailers are written: last,
     // after a blank line. The log reads no command in it.
+    let on = repo::GIVEN.try_with(|g| g.on.clone()).ok().flatten();
+    if user.is_some() || on.is_some() {
+        m += "\n";
+    }
     if let Some(u) = user {
-        m += &format!("\nGateway-User: {}\n", one(u));
+        m += &format!("Gateway-User: {}\n", one(u));
+    }
+    // A form's: the books its page showed, on which alone it is made.
+    if let Some(c) = on {
+        m += &format!("{FORM_ON}: {c}\n");
     }
     m
 }
+
+/// The trailer that names the books a form's page showed.
+pub(crate) const FORM_ON: &str = "Abo-Form-On";
 
 /// A directory taken out when it goes out of use.
 pub(crate) struct Gone(pub PathBuf);

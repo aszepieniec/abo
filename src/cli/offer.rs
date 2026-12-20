@@ -94,7 +94,7 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
     // Each offer begun, with what refuses it still: first those fewest
     // steps from the command as given.
     let mut todo = std::collections::VecDeque::from([(vec![typed.to_vec()], v.to_vec())]);
-    while let Some((offer, v)) = todo.pop_front() {
+    'search: while let Some((offer, v)) = todo.pop_front() {
         let may = |x: &Violation, c: &Offer| named(x) || !c[offer.len() - 1..].iter().any(|c| takes_out(c));
         // Whole: commands that do it between them, of which none is spare.
         let all: Vec<(Offer, bool)> = v.iter().flat_map(|x| candidates(m, &offer, x).into_iter().filter(|c| may(x, c)).map(|c| (c, matches!(x.of, Subject::Do(_)))).collect::<Vec<_>>()).collect();
@@ -103,7 +103,7 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
         }
         for (next, whole) in all {
             if left == 0 || found.len() >= SHOWN {
-                return found;
+                break 'search;
             }
             if !seen.insert(next.clone()) {
                 continue;
@@ -122,10 +122,10 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
             }
         }
     }
-    if found.is_empty() {
-        still.truncate(SHOWN);
-        return still;
-    }
+    // Those refused still are shown beside those taken: none is left out
+    // for one taken (MODEL.md §5.7).
+    still.truncate(SHOWN);
+    found.extend(still);
     found
 }
 

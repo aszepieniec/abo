@@ -357,7 +357,7 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
                 None => format!("Take out the latest statement of {}", in_commodity(m, account, commodity)),
             }
         }
-        Op::ConfigSet { key, .. } => format!("Set {key}"),
+        Op::ConfigSet { key, value, .. } => format!("Set {key} to {value}"),
         Op::ConfigUnset { key } => format!("Unset {key}"),
         Op::Company { .. } => "Change the company's details".into(),
         Op::OptionAdd { id, .. } => format!("Add the payment option {id}"),
@@ -609,6 +609,23 @@ pub fn done(what: &str) -> (String, String) {
         .iter()
         .find_map(|(now, then)| what.strip_prefix(now).map(|rest| (then.to_string(), rest.to_string()))) // shown
         .unwrap_or_else(|| (what.to_string(), String::new()))
+}
+
+/// A change as it is said once made, from `what`, as a commit names it:
+/// each of its parts as `done` says it, a sentence of its own; an undo as its
+/// line names it.
+pub fn made(what: &str) -> String {
+    if what.starts_with("Take back: ") || what.starts_with("Make again: ") { // shown
+        return what.to_string();
+    }
+    let upper = |w: &str| w.chars().next().map(|c| c.to_uppercase().chain(w.chars().skip(1)).collect::<String>()).unwrap_or_default();
+    what.split("; ") // shown
+        .map(|w| match done(&upper(w)) {
+            (verb, rest) if rest.is_empty() => verb,
+            (verb, rest) => format!("{verb} {rest}"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// What a statement of `account` in `commodity` is of, said:

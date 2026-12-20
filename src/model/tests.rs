@@ -2441,21 +2441,22 @@ pub fn edited(m: &Books, file: &Index, edit: &Edit) -> Files {
 fn extremes_survive_hledger(#[strategy(0u32..9)] places: u32, negative: bool, #[strategy(1i64..1000)] small: i64) {
     let today = day("2026-06-30");
     let mut m = apply(&fresh(), &Op::CommodityAdd("ZZZ".into(), places), today).unwrap();
+    m.accounts.insert("Expenses:General".into());
     // Equity in ZZZ is worth its price (N14).
     m.prices.insert(("ZZZ".into(), day("2026-01-01")), eur(Decimal::new(5, 1)));
     let unit = Decimal::new(1, places);
     let top = Decimal::from(BOUND) - unit;
     for q in [top, unit, Decimal::new(small, places)] {
         let q = if negative { -q } else { q };
-        let post = Op::Post { date: today, description: "Edge".into(), postings: vec![Posting::new("Equity:Opening", q, "ZZZ"), Posting::new("Assets:Bank", -q, "ZZZ")], link: Default::default(), document: None };
+        let post = Op::Post { date: today, description: "Edge".into(), postings: vec![Posting::new("Equity:Opening", q, "ZZZ"), Posting::new("Expenses:General", -q, "ZZZ")], link: Default::default(), document: None };
         m = apply(&m, &post, today).map_err(|v| TestCaseError::fail(format!("{q}: {v:?}")))?;
     }
     let mut exchange = Posting::new("Equity:Opening", top, "ZZZ");
     exchange.cost = Some(eur(Decimal::from(BOUND) - Decimal::new(1, 2)));
-    // Not through the bank, which holds ZZZ now (N12).
+    // Not through the expense, which holds ZZZ now (N12).
     let back = Posting { account: "Expenses:Other".into(), amount: eur(-(Decimal::from(BOUND) - Decimal::new(1, 2))), cost: None };
     m = apply(&m, &Op::Post { date: today, description: "Exchange".into(), postings: vec![exchange, back], link: Default::default(), document: None }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
-    let over = Op::Post { date: today, description: "Over".into(), postings: vec![Posting::new("Equity:Opening", top + unit, "ZZZ"), Posting::new("Assets:Bank", -(top + unit), "ZZZ")], link: Default::default(), document: None };
+    let over = Op::Post { date: today, description: "Over".into(), postings: vec![Posting::new("Equity:Opening", top + unit, "ZZZ"), Posting::new("Expenses:General", -(top + unit), "ZZZ")], link: Default::default(), document: None };
     prop_assert!(apply(&m, &over, today).is_err_and(|v| v.iter().any(|v| v.code == "I-K3")));
     prop_assert_eq!(object::books(&object::obj(&m)), Ok(m.clone()));
     hledger(&m, None).map_err(TestCaseError::fail)?;
@@ -3069,8 +3070,11 @@ fn an_account_holds_one_commodity_at_a_time() {
     let pay = |from: &str| Op::Pay { debt: id, date, amount: Decimal::new(1940, 2), from: from.into(), cost: Some(Amount { quantity: Decimal::new(2100, 2), commodity: "USD".into() }) };
     let v = apply(&m, &pay(BANK), today).unwrap_err();
     assert!(v.iter().any(|v| v.code == "N12" && v.what.starts_with("Assets:Bank holds 1 000.00 EUR, the debt's own commodity, and no USD, itself or in Assets:Bank:USD") && v.of == Subject::Field("cost")), "{v:?}");
-    // In EUR it is taken; through an account for USD, holding nothing yet, too.
+    // Through an account for USD that holds it, taken.
     m.accounts.insert("Assets:Dollars".into());
+    let mut buy = p("Assets:Dollars", 4200, "USD");
+    buy.cost = Some(Amount { quantity: Decimal::new(3880, 2), commodity: "EUR".into() });
+    m = apply(&m, &Op::Post { date, description: "Dollars".into(), postings: vec![buy, p("Equity:Opening", -3880, "EUR")], link: Link::default(), document: None }, today).unwrap();
     let n = apply(&m, &pay("Assets:Dollars"), today).unwrap();
     // Once it holds USD, EUR goes to its account in EUR, declared with it.
     let mixed = apply(&n, &Op::Post { date, description: "Mixed".into(), postings: vec![p("Assets:Dollars", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default(), document: None }, today).unwrap();
@@ -3106,9 +3110,9 @@ fn an_account_holds_one_commodity_at_a_time() {
     gbp = apply(&gbp, &Op::Post { date, description: "Cash".into(), postings: vec![p("Assets:Cash:GBP", 100, "EUR"), p("Equity:Opening", -100, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert!(apply(&gbp, &Op::CommodityAdd("GBP".into(), 2), today).is_err());
     assert!(apply(&m, &Op::Pay { debt: id, date, amount: Decimal::new(1940, 2), from: BANK.into(), cost: None }, today).is_ok());
-    // Emptied, the bank takes USD: the same payment at a cost goes through.
+    // Emptied, the bank takes USD, but holds none to pay with (I-E5).
     let emptied = apply(&m, &Op::Post { date, description: "Out".into(), postings: vec![p(BANK, -100000, "EUR"), p("Equity:Opening", 100000, "EUR")], link: Link::default(), document: None }, today).unwrap();
-    assert!(apply(&emptied, &pay(BANK), today).is_ok());
+    assert!(apply(&emptied, &pay(BANK), today).is_err_and(|v| v.iter().any(|v| v.code == "I-E5")));
     // Not money alone: an expense booked in EUR takes no USD, one never
     // used takes it; and a bill in USD waits while one in EUR is open.
     let usd = |a: &str| Op::Post { date, description: "Software".into(), postings: vec![p(a, 2000, "USD"), p("Assets:Dollars", -2000, "USD")], link: Link::default(), document: None };

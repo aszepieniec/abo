@@ -73,7 +73,7 @@ fn below(root: &Path, a: &str, b: &str) -> bool {
 pub(crate) fn base(root: &Path) -> Result<Base> {
     let head = repo::head(root);
     let some = |h: &str| Some(h.to_string()).filter(|h| !h.is_empty());
-    let none = || Problem::new("the books are in no commit: commit their files ").with(Mend::CommitAll, Mend::to_string);
+    let none = || Problem::new("the books are in no commit: commit their files");
     Ok(match home::setup(root) {
         Ok(Setup::Clone(h)) => {
             let held = rev(root, &h.tracking).unwrap_or_default();

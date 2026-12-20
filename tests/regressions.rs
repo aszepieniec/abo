@@ -1622,8 +1622,8 @@ fn lines_add_up_to_their_totals() {
 }
 
 /// Exchanges, as a person corrects them: income in another currency with no
-/// price, refused until one is set; more given out than held, and the cost
-/// method changed after a period is closed, warned of; a sale reverted, its
+/// price, refused until one is set; more given out than held, refused; the
+/// cost method changed after a period is closed; a sale reverted, its
 /// gain gone; an expense account moved at what it was booked at; a range of
 /// days with its end in it; a day alone, no period.
 #[test]
@@ -1633,11 +1633,10 @@ fn exchanges_are_corrected_as_a_person_means() {
     refused(&dir, &["post", "--date", "2026-01-05", "--desc", "Fee", "Assets:Bank=100.00 USD", "Income:Sales"], "no price of USD by then");
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90", "EUR"]);
     ok(&dir, &["post", "--date", "2026-01-05", "--desc", "Fee", "Assets:Bank:USD=100.00 USD", "Income:Sales"]);
-    // 100 USD held at 90; 150 given out: warned, not refused.
-    let said = ok(&dir, &["post", "--date", "2026-01-06", "--desc", "Sell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"]);
-    assert!(said.contains("Warning: ") && said.contains("holds -50.00 USD"), "{said}");
-    let sold = said.split("entry ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
-    // 100 of them cost 90; the 50 owed are worth what they fetched, 46.67.
+    // 100 USD held at 90; 150 given out: refused, as an asset holds none
+    // below nought (I-E5).
+    refused(&dir, &["post", "--date", "2026-01-06", "--desc", "Sell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"], "holds -50.00 USD");
+    let sold = entry(&dir, &["post", "--date", "2026-01-06", "--desc", "Sell", "Assets:Bank:USD=-100.00 USD @@ 93.33 EUR", "Assets:Bank"]);
     assert_eq!(exchange_differences(&dir).0.as_deref(), Some("3.33"));
     // The sale reverted: as though it never was, nothing realised.
     ok(&dir, &["revert", "--date", "2026-01-07", &sold]);
@@ -1663,8 +1662,8 @@ fn exchanges_are_corrected_as_a_person_means() {
 
 /// Swarm-found: a sale reverted later was taken back from no period; a
 /// price taken out moved what an entry was worth;
-/// spending more than held was costed at a price of the wrong sign; a buy
-/// warned of more given out; ranges in words, with a dash, or backwards.
+/// spending more than held, refused since; ranges in words, with a dash, or
+/// backwards.
 #[test]
 fn reverts_periods_and_prices_add_up() {
     let dir = books("fx-add-up", &[]);
@@ -1677,9 +1676,8 @@ fn reverts_periods_and_prices_add_up() {
     assert_eq!(realised("2026-01"), Some("10.00".into()));
     assert_eq!(realised("2026-03"), Some("-10.00".into()));
     assert_eq!(realised("2026"), None);
-    // A buy back towards nought warns of nothing.
-    ok(&dir, &["post", "--date", "2026-03-06", "--desc", "Oversell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"]);
-    assert!(!ok(&dir, &["post", "--date", "2026-03-07", "--desc", "Cover", "Assets:Bank:USD=10.00 USD @@ 9.00 EUR", "Assets:Bank"]).contains("Warning"));
+    // More given out than held is refused (I-E5).
+    refused(&dir, &["post", "--date", "2026-03-06", "--desc", "Oversell", "Assets:Bank:USD=-150.00 USD @@ 140.00 EUR", "Assets:Bank"], "I-E5");
     // Income valued at the price stays at it, the price taken out or not.
     let fee = entry(&dir, &["post", "--date", "2026-03-08", "--desc", "Fee", "Assets:Bank:USD=10.00 USD", "Income:Sales"]);
     ok(&dir, &["revert", &fee]);
@@ -2713,10 +2711,10 @@ fn a_merge_under_way_is_settled_as_git_says() {
     let o = std::process::Command::new("git").args(["merge", "-q", "side"]).current_dir(&dir).output().unwrap();
     assert!(!o.status.success());
     let said = ok(&dir, &["check"]);
-    assert!(said.contains("git merge --abort") && !said.contains("git checkout --"), "{said}");
+    assert!(said.contains("git is in the middle of a merge") && !said.contains("`git"), "{said}");
     // It holds no change up, and no file is written over it.
     let o = abo(&dir, &["account", "add", "Expenses:Rent"]);
-    assert!(o.status.success() && err(&o).contains("git merge --abort"), "{}", err(&o));
+    assert!(o.status.success() && err(&o).contains("git is in the middle of a merge"), "{}", err(&o));
     assert!(read(&dir, "abo.toml").contains("<<<<<<<"));
     git(&dir, &["merge", "--abort"]);
     ok(&dir, &["restore"]);
@@ -2800,7 +2798,7 @@ fn a_keep_not_committed_is_refused_where_a_command_writes_one() {
     std::fs::write(dir.join("corporate/x/.keep"), "").unwrap();
     std::fs::write(dir.join("secret.env"), "k").unwrap();
     let n = log_len(&dir);
-    refused(&dir, &["corporate", "mkdir", "corporate/x"], "add --force -- corporate/x/.keep");
+    refused(&dir, &["corporate", "mkdir", "corporate/x"], "corporate/x/.keep is there, and not committed");
     assert_eq!(log_len(&dir), n);
     ok(&dir, &["corporate", "mkdir", "corporate/a"]);
     std::fs::create_dir_all(dir.join("corporate/b")).unwrap();
@@ -3499,6 +3497,7 @@ fn an_account_in_a_currency_sign_is_booked() {
     ok(&dir, &["post", "--date", "2027-01-01", "--desc", "Open", "Assets:Bank 100", "Equity:Opening"]);
     ok(&dir, &["commodity", "add", "$", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "$", "0.9", "EUR"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Dollars", "Assets:Bank 50 $ @@ 45 EUR", "Equity:Opening"]);
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Lunch", "Expenses:General 20 $", "Assets:Bank"]);
     assert!(read(&dir, "journal/accounts.journal").contains("account Assets:Bank:$"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
@@ -4050,7 +4049,7 @@ fn a_merge_of_two_lines_under_way_is_called_off() {
     let o = Command::new("git").args(["merge", "-q", "--no-edit", "theirs"]).current_dir(&dir).output().unwrap();
     assert!(!o.status.success());
     let said = checked(&dir);
-    assert!(said.contains("git merge --abort"), "{said}");
+    assert!(said.contains("git is in the middle of a merge") && !said.contains("`git"), "{said}");
     git(&dir, &["merge", "--abort"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
@@ -5963,7 +5962,7 @@ fn a_bare_home_takes_only_abos_history() {
     // abo says so, with the mend that works, and makes a change on the
     // home's books all the same.
     let said = refused_out(&a);
-    assert!(said.contains("git reset --hard origin/master") && said.contains("Keep them aside and take the home's"), "{said}");
+    assert!(said.contains("The home would not take them") && !said.contains("`git"), "{said}");
     let typed = read(&a, "journal/2027.journal");
     let o = abo(&a, &["post", "--date", "2027-01-07", "--desc", "Two", "Expenses:General 1", "Assets:Bank"]);
     assert!(o.status.success() && err(&o).contains("the files on disk are left as they are"), "{}", err(&o));
@@ -5990,9 +5989,7 @@ fn a_copy_apart_from_its_home_says_each_change_it_holds() {
     git(&b, &["branch", "-u", "origin/master"]);
     post(&a, "From A");
     let said = refused_out(&b);
-    assert!(said.contains("git branch -f aside-"), "{said}");
-    assert!(said.contains("Book Only in B"), "{said}");
-    assert!(said.contains("git reset --hard origin/master"), "{said}");
+    assert!(said.contains("Book Only in B") && !said.contains("`git"), "{said}");
 }
 
 /// A home that cannot be reached refuses the change, naming the mends; the
@@ -6046,8 +6043,8 @@ fn a_change_on_another_branch_of_the_home_is_refused() {
     post(&dir, "One");
     post(&dir, "Two");
     git(&dir, &["checkout", "-q", "-b", "side", "HEAD~1"]);
-    refused(&dir, &["restore"], "`git checkout master`");
-    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "On side", "Expenses:General 1", "Assets:Bank"], "`git checkout master`");
+    refused(&dir, &["restore"], "on their branch master alone; HEAD is on side");
+    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "On side", "Expenses:General 1", "Assets:Bank"], "on their branch master alone; HEAD is on side");
     git(&dir, &["checkout", "-q", "master"]);
     post(&dir, "After");
 }
@@ -6160,7 +6157,7 @@ fn a_clone_of_books_with_a_working_tree_is_refused() {
     let c = clone_of(&home, "c", false);
     let head = git_out(&c, &["rev-parse", "HEAD"]);
     let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "has a working tree");
-    assert!(said.contains("git clone --bare") && said.contains("git config abo.home self"), "{said}");
+    assert!(said.contains("README") && !said.contains('`'), "{said}");
     assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), head);
     assert!(checked(&c).contains("has a working tree"));
     // Made its own home, as named: it changes, alone.
@@ -6180,9 +6177,9 @@ fn a_clone_off_the_homes_branch_is_refused() {
     git(&a, &["checkout", "-q", "-b", "wip"]);
     let o = Command::new("git").args(["push", "-q", "-u", "origin", "wip"]).current_dir(&a).output().unwrap();
     assert!(!o.status.success() && err(&o).contains("holds the books on its branch master alone"), "{}", err(&o));
-    refused(&a, &["post", "--date", "2027-01-05", "--desc", "On wip", "Expenses:General 1", "Assets:Bank"], "`git checkout master`");
+    refused(&a, &["post", "--date", "2027-01-05", "--desc", "On wip", "Expenses:General 1", "Assets:Bank"], "only on the branch that follows the home's");
     git(&a, &["checkout", "-q", "--detach", "master~1"]);
-    refused(&a, &["post", "--date", "2027-01-05", "--desc", "Detached", "Expenses:General 1", "Assets:Bank"], "`git checkout master`");
+    refused(&a, &["post", "--date", "2027-01-05", "--desc", "Detached", "Expenses:General 1", "Assets:Bank"], "HEAD is detached");
     assert!(checked(&a).contains("HEAD is detached"));
     git(&a, &["checkout", "-q", "master"]);
     post(&a, "Two");
@@ -6245,8 +6242,8 @@ fn books_without_abo_toml_and_log_are_found_by_abos_last_commit() {
 fn an_unborn_branch_names_the_checkout_that_mends_it() {
     let dir = books("r21-orphan", &[]);
     git(&dir, &["checkout", "-q", "--orphan", "fresh"]);
-    assert!(checked(&dir).contains("on fresh, which holds no commit: `git checkout master`"));
-    refused(&dir, &["restore"], "`git checkout master`");
+    assert!(checked(&dir).contains("on fresh, which holds no commit"));
+    refused(&dir, &["restore"], "HEAD is on fresh, which holds no commit");
     git(&dir, &["checkout", "-q", "master"]);
     assert!(checked(&dir).contains("No problems"));
 }
@@ -6282,9 +6279,9 @@ fn commits_of_the_hand_journal_alone_are_put_on_the_homes() {
     post(&b, "Bus");
     git(&a, &["fetch", "-q"]);
     let said = checked(&a);
-    let mend = said.split('`').find(|s| s.starts_with("git pull --rebase")).unwrap_or_else(|| panic!("{said}"));
-    let o = Command::new("sh").args(["-c", mend]).current_dir(&a).output().unwrap();
-    assert!(o.status.success(), "{}", err(&o));
+    assert!(said.contains("does not follow the home's last commit") && !said.contains("`git"), "{said}");
+    git(&a, &["pull", "-q", "--rebase", "origin", "master"]);
+    git(&a, &["push", "-q", "origin", "HEAD:master"]);
     assert!(read(&a, "journal/hand.journal").contains("Lunch"));
     post(&a, "After");
     assert!(read(&b, "journal/hand.journal").is_empty());
@@ -6434,7 +6431,7 @@ fn a_clone_of_an_ordinary_backup_is_refused() {
     let backup = clone_of(&dir, "backup", true);
     let c = clone_of(&backup, "c", false);
     let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is not a bare home of abo's");
-    assert!(said.contains("`abo receive --install`"), "{said}");
+    assert!(said.contains("README") && !said.contains('`'), "{said}");
     assert!(checked(&c).starts_with(said.trim_start_matches("Error: ").lines().next().unwrap()));
     assert!(git_out(&backup, &["for-each-ref"]).lines().all(|l| !l.contains("refs/abo/home")));
     ok(&backup, &["receive", "--install"]);
@@ -6448,9 +6445,9 @@ fn a_clone_of_a_clone_is_told_to_follow_its_home() {
     let home = bare_home(&books("r22-cc", &[]));
     let a = clone_of(&home, "a", false);
     let c = clone_of(&a, "c", false);
-    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is a clone with a working tree");
-    assert!(!said.contains("--bare") && !said.contains("abo.home"), "{said}");
-    sh(&c, named(&said, "git remote set-url origin "));
+    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "has a working tree, and its home is");
+    assert!(said.contains(home.to_str().unwrap()) && !said.contains("`git"), "{said}");
+    git(&c, &["remote", "set-url", "origin", home.to_str().unwrap()]);
     post(&c, "From C");
     assert!(git_out(&home, &["show", "master:abo.log"]).contains("From C"));
 }
@@ -6476,7 +6473,7 @@ fn a_clone_of_a_home_is_never_made_its_own_home() {
         git(&a, &["checkout", "-q", "master"]);
     }
     git(&a, &["config", "abo.home", "self"]);
-    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "`git branch --unset-upstream`");
+    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "two homes give one number twice");
     assert!(checked(&a).contains("a bare home of abo's: two homes"), "{said}");
     git(&a, &["config", "--unset", "abo.home"]);
     post(&a, "Clone again");
@@ -6501,14 +6498,9 @@ fn setting_commits_aside_loses_no_entry_of_the_homes_hand_journal() {
             git(&b, &["push", "-q"]);
         }
         post(&b, "Bus");
+        // What the commits hold is said; what to do with them is git's.
         let said = refused_out(&a);
-        let mend = named(&said, "git branch -f aside-");
-        assert_eq!(mend.contains("git checkout aside-"), !theirs, "{said}");
-        assert_eq!(said.contains("merge yours, `git show aside-"), theirs, "{said}");
-        sh(&a, mend);
-        let hand = read(&a, "journal/hand.journal");
-        assert!(hand.contains(if theirs { "Taxi" } else { "Lunch" }), "{hand}");
-        post(&a, "After");
+        assert!(said.contains("lunch, and a note") && !said.contains("`git"), "{said}");
     }
 }
 
@@ -6893,6 +6885,8 @@ fn what_a_write_off_leaves_is_no_exchange_gain() {
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.92", "EUR"]);
     ok(&dir, &["account", "add", "Income:Other"]);
     ok(&dir, &["bill", "--date", "2026-02-06", "--desc", "Cloud", "Expenses:General 10.01 USD", "Liabilities:Payable -10.01 USD"]);
+    refused(&dir, &["pay", "1", "--amount", "5", "--from", "Assets:Bank", "--date", "2026-02-13"], "Assets:Bank holds -5.00 USD");
+    ok(&dir, &["post", "--date", "2026-02-12", "--desc", "Fund", "Assets:Bank=5.00 USD", "Income:Other"]);
     ok(&dir, &["pay", "1", "--amount", "5", "--from", "Assets:Bank", "--date", "2026-02-13"]);
     ok(&dir, &["write-off", "1", "--to", "Income:Other", "--date", "2026-03-03"]);
     let o = abo(&dir, &["check"]);
@@ -6990,8 +6984,8 @@ fn a_push_that_lands_late_is_made_once() {
 }
 
 /// A change whose answer was not heard is made by the next command, on the
-/// books as their home then holds them, or refused for what it would replace
-/// there, and which is said (MODEL.md §5.6).
+/// books as their home then holds them, or refused where it can no longer
+/// be, and which is said (MODEL.md §5.6).
 #[test]
 fn what_became_of_a_change_not_heard_is_said() {
     let (h, c, lost) = over_a_bad_line("r24-fate");
@@ -7035,15 +7029,12 @@ fn what_became_of_a_change_not_heard_is_said() {
     unheard(&["account", "remove", "Expenses:Car"]);
     ok(&other, &["post", "--date", "2027-01-05", "--desc", "Taxi", "Expenses:Car 1", "Assets:Bank"]);
     next("given before, is not made: ");
+    // A command, given on no books a person saw, is made on the home's
+    // whatever another changed since: the later stands (MODEL.md §5.6).
     unheard(&["partner", "edit", "acme", "--address", "Mine 2"]);
     ok(&other, &["partner", "edit", "acme", "--address", "Theirs 3"]);
-    next("given before, is not made: the books changed since this was given, in what it replaces");
-    // Given the value another gave it since: it is said to be there, as it is
-    // (round 28, 10).
-    unheard(&["partner", "edit", "acme", "--tax-id", "X1", "--address", "Mine 4"]);
-    ok(&other, &["partner", "edit", "acme", "--tax-id", "X1"]);
-    next("partner acme tax_id: blank then, X1 now");
-    assert!(ok(&c, &["partner", "list", "--json"]).contains("Theirs 3"));
+    next("\"Change the partner acme\", given before, is made now");
+    assert!(ok(&c, &["partner", "list", "--json"]).contains("Mine 2"));
 }
 
 /// Whatever the change brings, its files come with it as it is made later:
@@ -7103,8 +7094,9 @@ fn a_homes_branch_renamed_is_followed_as_said() {
     let c = clone_of(&h, "c", false);
     git(&h, &["branch", "-m", "master", "books"]);
     let said = checked(&c);
-    let mend = said.split('`').find(|w| w.starts_with("git fetch")).unwrap_or_else(|| panic!("{said}"));
-    assert!(Command::new("sh").args(["-c", mend]).current_dir(&c).output().unwrap().status.success(), "{mend}");
+    assert!(said.contains("on its branch books alone") && !said.contains("`git"), "{said}");
+    git(&c, &["fetch", "-q", "origin"]);
+    git(&c, &["checkout", "-q", "--track", "origin/books"]);
     post(&c, "On books");
     assert!(ok(&c, &["check"]).contains("No problems"));
 }
@@ -7156,6 +7148,7 @@ fn what_abo_works_out_of_a_price_fits_a_figure() {
     assert_eq!(worth(), was);
     assert!(read(&dir, "journal/2026.journal").contains("@@"));
     // A move of what is in it at no cost, and at one.
+    ok(&dir, &["post", "--date", "2026-03-11", "--desc", "Fund", "Assets:Wallet 0.00123457 BTC @@ 98.77 EUR", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2026-03-11", "--desc", "Swap", "Expenses:General 0.00123457 BTC", "Assets:Wallet"]);
     ok(&dir, &["account", "move", "--date", "2026-03-12", "Expenses:General", "Expenses:Parts"]);
     // What is offered is taken: `typed`, in `refused`, runs it.
@@ -7230,9 +7223,9 @@ fn an_undo_not_made_names_what_is_now_the_last_change() {
     }
 }
 
-/// A change is made beside another's that the clone has not seen, whatever
-/// it reads from the books; and refused, naming it, where it would replace
-/// what the other put there (MODEL.md §5.6).
+/// A change is made beside another's that the clone has not seen; and a
+/// command is read on the home's last commit, fetched first, so what it
+/// takes out is what the home holds (MODEL.md §5.6).
 #[test]
 fn a_change_is_made_beside_anothers_and_replaces_none_unseen() {
     let seed = books("r25-unseen", &["--vat", "none"]);
@@ -7249,17 +7242,12 @@ fn a_change_is_made_beside_anothers_and_replaces_none_unseen() {
     ok(&a, &["record", "--account", "Assets:Cash", "--date", "2027-01-31", "--balance", "0"]);
     let note = seed.with_extension("txt");
     std::fs::write(&note, "x").unwrap();
-    // Each read on the books as they were before the other's.
-    let (one, two) = (clone_of(&h, "one", false), clone_of(&h, "two", false));
-    post(&b, "Theirs");
+    // Read on the home's last commit: the statement taken out is the
+    // other's, the latest there.
+    let two = clone_of(&h, "two", false);
     ok(&b, &["record", "--account", "Assets:Cash", "--date", "2027-02-28", "--balance", "0"]);
-    ok(&b, &["corporate", "add", note.to_str().unwrap(), "corporate/new"]);
-    let lines = read(&b, "abo.log").lines().count();
-    for (a, args, what) in [(one, &["corporate", "rm", "corporate/new"][..], ".txt"), (two, &["unrecord", "--account", "Assets:Cash"], "2027-02-28")] {
-        let said = refused(&a, args, "the books changed since this was given");
-        assert!(said.contains(what), "{args:?}: {said}");
-        assert_eq!(read(&a, "abo.log").lines().count(), lines, "{args:?}");
-    }
+    ok(&two, &["unrecord", "--account", "Assets:Cash"]);
+    assert!(git_out(&h, &["log", "-1", "--format=%s"]).contains("2027-02-28"), "{}", git_out(&h, &["log", "-1", "--format=%s"]));
 }
 
 /// Two copies under one name made one change in one second: one commit, which
@@ -7431,7 +7419,8 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
     let bs = ok(&dir, &["bs", "2027-01-05"]);
     assert!(bs.lines().find(|l| l.contains("should be nil")).unwrap().trim_end().ends_with(" 0.00 EUR"), "{bs}");
     // Each keeps what it was worth when booked, whatever comes of the price.
-    ok(&dir, &["post", "--date", "2027-01-04", "--desc", "Fee", "Expenses:General 0.01 BTC", "Assets:Bank"]);
+    ok(&dir, &["account", "add", "Liabilities:Loan"]);
+    ok(&dir, &["post", "--date", "2027-01-04", "--desc", "Fee", "Expenses:General 0.01 BTC", "Liabilities:Loan"]);
     let pl = ok(&dir, &["pl", "-p", "2027"]);
     ok(&dir, &["price", "remove", "2027-01-02", "USD"]);
     assert_eq!(ok(&dir, &["pl", "-p", "2027"]), pl);
@@ -7528,8 +7517,8 @@ fn a_branch_whose_upstream_is_gone_is_not_offered() {
     git(&h, &["branch", "-m", "master", "books"]);
     git(&c, &["fetch", "-q", "--prune"]);
     let said = checked(&c);
-    assert!(said.contains("have this one follow it") && !said.contains("git checkout"), "{said}");
-    sh(&c, &named(&said, "git fetch ").replace("<remote>/<branch>", "origin/books"));
+    assert!(said.contains("follows no home") && said.contains("README") && !said.contains("`git"), "{said}");
+    git(&c, &["branch", "-q", "-u", "origin/books"]);
     assert!(ok(&c, &["check"]).contains("No problems"));
 }
 
@@ -7558,7 +7547,8 @@ fn a_reversal_refused_offers_what_is_taken() {
     let said = refused(&dir, &["revert", &first], "N12");
     assert!(said.contains("the opposite as an entry of its own") && !said.contains("in place of"), "{said}");
     ok(&dir, &["account", "add", "Assets:Till:USD"]);
-    ok(&dir, &["post", "--desc", "T undone", "Assets:Till -5 USD", "Income:Other"]);
+    // Nothing left to take: an asset holds none below nought (I-E5).
+    refused(&dir, &["post", "--desc", "T undone", "Assets:Till -5 USD", "Income:Other"], "I-E5");
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
@@ -7728,12 +7718,13 @@ fn no_figure_booked_moves_by_what_comes_after() {
     post("2027-02-01", "Buy dearer", &["Assets:Coins 1 ETH @@ 30 EUR", "Assets:Bank -30 EUR"]);
     let spent = post("2027-03-01", "Servers", &["Expenses:Servers 1 ETH", "Assets:Coins -1 ETH"]);
     let first = ok(&dir, &["pl", "-p", "2027q1"]);
-    // 18: more than is held, at the price of the day.
+    // 18: more than is held is refused (I-E5); what is held, at its cost.
     ok(&dir, &["price", "add", "2027-04-01", "ETH", "40 EUR"]);
-    post("2027-04-02", "More servers", &["Expenses:Servers 2 ETH", "Assets:Coins -2 ETH"]);
+    refused(&dir, &["post", "--date", "2027-04-02", "--desc", "More servers", "Expenses:Servers 2 ETH", "Assets:Coins -2 ETH"], "I-E5");
+    post("2027-04-02", "More servers", &["Expenses:Servers 1 ETH", "Assets:Coins -1 ETH"]);
     nil();
     let all = ok(&dir, &["pl", "-p", "2027"]);
-    assert!(all.contains("Expenses:Servers") && all.contains("90.00 EUR"), "{all}");
+    assert!(all.contains("Expenses:Servers") && all.contains("40.00 EUR"), "{all}");
     // 2: an entry before it reverted; 3: the account moved, and the method set.
     let quarter = || ok(&dir, &["pl", "-p", "2027q1"]);
     ok(&dir, &["config", "set", "company.cost_method", "average"]);
@@ -8166,8 +8157,8 @@ fn a_mend_offered_from_elsewhere_runs_there() {
     let from = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_abo")).args(["--dir", a.to_str().unwrap()]).args(args).current_dir(there).env("ABO_TODAY", TODAY).output().unwrap();
     let o = from(&["check"]);
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(!o.status.success(), "{said}");
-    sh(there, named(&said, "git -C "));
+    assert!(!o.status.success() && !said.contains("`git"), "{said}");
+    git(&a, &["push", "-q", "origin", "HEAD:master"]);
     assert!(ok(&a, &["check"]).contains("No problems"));
     // abo's own, and from a directory of the books.
     std::fs::write(a.join("abo.toml"), "mine").unwrap();
@@ -8307,4 +8298,103 @@ fn a_fee_comes_out_of_what_the_entry_bought() {
     assert!(said.contains("0.00900000 BTC"), "{said}");
     ok(&dir, &["revert", "1", "--date", "2027-01-06"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
+}
+
+// ---- round 30 ----
+
+/// An asset holding another commodity went below nought, and a liability
+/// above it; and which holding an entry settled first followed the order its
+/// postings were typed in: a move of dollars between own accounts booked a
+/// gain, or another loss, by that order. Each holding keeps to its side of
+/// nought (I-E5), and is settled by its account's name.
+#[test]
+fn a_holding_keeps_to_its_side_whatever_the_order_typed() {
+    let setup = |name: &str| {
+        let dir = books(name, &["--vat", "none"]);
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["price", "add", "2027-01-01", "USD", "1.00", "EUR"]);
+        for a in ["Assets:A", "Assets:B", "Assets:C", "Expenses:X", "Liabilities:Loan"] {
+            ok(&dir, &["account", "add", a]);
+        }
+        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "A", "Assets:A 10 USD @@ 5 EUR", "Assets:Bank"]);
+        ok(&dir, &["post", "--date", "2027-01-03", "--desc", "B", "Assets:B 10 USD @@ 15 EUR", "Assets:Bank"]);
+        dir
+    };
+    let dir = setup("r30-side");
+    refused(&dir, &["post", "--date", "2027-01-04", "--desc", "Over", "Assets:A -11 USD", "Expenses:X"], "Assets:A holds -1.00 USD");
+    refused(&dir, &["post", "--date", "2027-01-04", "--desc", "Lent", "Liabilities:Loan 10 USD", "Assets:A -10 USD"], "I-E5");
+    let worth = |order: &[&str]| {
+        let dir = setup(&format!("r30-order-{}", order[0].len()));
+        let mut words = vec!["post", "--date", "2027-01-05", "--desc", "Move"];
+        words.extend(order);
+        ok(&dir, &words);
+        (ok(&dir, &["balance", "--cost", "Assets:C", "Expenses:X"]), exchange_differences(&dir))
+    };
+    let typed = ["Assets:A -10 USD", "Assets:B -10 USD", "Assets:C 10 USD", "Expenses:X 10 USD"];
+    let back = ["Expenses:X 10 USD", "Assets:C 10 USD", "Assets:B -10 USD", "Assets:A -10 USD"];
+    assert_eq!(worth(&typed), worth(&back));
+}
+
+/// `abo give-up` said a change was not in the books without looking: the
+/// home held it. It reads the home's log first.
+#[cfg(unix)]
+#[test]
+fn give_up_says_a_change_the_home_holds_is_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = bare_home(&books("r30-give-up", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
+    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; down='{}'\n[ -e \"$down\" ] && exit 255\neval \"$c\"\ncase \"$c\" in *receive-pack*) touch \"$down\"; exit 255;; esac\n", down.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&c, &["config", "ssh.variant", "ssh"]);
+    refused(&c, &RENT, "abo does not know whether \"Book Rent\" is in the books");
+    std::fs::remove_file(&down).unwrap();
+    let said = ok(&c, &["give-up"]);
+    assert!(said.contains("\"Book Rent\" is made") && !said.contains("not in the books"), "{said}");
+    assert_eq!(ok(&c, &["give-up"]).trim(), "No change waits.");
+    assert_eq!(rents(&h), 1);
+}
+
+/// A home that hung as a change was pushed: no signal but SIGKILL ended
+/// abo. Ctrl-C ends the wait, and abo says the home cannot be read now, and
+/// that the change waits.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_a_wait_for_the_home() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = bare_home(&books("r30-hung", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    let (ssh, hung) = (h.with_extension("ssh"), h.with_extension("hung"));
+    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) touch '{}'; sleep 60; exit 255;; esac\neval \"$c\"\n", hung.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&c, &["config", "ssh.variant", "ssh"]);
+    let child = Command::new(env!("CARGO_BIN_EXE_abo")).args(RENT).current_dir(&c).env("ABO_TODAY", TODAY).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let begun = std::time::Instant::now();
+    while !hung.exists() {
+        assert!(begun.elapsed().as_secs() < 30, "the push never began");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let sent = std::time::Instant::now();
+    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+    let o = child.wait_with_output().unwrap();
+    let said = err(&o);
+    assert!(sent.elapsed().as_secs() < 10 && !o.status.success(), "{said}");
+    assert!(said.contains("cannot be read now") && said.contains("Do not give it again"), "{said}");
+}
+
+/// A bill booked already, retyped with a slip in an account: offered to
+/// declare the account as typed, and not the bill with the slip mended,
+/// which N8 refuses still; that one taken, the bill was booked twice. An
+/// offer refused still is shown beside one taken.
+#[test]
+fn an_offer_refused_still_is_shown_beside_one_taken() {
+    let dir = books("r30-offers", &["--vat", "none"]);
+    let bill = |at: &str| abo(&dir, &["bill", "--date", "2027-01-01", "--desc", "Rent", "Expenses:General 100", at]);
+    assert!(bill("Liabilities:Payable").status.success());
+    let said = err(&bill("Liabilities:Payabl"));
+    assert!(said.contains("abo account add Liabilities:Payabl") && said.contains("'Liabilities:Payable  -100 EUR'`, which is refused still:\n    N8"), "{said}");
 }

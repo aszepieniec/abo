@@ -1484,25 +1484,6 @@ impl Books {
         }
     }
 
-    /// What to warn of after booking `entry`: an asset left holding less
-    /// than nought of a commodity.
-    pub fn cautions(&self, entry: Option<EntryId>) -> Vec<String> {
-        let mut v = vec![];
-        let home = &self.config.company.currency;
-        if let Some(id) = entry {
-            let balances = self.balances();
-            let mut seen = BTreeSet::new();
-            for p in self.postings(id).into_iter().filter(|p| class(&p.account) == "Assets" && p.amount.commodity != *home && p.amount.quantity.is_sign_negative()) {
-                let q = balances.get(&(p.account.clone(), p.amount.commodity.clone())).copied().unwrap_or_default();
-                if q.is_sign_negative() && !q.is_zero() && seen.insert(p.account.clone()) {
-                    let c = &p.amount.commodity;
-                    v.push(format!("{} holds {} {c}: more was given out than it held", p.account, grouped(q, self.places(c), c, " ")));
-                }
-            }
-        }
-        v
-    }
-
     /// What `a`'s own postings hold, commodity by commodity, none nought.
     pub fn held(&self, a: &str) -> BTreeMap<Commodity, Decimal> {
         self.held_on(a, None)

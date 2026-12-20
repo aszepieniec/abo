@@ -146,7 +146,7 @@ pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, id: 
     let user = user.unwrap_or_default();
     // No field can hold a tab or a newline: the line would not read back.
     if let Some(bad) = [&stamp.name, &stamp.email, user].into_iter().find(|v| v.contains(['\t', '\n', '\r'])) {
-        return Err(format!("{bad:?} holds a tab or a newline, which no line of the log can hold: give git a name and email without them, {}", crate::mend::Mend::Identity { everywhere: false }));
+        return Err(format!("{bad:?} holds a tab or a newline, which no line of the log can hold: give git a name and email without them"));
     }
     let before = text.lines().last().map_or_else(|| "-".to_string(), hash);
     let line = Line {

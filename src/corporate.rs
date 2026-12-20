@@ -281,7 +281,7 @@ impl Tree {
     /// A git repository of its own at `p`, under it, or above it.
     fn repo(&self, p: &str) -> Option<anyhow::Error> {
         let r = self.repos.iter().find(|r| *r == p || r.strip_prefix(p).is_some_and(|x| x.starts_with('/')) || p.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('/')))?;
-        Some(refused(format!("{r} is a git repository of its own, committed by hand, which abo does not move, take out or write into: {} takes it out of the books", crate::mend::Mend::Untrack(vec![r.to_string()]))))
+        Some(refused(format!("{r} is a git repository of its own, committed by hand, which abo does not move, take out or write into")))
     }
     fn is_dir(&self, p: &str) -> bool {
         p == ROOT || self.dirs.contains(p)
@@ -378,7 +378,7 @@ fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
             return Err(refused(if !last && t.is_file(&at) {
                 format!("{at} is a file, not a directory")
             } else {
-                format!("{at} is there, and not committed: commit it yourself, {c}, or move it out of the books first, and add it from there if it is the file given", c = crate::mend::Mend::Commit { file: at.clone(), force: true })
+                format!("{at} is there, and not committed: commit it yourself, or move it out of the books first, and add it from there if it is the file given")
             }));
         }
     }
