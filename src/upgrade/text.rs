@@ -670,6 +670,14 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Noted, Vec<Note>), Vec<S
     while m.entries.len() + 1 < next {
         m.entries.push(Entry::gone().into());
     }
+    // Before what is worked out from them: an invoice's version (§2.9).
+    for (name, text) in f.range("contracts/".to_string()..).take_while(|(k, _)| k.starts_with("contracts/")) {
+        let Some(id) = name.strip_prefix("contracts/").and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) else { continue };
+        match toml::from_str::<ContractFile>(text).map_err(|e| (toml_line(text, &e), e.message().to_string())).and_then(|c| agreement_of(c).map_err(|e| (1, e))) {
+            Ok(a) => drop(m.agreements.insert(id.into(), a)),
+            Err((line, e)) => errs.push(format!("{name}:{line}: {e}")),
+        }
+    }
     m.books.derive_invoices();
     m.books.derive_postings();
     // Entries typed by hand, as hledger reads them, after abo's: given the
@@ -743,13 +751,6 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Noted, Vec<Note>), Vec<S
         match toml::from_str::<PartnersFile>(text) {
             Ok(p) => m.partners = p.partner.into_iter().map(|(id, p)| (id, Partner { lines: p.lines, tax_id: p.tax_id, employee: p.employee, shareholder: p.shareholder })).collect(),
             Err(e) => errs.push(format!("partners.toml:{}: {}", toml_line(text, &e), e.message())),
-        }
-    }
-    for (name, text) in f.range("contracts/".to_string()..).take_while(|(k, _)| k.starts_with("contracts/")) {
-        let Some(id) = name.strip_prefix("contracts/").and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) else { continue };
-        match toml::from_str::<ContractFile>(text).map_err(|e| (toml_line(text, &e), e.message().to_string())).and_then(|c| agreement_of(c).map_err(|e| (1, e))) {
-            Ok(a) => drop(m.agreements.insert(id.into(), a)),
-            Err((line, e)) => errs.push(format!("{name}:{line}: {e}")),
         }
     }
     if errs.is_empty() {

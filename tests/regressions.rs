@@ -6180,6 +6180,33 @@ fn upgrade_carries_the_notes_in_an_agreements_file() {
     assert!(!read(&dir, "contracts/support.toml").contains("NOTE-"));
 }
 
+/// The upgrade worked out an invoice's version before it had read the
+/// agreements, so each was kept as under none. What the new abo keeps of
+/// what it issues, the upgrade keeps of the same books without a log.
+#[test]
+fn upgrade_keeps_of_an_invoice_what_issuing_it_does() {
+    let dir = books("upgrade-kept", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
+    ok(&dir, &["agreement", "add", "support", "--partner", "acme", "--from", "2027-01-01"]);
+    ok(&dir, &["agreement", "amend", "support", "--from", "2027-03-01"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.9137", "EUR"]);
+    for more in [&["--date", "2027-02-01"][..], &["--date", "2027-04-01", "--currency", "USD"], &["--date", "2027-04-02", "--period", "2027-02-01..2027-02-28"]] {
+        ok(&dir, &[&["invoice", "--partner", "acme", "--agreement", "support", "--item", "3|0.335|Work", "--item", "7|1.115|Work"], more].concat());
+    }
+    ok(&dir, &["credit", "2027-0002", "--date", "2027-04-03"]);
+    ok(&dir, &["book-invoice", "--date", "2027-04-04", "--number", "X-1", "--desc", "Own", "--partner", "acme", "--agreement", "support", "Assets:Receivable 5", "Income:Sales"]);
+    let entries = || {
+        let (m, _) = abo::log::replay(&read(&dir, "abo.log")).unwrap();
+        (m.entries.iter().map(|e| if let abo::model::Kind::Debt(d) = &e.kind { d.version() } else { None }).collect::<Vec<_>>(), abo::model::object::obj(&m)["entries"].clone())
+    };
+    let was = entries();
+    assert_eq!(was.0, [Some(1), Some(2), Some(1), None, Some(2)]);
+    before_log(&dir, |t| t);
+    ok(&dir, &["upgrade"]);
+    assert_eq!(entries(), was);
+}
+
 /// An entry typed by hand into the closed period: the upgrade refused it
 /// and named the old abo's restore, which deletes it. Carried to the hand
 /// journal with the note above it.
