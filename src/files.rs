@@ -465,7 +465,8 @@ pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
                 match (text(b), repo::git_bytes(root, &format!("{}:{p}", base.at)).ok().and_then(text)) {
                     (Some(a), Some(b)) => {
                         let at = a.split('\n').zip(b.split('\n')).position(|(x, y)| x != y).unwrap_or(a.lines().count().min(b.lines().count()));
-                        format!("{p}:{}: not as the books hold it{}", at + 1, store::differs(&a, &b, at))
+                        // Past its end, a newline or a line gone after it: its last line.
+                        format!("{p}:{}: not as the books hold it{}", (at + 1).min(a.lines().count().max(1)), store::differs(&a, &b, at))
                     }
                     _ => format!("{p}: not as the books hold it"),
                 }

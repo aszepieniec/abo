@@ -8398,3 +8398,15 @@ fn an_offer_refused_still_is_shown_beside_one_taken() {
     let said = err(&bill("Liabilities:Payabl"));
     assert!(said.contains("abo account add Liabilities:Payabl") && said.contains("'Liabilities:Payable  -100 EUR'`, which is refused still:\n    N8"), "{said}");
 }
+
+/// A file of abo's with its last newline taken out was named at a line past
+/// its end (`problems_name_lines_that_are_there`): it is named at its last.
+#[test]
+fn a_difference_past_the_end_names_the_last_line() {
+    let dir = books("r30-last-line", &["--vat", "none"]);
+    let main = read(&dir, "journal/main.journal");
+    std::fs::write(dir.join("journal/main.journal"), main.trim_end_matches('\n')).unwrap();
+    let n = main.lines().count();
+    let said = checked(&dir);
+    assert!(said.contains(&format!("journal/main.journal:{n}: not as the books hold it")), "{said}");
+}
