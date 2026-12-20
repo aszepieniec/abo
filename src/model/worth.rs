@@ -307,24 +307,13 @@ impl Books {
     /// typed where it does not balance so (N17) or a price is wanted (N14),
     /// which refuse it.
     pub(super) fn settle(&mut self, id: EntryId, rest: Option<usize>) {
-        self.settle_as(id, rest, false);
-    }
-
-    /// `settle`, of an entry an abo before the log booked (§9): it declares
-    /// no price, and an amount nothing says the worth of is worth what the
-    /// entry's other postings leave, or nought. Whether it has one.
-    pub(crate) fn settle_kept(&mut self, id: EntryId) -> bool {
-        self.settle_as(id, None, true)
-    }
-
-    fn settle_as(&mut self, id: EntryId, rest: Option<usize>, kept: bool) -> bool {
-        let Some(e) = self.entry(id) else { return false };
+        let Some(e) = self.entry(id) else { return };
         let (day, home) = (e.date, self.config.company.currency.clone());
         let back = e.kind.reverses().filter(|of| *of < id);
         let on = On { id, day, undoes: e.kind.names(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
         let mut ps = self.postings(id);
-        if back.is_none() && rest.is_none() && !kept && !Books::balances_typed(&ps) {
-            return false;
+        if back.is_none() && rest.is_none() && !Books::balances_typed(&ps) {
+            return;
         }
         // Of each commodity on one side of a cost typed, how much, and what
         // the other side says it is worth.
@@ -344,7 +333,7 @@ impl Books {
                 _ => {}
             }
         }
-        for (c, (q, w)) in first.into_iter().filter(|_| !kept) {
+        for (c, (q, w)) in first {
             let one = round(w / q, 8);
             if self.commodities.contains_key(&c) && self.rate(&c, day).is_none() && !self.prices.contains_key(&(c.clone(), day)) && one > Decimal::ZERO && one < Decimal::from(BOUND) {
                 self.prices.insert((c, day), Amount { quantity: one, commodity: home.clone() });
@@ -375,31 +364,13 @@ impl Books {
             })
             .collect();
         let mut held = std::mem::take(&mut self.holdings);
-        let mut unknown: BTreeMap<Commodity, Decimal> = BTreeMap::new();
-        let settled = loop {
-            let price = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day)).or_else(|| unknown.get(c).copied());
-            let was = (kept && unknown.is_empty()).then(|| held.clone());
-            let r = match given.iter().any(|g| g.holding.is_some()) {
-                true => Arc::make_mut(&mut held).settle(&given, &on, price),
-                false => Holdings::default().settle(&given, &on, price),
-            };
-            let Err(c) = r else { break r };
-            if !kept {
-                break Err(c);
-            }
-            // At nought, what its others leave; then at that.
-            held = was.unwrap_or(held);
-            unknown.insert(c.clone(), Decimal::ZERO);
-            let nought = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day)).or(Some(Decimal::ZERO));
-            if let Ok((s, left)) = Holdings::clone(&held).settle(&given, &on, nought) {
-                let new: Decimal = given.iter().zip(&s).filter(|(g, _)| g.commodity == c).flat_map(|(_, s)| &s.put).map(|l| l.quantity).sum();
-                if !new.is_zero() && left.is_sign_negative() == new.is_sign_negative() {
-                    unknown.insert(c, left / new);
-                }
-            }
+        let price = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day));
+        let settled = match given.iter().any(|g| g.holding.is_some()) {
+            true => Arc::make_mut(&mut held).settle(&given, &on, price),
+            false => Holdings::default().settle(&given, &on, price),
         };
         self.holdings = held;
-        let Ok((settled, exchange)) = settled else { return false };
+        let Ok((settled, exchange)) = settled else { return };
         let mut lots = BTreeMap::new();
         for (n, (p, s)) in ps.iter_mut().zip(settled).enumerate() {
             let foreign = p.amount.commodity != home && !p.amount.quantity.is_zero();
@@ -423,7 +394,6 @@ impl Books {
         if let Some(own) = e.kind.postings_mut() {
             *own = ps;
         }
-        !unknown.is_empty()
     }
 }
 

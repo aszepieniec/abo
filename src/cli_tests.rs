@@ -1454,7 +1454,7 @@ fn every_command_abo_suggests_reads() {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") && !["tests.rs", "cli_tests.rs"].contains(&p.file_name().unwrap().to_str().unwrap()) && !p.to_string_lossy().contains("/upgrade/") {
+            } else if p.extension().is_some_and(|x| x == "rs") && !["tests.rs", "cli_tests.rs"].contains(&p.file_name().unwrap().to_str().unwrap()) {
                 files.push(p);
             }
         }
@@ -1737,7 +1737,7 @@ pub fn commands_typed(src: &Path) -> Vec<String> {
             let name = p.to_string_lossy();
             if p.is_dir() {
                 dirs.push(p);
-            } else if name.ends_with(".rs") && !name.contains("tests") && !name.ends_with("src/mend.rs") && (!name.contains("/upgrade/") || name.ends_with("/mod.rs")) {
+            } else if name.ends_with(".rs") && !name.contains("tests") && !name.ends_with("src/mend.rs") {
                 let text = std::fs::read_to_string(&p).unwrap();
                 // In a string, of a line that is no comment.
                 let said = |l: &str| !l.trim_start().starts_with("//") && l.split('"').skip(1).step_by(2).any(|s| typed.is_match(s));

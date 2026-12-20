@@ -57,15 +57,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     let mut clone = None;
     if !reads {
         if let Some(root) = repo::books_root(&here).ok().flatten() {
-            // `abo upgrade` makes books that follow no home their own (§8).
-            if matches!(cli.cmd, Cmd::Upgrade { .. }) && crate::home::of(&root).is_none() {
-                let branch = repo::git_in(&root, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
-                crate::home::own(&root, branch.as_deref().map(str::trim));
-            }
-            if matches!(cli.cmd, Cmd::Upgrade { .. }) && crate::home::is_own(&root) {
-                crate::home::setup(&root)?;
-            }
-            if !matches!(cli.cmd, Cmd::Upgrade { .. }) && !crate::home::is_own(&root) {
+            if !crate::home::is_own(&root) {
                 clone = Some((crate::files::at(&root), root));
             }
         }
@@ -904,13 +896,6 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Upgrade { change_closed } => {
-            let (commit, said) = crate::upgrade::upgrade(&here, change_closed)?;
-            emit(cli.json, &serde_json::json!({ "commit": commit, "said": said }), || {
-                let more: String = said.iter().map(|l| format!("\n{l}")).collect();
-                format!("Gave the books a log, abo.log, from what the abo before it kept. Committed {commit}.{more}")
-            })
-        }
         Cmd::Balance { args } => passthrough(&here, "balance", &args, cli.json),
         Cmd::Register { args } => passthrough(&here, "register", &args, cli.json),
     }
@@ -1328,7 +1313,7 @@ pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Vi
         let run = |words: &Vec<String>| -> Option<Result<()>> {
             let cli = super::parsed(words).ok()?;
             // Those make no change of these books' log.
-            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Upgrade { .. } | Cmd::Receive { .. }) {
+            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Receive { .. }) {
                 return None;
             }
             Some(act(cli, s.root.clone()))

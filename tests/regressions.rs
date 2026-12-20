@@ -269,9 +269,8 @@ fn logless(dir: &Path) {
     let _ = std::fs::remove_file(dir.join("abo.log"));
 }
 
-/// The books as `abo upgrade` would leave them had the abo before the log
-/// held them as `edit` changes them, as JSON: their log its one line
-/// (MODEL §9). How books come to hold a problem, now that no hand edit
+/// The books as `edit` changes them, as JSON: their log one line, written as
+/// abo at 391260d gave books from before the log theirs (MODEL §9). How books come to hold a problem, now that no hand edit
 /// changes them.
 fn opened_from(dir: &Path, edit: impl Fn(String) -> String) {
     use abo::model::object;
@@ -286,7 +285,7 @@ fn opened_from(dir: &Path, edit: impl Fn(String) -> String) {
     }
     std::fs::write(dir.join("abo.log"), format!("2026-01-01T10:00:00+01:00\tt\tt@example.invalid\t\t-\t\t{}\tabo upgrade\tGive the books a log\t{}\n", "0".repeat(32), object::obj(&m))).unwrap();
     git(dir, &["add", "-A"]);
-    // As `abo upgrade` commits it: its message holds the log's line.
+    // As that abo commits it: its message holds the log's line.
     by_hand(dir, "Give the books a log\n\nabo upgrade");
     from_before(dir);
 }
@@ -5661,34 +5660,6 @@ fn a_comments_writer_is_read_from_the_journal() {
     }
 }
 
-/// Comments an abo before 2026-12-13 wrote, without `; by:`: `abo
-/// upgrade` writes who wrote each, once, from abo's history (MODEL §9).
-#[test]
-fn upgrade_writes_an_older_comments_writer_from_history() {
-    let exe = env!("CARGO_BIN_EXE_abo");
-    let dir = books("writer-upgrade", &["--vat", "none"]);
-    r11_as(&dir, "admin", "2027-02-01T10:00:00", &[exe, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
-    r11_as(&dir, "carol", "2027-03-03T10:00:00", &[exe, "comment", "1", "Carol: do not pay"]);
-    // As an older abo wrote it: no writer's lines, and no log.
-    logless(&dir);
-    let j = dir.join("journal/2027.journal");
-    let old: String = std::fs::read_to_string(&j).unwrap().lines().filter(|l| !l.starts_with("    ; by:") && !l.starts_with("    ; at:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(&j, old).unwrap();
-    let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
-    git(&dir, &["add", "journal", "abo.toml"]);
-    // Its commit named as an older abo named its own: by the tree it made.
-    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
-    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
-    r11_as(&dir, "carol", "2027-03-03T10:00:00", &["git", "commit", "-q", "--amend", "-m", &msg]);
-    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
-    refused(&dir, &["check"], "`abo upgrade`");
-    ok(&dir, &["upgrade"]);
-    assert_eq!(r11_writer(&dir, 1), "carol");
-    assert!(read(&dir, "abo.log").contains("\"email\":\"carol@example.invalid\""));
-    assert_eq!(ok(&dir, &["check"]).trim(), "No problems.");
-}
-
 /// A note at column 0 under an entry's date line: restore committed the
 /// date line, cut off, as an entry, and the books did not balance. Restore
 /// puts back the whole span from the date line, and commits nothing its
@@ -5771,11 +5742,11 @@ fn a_missing_abo_toml_or_log_is_written_back() {
     }
 }
 
-/// After a reset to before `abo upgrade`, restore committed books without
+/// After a reset to before the books had a log, restore committed books without
 /// the opening, and could not put it back: it is the log's first line, from
 /// abo's last commit.
 #[test]
-fn restore_after_a_reset_to_before_the_upgrade_puts_back_the_opening() {
+fn restore_after_a_reset_to_before_the_log_puts_back_the_opening() {
     let dir = books("r19-opening", &["--vat", "none"]);
     opened_from(&dir, |t| t);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
@@ -5786,6 +5757,23 @@ fn restore_after_a_reset_to_before_the_upgrade_puts_back_the_opening() {
     assert!(checked(&dir).contains("No problems"));
 }
 
+/// Books an abo before the log kept are said to be so, and changed by nothing
+/// (MODEL §9).
+#[test]
+fn books_from_before_the_log_are_refused() {
+    let dir = books("no-log", &["--vat", "none"]);
+    logless(&dir);
+    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
+    git(&dir, &["commit", "-qam", "As before the log"]);
+    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
+    let _ = std::fs::remove_dir_all(dir.join(".abo"));
+    let head = git_out(&dir, &["rev-parse", "HEAD"]);
+    for a in [&["check"][..], &["balance"], &["account", "add", "Expenses:New"]] {
+        refused(&dir, a, "an abo before the log kept them");
+    }
+    assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), head);
+}
+
 /// The abo before the log, run on books after it, issued an invoice the new
 /// abo issued again. abo.toml's first line is a key that abo refuses.
 #[test]
@@ -5794,7 +5782,7 @@ fn abo_toml_holds_the_key_an_abo_before_the_log_refuses() {
     assert!(read(&dir, "abo.toml").starts_with("log = \"abo.log\"\n"));
 }
 
-// ---- swarm round 19: inbox and upgrade ----
+// ---- swarm round 19: inbox ----
 
 /// What `abo check` says of each entry of the hand journal, by its line.
 fn r19_inbox(dir: &Path) -> Vec<String> {
@@ -5887,62 +5875,6 @@ fn an_unreadable_typed_entry_hides_only_itself() {
     assert!(said[0].starts_with("journal/hand.journal:1: hledger cannot read it: ") && said[0].contains("unbalanced"), "{said:?}");
     assert!(said[1].starts_with("journal/hand.journal:5: hledger cannot read it: "), "{said:?}");
     assert!(said[2].starts_with("journal/hand.journal:9: 2027-02-03 Fine: `abo bill "), "{said:?}");
-}
-
-/// `abo upgrade` dropped a note above an entry typed by hand, and every
-/// note in main.journal, abo.toml and partners.toml. Every note is carried
-/// to the hand journal, as an hledger comment that says where it stood
-/// (MODEL §9); what upgrade says counts what it carried.
-#[test]
-fn upgrade_carries_every_note_to_the_hand_journal() {
-    let dir = books("r19-upgrade-notes", &["--vat", "none"]);
-    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
-    // As an abo before the log kept them: no log, its last commit named by its tree.
-    logless(&dir);
-    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
-    git(&dir, &["add", "abo.toml"]);
-    let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
-    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
-    git(&dir, &["commit", "-q", "--amend", "-m", &msg]);
-    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
-    // Notes, and an entry typed by hand under one, committed by hand.
-    let edit = |rel: &str, f: &dyn Fn(String) -> String| std::fs::write(dir.join(rel), f(read(&dir, rel))).unwrap();
-    edit("journal/2027.journal", &|t| t + "\n; NOTE-ABOVE: lunch with Acme\n2027-01-21 Lunch\n    Expenses:General   15.00 EUR\n    Assets:Bank\n");
-    edit("journal/main.journal", &|t| format!("; NOTE-MAIN: kept by Anna\n{t}"));
-    edit("abo.toml", &|t| format!("# NOTE-TOML: tax number confirmed\n{t}"));
-    edit("partners.toml", &|t| format!("# NOTE-PART: Acme pays late\n{t}"));
-    by_hand(&dir, "notes");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("1 entry typed by hand and 4 notes, written there"), "{said}");
-    let hand = read(&dir, "journal/hand.journal");
-    assert!(hand.contains("with the note above it:\n; NOTE-ABOVE: lunch with Acme\n2027-01-21 Lunch\n"), "{hand}");
-    for (place, note) in [("in journal/main.journal, at line 1", "NOTE-MAIN"), ("in abo.toml, at line 1", "NOTE-TOML"), ("in partners.toml, at line 1", "NOTE-PART")] {
-        assert!(hand.contains(&format!("; {place}:\n;   {note}")), "{place}: {hand}");
-    }
-    // An hledger comment each, the entry typed the one thing it reads.
-    let o = Command::new("hledger").args(["--no-conf", "-f", "journal/hand.journal", "print"]).current_dir(&dir).output().unwrap();
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).matches("2027-").count() == 1, "{}", err(&o));
-    assert!(ok(&dir, &["check"]).contains("`abo bill --date=2027-01-21 --desc=Lunch"));
-}
-
-/// Notes alone: said as notes, no entry to book named.
-#[test]
-fn upgrade_of_notes_alone_says_so() {
-    let dir = books("r19-upgrade-notes-alone", &["--vat", "none"]);
-    logless(&dir);
-    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
-    git(&dir, &["add", "abo.toml"]);
-    let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&dir).output().unwrap().stdout).unwrap().trim().to_string();
-    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
-    git(&dir, &["commit", "-q", "--amend", "-m", &msg]);
-    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
-    std::fs::write(dir.join("abo.toml"), format!("# NOTE-TOML\n{}", read(&dir, "abo.toml"))).unwrap();
-    by_hand(&dir, "a note");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("journal/hand.journal: 1 note, written there; kept there for you") && !said.contains("typed by hand"), "{said}");
 }
 
 // ---- round 20: the books have one home ----
@@ -6118,201 +6050,6 @@ fn undo_brought_forward_takes_nothing_back() {
     post(&b, "Theirs");
     refused(&a, &["undo"], "Book Theirs");
     assert!(git_out(&home, &["show", "HEAD:abo.log"]).contains("Theirs"));
-}
-
-// ---- round 20: the upgrade ----
-
-/// The books as an abo before the log kept them, from books the new abo
-/// made, `abo.toml` as `config` changes it: no commit holding a log, the
-/// last commit named as that abo named its own, by its tree.
-fn before_log(dir: &Path, config: impl Fn(String) -> String) {
-    logless(dir);
-    std::fs::write(dir.join("abo.toml"), config(read(dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1))).unwrap();
-    git(dir, &["add", "abo.toml"]);
-    let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(dir).output().unwrap().stdout).unwrap().trim().to_string();
-    let msg = format!("{}\n: abo-tree {} {}", out(&["log", "-1", "--format=%B"]), out(&["write-tree"]), out(&["rev-parse", "HEAD~1"]));
-    git(dir, &["commit", "-q", "--amend", "-m", &msg]);
-    git(dir, &["update-ref", "refs/abo/last", "HEAD"]);
-}
-
-/// Notes inside an entry abo wrote, on its description, under its tags and
-/// on a posting: the upgrade refused them and named the old abo's restore,
-/// which deletes them. Carried to the hand journal (MODEL §9).
-#[test]
-fn upgrade_carries_the_notes_inside_abos_entries() {
-    let dir = books("r20-entry-notes", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-06-30", "--desc", "Bank fees", "Expenses:General 35", "Assets:Bank"]);
-    before_log(&dir, |t| t);
-    let j = read(&dir, "journal/2027.journal");
-    let j = j.replacen("2027-06-30 Bank fees\n", "2027-06-30 Bank fees  ; NOTE-G: refund promised\n", 1);
-    let j = j.replacen("    ; id: 1\n", "    ; id: 1\n    ; NOTE-A: disputed\n", 1);
-    let at = j.find("    Assets:Bank").unwrap();
-    let end = at + j[at..].find('\n').unwrap();
-    let j = format!("{}  ; NOTE-P: the bank's side{}", &j[..end], &j[end..]);
-    std::fs::write(dir.join("journal/2027.journal"), j).unwrap();
-    by_hand(&dir, "notes on the bank fees");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("1 note, written there"), "{said}");
-    let hand = read(&dir, "journal/hand.journal");
-    assert!(hand.contains("; in entry 1:\n;   NOTE-G: refund promised\n;   NOTE-A: disputed\n;   NOTE-P: the bank's side\n"), "{hand}");
-    assert!(checked(&dir).contains("No problems"));
-}
-
-/// A note in an agreement's TOML file was dropped by the upgrade, said
-/// nowhere. Carried, by its file and line.
-#[test]
-fn upgrade_carries_the_notes_in_an_agreements_file() {
-    let dir = books("r20-contract-notes", &["--vat", "none"]);
-    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
-    ok(&dir, &["agreement", "add", "support", "--partner", "acme", "--from", "2027-01-01"]);
-    before_log(&dir, |t| t);
-    let c = read(&dir, "contracts/support.toml");
-    let c = format!("# NOTE-J: renewal in March\n{}", c.replacen("status = \"active\"", "status = \"active\"  # NOTE-K: Bruno signed", 1));
-    assert!(c.contains("NOTE-K"), "{c}");
-    std::fs::write(dir.join("contracts/support.toml"), c).unwrap();
-    by_hand(&dir, "notes in the agreement");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("2 notes, written there"), "{said}");
-    let hand = read(&dir, "journal/hand.journal");
-    assert!(hand.contains("; in contracts/support.toml, at line 1:\n;   NOTE-J: renewal in March\n"), "{hand}");
-    assert!(hand.contains(";   NOTE-K: Bruno signed\n"), "{hand}");
-    assert!(!read(&dir, "contracts/support.toml").contains("NOTE-"));
-}
-
-/// The upgrade worked out an invoice's version before it had read the
-/// agreements, so each was kept as under none. What the new abo keeps of
-/// what it issues, the upgrade keeps of the same books without a log.
-#[test]
-fn upgrade_keeps_of_an_invoice_what_issuing_it_does() {
-    let dir = books("upgrade-kept", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
-    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
-    ok(&dir, &["agreement", "add", "support", "--partner", "acme", "--from", "2027-01-01"]);
-    ok(&dir, &["agreement", "amend", "support", "--from", "2027-03-01"]);
-    ok(&dir, &["commodity", "add", "USD", "2"]);
-    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.9137", "EUR"]);
-    for more in [&["--date", "2027-02-01"][..], &["--date", "2027-04-01", "--currency", "USD"], &["--date", "2027-04-02", "--period", "2027-02-01..2027-02-28"]] {
-        ok(&dir, &[&["invoice", "--partner", "acme", "--agreement", "support", "--item", "3|0.335|Work", "--item", "7|1.115|Work"], more].concat());
-    }
-    ok(&dir, &["credit", "2027-0002", "--date", "2027-04-03"]);
-    ok(&dir, &["book-invoice", "--date", "2027-04-04", "--number", "X-1", "--desc", "Own", "--partner", "acme", "--agreement", "support", "Assets:Receivable 5", "Income:Sales"]);
-    let entries = || {
-        let (m, _) = abo::log::replay(&read(&dir, "abo.log")).unwrap();
-        (m.entries.iter().map(|e| if let abo::model::Kind::Debt(d) = &e.kind { d.version() } else { None }).collect::<Vec<_>>(), abo::model::object::obj(&m)["entries"].clone())
-    };
-    let was = entries();
-    assert_eq!(was.0, [Some(1), Some(2), Some(1), None, Some(2)]);
-    before_log(&dir, |t| t);
-    ok(&dir, &["upgrade"]);
-    assert_eq!(entries(), was);
-}
-
-/// An entry typed by hand into the closed period: the upgrade refused it
-/// and named the old abo's restore, which deletes it. Carried to the hand
-/// journal with the note above it.
-#[test]
-fn upgrade_carries_an_entry_typed_into_the_closed_period() {
-    let dir = books("r20-closed-typed", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t.replacen("[company]\n", "[company]\nclosed_through = \"2027-12-31\"\n", 1));
-    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n; NOTE-Q: forgot this in June\n2027-06-20 Train\n    Expenses:General   33.00 EUR\n    Assets:Bank\n").unwrap();
-    by_hand(&dir, "late hand entry");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("1 entry typed by hand and 1 note"), "{said}");
-    let hand = read(&dir, "journal/hand.journal");
-    assert!(hand.contains("with the note above it:\n; NOTE-Q: forgot this in June\n2027-06-20 Train\n"), "{hand}");
-    assert!(!read(&dir, "journal/2027.journal").contains("Train"));
-}
-
-/// Upgraded, an invoice issued, then both commits reverted by hand: a
-/// second upgrade gave the books a new log, and the invoice's number again.
-/// Refused wherever a log is: in abo's last commit, or in HEAD's history.
-#[test]
-fn upgrade_refuses_where_a_log_was() {
-    let dir = books("r20-log-was", &["--vat", "none"]);
-    ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
-    before_log(&dir, |t| t);
-    ok(&dir, &["upgrade"]);
-    ok(&dir, &["invoice", "--to", "acme", "--date", "2027-01-20", "--item", "1|200|Work"]);
-    git(&dir, &["revert", "--no-edit", "HEAD~2..HEAD"]);
-    assert!(!dir.join("abo.log").exists());
-    refused(&dir, &["upgrade"], "`abo restore`");
-    // In a clone, no refs/abo/last: HEAD's history holds it still.
-    git(&dir, &["update-ref", "-d", "refs/abo/last"]);
-    refused(&dir, &["upgrade"], "in the history of HEAD");
-}
-
-/// In a shallow clone the upgrade signed no comment, said nowhere: refused,
-/// naming the command that fetches the history.
-#[test]
-fn upgrade_refuses_a_shallow_clone() {
-    let dir = books("r20-shallow", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t);
-    let copy = dir.parent().unwrap().join("shallow");
-    let o = Command::new("git").args(["clone", "-q", "--depth", "1"]).arg(format!("file://{}", dir.display())).arg(&copy).output().unwrap();
-    assert!(o.status.success(), "{}", err(&o));
-    // Its own home: a clone with a home is upgraded in the home.
-    git(&copy, &["branch", "--unset-upstream"]);
-    git(&copy, &["config", "user.name", "t"]);
-    git(&copy, &["config", "user.email", "t@example.invalid"]);
-    git(&copy, &["config", "abo.home", "self"]);
-    refused(&copy, &["upgrade"], "`git fetch --unshallow`");
-    assert!(!copy.join("abo.log").exists());
-}
-
-/// Ctrl-C just after the upgrade's commit lost the entries typed by hand:
-/// the hand journal was written after it. Now the commit holds it, and the
-/// refs move at once: stopped before, the books are as they were; Ctrl-C
-/// is ignored while they move and the files are written; killed after,
-/// HEAD holds the whole upgrade.
-#[test]
-fn upgrade_stopped_leaves_the_old_books_or_the_whole_upgrade() {
-    let hook = |dir: &Path, body: &str| {
-        let p = dir.join(".git/hooks/reference-transaction");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\nexit 0\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    let typed = |name: &str| {
-        let dir = books(name, &["--vat", "none"]);
-        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 100", "Equity:Opening"]);
-        before_log(&dir, |t| t);
-        std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n; NOTE: the red folder\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n").unwrap();
-        by_hand(&dir, "taxi, by hand");
-        dir
-    };
-    // Stopped before the refs move: the books as they were.
-    let dir = typed("r20-stop-before");
-    let head = git_out(&dir, &["rev-parse", "HEAD"]);
-    hook(&dir, "[ \"$1\" = prepared ] && exit 1");
-    assert!(!abo(&dir, &["upgrade"]).status.success());
-    assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), head);
-    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
-    assert!(!dir.join("journal/hand.journal").exists() && !dir.join("abo.log").exists());
-    std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
-    ok(&dir, &["upgrade"]);
-    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
-    // Ctrl-C while they move: the whole upgrade, on disk too.
-    let dir = typed("r20-stop-int");
-    hook(&dir, "[ \"$1\" = prepared ] && kill -INT $(ps -o ppid= -p $PPID)");
-    ok(&dir, &["upgrade"]);
-    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
-    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
-    // Killed once they moved: HEAD holds the whole upgrade, the hand
-    // journal with it, and a second upgrade is refused.
-    let dir = typed("r20-stop-kill");
-    hook(&dir, "[ \"$1\" = committed ] && kill -KILL $(ps -o ppid= -p $PPID)");
-    assert!(!abo(&dir, &["upgrade"]).status.success());
-    std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
-    assert!(git_out(&dir, &["show", "HEAD:journal/hand.journal"]).contains("; NOTE: the red folder\n2027-03-01 Taxi\n"));
-    assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("\tabo upgrade\t"));
-    // The next abo ends it: its files written.
-    refused(&dir, &["upgrade"], "already");
-    ok(&dir, &["account", "add", "Expenses:Rent"]);
-    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
-    assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
-    ok(&dir, &["check"]);
 }
 
 // ---- round 20: the inbox's exact rule ----
@@ -6623,78 +6360,6 @@ fn the_inbox_says_periodic_and_auto_entries_at_their_line() {
     assert!(said[2].starts_with("journal/hand.journal:9: ") && said[2].contains("books it"), "{said:?}");
 }
 
-/// Books copied with `cp -a`: git's index held the old files' inodes, and
-/// the upgrade failed in git read-tree, run again too. The index refreshed
-/// first.
-#[test]
-fn upgrade_takes_books_copied_with_cp() {
-    let dir = books("r21-cp", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t);
-    let copy = dir.parent().unwrap().join("copied");
-    assert!(Command::new("cp").arg("-a").arg(&dir).arg(&copy).status().unwrap().success());
-    ok(&copy, &["upgrade"]);
-    assert!(checked(&copy).contains("No problems"));
-}
-
-/// An entry typed by hand on an account not declared: the upgrade refused
-/// it (I-A1), though it takes entries typed by hand to the hand journal.
-/// Taken there, as an entry breaking any other rule is.
-#[test]
-fn upgrade_takes_a_typed_entry_breaking_a_rule() {
-    let dir = books("r21-typed-rule", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t);
-    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-03-01 Pens\n    Expenses:Office   9.90 EUR\n    Assets:Bank\n\n2027-03-02 Stamps\n    Expenses:General   5.00 USD\n    Assets:Bank\n").unwrap();
-    by_hand(&dir, "by hand");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("2 entries typed by hand"), "{said}");
-    let hand = read(&dir, "journal/hand.journal");
-    assert!(hand.contains("2027-03-01 Pens\n") && hand.contains("2027-03-02 Stamps\n"), "{hand}");
-    assert!(checked(&dir).contains("abo account add Expenses:Office"));
-}
-
-/// Upgraded, then `git reset --hard HEAD~1`: `abo restore` wrote abo's
-/// files from abo's last commit, and the typed entry and note in its hand
-/// journal were gone, said nowhere. It is written again with the rest.
-#[test]
-fn restore_after_a_reset_past_the_upgrade_writes_the_hand_journal() {
-    let dir = books("r21-reset", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t);
-    std::fs::write(dir.join("journal/2027.journal"), read(&dir, "journal/2027.journal") + "\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n").unwrap();
-    by_hand(&dir, "taxi");
-    ok(&dir, &["upgrade"]);
-    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    ok(&dir, &["restore"]);
-    assert!(read(&dir, "journal/hand.journal").contains("2027-03-01 Taxi"));
-    assert!(checked(&dir).contains("Taxi"));
-}
-
-/// Two clones of a bare home each upgraded: two logs, and the second told
-/// to make again the line that opened the books, which abo refuses. The
-/// upgrade in a clone with a home is refused, naming the home; and no
-/// set-aside advice names a log's first line.
-#[test]
-fn upgrade_in_a_clone_is_refused_naming_the_home() {
-    let dir = books("r21-clone", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-    before_log(&dir, |t| t);
-    let base = dir.parent().unwrap();
-    let home = base.join("home.git");
-    for (a, b) in [(&dir, &home), (&home, &base.join("a")), (&home, &base.join("b"))] {
-        let bare: &[&str] = if b == &home { &["--bare"] } else { &[] };
-        assert!(Command::new("git").arg("clone").arg("-q").args(bare).arg(a).arg(b).status().unwrap().success());
-    }
-    let (a, b) = (base.join("a"), base.join("b"));
-    for (c, n) in [(&a, "a"), (&b, "b")] {
-        git(c, &["config", "user.name", n]);
-        git(c, &["config", "user.email", "t@example.invalid"]);
-    }
-    let e = refused(&a, &["upgrade"], "Upgrade the home");
-    assert!(!e.contains("init --from") && !a.join("abo.log").exists(), "{e}");
-}
-
 /// An invoice booked with `abo book-invoice`, listed by its number, was
 /// not found by it: `abo pay INV-7` said there is no entry INV-7.
 #[test]
@@ -6832,35 +6497,6 @@ fn setting_commits_aside_loses_no_entry_of_the_homes_hand_journal() {
         let hand = read(&a, "journal/hand.journal");
         assert!(hand.contains(if theirs { "Taxi" } else { "Lunch" }), "{hand}");
         post(&a, "After");
-    }
-}
-
-/// `abo upgrade` in a clone made its own home, as its refusal names, was
-/// refused again; then the clone stayed a second home. Upgraded, sent, and
-/// the home installed, it is told to follow the home again.
-#[test]
-fn a_bare_home_is_upgraded_in_a_clone_made_its_own_home() {
-    // The home made abo's after the upgrade is sent, as named, or before.
-    for first in [false, true] {
-        let dir = books(&format!("r22-upgrade-{first}"), &["--vat", "none"]);
-        ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
-        before_log(&dir, |t| t);
-        let home = clone_of(&dir, "git", true);
-        if first {
-            ok(&home, &["receive", "--install"]);
-        }
-        let a = clone_of(&home, "a", false);
-        let said = refused(&a, &["upgrade"], "Upgrade the home");
-        assert!(said.contains("`git config --unset abo.home`"), "{said}");
-        git(&a, &["config", "abo.home", "self"]);
-        ok(&a, &["upgrade"]);
-        git(&a, &["push", "-q", "origin", "HEAD:master"]);
-        ok(&home, &["receive", "--install"]);
-        assert!(checked(&a).contains("`git config --unset abo.home`"));
-        git(&a, &["config", "--unset", "abo.home"]);
-        post(&a, "Upgraded");
-        let b = clone_of(&home, "b", false);
-        post(&b, "Too");
     }
 }
 
@@ -7708,45 +7344,31 @@ fn git_failing_takes_no_file_out() {
         let _ = std::fs::remove_dir_all(to);
         assert!(Command::new("cp").arg("-a").arg(from).arg(to).status().unwrap().success());
     };
-    // A clone behind its home, and books from before the log, with an entry
-    // typed by hand.
+    // A clone behind its home.
     let h = bare_home(&books("r25-fail", &["--vat", "none"]));
     let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
     for d in ["One", "Two"] {
         post(&b, d);
     }
-    let old = books("r25-fail-old", &["--vat", "none"]);
-    post(&old, "Old");
-    before_log(&old, |t| t);
-    let j = read(&old, "journal/2027.journal") + "\n2027-03-01 Taxi\n    Expenses:General   45.50 EUR\n    Assets:Bank\n";
-    std::fs::write(old.join("journal/2027.journal"), j).unwrap();
-    git(&old, &["commit", "-qam", "By hand"]);
-    for (of, args) in [(&a, &["account", "add", "Expenses:New"][..]), (&old, &["upgrade"])] {
-        for n in 1.. {
-            let dir = of.with_extension("try");
-            cp(of, &dir);
-            // A clone's home is copied with it: each try its own.
-            if of == &a {
-                let home = of.with_extension("tryhome");
-                cp(&h, &home);
-                git(&dir, &["remote", "set-url", "origin", home.to_str().unwrap()]);
-            }
-            let bin = failing(&dir, n);
-            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-            let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
-            let calls: usize = read(&bin, "n").trim().parse().unwrap();
-            // The next abo ends it.
-            abo(&dir, &["check"]);
-            let gone = git_out(&dir, &["ls-files", "--deleted"]);
-            assert_eq!(gone, "", "{args:?}, git call {n} failed: {}{}", String::from_utf8_lossy(&o.stdout), err(&o));
-            // Made, the upgrade says so, whatever git did after.
-            if args == ["upgrade"] && dir.join("abo.log").exists() && git_out(&dir, &["log", "-1", "--format=%s"]) != git_out(of, &["log", "-1", "--format=%s"]) && !dir.join(".git/abo-changing").exists() {
-                assert!(o.status.success() || err(&o).contains("it is made"), "git call {n}: {}", err(&o));
-            }
-            if calls < n {
-                assert!(o.status.success(), "{args:?}: {}", err(&o));
-                break;
-            }
+    let args = ["account", "add", "Expenses:New"];
+    for n in 1.. {
+        let dir = a.with_extension("try");
+        cp(&a, &dir);
+        // Its home is copied with it: each try its own.
+        let home = a.with_extension("tryhome");
+        cp(&h, &home);
+        git(&dir, &["remote", "set-url", "origin", home.to_str().unwrap()]);
+        let bin = failing(&dir, n);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
+        let calls: usize = read(&bin, "n").trim().parse().unwrap();
+        // The next abo ends it.
+        abo(&dir, &["check"]);
+        let gone = git_out(&dir, &["ls-files", "--deleted"]);
+        assert_eq!(gone, "", "{args:?}, git call {n} failed: {}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+        if calls < n {
+            assert!(o.status.success(), "{args:?}: {}", err(&o));
+            break;
         }
     }
 }
@@ -7989,36 +7611,6 @@ fn what_is_still_to_be_sent_is_not_said_not_made() {
     assert_eq!(rents(&h), 1);
 }
 
-/// Books as an abo before the log kept them, with an entry typed by hand.
-#[cfg(unix)]
-fn before_the_log(name: &str) -> PathBuf {
-    let dir = books(name, &["--vat", "none"]);
-    ok(&dir, &["account", "add", "Expenses:Car"]);
-    logless(&dir);
-    std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
-    git(&dir, &["add", "abo.toml"]);
-    let _ = std::fs::remove_dir_all(dir.join(".abo"));
-    let msg = format!("{}\n: abo-tree {} {}", git_out(&dir, &["log", "-1", "--format=%B"]).trim(), git_out(&dir, &["write-tree"]).trim(), git_out(&dir, &["rev-parse", "-q", "--verify", "HEAD~1"]).trim());
-    git(&dir, &["commit", "-q", "--amend", "-m", msg.trim()]);
-    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
-    std::fs::write(dir.join("journal/2027.journal"), "2027-01-21 Taxi\n    Expenses:General   15.00 EUR\n    Assets:Bank\n").unwrap();
-    std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include 2027.journal\n").unwrap();
-    git(&dir, &["add", "journal"]);
-    by_hand(&dir, "taxi");
-    dir
-}
-
-/// Made, and a step after it failed: said made, with a warning, and not as
-/// an upgrade that failed.
-#[cfg(unix)]
-#[test]
-fn an_upgrade_made_is_not_said_to_have_failed() {
-    let dir = before_the_log("r27-upgrade-made");
-    let o = with_git(&dir, "case \" $* \" in *\" --force-remove \"*) echo 'killed' >&2; exit 1;; esac", &["upgrade"]);
-    assert!(o.status.success() && err(&o).contains("could not all be written"), "{}", err(&o));
-    assert!(ok(&dir, &["check"]).contains("--desc=Taxi"));
-}
-
 /// A command to run instead stands under "Try:", and is taken: `abo undo`
 /// stood in a sentence, and was refused of an invoice.
 #[test]
@@ -8147,57 +7739,6 @@ fn no_figure_booked_moves_by_what_comes_after() {
     assert!(before.contains("; lots: "), "{before}");
     nil();
     assert!(ok(&dir, &["check"]).contains("No problems"));
-}
-
-/// Books kept before the log, as the abo of then booked them: an amount
-/// spent at no cost, worked out for each report. Upgraded, each is settled
-/// (MODEL §9); a figure that differs is said, and of a closed period refused
-/// unless told to go on.
-#[test]
-fn upgrade_settles_what_was_worked_out_and_says_what_differs() {
-    let buy = |id: u32, day: &str, eur: u32| format!("2027-{day} Buy\n    ; id: {id}\n    Assets:Coins                                   1.00000000 ETH @@ {eur}.00 EUR\n    Assets:Bank                                 -{eur}.00 EUR\n\n");
-    let spend = "2027-02-01 Servers\n    ; id: 3\n    Expenses:General                               1.00000000 ETH\n    Assets:Coins                                  -1.00000000 ETH\n\n";
-    // The first purchase taken back after: the one spent was then the other.
-    let back = "2027-04-01 Revert Buy\n    ; id: 4\n    ; reverses: 1\n    Assets:Coins                                  -1.00000000 ETH @@ 10.00 EUR\n    Assets:Bank                                  10.00 EUR\n\n";
-    let made = |name: &str, closed: &str, back: &str| {
-        let dir = books(name, &["--vat", "none"]);
-        ok(&dir, &["account", "add", "Assets:Coins"]);
-        ok(&dir, &["commodity", "add", "ETH", "8"]);
-        std::fs::write(dir.join("journal/2027.journal"), [&buy(1, "01-02", 10), &buy(2, "01-03", 30), spend, back].concat()).unwrap();
-        std::fs::write(dir.join("journal/main.journal"), read(&dir, "journal/main.journal") + "include 2027.journal\n").unwrap();
-        git(&dir, &["add", "journal"]);
-        by_hand(&dir, "as before");
-        before_log(&dir, |t| t.replacen("[company]\n", &format!("[company]\n{closed}"), 1));
-        dir
-    };
-    let sound = |dir: &Path| {
-        assert!(ok(dir, &["check"]).contains("No problems"));
-        let bs = ok(dir, &["bs", "2027-12-31"]);
-        assert!(bs.contains("Difference (should be nil)                                0.00 EUR"), "{bs}");
-    };
-    // At what the one spent cost, as that abo had it; nothing else said of it.
-    let dir = made("worth-upgrade", "", "");
-    let said = ok(&dir, &["upgrade"]);
-    assert!(!said.contains("figures differ") && said.contains("No price says what these are worth"), "{said}");
-    assert!(read(&dir, "journal/2027.journal").contains("1.00000000 ETH @@ 10.00 EUR"));
-    sound(&dir);
-    // The reversal moved what was spent before it: said, and booked so.
-    let dir = made("worth-upgrade-back", "", back);
-    let said = ok(&dir, &["upgrade"]);
-    assert!(said.contains("figures differ") && said.contains("Expenses:General"), "{said}");
-    sound(&dir);
-    // Closed before the reversal, the period keeps its figures.
-    let dir = made("worth-upgrade-before", "closed_through = \"2027-03-31\"\n", back);
-    let said = ok(&dir, &["upgrade"]);
-    assert!(!said.contains("2027 through 2027-03-31") && said.contains("2027-04-01 to 2027-12-31: "), "{said}");
-    // Closed after it, nothing is made but with the option.
-    let dir = made("worth-upgrade-closed", "closed_through = \"2027-06-30\"\n", back);
-    let head = git_out(&dir, &["rev-parse", "HEAD"]);
-    let said = refused(&dir, &["upgrade"], "`abo upgrade --change-closed`");
-    assert!(said.contains("closed through 2027-06-30") && said.contains("Expenses:General"), "{said}");
-    assert!(head == git_out(&dir, &["rev-parse", "HEAD"]) && !dir.join("abo.log").exists());
-    assert!(ok(&dir, &["upgrade", "--change-closed"]).contains("figures differ"));
-    sound(&dir);
 }
 
 /// Round 28, 6 to 8: an invoice written elsewhere was left out wherever the

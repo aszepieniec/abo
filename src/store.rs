@@ -354,7 +354,7 @@ fn walk(root: &Path, rev: &str) -> Option<(String, String)> {
 
 /// Whether abo.toml, in commit `at`, holds the log's key, as books with a log
 /// do (MODEL.md §9).
-fn upgraded(root: &Path, at: &str) -> bool {
+fn keyed(root: &Path, at: &str) -> bool {
     repo::git_bytes(root, &format!("{at}:abo.toml")).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| l.trim_start().starts_with("log =")))
 }
 
@@ -390,8 +390,8 @@ impl Store {
         let base = crate::files::base(&root)?;
         let path = crate::log::PATH;
         let Some(text) = log_at(&root, &base.at) else {
-            return Err(amiss(AmissKind::Unreadable, match upgraded(&root, &base.at) {
-                false => "these books have no log, abo.log: an abo before the log kept them. `abo upgrade` gives them one, once, and every command reads them after (MODEL §9)".to_string(),
+            return Err(amiss(AmissKind::Unreadable, match keyed(&root, &base.at) {
+                false => "these books have no log, abo.log: an abo before the log kept them, and this one does not read them (MODEL §9)".to_string(),
                 true => format!("{path} is in no commit of abo's: take the history of a copy that holds the books, {}", Mend::TakeHistory),
             }));
         };

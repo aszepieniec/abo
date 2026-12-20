@@ -879,8 +879,7 @@ then.
 
 **The hand journal** is the file `journal/hand.journal`, the person's own:
 entries they have typed and abo has not yet booked. abo never writes it,
-commits it or takes it out, but `abo upgrade`, whose one commit writes it
-new (§9); the state holds nothing of it. No journal
+commits it or takes it out; the state holds nothing of it. No journal
 includes it and no report reads it: its entries count in nothing until abo
 books them.
 
@@ -1000,7 +999,7 @@ not in the books.
 | G-F3 | The books are those of one commit, read from git: whatever the files on disk, git's index or the branch hold, the books are as abo left them, and a commit by hand that changes abo's files is kept as another branch | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
 | G-F6 | What is booked does not depend on which abo reads it: replay applies no rule that rounds, chooses or counts, so a log gives every abo that reads its fields the same state, and the same amounts, numbers and files; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §5.4, §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
-| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, but the upgrade's commit, which writes it new (§9), and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the rule the first command refused breaks said and the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
+| G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the rule the first command refused breaks said and the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
 
@@ -1224,8 +1223,7 @@ about one now kept.
   takes fits.
   Checked first, and alone: the rest computes with these numbers. So while
   the books hold one, no change is made, not even one that takes out
-  another. No operation makes one, and `abo upgrade` writes no state that
-  holds one (§9).
+  another. No operation makes one.
 - **I-D1** Every date is in the years 1 to 9999, which the files write as four
   digits and hledger reads. Checked first, and alone, with I-K3.
 
@@ -1580,8 +1578,7 @@ where it is asked.
 | `uncomment(id)` | removes comment `id` |
 | `undo()` | the state before the last operation (§5.3) |
 
-`abo restore` and `abo upgrade` are no operations: restore changes no state
-(§8), and upgrade gives books from before a log (§9).
+`abo restore` is no operation: it changes no state (§8).
 
 No operation changes an entry once added, nor an agreement's version. Every
 one adds something; removes a document that names no bill, an account's
@@ -2133,7 +2130,7 @@ a function of what git holds as it starts, and moves it at one instant,
 together with the references that say what it did.
 
 1. **A change** (§5.6) appends one line to the log.
-2. **An opening** gives books their first log: `abo init`, `abo upgrade`, and
+2. **An opening** gives books their first log: `abo init`, and
    the books a file holds, taken in by books that are their own home. It is
    made where the books are their own home, and so is never sent and never
    waits. Where a log is there already it is refused, so it is made once.
@@ -2242,8 +2239,7 @@ the state holds the hash of each, so abo can tell one that is missing or
 changed.
 
 Every file above but the hand journal is committed with the change that
-writes it, by abo; the hand journal, by whoever keeps it, once `abo
-upgrade` has committed it new (§9).
+writes it, by abo; the hand journal, by whoever keeps it.
 
 ### 7.2 An entry
 
@@ -2567,7 +2563,7 @@ every change in any other, naming the mend:
 
 (a) **Books that are their own home**: a repository with a working tree
     whose git configuration sets `abo.home` to `self`, changed on the one
-    branch recorded as `abo.branch`. `abo init`, `abo upgrade` and books
+    branch recorded as `abo.branch`. `abo init` and books
     opened from a downloaded file set both; `git config abo.home self` sets
     the first by hand, and the branch HEAD is on at the next change is
     recorded. Books that set nothing, follow no upstream and hold abo's
@@ -2719,73 +2715,11 @@ file, and commits that restored them.
 
 ## 9. Books from before
 
-Books kept before the log have no `abo.log`: none on disk, in HEAD, in
-abo's last commit (§5.4), or in any commit of HEAD's history. Every command
-but `abo upgrade` refuses them, naming it. `abo upgrade` refuses books
-where a log is in any of those four places, naming `abo restore`: such books
-are the replay of that log, and a second log would give its ids and numbers
-again. It refuses a clone (§8, b), naming the home: the log is given once, in
-the home, and each copy takes it with `git pull`; two copies upgraded
-would give two logs. A bare home is upgraded in a clone made its own home
-(`git config abo.home self`), the upgrade sent there with `git push`, and
-`abo receive --install` run in the home. The clone is then made a clone
-again, `git config --unset abo.home`, or the home is cloned again: books
-that are their own home and follow a bare home of abo's are refused (§8).
-It refuses
-a shallow clone, naming `git fetch --unshallow`: its history is too short
-to sign comments by (3). Otherwise it gives the books a
-log, in one commit:
-
-1. It reads them as the abo before the log did, and refuses where that abo
-   would refuse a change, but for text not as it writes it, notes, and
-   entries typed by hand, wherever they stand, in the closed period too: a
-   difference from its last commit, two lines of history, a rule broken, a
-   change not committed. Those are mended first, with that abo.
-2. It writes the hand journal, new: each entry typed by hand, its lines as
-   typed, for the person to book (§2.11), then each note, as an hledger
-   comment that says where it stood. A **note** here is a line of a file
-   abo wrote that holds what hledger or TOML reads as a comment, and that
-   the abo before would not write back from the state it read. The files abo wrote that hold comments are the journals,
-   `abo.toml`, `partners.toml` and each agreement's `contracts/<id>.toml`;
-   its indexes and an invoice's JSON hold none. A note inside an entry of
-   abo's, on its description, under its tags or on a posting, is said by
-   that entry (`; in entry 412:`); one on the lines just above it, by the
-   same (`; above entry 412:`); one on a declaration, by what it declares
-   (`; on account Assets:Bank:`). Every other is said by its file and first
-   line (`; in contracts/acme.toml, at line 1:`), consecutive lines one
-   note. A note on the lines just above an entry typed by hand is written
-   above that entry, as typed. What it says counts each, the entries typed
-   and the notes.
-3. It signs a comment an abo before 2026-12-13 wrote without its writer
-   from abo's history, as that abo's `abo tidy` did; one that history cannot
-   sign keeps none.
-4. It settles the worth of each posting (§2.3), in the order of the entries'
-   ids, by the books' prices and cost method. An amount nothing says the worth
-   of is worth what its entry's other postings leave, or nought, and its entry
-   is named. Then it works out the figures as that abo did and as settled, and
-   says each that differs: of each year, the income and expenses of each
-   account, and exchange gains and losses; at its end, the cost of what is
-   held and owed of each commodity; a year closed in part, in its two parts.
-   Where one of a closed period differs, it makes nothing and says them, but
-   with `--change-closed`.
-   Each invoice's number, version, amounts and postings are kept as that abo
-   worked them out and printed them, by its rules, a copy of which the upgrade
-   holds.
-5. It starts the log with the line `abo upgrade`, whose result is that state,
-   without its notes, whole (§5.4), and writes abo's files from the log:
-   `abo.toml` among them, whose first line an abo before the log refuses
-   (§7.5).
-
-The commit holds every file of 2 to 5, the hand journal among them. It is
-made in git's store alone; then HEAD and abo's last commit are set to it in
-one transaction of git's, and the files on disk are written from it. Ctrl-C
-is ignored from that transaction until the files are written. The books are
-therefore, at any point the upgrade stops, either as they were or with HEAD
-holding the whole upgrade.
-
-Commits before the upgrade are outside G-O8, as commits made before commits
-held their commands are. With the model, one set of invariants holds, and the 76
-rule-version switches are gone.
+Books kept before the log have no `abo.log`, and their `abo.toml` does not
+hold the key `log` (§7.5). abo does not read them: every command refuses them,
+saying so, and changes nothing. The abo at commit 391260d gives such books a
+log, by its `abo upgrade`; abo reads the log that one writes, whose first line
+is `abo upgrade`, its result the whole state (§5.4).
 
 ---
 

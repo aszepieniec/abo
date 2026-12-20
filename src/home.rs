@@ -10,7 +10,7 @@ use anyhow::{bail, Context as _, Result};
 use std::path::{Path, PathBuf};
 
 /// The key of git's configuration that makes books their own home, set to
-/// `self` by `abo init`, `abo upgrade`, or by hand: `Mend::OwnHome`.
+/// `self` by `abo init` or by hand: `Mend::OwnHome`.
 const KEY: &str = "abo.home";
 /// The branch books that are their own home are changed on, recorded.
 const BRANCH: &str = "abo.branch";

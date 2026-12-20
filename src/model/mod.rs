@@ -1484,11 +1484,6 @@ impl Books {
         }
     }
 
-    /// Accounts a debt is on (Books::debt).
-    pub fn debt_accounts(&self) -> BTreeSet<Account> {
-        (1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| d.account).collect()
-    }
-
     /// What to warn of after booking `entry`: an asset left holding less
     /// than nought of a commodity.
     pub fn cautions(&self, entry: Option<EntryId>) -> Vec<String> {

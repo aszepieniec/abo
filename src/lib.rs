@@ -22,7 +22,6 @@ pub mod report;
 pub mod repo;
 pub mod store;
 pub mod statement;
-pub mod upgrade;
 pub mod views;
 #[cfg(any(test, feature = "testkit"))]
 pub mod cli_tests;
