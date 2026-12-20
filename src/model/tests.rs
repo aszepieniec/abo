@@ -681,6 +681,24 @@ fn files_say_the_state(#[strategy(plan())] plan: Vec<Step>) {
     })?;
 }
 
+/// G-F1: what a change came to, put onto the books before it, gives the books
+/// after it; and the object the books are written as reads back as them.
+#[proptest]
+fn a_result_gives_the_books_after(#[strategy(plan())] plan: Vec<Step>) {
+    walk(&plan, |m, _, n| {
+        let (was, is) = (object::obj(m), object::obj(n));
+        for (a, b) in [(&was, &is), (&is, &was), (&serde_json::json!({}), &is)] {
+            // As a line of the log holds it.
+            let d: serde_json::Value = serde_json::from_str(&object::diff(a, b).to_string()).unwrap();
+            let mut x = a.clone();
+            object::patch(&mut x, &d);
+            prop_assert_eq!(&x, b);
+        }
+        prop_assert_eq!(object::books(&is), Ok(n.clone()));
+        Ok(())
+    })?;
+}
+
 /// T2: hledger reads the files, assertions included, and its balances are
 /// the model's.
 #[proptest(cases = 48)]

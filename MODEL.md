@@ -984,7 +984,7 @@ not in the books.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-F1 | abo's files say the state: each is what `render(replay(log))` writes, and `parse(render(m)) = m`, so an opening is read back as the state it was written from | §1, §7 | `files_say_the_state` |
+| G-F1 | abo's files say the state: each is what `render(replay(log))` writes, and `parse(render(m)) = m`, so an opening is read back as the state it was written from | §1, §7 | `files_say_the_state`, `a_result_gives_the_books_after` |
 | G-F2 | A change to abo's files on disk, by hand or by git, changes no state, no report, no document and no change made after it: `abo check` notes it, at its file and line; abo writes the file again, by `abo restore` or with its next change, and keeps the edited one; restoring again changes nothing | §8 | `edits_are_noticed`, `restoring_is_idempotent` |
 | G-F3 | The books are those of one commit, read from git: whatever the files on disk, git's index or the branch hold, the books are as abo left them, and a commit by hand that changes abo's files is kept as another branch | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |

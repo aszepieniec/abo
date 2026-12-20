@@ -112,12 +112,6 @@ fn agreement_of(f: ContractFile) -> Result<Agreement, String> {
     Ok(Agreement { parties: f.parties, status, versions })
 }
 
-/// `8.10` as `8.1`: in abo.toml and the .json files a number is written in
-/// its shortest form, so that one value is one text.
-fn short(d: &mut Decimal) {
-    *d = d.normalize();
-}
-
 /// Padded to its commodity's places, never rounded: a state that breaks
 /// I-K1 or I-A1 is written as it is, for `check` to report.
 fn amount(m: &Books, a: &Amount) -> String {
@@ -144,12 +138,7 @@ pub fn render_signed(m: &Books) -> Files {
 
 fn render_as(m: &Books, signed: bool) -> Files {
     let mut f = Files::new();
-    let mut config = m.config.clone();
-    short(&mut config.invoice.vat_rate);
-    if let Vat::Flat { rate, .. } = &mut config.vat {
-        short(rate);
-    }
-    f.insert("abo.toml".into(), format!("{LOG_MARK}{}", toml::to_string(&config).expect("a config renders")));
+    f.insert("abo.toml".into(), format!("{LOG_MARK}{}", toml::to_string(&m.config).expect("a config renders")));
 
     let mut sections = vec![];
     // A moved one says where to: hledger reads it as the account's tag.
@@ -236,18 +225,7 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files, signed: bool) -> Stri
             tags.push(("invoice", number.clone()));
             tags.extend(content.agreement.clone().map(|a| ("agreement", a)));
             tags.extend(partner.map(|p| ("partner", p)));
-            let mut content = (**content).clone();
-            for l in &mut content.lines {
-                short(&mut l.quantity);
-                short(&mut l.unit_price);
-            }
-            if let InvoiceVat::Charged { rate } = &mut content.vat {
-                short(rate);
-            }
-            if let Some(h) = &mut content.home {
-                short(&mut h.price.quantity);
-            }
-            let file = InvoiceFile { content, pdf: pdf.clone() };
+            let file = InvoiceFile { content: (**content).clone(), pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
         Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {

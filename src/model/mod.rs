@@ -14,6 +14,7 @@ pub mod answer;
 pub mod change;
 mod check;
 mod explain;
+pub mod object;
 mod ops;
 mod text;
 mod worth;
@@ -38,6 +39,8 @@ pub type EntryId = usize;
 pub type Hash = String;
 /// Segments joined by `:`, the first a class (I-A0).
 pub type Account = String;
+/// Accounts moved, each with where to.
+pub type Accounts = BTreeMap<Account, Account>;
 /// Three or more capital letters, or a currency's sign alone (I-K0).
 pub type Commodity = String;
 /// A partner's or an agreement's: a-z, 0-9 and `-` (I-T1).
@@ -77,7 +80,8 @@ pub struct Books {
 
 /// What someone said of a bill or an invoice: written under its entry,
 /// with who said it and when (MODEL.md §2.10). It moves nothing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Comment {
     /// The bill or invoice it is on.
     pub of: EntryId,
@@ -90,7 +94,8 @@ pub struct Comment {
 
 /// Who wrote a comment, and when: the author of the commit `comment`
 /// made, as git took it, and that commit's author date.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Writer {
     pub name: String,
     pub email: String,
@@ -143,7 +148,8 @@ pub const COLON: char = '\u{A789}';
 pub const COMMENT_MAX: usize = 10_000;
 
 /// Someone the company invoices or is billed by, pays or is paid by.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Partner {
     /// Their name, then their address, if given, as an invoice prints them.
     pub lines: String,
@@ -156,7 +162,8 @@ pub struct Partner {
 }
 
 /// A contract between the company and one or more partners.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Agreement {
     /// The partners party to it, as given.
     pub parties: Vec<Id>,
@@ -167,7 +174,8 @@ pub struct Agreement {
 
 /// What became of an agreement. Called Status in MODEL.md; a debt's
 /// `Status` has the name here.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgreementStatus {
     Active,
     /// Its last day.
@@ -176,7 +184,8 @@ pub enum AgreementStatus {
     Subsumed { by: Id, on: Date },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Version {
     /// When it takes effect: any day.
     pub from: Date,
@@ -201,7 +210,8 @@ pub struct Period {
 
 
 /// What a document is the document of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Of {
     /// A bill, or an entry booked by hand: a receipt, a trade's record.
     Entry(EntryId),
@@ -216,11 +226,13 @@ pub enum Of {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Amount {
+    #[serde(serialize_with = "short")]
     pub quantity: Decimal,
     pub commodity: Commodity,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Entry {
     pub date: Date,
     pub description: String,
@@ -228,10 +240,12 @@ pub struct Entry {
     /// Of its postings to what is held or owed in another commodity, by
     /// their places, the lots each took and put: not of one that put in all
     /// of itself on its day, and took none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lots: BTreeMap<usize, worth::Settled>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(into = "PostingText", try_from = "PostingText")]
 pub struct Posting {
     pub account: Account,
     pub amount: Amount,
@@ -241,9 +255,39 @@ pub struct Posting {
     pub cost: Option<Amount>,
 }
 
+/// A posting as the log writes it: its amounts as `12.5 EUR`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostingText {
+    account: Account,
+    amount: String,
+    worth: Option<String>,
+}
+
+impl From<Posting> for PostingText {
+    fn from(p: Posting) -> Self {
+        let text = |a: &Amount| format!("{} {}", a.quantity.normalize(), a.commodity);
+        PostingText { amount: text(&p.amount), worth: p.cost.as_ref().map(text), account: p.account }
+    }
+}
+
+impl TryFrom<PostingText> for Posting {
+    type Error = String;
+
+    fn try_from(t: PostingText) -> Result<Self, String> {
+        let read = |s: &str| {
+            let (q, c) = s.split_once(' ')?;
+            Some(Amount { quantity: Decimal::from_str_exact(q).ok()?, commodity: c.into() })
+        };
+        let read = |s: &String| read(s).ok_or_else(|| format!("{s} is not an amount"));
+        Ok(Posting { amount: read(&t.amount)?, cost: t.worth.as_ref().map(read).transpose()?, account: t.account })
+    }
+}
+
 /// What an entry is. Only the kinds a person writes the postings of hold
 /// them; the others' postings follow from what they hold (`Books::postings`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Kind {
     /// Booked by hand: anything that balances. Whom and what it is about,
     /// if said.
@@ -262,7 +306,8 @@ pub enum Kind {
 /// Something owed (MODEL.md §2.4). What is asked of a debt is asked of all:
 /// its side, its day, whose it is. Who wrote it decides what abo guarantees
 /// of its number and its PDF, and nothing else.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Debt {
     /// Written by abo: an invoice, and its PDF's hash (a check). Its number
     /// is counted, and its postings follow from what it says.
@@ -273,7 +318,8 @@ pub enum Debt {
 }
 
 /// Who owes a debt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Side {
     /// The company.
     ToPay,
@@ -281,7 +327,8 @@ pub enum Side {
     ToCollect,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Received {
     pub side: Side,
     pub postings: Vec<Posting>,
@@ -295,7 +342,8 @@ pub struct Received {
 }
 
 /// The credit note a reversal is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Paper {
     /// Issued by abo: what it says, and its PDF's hash (a check).
     Issued { note: String, pdf: Hash },
@@ -335,7 +383,8 @@ impl Debt {
 
 /// What an entry booked by hand may say it is about: a partner, and an
 /// agreement, each if given; with both, the partner is a party to it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Link {
     pub partner: Option<Id>,
     pub agreement: Option<Id>,
@@ -367,14 +416,29 @@ pub struct BillMore {
 
 /// What a statement says of an account in a commodity on a date: its
 /// balance (a check), and the postings it shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Statement {
+    #[serde(serialize_with = "short")]
     pub balance: Decimal,
     pub clears: BTreeSet<PostingRef>,
 }
 
+impl From<PostingRef> for (usize, usize) {
+    fn from(r: PostingRef) -> Self {
+        (r.entry, r.n)
+    }
+}
+
+impl From<(usize, usize)> for PostingRef {
+    fn from((entry, n): (usize, usize)) -> Self {
+        PostingRef { entry, n }
+    }
+}
+
 /// Posting `n` of entry `entry`, from 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "(usize, usize)", from = "(usize, usize)")]
 pub struct PostingRef {
     pub entry: EntryId,
     pub n: usize,
@@ -383,7 +447,8 @@ pub struct PostingRef {
 /// A supplier's bill as received, or an agreement's contract or amendment
 /// as signed, kept as it came. Its path follows from these and its hash
 /// (`path`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Document {
     pub date: Date,
     /// Lower-case letters, digits and dashes: the issuer, as the path says it.
@@ -432,7 +497,9 @@ pub struct Content {
 #[serde(deny_unknown_fields)]
 pub struct Line {
     pub description: String,
+    #[serde(serialize_with = "short")]
     pub quantity: Decimal,
+    #[serde(serialize_with = "short")]
     pub unit_price: Decimal,
 }
 
@@ -444,7 +511,10 @@ pub enum InvoiceVat {
     /// Registered, charging none, and why.
     Exempt { reason: String },
     /// Charged at `rate` percent.
-    Charged { rate: Decimal },
+    Charged {
+        #[serde(serialize_with = "short")]
+        rate: Decimal,
+    },
 }
 
 /// One unit of the invoice's commodity was worth `price` on `date`.
@@ -533,7 +603,11 @@ pub enum CostMethod {
 #[serde(tag = "method", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Vat {
     None,
-    Flat { rate: Decimal, account: Account },
+    Flat {
+        #[serde(serialize_with = "short")]
+        rate: Decimal,
+        account: Account,
+    },
     Effective { input: Account, output: Account },
 }
 
@@ -543,6 +617,7 @@ pub struct InvoiceCfg {
     pub receivable: Account,
     pub income: Account,
     pub terms_days: i64,
+    #[serde(serialize_with = "short")]
     pub vat_rate: Decimal,
 }
 
@@ -794,6 +869,12 @@ pub fn country(tax_id: &str) -> Option<&str> {
 
 pub fn class(a: &str) -> &str {
     a.split(':').next().unwrap_or("")
+}
+
+/// A number in its shortest form, `8.1` for `8.10`, so that one number is
+/// one text.
+pub(crate) fn short<S: serde::Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(&d.normalize())
 }
 
 /// Commercial rounding: half away from nought.

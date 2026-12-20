@@ -8,10 +8,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Part of what is held, or owed: both numbers of one sign.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lot {
     pub day: Date,
+    #[serde(serialize_with = "super::short")]
     pub quantity: Decimal,
+    #[serde(serialize_with = "super::short")]
     pub worth: Decimal,
 }
 
@@ -46,8 +49,10 @@ pub struct Given {
 
 /// A posting's worth; the lots it took, as much of each as it took; and
 /// those that are new in it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settled {
+    #[serde(serialize_with = "super::short")]
     pub worth: Decimal,
     pub took: Vec<(LotId, Lot)>,
     pub put: Vec<Lot>,
