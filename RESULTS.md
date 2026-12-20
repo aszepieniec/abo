@@ -6,9 +6,8 @@ goes.
 
 ## 1. Definitions (§1, §5.4)
 
-**An outcome** is a value that abo works out as it makes a change, by a rule
-that another abo may have otherwise: one that rounds, chooses, counts or takes
-a default. A field of the state is an *input*, a *check* or an *outcome*. An
+**An outcome** is a value that is booked or printed, and that abo works out as
+it makes a change by a rule that rounds, chooses, counts or takes a default. A field of the state is an *input*, a *check* or an *outcome*. An
 outcome is worked out once, by the abo that makes the change, and kept.
 
 A value that is neither kept nor typed is a sum, a difference or a comparison
@@ -16,8 +15,8 @@ of values that are: a balance, what is open on a debt, whether it is settled.
 
 **The state as an object.** `obj(m)` is the state `m` written as one JSON
 object. Each map of §2.1 is an object under its name, by its keys; each set,
-an object by its members, each with the value `{}`; each number a string with
-every digit it has; a field with no value is left out. No value is `null`.
+an object by its members, each with the value `{}`; each number a string in
+its shortest form, so that −3 and −3.00 are written alike; a field with no value is left out. No value is `null`.
 
 **A difference.** For objects `a` and `b`, `diff(a, b)` is the object that
 holds, for each name `k`:
@@ -101,13 +100,15 @@ The rules that give them stay as they are, and are read when a change is made
 and at no other time. The number is still the lowest that no entry of its year
 claims or has. A credit note's amounts are its invoice's, negated.
 
-Not kept, as it decides nothing booked or printed: how the files are written
-out (`render`), and at which path a document stands. The second is frozen by
-§7.5, as the paths are in git's history.
+Not kept, as neither is booked or printed: how the files are written out
+(`render`), and at which path a document stands. A path worked out otherwise
+names no file, or one of another hash, and abo says so at the next command
+(§8); an amount worked out otherwise would be said by nothing.
 
 **Invariants.** An invoice's kept total is its net and its VAT; its postings
 sum to nought, as every entry's do (I-E1); no two invoices or credit notes of
-a year have one number. No invariant works out an amount again and compares it
+a year have one number; a version kept is one its agreement has (I-T2). No
+invariant works out an amount again and compares it
 with the one kept: books are not wrong because an abo rounded otherwise.
 
 ## 4. What goes
@@ -116,7 +117,10 @@ with the one kept: books are not wrong because an abo rounded otherwise.
   (§2.9), and no guarantee needs it once the version is kept. An external
   invoice that stands again is under the version it was booked under. A new
   version may take effect on a day already invoiced: what was issued keeps its
-  version and its amounts, and the next invoice takes the new terms.
+  version and its amounts, and the next invoice takes the new terms. `abo
+  agreement amend` and the page say which standing invoices are for that day
+  or a later one, and under which version they stay: a note, no refusal, as
+  the day may be a slip.
 - **`opening.json`**, and the check that it is there: the first line holds the
   state.
 - **`parse`**, the reading of abo's own files back into the state. The opening
@@ -145,9 +149,11 @@ same whichever abo wrote it.
   under the version it was issued under.
 - **G-O8** as now, of the abo that wrote the log.
 
-How G-F6 is tested: by construction, replay takes the log's text alone, and
-its module names neither `apply` nor `command`, which the compiler checks by
-what it can see. And as a check of the whole: books made by abo are read with
+How G-F6 is kept: the rules that give the outcomes of §3 are private to the
+module that applies an operation, so that no other code can call them, replay,
+`check`, the pages and the reports among it: the compiler refuses it. What
+else wants such a value before it is booked, a preview or a form, applies the
+operation and reads the state it gives. And as a check of the whole: books made by abo are read with
 every rule that rounds or chooses set otherwise, and give the same reports,
 invoices and files. That is the experiment that found this.
 
