@@ -995,9 +995,9 @@ reasons that are not so beside the one that is (I-I1, I-A2).
 
 **Held:** figures of reports and pages against hledger, in about 150 random
 books and by hand; ids and invoice numbers of clones at once; about 2,880
-interruptions in books that are their own home, no change half made; 27 kinds
-of form sent with the home away, none processed. The sweep of interruptions in
-a clone was not finished when the round was written up.
+interruptions in books that are their own home and 2,300 in a clone, and 500 at
+random moments, no change half made; 27 kinds of form sent with the home away,
+none processed.
 
 ## Swarm round 29, on abo's commands and abo-web (bfb24f6): found 2026-12-20
 
