@@ -935,6 +935,70 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Swarm round 30, on abo's commands and abo-web (2c68926): found 2026-12-20
+
+abo-web at 63aac34. Each finding counted was made again from fresh books, and
+run on round 29's build too. 8 wrong, 5 stuck (two of them doubtful), and 5
+doubtful besides. Not mended: put to the user. Brought by the mends of round
+29: 1, 2 and 3, three of the 13. The others are older.
+
+**Said without asking the function that knows it:**
+1. Wrong: `abo give-up` says the change "was not in the books when they were
+   last read" without looking: they may hold it, and show it (`home::given_up`,
+   `run.rs`).
+2. Wrong: abo-web, the home away, answers a form that "what was typed is on
+   this page still" where the handler shows no form again: comment, revert,
+   upload, closing date, new account, commodity, price and download link.
+3. Wrong: abo-web says the home cannot be read where HEAD is on another branch
+   or a change waits: `Pulled::Apart` is several facts, read as one.
+4. Wrong (G-O12): the push offered for an empty home names HEAD, where MODEL §8
+   says `B`: from a clone that is behind, a teammate's changes are not in the
+   new home, and an invoice number is given again (`mend.rs`, `PushNew`).
+5. Stuck (G-W7): Remove is shown for every commodity and price, abo not asked.
+6. Stuck, doubtful: a write-off's list holds an account named after another
+   commodity than the debt's, which I-A3 refuses (`write_off_accounts`).
+
+**Known, and dropped on the way:**
+7. Wrong (§5.7): a bill typed again with a slip in the payable, `Payabl`, is
+   offered `abo account add Liabilities:Payabl` alone, and so booked twice: an
+   offer refused still is dropped where any other is taken (`offer::offers`).
+
+**The order of settling is not MODEL's (§2.3):**
+8. Wrong: holdings only added to, or only taken from, are settled in the order
+   typed, not by name: one entry typed in two orders gives a later sale a gain
+   of 5.00 or a loss of 10.00 (`worth.rs`, `others`).
+9. Wrong: what is new in a holding taken past nought is settled last, where
+   MODEL has that holding first. The code's way realises nothing between own
+   accounts; which of the two is right is for the user.
+
+**A form read on books gone by:**
+10. Stuck: a bill's form, shown again after a refusal, stays on the commit it
+    was first shown on: paid from an account declared or moved since, as the
+    page said to, it is refused by I-B2 for ever, for a reason not so.
+
+**What git is asked, not named whole:**
+11. Wrong: `refs/abo/sent` is deleted without the commit it is to hold: the git
+    of an abo killed, running late, deletes the record of a later change that
+    waits, which is lost without a word.
+12. Stuck: an empty home whose HEAD names another branch than the clone's:
+    the push offered is refused by the home, and offered again.
+13. Stuck, doubtful: a remote with two push addresses: git refuses the
+    `set-url --push` offered.
+
+**Doubtful:** a git that records `refs/abo/sent` late, after abo was killed:
+the change given again meanwhile is booked twice (§10 lists a like limit). A
+home that hangs during a push: no signal but SIGKILL ends abo, which says
+nothing, and other commands there wait with it. abo-web drops a SIGTERM that
+comes during a change, and runs on. The Backups page makes a download link
+where the books are only looked at. An undeclared commodity is refused with two
+reasons that are not so beside the one that is (I-I1, I-A2).
+
+**Held:** figures of reports and pages against hledger, in about 150 random
+books and by hand; ids and invoice numbers of clones at once; about 2,880
+interruptions in books that are their own home, no change half made; 27 kinds
+of form sent with the home away, none processed. The sweep of interruptions in
+a clone was not finished when the round was written up.
+
 ## Swarm round 29, on abo's commands and abo-web (bfb24f6): found 2026-12-20
 
 abo-web at d3e3054. Each finding counted was made again from fresh books.
