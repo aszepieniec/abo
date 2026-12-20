@@ -56,6 +56,8 @@ pub enum Subject {
     Written(Vec<String>),
     /// A document not filed, or filed as another entry's.
     Unfiled,
+    /// A bill's posting of what is owed, which it lacks.
+    Owing,
     /// An id no bill or invoice has.
     NoDebt,
     /// An account entries post to, which is why it stays.
@@ -156,67 +158,108 @@ impl std::fmt::Display for Violation {
     }
 }
 
-/// What a rule says, in a few words, for whoever reads its code: MODEL.md
-/// says it in full, under the code.
-pub fn rule(code: &str) -> &'static str {
-    match code {
-        "OP" => "the change cannot be made as asked",
-        "I-A0" => "an account's name is well formed",
-        "I-A1" => "what is named is declared",
-        "I-A2" => "postings go only to accounts with none under them but their accounts in commodities",
-        "I-A3" => "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone",
-        "I-A4" => "an account moved names where it went: another account of its class, declared, taking postings, not moved itself",
-        "I-K0" => "a commodity's name and places",
-        "I-K1" => "no more than 8 places after the point",
-        "I-K2" => "a price is above nought, in another commodity",
-        "I-K3" => "amounts below a million millions",
-        "I-D1" => "dates in the years 1 to 9999",
-        "I-E0" => "a description, one hledger reads as written",
-        "I-E1" => "an entry balances",
-        "I-E5" => "what is held is of one sign, and worth nothing once it is nought",
-        "I-E2" => "what something cost is in another commodity than it, and of the same sign",
-        "I-E3" => "an entry refers only to entries before it, a payment to an earlier bill or invoice",
-        "I-E4" => "an invoice's income and VAT are in the company's currency",
-        "I-B1" => "a document is filed once, under a name of its own",
-        "I-B2" => "a bill credits one liability account",
-        "I-B3" => "a supplier's number and due date",
-        "I-I1" => "an invoice has what it needs",
-        "I-I2" => "invoices are numbered in the order of their dates",
-        "I-I5" => "an external invoice debits the receivable alone",
-        "I-I6" => "an external invoice's number is one of its own, as written",
-        "I-I7" => "no number of a year is taken twice",
-        "I-P1" => "a payment pays one debt that stands",
-        "I-P2" => "no debt is paid more than it owes",
-        "I-P3" => "the accounts that bills and invoices owe on take only bills, invoices and their payments",
-        "I-R1" => "an entry is reversed once at most, an invoice abo issued by a credit note",
-        "I-R3" => "nothing is reversed while an entry names it",
-        "I-S2" => "a statement clears postings that are there to clear",
-        "I-S3" => "a statement's closing balance is the sum of every posting it and the account's earlier statements clear",
-        "I-C1" => "the company's configuration is well formed",
-        "I-C2" => "a payment option has what its kind needs",
-        "I-C3" => "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought",
-        "I-T1" => "a partner's or an agreement's id is well formed",
-        "I-T2" => "what names a partner or an agreement names one there is",
-        "I-T3" => "an agreement has its parties and versions",
-        "I-T4" => "an invoice under an agreement goes to its party",
-        "I-T5" => "agreements subsume no loop",
-        "I-N1" => "a comment is on a bill or an invoice, issued by abo or not",
-        "N1" => "nothing is dated after today",
-        "N2" => "a closed period stays as it is",
-        "N3" => "VAT is posted only as the VAT method allows",
-        "N4" => "money moves through a money account; a write-off through income or expenses",
-        "N6" => "a closed period stays closed",
-        "N7" => "nothing is booked on or before an account's statement",
-        "N8" => "a bill is booked once",
-        "N9" => "nothing a statement shows is reverted",
-        "N11" => "an agreement not active stays as it is",
-        "N12" => "an account holds one commodity at a time",
-        "N13" => "a new account's name is written one way",
-        "N14" => "income, expenses and equity in another commodity have a price by their day",
-        "N15" => "nothing new is booked to an account moved",
-        "N16" => "a debt takes no exchange gain or loss",
-        _ => "a rule of the books",
+/// Every rule (MODEL.md §4): its code; what it says, in a few words, for
+/// whoever reads the code; and the rules it needs, which it presumes to hold.
+/// Each comes after those it needs, or this does not compile: so no rule
+/// needs itself through others, and of the rules a change breaks, the first
+/// here is always judged. Every rule needs I-D1 and I-K3, which `broken`
+/// judges before any other.
+const RULES: &[(&str, &str, &[&str])] = &[
+    ("OP", "the change cannot be made as asked", &[]),
+    ("I-D1", "dates in the years 1 to 9999", &[]),
+    ("I-K3", "amounts below a million millions", &[]),
+    ("I-A1", "what is named is declared", &[]),
+    ("I-A0", "an account's name is well formed", &["I-A1"]),
+    ("I-A3", "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone", &[]),
+    ("I-A2", "postings go only to accounts with none under them but their accounts in commodities", &["I-A3"]),
+    ("I-A4", "an account moved names where it went: another account of its class, declared, taking postings, not moved itself", &[]),
+    ("I-K0", "a commodity's name and places", &[]),
+    ("I-K1", "no more than 8 places after the point", &["I-A1"]),
+    ("I-K2", "a price is above nought, in another commodity", &[]),
+    ("I-T2", "what names a partner or an agreement names one there is", &[]),
+    ("I-I1", "an invoice has what it needs", &["I-T2"]),
+    ("I-E0", "a description, one hledger reads as written", &["I-I1"]),
+    ("I-E1", "an entry balances", &["I-I1"]),
+    ("I-E5", "what is held is of one sign, and worth nothing once it is nought", &[]),
+    ("N4", "money moves through a money account; a write-off through income or expenses", &[]),
+    ("I-P1", "a payment pays one debt that stands", &["N4"]),
+    ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
+    ("N2", "a closed period stays as it is", &[]),
+    ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
+    ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
+    ("I-B1", "a document is filed once, under a name of its own", &[]),
+    ("I-B2", "a bill credits one liability account", &["I-A0", "I-A1", "I-A2", "I-E1"]),
+    ("I-B3", "a supplier's number and due date", &[]),
+    ("I-I2", "invoices are numbered in the order of their dates", &["N2", "I-E3"]),
+    ("N16", "a debt takes no exchange gain or loss", &[]),
+    ("I-I5", "an external invoice debits the receivable alone", &["N16"]),
+    ("I-I6", "an external invoice's number is one of its own, as written", &[]),
+    ("I-I7", "no number of a year is taken twice", &[]),
+    ("I-P2", "no debt is paid more than it owes", &["I-I1"]),
+    ("I-P3", "the accounts that bills and invoices owe on take only bills, invoices and their payments", &["I-A1", "I-B2", "N4", "N16"]),
+    ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
+    ("I-R3", "nothing is reversed while an entry names it", &[]),
+    ("I-S2", "a statement clears postings that are there to clear", &[]),
+    ("I-S3", "a statement's closing balance is the sum of every posting it and the account's earlier statements clear", &[]),
+    ("I-C1", "the company's configuration is well formed", &[]),
+    ("I-C2", "a payment option has what its kind needs", &[]),
+    ("I-C3", "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought", &[]),
+    ("I-T1", "a partner's or an agreement's id is well formed", &[]),
+    ("I-T3", "an agreement has its parties and versions", &[]),
+    ("I-T4", "an invoice under an agreement goes to its party", &[]),
+    ("I-T5", "agreements subsume no loop", &[]),
+    ("I-N1", "a comment is on a bill or an invoice, issued by abo or not", &[]),
+    ("N1", "nothing is dated after today", &[]),
+    ("N3", "VAT is posted only as the VAT method allows", &[]),
+    ("N6", "a closed period stays closed", &[]),
+    ("N9", "nothing a statement shows is reverted", &[]),
+    ("N7", "nothing is booked on or before an account's statement", &["N9"]),
+    ("N8", "a bill is booked once", &[]),
+    ("N11", "an agreement not active stays as it is", &[]),
+    ("N12", "an account holds one commodity at a time", &["I-A1", "I-A3", "I-E4"]),
+    ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
+    ("N15", "nothing new is booked to an account moved", &[]),
+];
+
+/// The place of `code` in `RULES`, before `end`; `end` where it is not there.
+const fn place(code: &str, end: usize) -> usize {
+    let mut i = 0;
+    while i < end {
+        let (a, b) = (RULES[i].0.as_bytes(), code.as_bytes());
+        let mut j = 0;
+        while a.len() == b.len() && j < a.len() && a[j] == b[j] {
+            j += 1;
+        }
+        if a.len() == b.len() && j == a.len() {
+            return i;
+        }
+        i += 1;
     }
+    end
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < RULES.len() {
+        assert!(place(RULES[i].0, i) == i, "a rule is there once");
+        let mut j = 0;
+        while j < RULES[i].2.len() {
+            assert!(place(RULES[i].2[j], i) < i, "a rule comes after each it needs");
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// What a rule says, in a few words: MODEL.md says it in full, under the code.
+pub fn rule(code: &str) -> &'static str {
+    RULES.get(place(code, RULES.len())).map_or("a rule of the books", |r| r.1)
+}
+
+/// Whether the rule `code` is judged of a change that breaks `broken`: where
+/// none it needs is among them (MODEL.md §5.7).
+pub(super) fn judged(code: &str, broken: &[&str]) -> bool {
+    RULES.get(place(code, RULES.len())).is_none_or(|r| !r.2.iter().any(|n| broken.contains(n)))
 }
 
 /// One line, nothing hidden.
@@ -272,7 +315,7 @@ fn hledger_reads(field: &str, s: &str) -> bool {
 /// no part begun by a small letter, so that one account is written one way.
 /// Or a currency's sign alone, `€`: a commodity's, which names the account
 /// that holds it beside another's, `Assets:Bank:€`.
-/// Read and written alike (I-A0, N13).
+/// Read and written alike (I-A0).
 pub fn segment_ok(s: &str) -> bool {
     let mut c = s.chars();
     let sign = s.chars().count() == 1 && commodity_ok(s);
@@ -859,6 +902,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     }
 
     // 3.5 Payments.
+    let reversed_after = |id: EntryId, of: EntryId| m.reversed_by(of, &standing).is_some_and(|r| r > id);
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         let Kind::Payment { of, .. } = e.kind else { continue };
@@ -871,6 +915,9 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
                     no!("I-P1", Fault::TakesNothing(id, of));
                 }
             }
+            // Of the payment and what reversed the debt, the later is at
+            // fault: that one by I-R3.
+            _ if reversed_after(id, of) => {}
             _ => no!("I-P1", Fault::PaysNone(id, of)),
         }
     }
@@ -933,7 +980,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     }
     let mut named: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
     for (i, e) in m.entries.iter().enumerate() {
-        if let Some(of) = e.kind.names().filter(|of| standing[i + 1] && standing.get(*of) == Some(&false) && e.kind.reverses() != Some(*of)) {
+        if let Some(of) = e.kind.names().filter(|of| standing[i + 1] && standing.get(*of) == Some(&false) && e.kind.reverses() != Some(*of) && (!matches!(e.kind, Kind::Payment { .. }) || reversed_after(i + 1, *of))) {
             named.entry(of).or_default().push(i + 1);
         }
     }

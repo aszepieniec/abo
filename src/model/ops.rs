@@ -419,6 +419,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
         }
         Op::Credit { invoice, date, note, pdf } => {
             let of = about(invoice)?;
+            if m.entry(invoice).is_none_or(|e| e.kind.issued().is_none()) {
+                return Err(No::from(format!("{} is not an invoice", name(m, invoice))));
+            }
             // Each posting where the credit note books it (§2.4): an
             // account's account in a commodity, declared with it.
             let postings: Vec<Posting> = m.postings(invoice).iter().map(Posting::negated).map(|p| Posting { account: credited_to(m, &p, date), ..p }).collect();
@@ -573,6 +576,12 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if !n.accounts.remove(&a) {
                 return Err(No::from(format!("{} is not declared", shown(&a))));
             }
+            // In use, its removal is undefined (MODEL.md §5).
+            let by = explain::uses_account(m, &a);
+            if !by.is_empty() {
+                let posted = m.all_postings().iter().any(|(_, _, p)| p.account == a);
+                return Err(No { what: format!("{a} cannot be removed: {}", explain::and(&by)), of: if posted { Subject::InUse(a) } else { Subject::None } });
+            }
             // Gone, it is moved nowhere; one moved to it keeps it (I-A4).
             n.moved.remove(&a);
         }
@@ -583,7 +592,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
             // Declared by hand or not: the mark naming it would end at the comma.
             if to.contains(',') {
-                return Err(No::from(format!("{to} holds a comma, where the mark that names where {from} went would end (N13): move it to a name without one")));
+                return Err(No::from(format!("{to} holds a comma, where the mark that names where {from} went would end (I-A0): move it to a name without one")));
             }
             if let Some(why) = held_itself(m, &to) {
                 return Err(No::from(why));
@@ -727,6 +736,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
         }
         Op::CommodityRemove(c) => {
             n.commodities.remove(&c).ok_or(format!("{} is not declared", shown(&c)))?;
+            let by = explain::uses_commodity(m, &c);
+            if !by.is_empty() {
+                return Err(No::from(format!("{c} cannot be removed: {}", explain::and(&by))));
+            }
         }
         Op::PriceAdd { of, date, price } => {
             if n.prices.insert((of.clone(), date), price).is_some() {
@@ -1548,15 +1561,6 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             }
         }
     }
-    // A new account is written one way (check::segment_ok), whatever
-    // declares it: account add or move, a payment option.
-    for a in n.accounts.difference(&m.accounts) {
-        if !super::check::account_canonical(a) {
-            // Shown, its hidden characters `?`: a name typed may hold a
-            // terminal's escape, which a refusal does not print.
-            no!("N13", "{}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", super::explain::shown(a), super::explain::shown(&super::check::canonical_account(a)));
-        }
-    }
     // The account for a posting's commodity, which takes it where its own
     // does not; a reversal moves what its entry moved, where it did.
     let apart = |p: &Posting| match op {
@@ -1565,23 +1569,9 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         _ => Subject::Instead(p.account.clone(), format!("{}:{}", p.account, p.amount.commodity)),
     };
     // An account holds one commodity at a time, that of its latest
-    // posting: emptied, it may take another. One named after a commodity,
-    // under another, holds that one alone.
+    // posting: emptied, it may take another.
     if added.is_some() {
         for p in n.postings(n.entries.len()) {
-            if let Some((parent, named)) = p.account.rsplit_once(':').filter(|(_, c)| m.commodities.contains_key(*c) || *c == m.config.company.currency) {
-                if *named != p.amount.commodity && n.accounts.contains(parent) {
-                    let c = &p.amount.commodity;
-                    // Its parent where that takes postings in other commodities; else one apart.
-                    let to = if n.base_of(&p.account) == parent { parent } else { "an account of its own" };
-                    v.push(Violation {
-                        code: "N12",
-                        what: format!("{} is named after {named}, and this posts {} {c} to it; an account named after a commodity holds that one alone: post {c} to {to}", p.account, p.amount.quantity.abs()),
-                        of: if to == parent { Subject::Instead(p.account.clone(), to.to_string()) } else { Subject::Account(p.account.clone()) },
-                    });
-                    continue;
-                }
-            }
             let mut held: BTreeMap<Commodity, Decimal> = BTreeMap::new();
             // Of the entries on or before its day: what it held then.
             let on = added.map(|e| e.date);
@@ -1671,8 +1661,6 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                 }),
                 of: Subject::Shown { account: m.base_of(a).to_string(), commodity: c.clone(), paid: matches!(m.entries[*entry - 1].kind, Kind::Payment { .. }) },
             });
-            // Whatever its date, it is refused: no advice to date it later.
-            v.retain(|x| x.code != "N7");
         }
     }
     // The same bill twice. Under the same number of the supplier's, owing

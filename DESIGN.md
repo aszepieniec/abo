@@ -27,8 +27,8 @@ M6 built: each company installs as an app; not yet tried on a real phone
 |---|---|---|
 | Language | Rust | Stated requirement. |
 | Storage | The git repository itself. No database. | Audit trail, versioning, undo, backup and sync become `git log`, reverting a commit, `git push`. Approve = commit. |
-| Journal format | hledger | Follows from the reports decision below. |
-| Reports | Minimal Rust parser for writing and validating; **hledger computes everything**. | Multi-commodity, elided amounts, price directives and period expressions are where a hand-rolled money parser goes quietly wrong. hledger is already installed (GPL-3+, shelled out, no licence obligation — see §9). |
+| Journal format | hledger | Plain text any hledger reads, with or without abo. |
+| Reports | abo's own sums, of the state (`figures`). hledger reads the files abo writes, and **a test compares every figure with hledger's**. Periods, and `abo balance` and `abo register`, are hledger's. | A figure given by two programs can differ, and no rule says which is right. abo settles what each posting is worth as it books it (MODEL.md §2.3), so a report is a sum; hledger, which shares no code with abo, checks the sum from outside. hledger is shelled out (GPL-3+, no licence obligation — see §9). |
 | Invoice PDF | typst template, `typst compile` shelled out | One page, fixed grid. Layout lives in a `.typ` template, not in Rust. Compiler is Apache-2.0, offline, no account. |
 | Git access | `git` started for whatever changes the books, fetches or pushes; what is only read, read by `gix` in abo's own process (`src/gixed.rs`), and by `git` wherever `gix` might read otherwise | Nearly all the time of the tests that run abo's commands went to starting `git`, most of it to be asked something. Built with `--no-default-features`, abo asks `git` everything; with `--features gix-check`, both, and stops where they differ. |
 | Web UI | axum + maud, server-rendered, one hand-written stylesheet | No SPA, no npm, no build step, no WASM. HTML escaping comes from maud. One hand-written stylesheet, not a framework — see §7. |
@@ -134,10 +134,11 @@ src/input.rs      what a person types, read: dates, amounts, postings, entries b
 src/views.rs      what the books show, as data: invoice rows, reconciling, money
 src/questions.rs  init's and a payment option's questions, for the terminal and the form
 src/repo.rs       finding the books, git, the lock, slugs
-src/statement.rs  P&L and balance sheet, from hledger
+src/figures.rs    every figure shown, from the state
+src/statement.rs  P&L and balance sheet, laid out from figures
 src/invoice.rs    issuing an invoice or credit note, and its PDF's data
 src/pdf.rs        typst: a template and its data made a PDF
-src/report.rs     hledger passthrough (-O json / -O csv)
+src/report.rs     `abo balance` and `abo register`: hledger's answers
 src/model/tests.rs, src/cli_tests.rs   the properties, and with `testkit` the
                   plans and replays abo-web's tests are built from
 ```
@@ -285,8 +286,8 @@ options.
 
 Amounts are never converted between commodities. A bill in one currency against
 books in another is booked as stated and the model is told to say so. Valuing a
-report in a single commodity is `hledger -X`, at the point of reporting, where
-the rate is a reporting choice rather than a fact about the transaction.
+report in a single commodity is done at the point of reporting, where the rate
+is a reporting choice rather than a fact about the transaction.
 
 ### Reconciliation
 
@@ -336,13 +337,13 @@ ordereddates`. That applies to every write, not just this one.
 ### Reports
 
 `abo pl` and `abo bs`, each with `--json` and `--pdf <file>`, and each a
-page under `/report/`. Everything is computed by `hledger balance` over a query,
-read back through the one JSON shape `statement.rs` parses — mantissa
-and scale, never the `floatingPoint` field beside them. A P&L is `balance
-income` and `balance expenses` over a period; a balance sheet is the same three
-queries with `-H` and an end date. There is no second report engine.
+page under `/report/`. Each is the accounts' lines of `figures::valued`: for a
+P&L, of the postings in a period; for a balance sheet, of those up to its day.
+What is held or owed is at the latest price by then, the rest at what it was
+worth as booked. `the_figures_are_hledgers` compares the lines with `hledger
+balance`, plain, with `-B` and with `-X`, over generated books.
 
-Two things are decided here rather than by hledger:
+Two things are decided in the layout:
 
 - **Which side is turned over.** Income, liabilities and equity carry credit
   balances. A reader wants both columns positive, so those sections are negated
@@ -1060,7 +1061,7 @@ Each with the trigger for revisiting.
 | An icon font or an icon package | You need more than about twenty icons. |
 | JSON API | A native phone client is chosen (§7). |
 | Dated / versioned VAT config | The company switches methods and an old period must be reproduced. |
-| Currency conversion | Never at booking time. For reporting, `hledger -X`. |
+| Currency conversion | Never at booking time. In a report, at the latest price. |
 | QR or structured payment codes on invoices | A customer asks for one. It is a template change plus a QR crate, not an abo change. |
 | Statutory rates in code | Never. They are `[invoice] vat_rate` and `--vat-rate`. |
 | Auth in the application | Never: the gateway's (§8). |

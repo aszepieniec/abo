@@ -133,7 +133,7 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
         }
         // A sign, as hledger reads it, is a commodity of its own.
         ("I-A1", Subject::Commodity(c)) => [input::sign_code(c).map(String::from), Some(c.to_uppercase())].into_iter().flatten().filter(|to| to != c).filter_map(|to| instead(c, &to)).collect(),
-        ("N12" | "N15", Subject::Instead(of, to)) => instead(of, to).into_iter().collect(),
+        ("I-A3" | "N12" | "N15", Subject::Instead(of, to)) => instead(of, to).into_iter().collect(),
         // Its latest statement goes: that one, and each after it, in turn.
         ("N7", Subject::In(account, commodity)) | ("N9", Subject::Shown { account, commodity, .. }) => {
             vec![first(Op::Unrecord { account: account.clone(), commodity: commodity.clone() })]
@@ -167,7 +167,7 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
             words.insert(end, "--again".into());
             vec![with(words)]
         },
-        ("I-B2", _) => m.payable().or_else(|| m.payable_usual()).map(|a| with([&last[..], &[a]].concat())).into_iter().collect(),
+        (_, Subject::Owing) => m.payable().map(|a| with([&last[..], &[a]].concat())).into_iter().collect(),
         _ => vec![],
     }
 }
@@ -242,7 +242,7 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
     for x in v {
         let w = match (x.code, &x.of) {
             ("I-A1", Subject::Commodity(c)) if input::sign_code(c).is_none() && c.to_uppercase() == *c => Wanted::Places(c.clone()),
-            ("I-A1", Subject::InUse(a)) => Wanted::Entries(a.clone()),
+            ("OP", Subject::InUse(a)) => Wanted::Entries(a.clone()),
             ("I-E4", Subject::Commodity(c)) => Wanted::Price(c.clone()),
             ("N14", Subject::PriceBy(c, d)) => Wanted::PriceBy(c.clone(), *d),
             ("I-I1", Subject::Field("customer")) => Wanted::Customer,
@@ -254,7 +254,7 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
             ("OP", Subject::Unfiled) => Wanted::Document,
             ("OP", Subject::NoDebt) => Wanted::Debt,
             ("I-P3", _) => Wanted::AsADebt,
-            ("I-B2", _) => Wanted::Owed,
+            (_, Subject::Owing) | ("I-B2", _) => Wanted::Owed,
             ("N12", Subject::Field("cost")) => Wanted::NoCost,
             ("N12", Subject::Account(_)) => Wanted::Opposite,
             ("N8", Subject::Entry(id)) => Wanted::OtherNumber(*id),

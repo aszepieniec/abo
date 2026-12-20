@@ -4,8 +4,8 @@ abo keeps the books of one small company in a git repository: an hledger
 journal, the company's configuration (`abo.toml`), and the documents filed
 with each entry. Every change to the books is one `abo` command, committed by
 abo, and the log records it as that command; the commands of the log, run
-again in an empty directory, make the same books. hledger computes every
-figure in a report.
+again in an empty directory, make the same books. hledger reads the journal as
+it stands, and abo's tests compare every figure of a report with hledger's.
 
 ![abo opening new books, booking two entries, and showing the profit and loss and the log](docs/demo.gif)
 

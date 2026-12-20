@@ -16,21 +16,95 @@ pub fn total<'a>(bags: impl IntoIterator<Item = &'a Bag>) -> Bag {
     all
 }
 
-/// Money in a bag per commodity, from the model's balances.
+/// What an account's postings come to, by commodity, and what each was worth
+/// as it was booked (MODEL.md §2.3), in the company's currency.
+#[derive(Debug, Default, Clone)]
+pub struct Sum {
+    pub own: Bag,
+    pub worth: Bag,
+}
+
+/// Each account's postings dated `from` through `to`, summed; an end not
+/// given is open. An account with none is not there.
+pub fn sums(b: &Model, from: Option<Date>, to: Option<Date>) -> BTreeMap<String, Sum> {
+    let mut out = BTreeMap::<String, Sum>::new();
+    for (_, date, p) in b.all_postings() {
+        if from.is_some_and(|f| date < f) || to.is_some_and(|t| date > t) {
+            continue;
+        }
+        let s = out.entry(p.account).or_default();
+        let worth = p.cost.unwrap_or_else(|| p.amount.clone());
+        *s.worth.entry(worth.commodity).or_default() += worth.quantity;
+        *s.own.entry(p.amount.commodity).or_default() += p.amount.quantity;
+    }
+    out
+}
+
+/// Every account posted to and what it holds, at nought too once it has come
+/// back to it. In its own commodity (N12): an account in CHF bought at a cost
+/// in EUR, and spent from without one, holds CHF alone.
 pub fn bags(b: &Model) -> Vec<(String, Bag)> {
-    let mut out: BTreeMap<String, Bag> = BTreeMap::new();
-    // Every account posted to, at nought too once it has come back to it.
-    // In its own commodity (N12): an account in CHF bought at a cost in
-    // EUR, and spent from without one, holds CHF alone.
-    for (_, _, p) in b.all_postings() {
-        let a = p.amount.clone();
-        *out.entry(p.account.clone()).or_default().entry(a.commodity).or_insert(Decimal::ZERO) += a.quantity;
+    let own = |Sum { mut own, .. }: Sum| {
+        let any = own.values().any(|q| !q.is_zero());
+        own.retain(|_, q| !q.is_zero() || !any);
+        own
+    };
+    sums(b, None, None).into_iter().map(|(a, s)| (a, own(s))).collect()
+}
+
+/// An account in a report: what it comes to in its own commodity, and its
+/// `value` in the company's currency (`value`).
+#[derive(Debug, Clone)]
+pub struct Valued {
+    pub account: String,
+    pub own: Bag,
+    pub value: Bag,
+}
+
+/// What a report says `account` comes to in `home`: what is held or owed, an
+/// asset or a liability, at the latest price, where each commodity in it has
+/// one; the rest at what it was worth as booked (MODEL.md §5.2).
+pub fn value(home: &str, account: &str, worth: Bag, at_price: Option<Bag>) -> Bag {
+    let held = ["Assets", "Liabilities"].contains(&model::class(account));
+    at_price.filter(|v| held && v.iter().all(|(c, q)| c == home || q.is_zero())).unwrap_or(worth)
+}
+
+/// Each account's line of a report of the days `from` through `to`, those at
+/// nought and worth nothing left out, prices as they were on the last of
+/// them; and what is not realised, by the commodity held or owed: its value
+/// less its worth.
+pub fn valued(b: &Model, from: Option<Date>, to: Option<Date>) -> (Vec<Valued>, Bag) {
+    let home = &b.config.company.currency;
+    let in_home = |b: &Bag| b.get(home).copied().unwrap_or_default();
+    let nought = |b: &Bag| b.values().all(|q| q.is_zero());
+    let mut rates: BTreeMap<String, Option<Decimal>> = BTreeMap::new();
+    let (mut lines, mut open) = (vec![], Bag::new());
+    for (account, Sum { own, worth }) in sums(b, from, to) {
+        let mut at_price = Bag::new();
+        for (c, q) in own.iter().filter(|(_, q)| !q.is_zero()) {
+            let (c, q) = match rates.entry(c.clone()).or_insert_with(|| b.rate(c, to.unwrap_or(Date::MAX))) {
+                Some(r) => (home, *q * *r),
+                None => (c, *q),
+            };
+            *at_price.entry(c.clone()).or_default() += q;
+        }
+        let was = in_home(&worth);
+        let value = value(home, &account, worth, Some(at_price));
+        // An account holds one commodity at a time (N12).
+        // ponytail: one holding several is under all their codes; a price for each would part them
+        let of: Vec<&str> = own.iter().filter(|(c, q)| *c != home && !q.is_zero()).map(|(c, _)| c.as_str()).collect();
+        if !of.is_empty() {
+            // Nought for one at its worth.
+            let gained = in_home(&value) - was;
+            if !gained.is_zero() {
+                *open.entry(of.join(", ")).or_default() += gained;
+            }
+        }
+        if !nought(&own) || !nought(&value) {
+            lines.push(Valued { account, own, value });
+        }
     }
-    for bag in out.values_mut() {
-        let any = bag.values().any(|q| !q.is_zero());
-        bag.retain(|_, q| !q.is_zero() || !any);
-    }
-    out.into_iter().collect()
+    (lines, open)
 }
 
 /// The money accounts, as the model has them (N4): every asset, bar the

@@ -1318,7 +1318,7 @@ fn refusals_speak_of_the_books_before(#[strategy(plan())] plan: Vec<Step>) {
             }
             // What was given, as given and as printed, its hidden characters `?`;
             // an account's name too as it should be written, each part begun
-            // by a capital, spaces and `;` taken out (N13), as given and as
+            // by a capital, spaces and `;` taken out (I-A0), as given and as
             // printed; a supplier's number as it should be written, without
             // its commas, spaces and hidden characters (I-B3). A dotted key
             // is quoted a segment at a time too, and a key or its value without
@@ -1981,7 +1981,7 @@ fn payments_are_reverted_first(#[strategy(plan())] plan: Vec<Step>, debt: Index)
             Ok(n) => n,
             // What it took off the debt put back where a debt in another
             // commodity is open now: that waits (N12).
-            Err(v) if v.iter().all(|v| v.code == "N12") => return Ok(()),
+            Err(v) if v.iter().all(|v| v.code == "N12" || v.code == "I-A3") => return Ok(()),
             Err(v) => return Err(TestCaseError::fail(format!("reverting payment {p}: {v:?}"))),
         };
     }
@@ -2032,7 +2032,7 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
     // A bill in euros waits while one in another commodity is open (N12);
     // none goes to an account the plan moved (N15).
     let n = match apply(&n, &bill(&h), today) {
-        Err(v) if v.iter().all(|v| v.code == "N12" || v.code == "N15") => return Ok(()),
+        Err(v) if v.iter().all(|v| ["N12", "I-A3", "N15"].contains(&v.code)) => return Ok(()),
         r => r.map_err(fail("booking"))?,
     };
     let first = n.entries.len();
@@ -3040,7 +3040,7 @@ fn an_account_misnamed() {
     // A space too, so that a posting's first space ends the name.
     for (typed, fixed) in [("Assets:bank", "Assets:Bank"), ("assets:Petty cash", "Assets:PettyCash"), ("Expenses:Travel:taxi", "Expenses:Travel:Taxi"), ("Expenses:2026 Travel", "Expenses:2026Travel"), ("Assets:Hi;there", "Assets:HiThere")] {
         let v = apply(&m, &Op::AccountAdd(typed.into()), day("2026-02-01")).unwrap_err();
-        assert!(v.iter().any(|v| v.code == "N13" && v.what.ends_with(&format!("then letters, digits and dashes: {fixed}"))), "{typed}: {v:?}");
+        assert!(v.iter().any(|v| v.code == "I-A0" && v.what.ends_with(&format!("then letters, digits and dashes: {fixed}"))), "{typed}: {v:?}");
     }
     assert!(apply(&m, &Op::AccountAdd("Expenses:2026Travel".into()), day("2026-02-01")).is_ok());
     // In the books, read as written: one rule (I-A0).
@@ -3077,7 +3077,7 @@ fn an_account_holds_one_commodity_at_a_time() {
     let named = apply(&n, &Op::Post { date, description: "Named".into(), postings: vec![p("Assets:Dollars:EUR", 500, "EUR"), p("Equity:Opening", -500, "EUR")], link: Link::default(), document: None }, today).unwrap();
     assert_eq!(named.postings(named.entries.len())[0].account, "Assets:Dollars:EUR");
     let v = apply(&mixed, &Op::Post { date, description: "Wrong".into(), postings: vec![p("Assets:Dollars:EUR", 500, "USD"), p("Equity:Opening", -500, "USD")], link: Link::default(), document: None }, today).unwrap_err();
-    assert!(v.iter().any(|v| v.code == "N12" && v.what.starts_with("Assets:Dollars:EUR is named after EUR")), "{v:?}");
+    assert!(v.iter().any(|v| v.code == "I-A3" && v.what.starts_with("Assets:Dollars:EUR is named after EUR")), "{v:?}");
     // Two commodities to one account empty before, in one entry: the second to its own.
     let mut fresh_two = m.clone();
     fresh_two.accounts.insert("Assets:Wise".into());

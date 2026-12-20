@@ -1,10 +1,10 @@
 //! What is wrong, in words. `check` finds what breaks a rule, as data;
 //! `said` writes each out, the one place that does: of books read, as they
 //! are; of a change refused, of what it was given and of the books before
-//! it, naming no entry that is not there yet. `explain` leaves out what only
-//! follows from another fault it says.
+//! it, naming no entry that is not there yet. Of a change, `explain` says the
+//! rules judged of it, those that need none of the others it breaks.
 
-use super::check::{commodity_ok, hash_ok, other_space, Broken, Fault, Subject, Violation, Whose};
+use super::check::{commodity_ok, hash_ok, judged, other_space, Broken, Fault, Subject, Violation, Whose};
 use super::ops::Op;
 use super::*;
 use super::answer::hidden;
@@ -72,7 +72,7 @@ fn called(m: &Books, id: EntryId) -> &'static str {
 }
 
 /// What uses an account, as a sentence's end: why it cannot be removed.
-fn uses_account(m: &Books, a: &str) -> Vec<String> {
+pub(super) fn uses_account(m: &Books, a: &str) -> Vec<String> {
     let mut v = vec![];
     if m.all_postings().iter().any(|(_, _, p)| p.account == a) {
         v.push("entries post to it".to_string());
@@ -99,7 +99,7 @@ fn uses_account(m: &Books, a: &str) -> Vec<String> {
     v
 }
 
-fn uses_commodity(m: &Books, c: &str) -> Vec<String> {
+pub(super) fn uses_commodity(m: &Books, c: &str) -> Vec<String> {
     let mut v = vec![];
     if m.all_postings().iter().any(|(_, _, p)| p.amount.commodity == c || p.cost.as_ref().is_some_and(|x| x.commodity == c)) {
         v.push("entries post amounts in it".to_string());
@@ -130,12 +130,9 @@ pub(super) fn account_problem(a: &str) -> String {
     let first = a.split(':').next().unwrap_or_default();
     if a.is_empty() {
         "an account needs a name".into()
-    } else if let Some(c) = a.chars().find(|c| hidden(*c)) {
-        format!("an account's name cannot hold U+{:04X}, a hidden character", c as u32)
-    } else if a.split(':').any(str::is_empty) {
-        format!("{a} has an empty segment, at an end or between two colons")
     } else if !super::check::account_canonical(a) {
-        format!("{a}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", super::check::canonical_account(a))
+        // Its hidden characters shown `?`: a name typed may hold a terminal's escape.
+        format!("{}: each part of an account's name is a capital letter or a digit, then letters, digits and dashes: {}", shown(a), shown(&super::check::canonical_account(a)))
     } else if let Some(c) = CLASSES.iter().find(|c| c.eq_ignore_ascii_case(first)) {
         format!("{a} begins with {first}; the class is written {c}")
     } else {
@@ -252,72 +249,14 @@ pub(super) fn meant(m: &Books, op: &Op) -> Subject {
 /// The faults `op` would bring to the books `m`, which it would make `n`,
 /// and the conditions on a change it fails, said of it.
 pub(super) fn explain(m: &Books, op: &Op, n: &Books, new: Vec<Broken>, conditions: Vec<Violation>) -> Vec<Violation> {
-    let mut codes: Vec<&'static str> = vec![];
+    let mut broken: Vec<&'static str> = vec![];
     for code in new.iter().map(|b| b.code).chain(conditions.iter().map(|x| x.code)) {
-        if !codes.contains(&code) {
-            codes.push(code);
+        if !broken.contains(&code) {
+            broken.push(code);
         }
-    }
-    let all = codes.clone();
-    let has = |c: &str| all.contains(&c);
-    let pay = matches!(op, Op::Pay { .. } | Op::WriteOff { .. });
-    let paid_nothing = matches!(op, Op::Pay { amount, .. } if *amount <= Decimal::ZERO);
-    // Crediting what is no invoice: all else follows from that.
-    let no_invoice = matches!(op, Op::Credit { invoice, .. } if !m.entry(*invoice).is_some_and(|e| e.kind.issued().is_some())) && has("I-I1");
-    let removal = matches!(op, Op::AccountRemove(_) | Op::CommodityRemove(_)) && has("I-A1");
-    // What only follows from another kept: removing what is in use breaks
-    // everything that used it; an undeclared commodity has no places; a
-    // date refused as closed is not also out of order; a bill that is no
-    // debt, or a payment from no money account, is not also on the wrong
-    // account; a payment of nothing at a cost has the wrong sign.
-    codes.retain(|c| {
-        !match *c {
-            _ if removal => *c != "I-A1",
-            _ if no_invoice => !["I-I1", "I-D1", "N1", "N2"].contains(c),
-            "I-K1" => has("I-A1"),
-            // A name not so written: N13 says it, and how it is.
-            "I-A0" => has("N13"),
-            // The account an invoice or bill declares for a commodity not declared.
-            "N13" => has("I-A1") && matches!(op, Op::Invoice { .. } | Op::Bill { .. } | Op::External { .. }),
-            "I-E3" => has("N2"),
-            // An invoice with no price: said once, as the invoice's.
-            "N14" => has("I-E4"),
-            "I-I2" => has("N2") || has("I-E3"),
-            "I-P2" => matches!(op, Op::Invoice { .. }) && has("I-I1"),
-            "I-P3" => has("N4") || has("I-B2") || has("I-A1") || has("N16"),
-            // An exchange loss on an external invoice is a second debit:
-            // N16 says what is amiss.
-            "I-I5" if has("N16") => true,
-            // A posting misnamed, or a sign or cost missing: once put right,
-            // the bill may well credit what it should (a bill paid when it
-            // came, say), so that is said first, and alone.
-            "I-B2" => has("I-A0") || has("I-A1") || has("I-A2") || (has("I-E1") && given_postings(op).is_some_and(|ps| slip(m, ps).is_some())),
-            "I-P1" => (!pay && has("I-R3")) || (has("N4") && !paid_nothing),
-            "I-R3" => pay && has("I-P1"),
-            "I-E2" => (pay && has("I-P1")) || (matches!(op, Op::Invoice { .. }) && has("I-I1")),
-            "I-E0" | "I-E1" => matches!(op, Op::Invoice { .. }) && has("I-I1"),
-            // An invoice in a commodity not declared has no price to be booked at.
-            "I-E4" => matches!(op, Op::Invoice { .. }) && has("I-A1"),
-            // Booked in a commodity not declared, or with no price: that first.
-            "N12" => has("I-A1") || has("I-E4") || (matches!(op, Op::AccountMove { .. }) && has("I-A3")),
-            // A posting in another commodity to an account named after one:
-            // N12 says it, and where to post it instead.
-            // Moved into an account named after another commodity: I-A3 says it.
-            "I-A3" => has("N12") && !matches!(op, Op::AccountMove { .. }),
-            // An account moved or a commodity taken out, leaving one named
-            // after a commodity amiss: I-A3 says how.
-            "I-A2" if has("I-A3") => true,
-            // A customer named by a partner that is not there: that is said.
-            "I-I1" => matches!(op, Op::Invoice { .. }) && has("I-T2") && new.iter().any(|b| matches!(&b.fault, Fault::Of(_, _, Subject::Field("customer")))),
-            _ => false,
-        }
-    });
-    // Each follows from another: none is left out.
-    if codes.is_empty() {
-        codes = all.clone();
     }
     let mut out: Vec<Violation> = vec![];
-    for code in codes {
+    for code in broken.iter().copied().filter(|c| judged(c, &broken)) {
         let these = new.iter().filter(|b| b.code == code);
         let mut said: Vec<Violation> = match code {
             "I-P3" => on_debts(m, op, n, &these.collect::<Vec<_>>()),
@@ -383,21 +322,8 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
     // Of an entry the books hold, whose it is first.
     let of = |id: EntryId, what: String| if is_new(id) { what } else { format!("{}: {what}", who(id)) };
     let posting = |r: &PostingRef| n.postings(r.entry).get(r.n - 1).cloned().unwrap_or_else(|| Posting::new("", Decimal::ZERO, ""));
-    // What is taken out is in use, by what each fault is of.
+    // What is taken out is named, by what each fault is of.
     match op {
-        Some(Op::AccountRemove(a)) if code == "I-A1" => {
-            let by = uses_account(m, a);
-            if !by.is_empty() {
-                let posted = m.all_postings().iter().any(|(_, _, p)| p.account == *a);
-                return one(format!("{a} cannot be removed: {}", and(&by)), if posted { Subject::InUse(a.clone()) } else { Subject::None });
-            }
-        }
-        Some(Op::CommodityRemove(c)) if code == "I-A1" => {
-            let by = uses_commodity(m, c);
-            if !by.is_empty() {
-                return one(format!("{c} cannot be removed: {}", and(&by)), Subject::None);
-            }
-        }
         Some(Op::PartnerRemove { id }) if code == "I-T2" => return one(named_by("partner", "a", "them", id, &naming_partner(m, id)), Subject::None),
         Some(Op::AgreementRemove { id }) if code == "I-T2" => return one(named_by("agreement", "an", "it", id, &naming_agreement(m, id)), Subject::None),
         _ => {}
@@ -459,6 +385,14 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
                 match op {
                     Some(Op::AccountMove { from, .. }) if is_new(*entry) => format!("{alone}, and {from}, moved to it, holds {posted}"),
                     Some(Op::CommodityAdd(c, _)) => format!("{c} cannot be declared: {alone} once {c} is a commodity, and it holds {posted}"),
+                    Some(_) if is_new(*entry) => {
+                        // The account it is under, where that takes postings in other commodities.
+                        let under = n.base_of(account);
+                        let to = if under == account { "an account of its own" } else { under };
+                        let q = n.postings(*entry).iter().find(|p| p.account == *account && p.amount.commodity == *posted).map_or(Decimal::ZERO, |p| p.amount.quantity.abs());
+                        let of = if under == account { Subject::Account(account.clone()) } else { Subject::Instead(account.clone(), under.to_string()) };
+                        return one(format!("{account} is named after {named}, and this posts {} to it; an account named after a commodity holds that one alone: post {posted} to {to}", amount(n, q, posted)), of);
+                    }
                     _ => format!("{alone}; {} posts {posted} to it", who(*entry)),
                 },
                 Subject::Entry(*entry),
@@ -532,7 +466,7 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
             one(format!("{} has a document already: {}", who(*id), there.unwrap_or(first.clone())), Subject::None)
         }
         Fault::NotOneLiability(id) => match op.filter(|_| is_new(*id)) {
-            Some(op) => one(no_debt(m, op), if m.payable().is_none() { payable_set(m) } else { Subject::None }),
+            Some(op) => one(no_debt(m, op), owing(m)),
             None => one(format!("{} credits not exactly one liability account", who(*id)), Subject::Entry(*id)),
         },
         Fault::BeforeNumbered(id, last) => one(of(*id, format!("{} is dated {}; this one cannot be dated earlier", name(n, *last), n.entries[*last - 1].date)), Subject::Entry(*id)),
@@ -940,9 +874,18 @@ fn unbalanced(m: &Books, op: &Op) -> Option<(String, Subject)> {
     match slip(m, ps) {
         Some(Slip::Sign(p)) => said += &format!("; {} looks to have the wrong sign: {}  {}", p.account, p.account, amount(m, -p.amount.quantity, &p.amount.commodity)),
         Some(Slip::Cost(p)) => said += &format!("; what is in another commodity is written with what it cost in {currency}, the whole amount after @@: {}  {} @@ <its cost> {currency}", p.account, amount(m, p.amount.quantity, &p.amount.commodity)),
+        // No debt in it: that is the posting it lacks.
+        None if matches!(op, Op::Bill { .. }) && !ps.iter().any(|p| class(&p.account) == "Liabilities") => {
+            return Some((format!("the postings come to {} where they should come to nought: {}", and(&off), no_debt(m, op)), owing(m)));
+        }
         None => {}
     }
     Some((said, Subject::None))
+}
+
+/// What a bill that is no debt lacks.
+fn owing(m: &Books) -> Subject {
+    if m.payable().is_none() { payable_set(m) } else { Subject::Owing }
 }
 
 /// What is said of a bill that is no debt.

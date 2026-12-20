@@ -79,9 +79,28 @@ kept: books are not wrong because an abo rounded otherwise.
 2. for every account, commodity and period, the balance hledger computes from
    `render(m)` equals the balance the model gives for it (§2.7).
 
-The model may use hledger to compute balances and reports. It may not use
-hledger to decide any fact of its own — which entries are invoices, what a
-payment pays, whether something is reversed. Those are read by `replay` alone.
+hledger gives abo no figure. `figures` gives every one, of a page and of a
+report, from the state, and a test compares it with what hledger computes from
+`render(m)` (G-W6). `abo balance` and `abo register`, which take hledger's own
+queries and options, show what hledger says.
+
+A **fact** is a value that the books and what a person gave determine. What a
+function **presumes** is what must hold of its arguments for its value to mean
+anything. A fact is **settled** where
+
+1. one function gives it, and no other code works it out; and
+2. that function is applied only where what it presumes holds.
+
+Where 1 fails, two answers can differ. Where 2 fails, an answer is given that
+means nothing. A test finds either only in the cases it tries.
+
+| Fact | The function that gives it |
+|---|---|
+| The operations a command asks for | `read` (§5.6) |
+| Whether a change is refused, and by which rules | `apply`, by the rules judged (§5.7) |
+| What a change comes to | the operation, once; kept in the log (§5.4) |
+| The state | `replay` (§5.4) |
+| A figure shown | `figures` (§2.7) |
 
 Three consequences follow from the definitions, and are why they are chosen:
 
@@ -137,7 +156,7 @@ hledger, git or a shell: no space, which with another ends the name; no
 `:`, which separates segments. And none is begun by a small letter, so that
 `Assets:Bank` has no second spelling `Assets:bank`. One rule, read and
 written alike: an account in the books not so written is a problem
-(I-A0), and none is declared (N13). A segment may also be a currency's sign
+and none is declared (I-A0). A segment may also be a currency's sign
 alone, `€`: a commodity's, which names an account's account in it,
 `Assets:Bank:€` (§2.6). `Commodity` is three or more capital letters, A to
 Z: EUR, CHF, BTC; or a currency's sign alone, `$`, `€`, which hledger takes
@@ -680,6 +699,7 @@ same.
 | `next(y)` | the number the next invoice or credit note of year `y` is given, and keeps: the lowest above nought that no entry of that year claims or has: `2026-0017` |
 | `path(document)` | §2.5 |
 | `balance(account, commodity, period)` | the sum of the postings, in that commodity and period, to the accounts under it; hledger computes the same (§1) |
+| `value(account, period)` | in the company's currency: of an asset or a liability, its balances at the latest prices by the period's last day, where each commodity in it has one; else the sum of its postings' worths (§2.3). A profit and loss and a balance sheet are sums of these |
 | `reversed(e)` | a standing `Reversal` names `e` |
 | `standing(e)` | `e` is not reversed |
 | `account(d)` | the debt's account: the one liability a bill's booking credits (I-B2), an invoice's receivable, the one account an external invoice debits (I-I5) |
@@ -1109,7 +1129,7 @@ does, and that the books do not depend on the tree.
 | G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's, nor another copy, as each change is made on the home's last commit and the home's log only grows (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
 | G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
-| G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (N13), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
+| G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (I-A0), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
 | G-O16 | Every command abo offers is complete, with no blank but in a command of git's, for what the person alone knows: their name, another copy, the home's branch; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `a_name_is_swapped_in_no_text`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command` |
 | G-O18 | Each mend named for a setup abo refuses, run as written, leaves a setup abo takes; every command in the list of mends, run where it is named, does what it is named for. No command of git's is typed in a sentence: each is one of the list, written out for the books it is for in one place | §8 | `the_mend_of_a_setup_mends_it`, `every_mend_mends`, `the_mends_named_in_sentences_mend`, `no_command_of_gits_is_typed_in_a_sentence` |
@@ -1178,8 +1198,9 @@ about one now kept.
 
 ### 4.1 Accounts and commodities
 
-- **I-A0** Every declared account's segments are well formed, and its first
-  names a class.
+- **I-A0** Every declared account's segments are as §2.2 says, and its first
+  names a class. The refusal offers a name so written: `assets:petty cash` as
+  `Assets:PettyCash`.
 - **I-A1** Every account and every commodity that an entry, a statement, a
   price, an invoice or the configuration names is declared.
 - **I-A2** Postings go to leaves alone: every account an entry posts to, a
@@ -1298,7 +1319,10 @@ about one now kept.
 
 - **I-P1** A standing payment names a debt that stands, and has exactly one
   posting to the debt's account: in the debt's commodity, taking something
-  off it. Paid in another commodity, that posting carries the cost.
+  off it. Paid in another commodity, that posting carries the cost. Where a
+  payment stands and its debt does not, the later of the two, the payment or
+  the debt's reversal, is at fault: the payment by this rule, the reversal by
+  I-R3.
 - **I-P2** `paid(d) ≤ owed(d)`, at every debt that stands.
 - **I-P3** An account a debt is on — `account(d)` of any debt `d` that
   stands; one whose debts are all reverted takes plain entries again — and,
@@ -1435,9 +1459,8 @@ each the new state holds no more. An agreement's document has none for N2.
   Emptied, an account takes another commodity itself. A statement of an
   account in a commodity is of the account that holds it. One named after a
   commodity, under another, `Assets:Wise:USD`, holds that one alone, empty
-  or not, and no entry posts another to it; and no entry, dated back, leaves
-  an account holding two commodities on a later day where it held one; nor is a commodity declared
-  while an account named after it, under another, holds another. A payment
+  or not (I-A3). No entry, dated back, leaves an account holding two
+  commodities on a later day where it held one. A payment
   at a cost from an account holding the debt's own commodity, and none of
   the cost's, itself or in its account for it, is refused: the cost is what
   is amiss. A debt is owed on an
@@ -1451,11 +1474,7 @@ each the new state holds no more. An agreement's document has none for N2.
   Books that owed on the one named itself before keep doing so in the
   company's currency, and owe in another beside it, `Assets:ReceivableUSD`:
   an account posted to has none under it (I-A2).
-- **N13** No account is declared, by `account add`, as where `account move`
-  moves one, or as a payment option's, but one whose segments are as §2.2
-  says; the refusal offers it so written: `assets:petty cash` as
-  `Assets:PettyCash`.
-
+- **N13** is now I-A0: one rule, of an account held and of one declared.
 - **N14** No amount is booked in another commodity than the company's whose
   worth nothing says (§2.3): the refusal names the price wanted, `abo price
   add`, by its day. A price is taken out whatever was settled by it: what was
@@ -1552,7 +1571,7 @@ where it is asked.
 | `unfile(document)` | removes a `Document` that names no standing bill and no version: one filed by mistake, or a reverted bill's |
 | `bill(document, description, postings)` | a bill, its partner, when given, among what it says besides; `document`, when given — filed already, naming no bill or a reversed one — now names it |
 | `invoice(customer, lines, rate, …)` | an invoice issued, with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
-| `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF |
+| `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF; refused if `invoice` is no invoice abo issued |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
 | `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
@@ -1564,8 +1583,8 @@ where it is asked.
 | `option_add(id, option)` | a payment option, in its canonical form (an IBAN in groups of four, a BIC in capitals, lines without blank ones), and the account it names, declared if it is not, as `init` declares it; refused if the id is taken |
 | `option_edit(id, new_id?, change)` | the option `id`, renamed `new_id`, with each field `change` gives, and its account declared as `option_add` does; another kind keeps only what every kind has, a label or account that was the old kind's default becoming the new one's; refused if `id` names none or `new_id` is taken |
 | `option_remove(id)` | the option `id`; refused if it names none |
-| `account_add(account)`, `account_remove(account)` | `accounts` |
-| `commodity_add(commodity, places)`, `commodity_remove(commodity)` | `commodities` |
+| `account_add(account)`, `account_remove(account)` | `accounts`; a removal is refused while the account is in use: an entry posts to it, a statement is of it, or the configuration names it |
+| `commodity_add(commodity, places)`, `commodity_remove(commodity)` | `commodities`; a removal is refused while an amount, a price, a statement or the configuration is in it |
 | `price_add(date, commodity, amount)`, `price_remove(date, commodity)` | `prices` |
 | `partner_add(id, lines, tax_id, employee)` | a `Partner`; refused if the id is taken |
 | `partner_edit(id, lines?, tax_id?, employee?)` | the partner's details given; no invoice changes |
@@ -1963,6 +1982,30 @@ force today. Each invoice has **Issue again**, the form filled in from it.
 
 ### 5.6 A change
 
+**Words** are a list of texts: a command's name, then its flags and arguments,
+as a shell would hand them over.
+
+    read(words, m₀, day, file) → o₁ … oₙ, or a refusal
+
+is the one function that gives operations. `m₀` is the books the change is
+given on, `day` today, `file` the bytes of the file the words name, if they
+name one. What the words leave out, `read` takes from `m₀` and `day`: the
+date, of the document or else today; the amount open; the account paid from; a
+template's field; a partner's address.
+
+- A command's words are what was typed. The answer to a question is a word
+  added to them.
+- A form's words are its fields, each the flag of its name. A field the form
+  shows and the person left blank is the flag with nothing after it,
+  `--reference=`, which means none; a field the form does not show is no word.
+- A logged line's words are `command(o, m)`, which leave out nothing. So `read`
+  takes nothing from `day`: `read(command(o, m), m, day, file) = o` for every
+  day. A line for which that fails is not committed (§5.4).
+
+A change is made by `Store::make(words, file)`, and by no other function: no
+function of the library takes an operation to be made. So code that builds one
+of its own, in a page say, has nothing to give it to, and does not compile.
+
 A **change** is a triple `c = (id, op, m₀)`:
 
 - `id`, 128 bits drawn at random, once: by a command as it is read, by a
@@ -2070,6 +2113,43 @@ update-ref -d refs/abo/sent` drops it.
 `abo check` says whether a change waits, and makes nothing.
 
 ### 5.7 A refusal, and what abo offers
+
+A **rule** is a triple `(code, needs, broken)`:
+
+- `needs`, the set of rules it presumes;
+- `broken(c)`, whether the change `c` breaks it: whether the state `op(m)` has
+  a fault of it that `m` has not, or, for a condition (§4.9), whether `c`
+  fails it.
+
+A rule is **judged** of `c` where `c` breaks none of `needs`. `c` is refused
+with the rules that are judged and broken, and with no others.
+
+`needs` has no cycle: the rules are one table, `RULES`, in which each comes
+after those it needs, or abo does not compile. So `c` is refused if and only
+if it breaks a rule: of those it breaks, the first in the table needs none of
+the others, and is judged. Every rule needs I-D1 and I-K3, without which
+nothing is computed; the others that need any are:
+
+| Rule | Needs |
+|---|---|
+| I-A0, I-K1, I-E4 | I-A1 |
+| I-A2 | I-A3 |
+| I-I1 | I-T2 |
+| I-E0, I-E1, I-P2 | I-I1 |
+| I-P1 | N4 |
+| I-E2 | I-I1, I-P1 |
+| I-B2 | I-A0, I-A1, I-A2, I-E1 |
+| I-I5 | N16 |
+| I-P3 | I-A1, I-B2, N4, N16 |
+| I-E3 | N2 |
+| I-I2 | N2, I-E3 |
+| N12 | I-A1, I-A3, I-E4 |
+| N14 | I-E4 |
+| N7 | N9 |
+
+An operation that is not defined on `m` (§5) has no state `op(m)` to judge, and
+is refused as that alone, by `OP`. Books as they are read are not a change:
+`abo check` lists every fault they have.
 
 A **refusal** of `op` on `m` is a list of pairs: a rule, by its number, and
 the values that break it, as data — accounts, amounts, dates, entries by id.

@@ -1,7 +1,11 @@
-//! hledger passthrough. Nothing is computed here; hledger computes everything.
+//! `abo balance` and `abo register`: what hledger says of the files abo writes,
+//! to whatever query and options it takes.
 
 use crate::store::Store;
-use anyhow::{bail, Result};
+use crate::figures::Valued;
+use crate::statement::{decimal, hledger_json, Bag};
+use anyhow::{bail, Context as _, Result};
+use std::collections::BTreeMap;
 
 /// The options `abo balance` and `abo register` pass on: those that choose what is
 /// reported and how it looks. Anything else — another file, a file of
@@ -80,12 +84,43 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
     s.hledger(&a)
 }
 
+/// `hledger balance` with `flags`, as account -> bag.
+fn balances(s: &Store, flags: &[&str]) -> Result<BTreeMap<String, Bag>> {
+    let out = s.hledger(&[&["balance", "--flat", "-O", "json"], flags].concat())?;
+    let v = hledger_json(out.as_bytes()).context("reading hledger balance")?;
+    let mut all = BTreeMap::new();
+    for row in v.get(0).and_then(|v| v.as_array()).context("no rows in balance report")? {
+        let bag: &mut Bag = all.entry(row[0].as_str().unwrap_or_default().to_string()).or_default();
+        for a in row[3].as_array().into_iter().flatten() {
+            *bag.entry(a["acommodity"].as_str().unwrap_or_default().to_string()).or_default() += decimal(&a["aquantity"])?;
+        }
+    }
+    Ok(all)
+}
+
+/// The accounts' lines as hledger has them, asked with `flags`: what
+/// `figures::valued` gives of days, hledger gives of any query.
+pub(crate) fn valued(s: &Store, flags: &[&str]) -> Result<Vec<Valued>> {
+    let home = &s.books.config.company.currency;
+    // An amount may come to nought and its worth not, `-E`.
+    let with = |more: &[&str]| balances(s, &[flags, &["-E"], more].concat());
+    let (mut own, mut worth, mut at_price) = (with(&[])?, with(&["-B"])?, with(&["-X", home])?);
+    for a in worth.keys() {
+        own.entry(a.clone()).or_default();
+    }
+    let nought = |b: &Bag| b.values().all(|q| q.is_zero());
+    let line = |(account, own): (String, Bag)| {
+        let value = crate::figures::value(home, &account, worth.remove(&account).unwrap_or_default(), at_price.remove(&account));
+        Valued { account, own, value }
+    };
+    Ok(own.into_iter().map(line).filter(|l| !nought(&l.own) || !nought(&l.value)).collect())
+}
+
 /// A balance: each account in its own commodity, and in the company's
-/// where that is another, at the latest price or at cost (statement::
-/// valued); of the whole books, what that comes to over what it was worth as
+/// where that is another, at the latest price or at cost (`valued`); of the whole books, what that comes to over what it was worth as
 /// booked as one line; the total in the company's.
 fn two_figures(s: &Store, args: &[String]) -> Result<String> {
-    use crate::statement::{amounts, money, valued, Bag, NOT_REALISED};
+    use crate::statement::{amounts, money, NOT_REALISED};
     let home = &s.books.config.company.currency;
     let mut query = vec![];
     let mut flags: Vec<&str> = vec![];
@@ -122,7 +157,7 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
     let mut accounts: Vec<(String, Bag, Bag)> = vec![];
     // Each term an argument of its own, as hledger takes a query.
     flags.extend(query);
-    for (account, own, valued) in valued(s, "", &flags)? {
+    for Valued { account, own, value: valued } in valued(s, &flags)? {
         let name = cut(&account);
         if accounts.last().is_none_or(|(n, ..)| *n != name) {
             accounts.push((name.clone(), Bag::new(), Bag::new()));

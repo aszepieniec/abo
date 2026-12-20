@@ -449,7 +449,7 @@ fn account_check(s: &str, env: &Env) -> Result<String, String> {
 }
 
 /// An account declared by this answer, unless it is already: written as a
-/// new account is (N13).
+/// new account is (I-A0).
 fn as_new(a: String, env: &Env) -> Result<String, String> {
     match env.context.declared.as_ref().is_some_and(|d| d.contains(&a)) || model::account_canonical(&a) {
         true => Ok(a),

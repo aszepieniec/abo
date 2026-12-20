@@ -2520,13 +2520,13 @@ fn an_account_named_after_a_commodity_holds_it_alone() {
 }
 
 /// An account typed with hidden characters, a backslash and a `;` was
-/// refused (N13) with its name, and the name as it should be written,
+/// refused (I-A0) with its name, and the name as it should be written,
 /// printed as typed: a terminal's escape in it reached the terminal. Each
 /// is now printed with its hidden characters `?`.
 #[test]
 fn an_account_misnamed_is_refused_without_its_hidden_characters() {
     let dir = books("misnamed-hidden", &[]);
-    let said = refused(&dir, &["account", "add", "Expenses:\u{1b}[2J4EI;\u{39a}c\u{1}\\^"], "N13");
+    let said = refused(&dir, &["account", "add", "Expenses:\u{1b}[2J4EI;\u{39a}c\u{1}\\^"], "I-A0");
     assert!(!said.chars().any(|c| c.is_control() && c != '\n'), "{said:?}");
     assert!(said.contains("Expenses:?[2J4EI;\u{39a}c?\\^") && said.contains("Expenses:2J4EI\u{39a}c"), "{said}");
 }
@@ -3017,14 +3017,14 @@ fn a_name_in_capitals_is_no_commodity_until_declared() {
     ok(&dir, &["commodity", "add", "CHF", "2"]);
 }
 
-/// N13 offered `Expenses:-foo`, `Expenses:Office:` and the like as the way
+/// I-A0 offered `Expenses:-foo`, `Expenses:Office:` and the like as the way
 /// to write them, each refused again; a name typed on a Mac, `Bu` and a
 /// mark, as `BuRo`.
 #[test]
-fn n13_offers_a_name_it_takes() {
+fn i_a0_offers_a_name_it_takes() {
     let dir = books("n13-offer", &[]);
     for (typed, offered) in [("Expenses:-foo", "Expenses:Foo"), ("Expenses:Office:", "Expenses:Office"), ("Expenses::Rent", "Expenses:Rent"), ("Expenses:Bu\u{308}ro", "Expenses:Büro")] {
-        let said = refused(&dir, &["account", "add", typed], "N13");
+        let said = refused(&dir, &["account", "add", typed], "I-A0");
         assert!(said.contains(&format!("dashes: {offered}")), "{said}");
         ok(&dir, &["account", "add", offered]);
     }
@@ -3488,7 +3488,7 @@ fn a_debt_paid_in_the_companys_currency_realises_nothing() {
 // ---- mended after the careless-user swarm of 2026-12-07 ----
 
 /// A second commodity on an account is booked on its account in it, named
-/// after it: `Assets:Bank:$`, which N13 refused, though `$` is a commodity.
+/// after it: `Assets:Bank:$`, which I-A0 refused, though `$` is a commodity.
 #[test]
 fn an_account_in_a_currency_sign_is_booked() {
     let dir = books("sign-account", &[]);

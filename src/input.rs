@@ -153,7 +153,7 @@ pub fn amount_in(default: Option<&str>, text: &str) -> Result<model::Amount> {
 /// One posting as hledger reads one: the account, then two spaces or a tab
 /// and the amount, with `@@ total cost` or `@ unit cost` after one exchanged
 /// for another; the amount may be left out. An account's name holds no
-/// space (N13), so one space ends it too; `account=amount` is read as well,
+/// space (I-A0), so one space ends it too; `account=amount` is read as well,
 /// as abo once wrote it. What abo keeps elsewhere is refused, not dropped: a
 /// balance assertion or assignment, a cleared mark, a comment.
 fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::Amount>, Option<model::Amount>)> {
@@ -165,7 +165,7 @@ fn posting(default: Option<&str>, text: &str) -> Result<(String, Option<model::A
         return Err(unreadable(format!("{text}: abo marks no posting cleared or pending by hand: a statement, as it is recorded, clears the postings it shows")));
     }
     // Where the account ends: hledger's two spaces or tab, so that one
-    // declared with a space before N13 is named too; else abo's `=` right
+    // declared with a space by an older abo is named too; else abo's `=` right
     // after it; else the first space.
     let ws = |c: char| c.is_whitespace();
     // In a journal, as hledger reads one: the account's name ends at two

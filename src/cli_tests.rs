@@ -2451,7 +2451,7 @@ fn a_change_given_before_anothers_stands_as_the_table_says() {
         (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--address", "Third Street"], Err("")),
         (&["corporate", "rm", "corporate/minutes"], &["corporate", "mkdir", "corporate/minutes/2025"], Err("")),
         (&["post", "--date", "2025-11-05", "--desc", "Mine", "Expenses:Other 5", "Assets:Bank"], &["post", "--date", "2025-11-05", "--desc", "Theirs", "Expenses:Other 6", "Assets:Bank"], Ok("Mine")),
-        (&["account", "remove", "Expenses:Hosting"], &["post", "--date", "2025-11-05", "--desc", "Host", "Expenses:Hosting 6", "Assets:Bank"], Err("I-A1")),
+        (&["account", "remove", "Expenses:Hosting"], &["post", "--date", "2025-11-05", "--desc", "Host", "Expenses:Hosting 6", "Assets:Bank"], Err("OP")),
         (&["account", "add", "Expenses:Car"], &["account", "add", "Expenses:Van"], Ok("Expenses:Car")),
     ];
     for (i, (mine, theirs, then)) in rows.iter().enumerate() {
@@ -2902,6 +2902,19 @@ fn the_figures_are_hledgers(#[strategy(plan())] plan: Vec<Step>) {
     let norm = |v: std::collections::BTreeMap<(String, String), Decimal>| -> std::collections::BTreeMap<(String, String), Decimal> { v.into_iter().map(|(k, q)| (k, q.normalize())).collect() };
     let bags = figures::bags(&m);
     prop_assert_eq!(flat(bags.clone()), norm(hledger(&["bal", "--flat", "-N"])));
+    // The lines of a balance sheet on the last day booked, and those of a
+    // profit and loss of its month, as hledger has them.
+    let s = store::Store::open(&books).unwrap();
+    if let Some(last) = m.all_postings().iter().map(|(_, d, _)| *d).max() {
+        // An inverted price has no end: to six places.
+        let shown = |v: Vec<figures::Valued>| -> Vec<_> {
+            let six = |b: crate::statement::Bag| -> Vec<(String, Decimal)> { b.into_iter().map(|(c, q)| (c, crate::model::round(q, 6).normalize())).filter(|(_, q)| !q.is_zero()).collect() };
+            v.into_iter().map(|l| (l.account, six(l.own), six(l.value))).collect()
+        };
+        let (first, after) = (last.first_of_month().to_string(), last.tomorrow().unwrap().to_string());
+        prop_assert_eq!(shown(figures::valued(&m, None, Some(last)).0), shown(crate::report::valued(&s, &["-H", "-e", &after]).unwrap()));
+        prop_assert_eq!(shown(figures::valued(&m, Some(last.first_of_month()), Some(last)).0), shown(crate::report::valued(&s, &["-b", &first, "-e", &after]).unwrap()));
+    }
     let names: BTreeSet<String> = bags.iter().flat_map(|(a, _)| figures::up(a)).collect();
     // Each name's own, and what is under it, of hledger's.
     let leaves = hledger(&["bal", "--flat", "-N"]);
