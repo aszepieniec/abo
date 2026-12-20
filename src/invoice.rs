@@ -3,7 +3,7 @@
 //! here: typst lays out, and every figure is formatted here, once.
 
 use crate::model::{self, grouped, Op};
-use crate::store::{today, Refused, Store};
+use crate::store::{self, today, Refused, Store};
 use crate::views::{invoices, Amount, Issued};
 use anyhow::{bail, Context as _, Result};
 use rust_decimal::Decimal;
@@ -206,17 +206,21 @@ const CREDIT_DATA_REL: &str = ".abo/credit-note.json";
 const CREDIT_TEMPLATE: &str = include_str!("credit-note.typ");
 const TEMPLATE: &str = include_str!("invoice.typ");
 
-/// The PDF invoice `op` would have, with the number it would take, written
+/// The PDF the invoice `words` ask for would have, with the number it would
+/// take, the books it would leave, and what was asked: the PDF is written
 /// to `out` and nothing else: nothing booked, numbered or committed, and
 /// nothing left in the books. Across every page, PREVIEW, whatever template
 /// the books hold; abo's own says at its head that it is no invoice.
-pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
-    let trial = model::apply(&s.books, op, today()?).map_err(Refused::of)?;
+pub fn preview(s: &Store, words: &[String], out: &Path) -> Result<(String, model::Books, Op)> {
+    let [op @ Op::Invoice { .. }] = &s.asked(words, None)?.ops[..] else { anyhow::bail!("not an invoice") };
+    let op = op.clone();
+    let given = || [crate::command::argv(&op, &s.books), vec![format!("--preview={}", out.display())]].concat();
+    let trial = model::apply(&s.books, &op, today()?).map_err(|v| s.offered(Refused::of(v), given()))?;
     let id = trial.entries.len();
     let number = trial.number_text(id).context("what would be issued is not numbered")?;
     // A command only tried writes nothing, the person's file least of all.
     if crate::store::trying() {
-        return Ok(number);
+        return Ok((number, trial, op));
     }
     let (mut data, _) = data_of(&trial, id)?;
     data.preview = "PREVIEW - not an invoice".into();
@@ -243,17 +247,18 @@ pub fn preview(s: &Store, op: &Op, out: &Path) -> Result<String> {
         std::fs::create_dir_all(d)?;
     }
     crate::pdf::typst(root, &wrapper, out)?;
-    Ok(number)
+    Ok((number, trial, op))
 }
 
-/// Issue an invoice or a credit note: its number and its PDF made as the
-/// change is (`Store::make`).
-pub fn issue(s: &mut Store, op: impl Fn(String) -> Op) -> Result<Issued> {
-    let commit = s.change(&op("0".repeat(64)), &[])?.unwrap_or_default();
+/// Issue the invoice or the credit note `words` ask for: its number and its
+/// PDF made as the change is (`Store::make`). With what was asked.
+pub fn issue(s: &mut Store, words: Vec<String>) -> Result<(Issued, Op)> {
+    let store::Made { commit, mut ops } = s.make(words, None)?;
+    let op = ops.pop().context("nothing was asked for")?;
     let id = s.books.entries.len();
     let number = s.books.number_text(id).context("what was issued is not numbered")?;
     let total = invoices(&s.books, today()?).into_iter().find(|i| i.entry == id).map(|r| r.total).unwrap_or_else(|| Amount::new(&s.books, Decimal::ZERO, &s.books.config.company.currency));
-    Ok(Issued { entry: id, pdf: model::invoice_path(&number, "pdf"), number, total, commit, warnings: s.warned().to_vec() })
+    Ok((Issued { entry: id, pdf: model::invoice_path(&number, "pdf"), number, total, commit: commit.unwrap_or_default(), warnings: s.warned().to_vec() }, op))
 }
 
 #[cfg(test)]

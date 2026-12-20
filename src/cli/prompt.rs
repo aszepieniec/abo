@@ -3,7 +3,6 @@
 
 use crate::model::{self, answer};
 use crate::questions;
-use crate::store::Store;
 use anyhow::{bail, Result};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -481,9 +480,9 @@ impl questions::Source for Flags {
 
 /// A payment option's questions, answered by flags: what is not given is
 /// what each offers.
-pub(crate) fn flagged_option(s: &Store, given: questions::Answers, others: Vec<String>) -> Result<(String, model::PayOption)> {
-    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), moved: s.books.moved.clone(), ..Default::default() };
-    let mut answers = questions::Answers::from([("name".into(), s.books.config.company.name.clone())]);
+pub(crate) fn flagged_option(m: &model::Books, given: questions::Answers) -> Result<(String, model::PayOption)> {
+    let context = questions::Context { ids: m.config.payment.keys().cloned().collect(), declared: Some(m.accounts.iter().cloned().collect()), moved: m.moved.clone(), ..Default::default() };
+    let mut answers = questions::Answers::from([("name".into(), m.config.company.name.clone())]);
     // Given empty, it is not left to the default: refused, as edit refuses it.
     if given.get("account").is_some_and(|a| a.trim().is_empty()) {
         bail!("--account is empty: name an asset, or leave it out for the kind's own");
@@ -501,11 +500,11 @@ pub(crate) fn flagged_option(s: &Store, given: questions::Answers, others: Vec<S
 }
 
 /// A payment option's questions, starting from `start`; `None` if skipped.
-pub(crate) fn ask_option(s: &Store, start: questions::Answers, others: Vec<String>) -> Result<Option<(String, model::PayOption)>> {
-    let context = questions::Context { ids: others, declared: Some(s.books.accounts.iter().cloned().collect()), moved: s.books.moved.clone(), ..Default::default() };
+pub(crate) fn ask_option(m: &model::Books, start: questions::Answers, others: Vec<String>) -> Result<Option<(String, model::PayOption)>> {
+    let context = questions::Context { ids: others, declared: Some(m.accounts.iter().cloned().collect()), moved: m.moved.clone(), ..Default::default() };
     // The company's name, offered as the account holder.
-    let mut answers = questions::Answers::from([("name".into(), s.books.config.company.name.clone())]);
-    let mut term = Terminal { given: Default::default(), start, moved: s.books.moved.clone() };
+    let mut answers = questions::Answers::from([("name".into(), m.config.company.name.clone())]);
+    let mut term = Terminal { given: Default::default(), start, moved: m.moved.clone() };
     if questions::ask_item(questions::OPTION, "", "skip", questions::option_problem, &mut answers, &context, &mut term)? {
         return Ok(None);
     }

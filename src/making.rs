@@ -7,7 +7,8 @@ use crate::home::{self, NotTaken, Told};
 use crate::log::{self, Line};
 use crate::model::{self, change::{replaced, Replaced, Value}, Books, Op};
 use crate::repo::{self, Came, Stamp};
-use crate::store::{self, today, Store};
+use crate::cli::ops::Asked;
+use crate::store::{self, today, Made, Store};
 use anyhow::{bail, Context as _, Result};
 use std::path::Path;
 
@@ -274,9 +275,32 @@ impl Store {
         }
     }
 
+    /// Make the change `words` ask for, with the bytes of the file they name,
+    /// if one: the one way a change of the state is made, so that none has
+    /// another reader (MODEL.md §5.6).
+    pub fn make(&mut self, words: Vec<String>, file: Option<Vec<u8>>) -> Result<Made> {
+        let Asked { ops, words: whole } = self.asked(&words, file.as_deref())?;
+        let work = match (whole, &ops[..]) {
+            (Some(argv), _) => Work::Command(argv, file.as_deref().map(store::sha256)),
+            (None, [op]) => Work::Op(op.clone()),
+            _ => bail!("not a command that changes the books"),
+        };
+        let files = file.into_iter().map(|b| (String::new(), b)).collect();
+        Ok(Made { commit: self.make_change(Change::new(work, files)?)?, ops })
+    }
+
+    /// What `words` ask for on these books, today; or refused, with the ways
+    /// out of it.
+    pub(crate) fn asked(&self, words: &[String], file: Option<&[u8]>) -> Result<Asked> {
+        crate::cli::ops::read(words, &self.books, today()?, crate::cli::ops::Paper::Given(file)).map_err(|e| match e.downcast::<store::Refused>() {
+            Ok(r) => self.offered(r, words.to_vec()).into(),
+            Err(e) => e,
+        })
+    }
+
     /// Make `c`, given on these books: the commit that makes it, or none
     /// where it changes nothing. These books are then the home's, with it.
-    pub(crate) fn make(&mut self, mut c: Change) -> Result<Option<String>> {
+    pub(crate) fn make_change(&mut self, mut c: Change) -> Result<Option<String>> {
         if let Work::Op(op) = &mut c.work {
             *op = model::change::lean(op.clone(), &self.books, today()?);
         }

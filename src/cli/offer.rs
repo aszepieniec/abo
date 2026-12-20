@@ -28,6 +28,8 @@ pub enum Wanted {
     Places(String),
     Price(String),
     PriceBy(String, model::Date),
+    /// Whom an invoice is to.
+    Customer,
     /// Why no VAT is charged; or the rate, where it was only defaulted.
     WhyNoVat { or_rate: bool },
     /// Which postings a statement shows.
@@ -243,6 +245,7 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
             ("I-A1", Subject::InUse(a)) => Wanted::Entries(a.clone()),
             ("I-E4", Subject::Commodity(c)) => Wanted::Price(c.clone()),
             ("N14", Subject::PriceBy(c, d)) => Wanted::PriceBy(c.clone(), *d),
+            ("I-I1", Subject::Field("customer")) => Wanted::Customer,
             ("I-I1", Subject::Field("reason")) => Wanted::WhyNoVat { or_rate: false },
             ("I-I1", Subject::Field("default rate")) => Wanted::WhyNoVat { or_rate: true },
             ("I-S3", _) => Wanted::Shown,
@@ -272,6 +275,7 @@ impl std::fmt::Display for Wanted {
             Wanted::Places(c) => write!(f, "to declare {c}, how many places it has: `abo commodity add --help`"),
             Wanted::Price(_) => write!(f, "its price, or that of what it is priced in: `abo price add --help`"),
             Wanted::PriceBy(c, d) => write!(f, "the price of {c} on {d}, or before: `abo price add --help`"),
+            Wanted::Customer => write!(f, "whom it is to: --partner <id>, one `abo partner` lists, or --to <name>, once for each line of their name and address"),
             Wanted::WhyNoVat { or_rate: false } => write!(f, "why no VAT is charged, as --vat-reason: `abo invoice --help`"),
             Wanted::WhyNoVat { or_rate: true } => write!(f, "why no VAT is charged, as --vat-reason, or the rate, as --vat-rate: `abo invoice --help`"),
             Wanted::Shown => write!(f, "which postings the statement shows, by the first column of `abo reconcile`, and what it shows and the books lack, a fee say, booked first: `abo record --help`"),

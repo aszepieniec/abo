@@ -8134,7 +8134,7 @@ fn a_change_given_on_earlier_books_is_made_on_the_last() {
     let shown = git_out(&dir, &["rev-parse", "HEAD"]).trim().to_string();
     post(&dir, "Second");
     let mut s = abo::store::Store::open(&dir).unwrap().as_of(&shown).unwrap();
-    s.change(&abo::model::Op::AccountAdd("Expenses:Rent".into()), &[]).unwrap();
+    s.make(["account", "add", "Expenses:Rent"].map(String::from).into(), None).unwrap();
     let log = read(&dir, "abo.log");
     assert!(log.contains("--desc=Second") && log.contains("Expenses:Rent"), "{log}");
     as_the_books(&dir, "after");

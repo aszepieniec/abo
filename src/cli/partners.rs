@@ -1,74 +1,42 @@
 //! `abo partner` and `abo agreement`: whom invoices go to and bills come
 //! from, and the contracts with them (MODEL.md §2.9, §5.5).
 
-use super::args::{AgreementCmd, PartnerCmd, PartnerFlags, VersionFlags};
+use super::args::{AgreementCmd, PartnerCmd, PartnerFlags};
 use super::prompt::*;
-use super::run::{changed, changed_as, emit, still};
-use crate::model::{self, Op};
+use super::run::{changed, emit, still};
+use crate::command::with;
+use crate::model;
 use crate::store::{self, Store};
 use crate::{input, views};
-use anyhow::{bail, Context as _, Result};
+use anyhow::{bail, Result};
 use std::path::Path;
 
-pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>) -> Result<()> {
+pub(crate) fn partner(here: &Path, json: bool, change: Option<PartnerCmd>, words: Vec<String>) -> Result<()> {
     let mut s = Store::open(here)?;
-    let op = match change {
+    // Without a flag, its questions are asked: each answer is a word more.
+    let answered = |name: String, address: Vec<String>, tax_id: String| [crate::command::lines_flags(&format!("{name}\n{}", address.join("\n"))), vec![format!("--tax-id={tax_id}")]].concat();
+    let named = |a: &str| if a.trim().is_empty() { Err("a partner is named".into()) } else { Ok(a.trim().to_string()) };
+    let answers = match change {
         None => return list(&s, json, false),
         Some(PartnerCmd::List { former }) => return list(&s, json, former),
         // ponytail: three questions, asked here; the web's form has the same
         // three fields. Into questions.rs should a third place ask them.
-        Some(PartnerCmd::Add { id, details, employee, shareholder }) => {
-            let employee = yes_no("employee", employee)?.unwrap_or(false);
-            let shareholder = yes_no("shareholder", shareholder)?.unwrap_or(false);
-            let (name, address, tax_id) = if details.given() || ni() {
-                (details.name.clone().context("a partner's name is needed: --name")?, details.address.join("\n"), details.tax_id.clone().unwrap_or_default())
-            } else {
-                let name = prompt_until("Name", "", |a| if a.trim().is_empty() { Err("a partner is named".into()) } else { Ok(a.trim().to_string()) })?;
-                let address = prompt_lines_over("Address", &[])?.join("\n");
-                let tax_id = read("Tax number (blank for none)", "")?.unwrap_or_default();
-                (name, address, tax_id)
-            };
-            Op::PartnerAdd { id, partner: model::Partner { lines: joined(&name, &address), tax_id, employee, shareholder } }
+        Some(PartnerCmd::Add { details, .. }) if !details.given() && !ni() => {
+            let name = prompt_until("Name", "", named)?;
+            let address = prompt_lines_over("Address", &[])?;
+            answered(name, address, read("Tax number (blank for none)", "")?.unwrap_or_default())
         }
-        Some(PartnerCmd::Edit { id, details, employee, shareholder }) => {
-            let p = s.books.partners.get(&id);
-            let lines = p.map_or("", |p| p.lines.as_str());
-            let (name, address) = lines.split_once('\n').unwrap_or((lines, ""));
-            let employee = yes_no("employee", employee)?;
-            let shareholder = yes_no("shareholder", shareholder)?;
-            if details.given() || employee.is_some() || shareholder.is_some() || ni() {
-                let lines = (details.name.is_some() || !details.address.is_empty()).then(|| {
-                    let address = if details.address.is_empty() { address.to_string() } else { details.address.join("\n") };
-                    joined(details.name.as_deref().unwrap_or(name), &address)
-                });
-                Op::PartnerEdit { id, lines, tax_id: details.tax_id.clone(), employee, shareholder }
-            } else {
-                // Refused as the model refuses it, before any question.
-                let Some(p) = p else { bail!("there is no partner {id}") };
-                let name = prompt_over_until("Name", name, |a| if a.trim().is_empty() { Err("a partner is named".into()) } else { Ok(a.trim().to_string()) })?;
-                let address = prompt_lines_over("Address", &address.lines().collect::<Vec<_>>())?.join("\n");
-                let tax_id = read_over("Tax number (blank for none)", &p.tax_id)?.unwrap_or_default();
-                Op::PartnerEdit { id, lines: Some(joined(&name, &address)), tax_id: Some(tax_id), employee: None, shareholder: None }
-            }
+        Some(PartnerCmd::Edit { id, details, employee: None, shareholder: None }) if !details.given() && !ni() => {
+            // Refused as the model refuses it, before any question.
+            let Some(p) = s.books.partners.get(&id) else { bail!("there is no partner {id}") };
+            let (name, address) = p.lines.split_once('\n').unwrap_or((&p.lines, ""));
+            let name = prompt_over_until("Name", name, named)?;
+            let address = prompt_lines_over("Address", &address.lines().collect::<Vec<_>>())?;
+            answered(name, address, read_over("Tax number (blank for none)", &p.tax_id)?.unwrap_or_default())
         }
-        Some(PartnerCmd::Remove { id }) => Op::PartnerRemove { id },
+        Some(_) => vec![],
     };
-    changed(&mut s, &op, &[], json)
-}
-
-fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
-    e.map(|e| match e.as_str() {
-        "yes" => Ok(true),
-        "no" => Ok(false),
-        _ => bail!("--{flag} takes yes or no, not {e}"),
-    })
-    .transpose()
-}
-
-/// A name and an address as a partner's lines: the first the name, blank or
-/// not, for the model to refuse (I-T1).
-pub(crate) fn joined(name: &str, address: &str) -> String {
-    format!("{name}\n{address}")
+    changed(&mut s, with(words, answers), None, json).map(drop)
 }
 
 impl PartnerFlags {
@@ -135,10 +103,10 @@ fn list(s: &Store, json: bool, with_former: bool) -> Result<()> {
     })
 }
 
-pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -> Result<()> {
+pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>, words: Vec<String>) -> Result<()> {
     let mut s = Store::open(here)?;
     let today = store::today()?;
-    let op = match change {
+    match change {
         None | Some(AgreementCmd::List { .. }) => {
             still(&s);
             let with_ended = matches!(change, Some(AgreementCmd::List { ended: true }));
@@ -177,47 +145,19 @@ pub(crate) fn agreement(here: &Path, json: bool, change: Option<AgreementCmd>) -
             let a = views::agreement(&s.books, &id, today).ok_or_else(|| input::not_found(format!("there is no agreement {id}")))?;
             return emit(json, &a, || show(&a));
         }
-        Some(AgreementCmd::Add { id, parties, version, scan, signed, replaces }) => {
-            let v = version.version(&s.books, None, false)?;
-            // Added, its signed copy filed, the one it replaces ended: one change.
-            let filed = scan.as_ref().map(|p| scanned(&s.books, p, signed.as_deref(), v.from, &id, 1, parties.first().map_or("", String::as_str))).transpose()?;
-            let from = v.from;
-            let add = Op::AgreementAdd { id, parties, version: v };
-            let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
-            // Logged as the one command of all it makes (MODEL.md §5.4).
-            let argv = crate::command::agreement(&add, filed.as_ref().map(|(op, _)| op), replaces.as_deref(), &s.books);
-            changed_as(&mut s, argv, &also, json)?;
-            dated(scan.is_some() && signed.is_none(), from);
-            return Ok(());
+        Some(change) => {
+            let (scan, signed) = match &change {
+                AgreementCmd::Add { scan, signed, .. } | AgreementCmd::Amend { scan, signed, .. } => (scan.as_ref(), signed.is_some()),
+                _ => (None, false),
+            };
+            let asked = changed(&mut s, words, scan.map(|p| super::read(p)).transpose()?, json)?;
+            // Dated as it takes effect for want of --signed: said once filed.
+            if let Some(date) = asked.ops.iter().find_map(|o| match o { model::Op::File { date, .. } => Some(date), _ => None }).filter(|_| !signed && !store::trying()) {
+                eprintln!("The signed copy is dated {date}, the day it takes effect; --signed gives the day it was signed.");
+            }
+            Ok(())
         }
-        Some(AgreementCmd::Amend { id, version, no_template, scan, signed }) => {
-            // What is not given is the version's in force from then.
-            let from = version.from.as_deref().map(|d| input::day(Some(d))).transpose()?.context("--from is needed: the day the new terms begin")?;
-            let a = s.books.agreements.get(&id);
-            let base = a.and_then(|a| a.versions.get(a.in_force(from).unwrap_or(a.versions.len()).checked_sub(1)?)).cloned();
-            let (n, party) = a.map_or((1, String::new()), |a| (a.versions.len() + 1, a.parties.first().cloned().unwrap_or_default()));
-            // Of no agreement: refused as without a scan, not for its name.
-            let filed = scan.as_ref().filter(|_| a.is_some()).map(|p| scanned(&s.books, p, signed.as_deref(), from, &id, n, &party)).transpose()?;
-            let amend = Op::Amend { version: version.version(&s.books, base.as_ref(), no_template)?, id };
-            let also: Vec<_> = filed.iter().map(|(_, f)| f.clone()).collect();
-            let argv = crate::command::agreement(&amend, filed.as_ref().map(|(op, _)| op), None, &s.books);
-            changed_as(&mut s, argv, &also, json)?;
-            dated(filed.is_some() && signed.is_none(), from);
-            return Ok(());
-        }
-        Some(AgreementCmd::Terminate { id, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Terminated { on: input::day(until.as_deref())? } },
-        Some(AgreementCmd::Subsume { id, by, until }) => Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on: input::day(until.as_deref())? } },
-        Some(AgreementCmd::Remove { id }) => Op::AgreementRemove { id },
-    };
-    changed(&mut s, &op, &[], json)
-}
-
-/// The scan at `path`, filed as version `n`'s of agreement `id`, dated
-/// `signed` or else `from`, in the name of `party`: the operation and the
-/// file, as `abo file --for` files it.
-fn scanned(b: &model::Books, path: &std::path::Path, signed: Option<&str>, from: model::Date, id: &str, n: usize, party: &str) -> Result<(Op, (String, Vec<u8>))> {
-    let date = signed.map_or(Ok(from), |d| input::day(Some(d)))?;
-    input::filing(b, super::read(path)?, Some(date), party, Some(model::Of::Version(id.into(), n)))
+    }
 }
 
 fn status(a: &views::AgreementView) -> String {
@@ -275,55 +215,4 @@ fn show(a: &views::AgreementView) -> String {
         }
     }
     out
-}
-
-impl VersionFlags {
-    /// The version these flags say, over `base`, the one in force, for an
-    /// amendment: what they do not give is its.
-    pub(crate) fn version(&self, b: &model::Books, base: Option<&model::Version>, no_template: bool) -> Result<model::Version> {
-        let from = match &self.from {
-            Some(d) => input::day(Some(d))?,
-            None => bail!("--from is needed: the day it takes effect"),
-        };
-        let until = match self.until.as_deref() {
-            Some("") => None,
-            Some(d) => Some(input::day(Some(d))?),
-            None => base.and_then(|v| v.until),
-        };
-        if no_template {
-            if !self.template.is_empty() || self.template_from.is_some() {
-                bail!("--no-template says the new version has none; it takes no --template or --template-from");
-            }
-            return Ok(model::Version { from, until, template: None });
-        }
-        let mut template = match &self.template_from {
-            Some(e) => {
-                let id = input::debt(b, e)?;
-                if !b.entry(id).is_some_and(|x| x.kind.issued().is_some()) {
-                    bail!("--template-from {e}: an invoice fills a template");
-                }
-                views::fields_of(b, id).unwrap_or_default()
-            }
-            None => base.and_then(|v| v.template.clone()).unwrap_or_default(),
-        };
-        // The first of a name replaces it; each after, a line more.
-        let mut given: Vec<&str> = vec![];
-        for f in &self.template {
-            let (k, x) = f.split_once('=').with_context(|| format!("--template {f}: write it name=value"))?;
-            match given.contains(&k) {
-                true => template.entry(k.to_string()).or_default().push_str(&format!("\n{x}")),
-                false => drop(template.insert(k.to_string(), x.to_string())),
-            }
-            given.push(k);
-        }
-        Ok(model::Version { from, until, template: Some(template) })
-    }
-}
-
-/// Said once the signed copy is filed, dated as it takes effect for want of
-/// --signed: never of a change refused.
-fn dated(defaulted: bool, from: model::Date) {
-    if defaulted && !crate::store::trying() {
-        eprintln!("The signed copy is dated {from}, the day it takes effect; --signed gives the day it was signed.");
-    }
 }

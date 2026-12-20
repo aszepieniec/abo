@@ -247,14 +247,16 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
     a
 }
 
-/// The operations the command `argv`, `abo` left off, makes on `m`, as its
-/// line of the log holds it: the inverse of `argv`, which reads what that
-/// writes back into the operation it was written from (MODEL.md §5.4).
-/// `file` is the line's file, the hash of a document, a PDF or an opening
-/// it writes. None for a command outside the state, under `corporate/`;
-/// `init` and `undo` are no operations, and replay makes them.
+/// The operations the words `argv` ask for on `m`, read as a line of the log
+/// is (MODEL.md §5.4): they leave nothing out, so the day they are read on is
+/// one no change is made on, and one that did leave its date out makes other
+/// books. `file` is the line's file, the hash of a document or a PDF it
+/// writes. None for a command outside the state, under `corporate/`; `init`
+/// and `undo` are no operations, and replay makes them.
 pub fn ops(argv: &[String], m: &Books, file: Option<&str>) -> Result<Vec<Op>, String> {
-    crate::cli::ops::ops(argv, m, file).map_err(|e| format!("{} could not be read back: {e:#}", shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())))
+    let never = model::Date::constant(1, 1, 1);
+    let asked = crate::cli::ops::read(argv, m, never, crate::cli::ops::Paper::Logged(file));
+    asked.map(|a| a.ops).map_err(|e| format!("{} could not be read back: {e:#}", shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())))
 }
 
 /// `2026-01-01..2026-01-31`, as abo reads a period: the end in it.
@@ -264,7 +266,7 @@ fn period(p: &model::Period) -> String {
 
 /// A partner's lines as flags: the name, then a line of the address each,
 /// or, with none, the address given empty, as an edit clears it.
-fn lines_flags(lines: &str) -> Vec<String> {
+pub fn lines_flags(lines: &str) -> Vec<String> {
     let mut it = lines.split('\n');
     let mut v = vec![format!("--name={}", it.next().unwrap_or(""))];
     let address: Vec<String> = it.map(|l| format!("--address={l}")).collect();
@@ -290,17 +292,16 @@ fn version_flags(v: &model::Version) -> Vec<String> {
 /// and `--issuer`, where its document is filed with it, named where it is
 /// filed. The one command of the change, which makes it again as one
 /// (MODEL.md §5.4).
-pub fn bill(bill: &Op, paid_on: Option<model::Date>, scan: Option<(&str, &str)>, m: &Books) -> Vec<String> {
+pub fn bill(bill: &Op, paid_on: Option<model::Date>, scan: Option<&Op>, m: &Books) -> Vec<String> {
     let Op::Bill { date, .. } = bill else { return argv(bill, m) };
-    let mut a = argv(bill, m);
+    let a = argv(bill, m);
     let mut flags = vec![];
-    if let Some((path, issuer)) = scan {
-        flags.extend([format!("--scan={path}"), format!("--issuer={issuer}")]);
+    if let Some(Op::File { name, .. }) = scan {
+        flags.extend(filed_at(scan).map(|p| format!("--scan={p}")));
+        flags.push(format!("--issuer={name}"));
     }
     flags.extend(paid_on.filter(|d| d != date).map(|d| format!("--paid-on={d}")));
-    let at = a.iter().position(|w| w == "--").unwrap_or(a.len());
-    a.splice(at..at, flags);
-    a
+    with(a, flags)
 }
 
 /// `abo agreement add` or `amend` as one command, for a change that is more
@@ -309,16 +310,26 @@ pub fn bill(bill: &Op, paid_on: Option<model::Date>, scan: Option<(&str, &str)>,
 /// one subsumes. The one command of the change, which makes it again as one
 /// (MODEL.md §5.4).
 pub fn agreement(op: &Op, scan: Option<&Op>, replaces: Option<&str>, m: &Books) -> Vec<String> {
-    let mut a = argv(op, m);
     let mut flags = vec![];
-    if let Some(Op::File { sha256, date, name, ext, of }) = scan {
-        let filed = model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256);
-        flags.extend([format!("--scan={filed}"), format!("--signed={date}")]);
+    if let Some(Op::File { date, .. }) = scan {
+        flags.extend(filed_at(scan).map(|p| format!("--scan={p}")));
+        flags.push(format!("--signed={date}"));
     }
     flags.extend(replaces.map(|r| format!("--replaces={r}")));
-    let at = a.iter().position(|w| w == "--").unwrap_or(a.len());
-    a.splice(at..at, flags);
-    a
+    with(argv(op, m), flags)
+}
+
+/// Where `op` files its document, where it files one.
+fn filed_at(op: Option<&Op>) -> Option<String> {
+    let Some(Op::File { sha256, date, name, ext, of }) = op else { return None };
+    Some(model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256))
+}
+
+/// `words` with `flags` more, before the `--` after which none is one.
+pub fn with(mut words: Vec<String>, flags: Vec<String>) -> Vec<String> {
+    let at = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    words.splice(at..at, flags);
+    words
 }
 
 /// What `op` did, as a commit's subject says it and the log keeps it: of the
@@ -412,7 +423,7 @@ fn posting(p: &model::Posting) -> String {
 /// The flags of what `c` gives an option: each field given, a line of
 /// the bank's or of the details each; `all`, those given empty too, as an
 /// edit clears them.
-fn option_flags(words: &[&str], c: &OptionChange, all: bool) -> Vec<String> {
+pub fn option_flags(words: &[&str], c: &OptionChange, all: bool) -> Vec<String> {
     let kind = c.kind.and_then(|k| serde_json::to_value(k).ok()).and_then(|v| v.as_str().map(String::from));
     let mut flags: Vec<(&str, String)> = vec![];
     let one = [("kind", &kind), ("label", &c.label), ("holder", &c.holder), ("iban", &c.iban), ("bic", &c.bic), ("network", &c.network), ("wallet", &c.address), ("account", &c.account)];

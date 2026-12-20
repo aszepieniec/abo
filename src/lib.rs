@@ -145,7 +145,8 @@ pub fn cli_main() -> std::process::ExitCode {
     let json = cli.json;
     let named = cli.dir.clone();
     let dir = named.clone().or_else(|| std::env::current_dir().ok());
-    let r = cli::run(cli);
+    let words = cli::own(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect());
+    let r = cli::run(cli, words);
     // What became of the files on disk: said, whatever the command.
     for o in store::notes() {
         eprintln!("warning: {}", model::answer::printed(&o));

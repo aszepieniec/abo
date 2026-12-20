@@ -10,7 +10,8 @@ use anyhow::{bail, Context as _, Result};
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 
-pub(crate) fn run(cli: Cli) -> Result<()> {
+/// `words`: what `cli` was read from, the flags of every command left off.
+pub(crate) fn run(cli: Cli, words: Vec<String>) -> Result<()> {
     NI.store(cli.ni, std::sync::atomic::Ordering::Relaxed);
     // Run by git in the books' home, as a push comes: its git directory,
     // never the books' lock, which a change sending this push holds.
@@ -63,7 +64,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         }
     }
 
-    let r = act(cli, here);
+    let r = act(cli, here, words);
     if let (Some((head, root)), Err(e)) = (clone, &r) {
         if !e.is::<crate::home::NotTaken>() {
             crate::making::behind(&root, &head);
@@ -73,7 +74,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
 }
 
 /// The command itself, the books held.
-fn act(cli: Cli, here: PathBuf) -> Result<()> {
+fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
     match cli.cmd {
         Cmd::Init { name, flags } => {
             // `abo init Test LLC` is one name, its words one space apart.
@@ -132,49 +133,6 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let r = serde_json::json!({ "root": dir.display().to_string(), "commit": commit });
             emit(cli.json, &r, || format!("Books opened in {} ({commit}).\nNext: `abo account add` and `abo post`.", dir.display()))
         }
-        Cmd::Post { date, description, document, partner, agreement, postings } => {
-            let mut s = Store::open(&here)?;
-            let postings = input::postings(&s.books, &postings)?;
-            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
-            // Dated as its document, unless said, as a bill is.
-            let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
-                (None, Some(d)) => d.date,
-                (d, _) => input::day(d)?,
-            };
-            let op = Op::Post { date, description, postings, link: model::Link { partner, agreement }, document };
-            changed(&mut s, &op, &[], cli.json)
-        }
-        Cmd::File { date, issuer, bill, src } => {
-            let mut s = Store::open(&here)?;
-            let bytes = super::read(&src)?;
-            // `06` is no id, as abo writes none so (MODEL.md §2.7).
-            let id_of = |b: &str| b.parse::<usize>().ok().filter(|_| !b.starts_with('0'));
-            // An entry's id, or an agreement's version: `acme-hosting/2`.
-            let of = match bill.as_deref().map(|b| b.rsplit_once('/')) {
-                None => None,
-                Some(Some((a, n))) => Some(model::Of::Version(a.to_string(), n.parse().map_err(|_| anyhow::anyhow!("--for {a}/{n}: {n} is not a version's number, such as 1"))?)),
-                Some(None) => Some(model::Of::Entry(bill.as_deref().and_then(id_of).ok_or_else(|| input::Unreadable(format!("--for {} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2", bill.as_deref().unwrap_or_default())))?)),
-            };
-            let date = date.map(|d| input::day(Some(&d))).transpose()?;
-            let (op, file) = input::filing(&s.books, bytes, date, issuer.as_deref().unwrap_or_default(), of)?;
-            changed(&mut s, &op, &[file], cli.json)
-        }
-        Cmd::Comment { entry, text, number } => {
-            let mut s = Store::open(&here)?;
-            // By --number, the one word given is what to say.
-            let (entry, text) = match (text, &number) {
-                (Some(t), None) => (Some(entry), t),
-                (None, Some(_)) => (None, entry),
-                _ => bail!("give the bill's id or the invoice's number and what to say; or --number and what to say"),
-            };
-            let of = input::debt_or_number(&s.books, entry.as_deref(), number.as_deref())?;
-            changed(&mut s, &Op::Comment { of, text }, &[], cli.json)
-        }
-        Cmd::Uncomment { id } => {
-            let mut s = Store::open(&here)?;
-            let id = id.trim().parse().map_err(|_| input::not_found(format!("there is no comment {id}: give its id, as `abo comments` shows it")))?;
-            changed(&mut s, &Op::Uncomment { id }, &[], cli.json)
-        }
         Cmd::Comments { entry, number } => {
             let s = Store::open(&here)?;
             still(&s);
@@ -210,155 +168,25 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 all.iter().map(block).collect::<Vec<_>>().join("\n\n")
             })
         }
-        Cmd::Unfile { document } => {
-            let mut s = Store::open(&here)?;
-            let sha256 = input::filed(&s.books, &document)?;
-            changed(&mut s, &Op::Unfile { sha256 }, &[], cli.json)
+        Cmd::Invoice { preview: Some(path), .. } => {
+            let s = Store::open(&here)?;
+            outside(&s, &path, "a preview")?;
+            let (number, trial, op) = crate::invoice::preview(&s, &words, &path)?;
+            let vat = vat_of(&trial, trial.entries.len(), &op);
+            let r = serde_json::json!({ "number": number, "preview": path });
+            emit(cli.json, &r, || format!("Preview of invoice {number}{vat}, as it would be issued now, written to {}. Nothing is booked.", path.display()))
         }
-        Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, postings } => {
+        Cmd::Invoice { .. } | Cmd::Credit { .. } => {
             let mut s = Store::open(&here)?;
-            // A scan filed with it, dated as the bill: filed and booked as one change.
-            let filing = match &scan {
-                Some(src) => Some(input::filing(&s.books, super::read(src)?, Some(input::day(date.as_deref())?), issuer.as_deref().unwrap_or_default(), None)?.1),
-                None => None,
-            };
-            let name = repo::slug(issuer.as_deref().unwrap_or_default());
-            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
-            // Dated as its document, unless said; the model refuses another
-            // date, and a document not filed.
-            let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
-                (None, Some(d)) => d.date,
-                (d, _) => input::day(d)?,
-            };
-            let postings: Vec<model::Posting> = input::postings(&s.books, &postings)?;
-            let more = model::BillMore { number: number.unwrap_or_default(), due: due.map(|d| input::day(Some(&d))).transpose()?, partner };
-            // Paid when it came: the bill and its payment, as one change; the
-            // payment dated --paid-on, else as the bill.
-            let paid_on = paid_on.map(|d| input::day(Some(&d))).transpose()?;
-            let also: Vec<(String, Vec<u8>)> = filing.into_iter().collect();
-            let scan = also.first().map(|(p, _)| (p.as_str(), name.as_str()));
-            let paid = matches!(s.books.paid_at_once(&postings), Ok(Some(_)));
-            let bill = Op::Bill { date, description, postings, document, again, more };
-            // As typed, the one command of all it makes (MODEL.md §5.4).
-            let argv = crate::command::bill(&bill, paid_on, scan, &s.books);
-            // Nothing for --paid-on to date: refused as the bill alone
-            // would be, in its own words, or else said so.
-            if paid_on.is_some() && !paid {
-                let alone = crate::command::bill(&bill, None, scan, &s.books);
-                let file = also.first().map(|(_, b)| store::sha256(b));
-                let mut n = s.books.clone();
-                for op in crate::command::ops(&alone, &s.books, file.as_deref()).map_err(anyhow::Error::msg)? {
-                    n = model::apply(&n, &op, store::today()?).map_err(|v| s.offered(store::Refused::of(v), argv.clone()))?;
-                }
-                bail!("--paid-on dates the payment of a bill paid when it came, and these postings book a bill as they stand, not a bill and its payment (MODEL.md G-O13): leave --paid-on out; to pay it on another day, book the bill crediting what is owed, then pay it, its day given as --date: `abo pay --help`")
+            let (r, op) = crate::invoice::issue(&mut s, words)?;
+            for w in r.warnings.iter().filter(|_| !store::trying()) {
+                eprintln!("Warning: {}", crate::model::answer::printed(w));
             }
-            match paid || !also.is_empty() {
-                true => changed_as(&mut s, argv, &also, cli.json),
-                false => changed(&mut s, &bill, &[], cli.json),
-            }
+            let what = if matches!(op, Op::Credit { .. }) { "Credit note" } else { "Invoice" };
+            emit(cli.json, &r, || format!("{what} {} for {}{}: {}\nCommitted {}.", r.number, r.total.text(" "), vat_of(&s.books, r.entry, &op), r.pdf, r.commit))
         }
-        Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, pay_to, note, mut customer_tax_id, income, preview, vat_reason } => {
-            let mut s = Store::open(&here)?;
-            let date = input::day(date.as_deref())?;
-            // Like another: what it says, to whom it was, unless given.
-            let like = match &like {
-                Some(n) => {
-                    let id = input::debt(&s.books, n)?;
-                    let Some(model::Kind::Debt(model::Debt::Issued { content: c, .. })) = s.books.entry(id).map(|e| &e.kind) else { bail!("--like {n}: {n} is not an invoice") };
-                    if agreement.is_none() {
-                        agreement = c.agreement.clone();
-                    }
-                    if to.is_empty() && partner.is_none() {
-                        match s.books.partner_of(id) {
-                            Some(p) => partner = Some(p.clone()),
-                            None => {
-                                to = c.customer.lines().map(String::from).collect();
-                                if customer_tax_id.is_empty() {
-                                    customer_tax_id = c.customer_tax_id.clone();
-                                }
-                            }
-                        }
-                    }
-                    views::fields_of(&s.books, id)
-                }
-                None => None,
-            };
-            let period = period.as_deref().map(input::period).transpose()?;
-            if to.is_empty() && partner.is_none() {
-                bail!("a customer is needed: --partner <id>, one `abo partner` lists, or --to <name>, once for each line of their name and address");
-            }
-            // Under an agreement, what is not given is its invoice template's,
-            // of the version in force on the day it is for: its period's first.
-            let day = period.as_ref().map_or(date, |p| p.from);
-            let template = agreement.as_ref().and_then(|a| s.books.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
-            let draft = like.or(template).unwrap_or_default();
-            let from = |given: Option<String>, k: &str| given.or_else(|| draft.get(k).cloned()).unwrap_or_default();
-            let (reference, note, vat_reason) = (from(reference, "reference"), from(note, "note"), from(vat_reason, "vat_reason"));
-            let currency = currency.or_else(|| draft.get("currency").cloned());
-            let income = income.or_else(|| draft.get("income").cloned());
-            let number = |k: &str| draft.get(k).map(|v| v.parse().with_context(|| format!("the invoice template: {k} {v} is not a number"))).transpose();
-            let vat_rate = match vat_rate {
-                Some(r) => Some(r),
-                None => number("vat_rate")?,
-            };
-            let due_days = match due_days {
-                Some(d) => Some(d),
-                None => number("due_days")?.map(|d: Decimal| d.try_into().unwrap_or(i64::MAX)),
-            };
-            let items = if items.is_empty() { draft.get("items").map(|i| i.lines().map(String::from).collect()).unwrap_or_default() } else { items };
-            let lines: Vec<model::Line> = items.iter().enumerate().map(|(n, raw)| input::line(n + 1, raw)).collect::<Result<_>>()?;
-            let commodity = currency.unwrap_or_else(|| s.books.config.company.currency.clone());
-            // An option's id, or the start of one alone; anything else the model refuses.
-            let pay_to = pay_to
-                .into_iter()
-                .map(|id| match s.books.config.payment.keys().filter(|k| k.starts_with(&id)).collect::<Vec<_>>()[..] {
-                    [k] if !s.books.config.payment.contains_key(&id) => k.clone(),
-                    _ => id,
-                })
-                .collect();
-            let more = model::InvoiceMore { customer_tax_id, income, due_days, pay_to, to: partner, agreement, period };
-            // A line each; `\n` within one, as logs written before take it.
-            let customer = to.iter().map(|l| l.replace("\\n", "\n")).collect::<Vec<_>>().join("\n");
-            let op = |pdf: String| Op::Invoice {
-                date,
-                customer: customer.clone(),
-                commodity: commodity.clone(),
-                lines: lines.clone(),
-                rate: vat_rate,
-                reason: vat_reason.clone(),
-                reference: reference.clone(),
-                note: note.clone(),
-                pdf,
-                more: more.clone(),
-            };
-            if let Some(path) = preview {
-                outside(&s, &path, "a preview")?;
-                let op = op("0".repeat(64));
-                let given = || [crate::command::argv(&op, &s.books), vec![format!("--preview={}", path.display())]].concat();
-                let number = crate::invoice::preview(&s, &op, &path).map_err(|e| match e.downcast::<store::Refused>() {
-                    Ok(r) => s.offered(r, given()).into(),
-                    Err(e) => e,
-                })?;
-                let vat = model::apply(&s.books, &op, store::today()?)
-                    .ok()
-                    .and_then(|n| match &n.entries.last()?.kind {
-                        model::Kind::Debt(model::Debt::Issued { content, .. }) => Some(vat_said(&n, content, vat_rate.is_some())),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let r = serde_json::json!({ "number": number, "preview": path });
-                return emit(cli.json, &r, || format!("Preview of invoice {number}{vat}, as it would be issued now, written to {}. Nothing is booked.", path.display()));
-            }
-            issue(&mut s, op, cli.json, vat_rate.is_some())
-        }
-        Cmd::Partner { change } => super::partners::partner(&here, cli.json, change),
-        Cmd::Agreement { change } => super::partners::agreement(&here, cli.json, change),
-        Cmd::Credit { date, note, number } => {
-            let mut s = Store::open(&here)?;
-            let invoice = input::debt(&s.books, &number)?;
-            let date = input::day(date.as_deref())?;
-            issue(&mut s, |pdf| Op::Credit { invoice, date, note: note.clone(), pdf }, cli.json, true)
-        }
+        Cmd::Partner { change } => super::partners::partner(&here, cli.json, change, words),
+        Cmd::Agreement { change } => super::partners::agreement(&here, cli.json, change, words),
         Cmd::Invoices { open } => {
             let s = Store::open(&here)?;
             still(&s);
@@ -431,70 +259,15 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                     .join("\n")
             })
         }
-        Cmd::Pay { debt: d, number, amount, from, cost, date } => {
-            let mut s = Store::open(&here)?;
-            let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
-            let owed = s.books.debt(id).map(|d| d.owed.commodity).unwrap_or_default();
-            let amount = match debt_amount(&s.books, id, amount.as_deref(), true)? {
-                Some(q) => q,
-                None => s.books.to_pay(id),
-            };
-            let cost = cost.map(|c| input::amount(&s.books, &c)).transpose()?;
-            // In what is paid: the debt's commodity, or the cost's.
-            // Not named: the option's account, which the payment books in
-            // its commodity's, and says so (`filled`).
-            let from = from.unwrap_or_else(|| {
-                let a = s.books.paid_from_in(cost.as_ref().map_or(&owed, |c| &c.commodity));
-                let base = s.books.base_of(&a);
-                // Its option's account, where it is that account's in the
-                // commodity, so that what is booked says so (`filled`).
-                let options = || s.books.config.payment.values();
-                if options().any(|o| o.account == base) && !options().any(|o| o.account == a) { base.to_string() } else { a }
-            });
-            let date = input::day(date.as_deref())?;
-            let op = Op::Pay { debt: id, date, amount, from, cost };
-            changed(&mut s, &op, &[], cli.json)
-        }
-        Cmd::WriteOff { debt: d, number, amount, credit, to, date, document } => {
-            let mut s = Store::open(&here)?;
-            let id = input::debt_or_number(&s.books, d.as_deref(), number.as_deref())?;
-            let amount = debt_amount(&s.books, id, amount.as_deref(), false)?;
-            let document = document.map(|d| input::filed(&s.books, &d)).transpose()?;
-            // Dated as its document, unless said, as a bill is.
-            let date = match (date.as_deref(), document.as_ref().and_then(|h| s.books.documents.get(h))) {
-                (None, Some(d)) => d.date,
-                (date, _) => input::day(date)?,
-            };
-            changed(&mut s, &Op::WriteOff { debt: id, date, to, amount, credit, document }, &[], cli.json)
-        }
-        Cmd::Revert { date, entry, number, document } => {
-            let mut s = Store::open(&here)?;
-            let id = input::debt(&s.books, &entry)?;
-            let date = input::day(date.as_deref())?;
-            let next = s.books.entries.len() + 1;
-            let printed = number.clone().unwrap_or_else(|| "credit note".into());
-            let (document, files) = pdf(document.as_deref(), date, &printed, model::Of::Reversal(next))?;
-            changed(&mut s, &Op::Revert { entry: id, date, number, document }, &files, cli.json)
-        }
-        Cmd::BookInvoice { number, description, date, due, partner, agreement, document, postings } => {
-            let mut s = Store::open(&here)?;
-            let postings = input::postings(&s.books, &postings)?;
-            let date = input::day(date.as_deref())?;
-            let due = due.map(|d| input::day(Some(&d))).transpose()?;
-            let next = s.books.entries.len() + 1;
-            let (document, files) = pdf(document.as_deref(), date, &number, model::Of::External(next))?;
-            let op = Op::External { date, description, postings, more: model::ExternalMore { number, due, partner, agreement }, document };
-            changed(&mut s, &op, &files, cli.json)
-        }
         Cmd::Reconcile { account, at, commodity, date, balance } => {
             let account = account.or(at);
             let s = Store::open(&here)?;
-            let (account, commodity) = statement_account(&s.books, account.unwrap_or_else(|| s.books.paid_from()), commodity, "reconcile")?;
+            let (account, commodity) = super::ops::statement_account(&s.books, account.unwrap_or_else(|| s.books.paid_from()), commodity, "reconcile")?;
             if !s.books.accounts.contains(&account) {
                 bail!("{account} is not declared; `abo account` lists those that are");
             }
             let date = input::day(date.as_deref())?;
-            let r = views::reconciled(&s.books, &account, &commodity, date, balance);
+            let r = views::reconciled(&s.books, &account, &commodity, date, balance.map(|b| input::balance(&commodity, &b)).transpose()?);
             emit(cli.json, &r, || {
                 let mut out = format!("{account} at {date} ({commodity})\n  in the books          {:>14}\n  cleared               {:>14}\n", r.books.text(" "), r.cleared.text(" "));
                 if let (Some(st), Some(d)) = (&r.statement, &r.difference) {
@@ -511,41 +284,6 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 }
                 out.trim_end().to_string()
             })
-        }
-        Cmd::Record { account, commodity, date, balance, all, clears } => {
-            let mut s = Store::open(&here)?;
-            let (account, commodity) = statement_account(&s.books, account.unwrap_or_else(|| s.books.paid_from()), commodity, "record --account")?;
-            let date = input::day(date.as_deref())?;
-            let mut refs: std::collections::BTreeSet<model::PostingRef> = clears.iter().map(|c| input::posting_ref(c)).collect::<Result<_>>()?;
-            if all {
-                let cleared: std::collections::BTreeSet<_> = s.books.statements.values().flat_map(|st| st.clears.iter().copied()).collect();
-                // Of `Assets:Bank` in CHF: its postings and `Assets:Bank:CHF`'s alike.
-                refs.extend(s.books.all_postings().into_iter().filter(|(r, d, p)| s.books.same(&p.account, &account) && p.amount.commodity == commodity && *d <= date && !cleared.contains(r)).map(|(r, ..)| r));
-            }
-            let op = Op::Record { account: account.clone(), commodity: commodity.clone(), date, balance, clears: refs };
-            changed(&mut s, &op, &[], cli.json)?;
-            // How what it shows stands against the books, on its day.
-            if !cli.json && !store::trying() {
-                let r = views::reconciled(&s.books, &account, &commodity, date, None);
-                let n = r.outstanding.len();
-                println!("{}", crate::model::answer::printed(&format!("The statement says {}.", views::Amount::new(&s.books, balance, &commodity).text(" "))));
-                match n {
-                    0 => println!("{}", crate::model::answer::printed(&format!("The books agree: {} in the books, all of it cleared.", r.books.text(" ")))),
-                    _ => {
-                        let left: rust_decimal::Decimal = r.outstanding.iter().map(|o| o.amount.quantity).sum();
-                        let left = views::Amount::new(&s.books, left, &commodity);
-                        println!("{}", crate::model::answer::printed(&format!("In the books {} on {date}; {n} posting{} not yet cleared, {} in all (`abo reconcile` lists them).", r.books.text(" "), if n == 1 { "" } else { "s" }, left.text(" "))));
-                    }
-                }
-            }
-            Ok(())
-        }
-        Cmd::Unrecord { account, commodity } => {
-            let mut s = Store::open(&here)?;
-            // The commodity as `record` and `reconcile` take it.
-            let (account, commodity) = statement_account(&s.books, account.unwrap_or_else(|| s.books.paid_from()), commodity, "unrecord --account")?;
-            let op = Op::Unrecord { account: account.clone(), commodity };
-            changed(&mut s, &op, &[], cli.json)
         }
         Cmd::Pl { period, pdf } => {
             let s = Store::open(&here)?;
@@ -616,80 +354,48 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 false => format!("Wrote the files on disk again, as the books hold them:\n  {}", said.join("\n  ")),
             })
         }
-        Cmd::Company { name, address, country, tax_id } => {
-            let mut s = Store::open(&here)?;
+        Cmd::Company { name: None, address, country: None, tax_id: None } if address.is_empty() => {
+            let s = Store::open(&here)?;
             let c = &s.books.config.company;
-            if name.is_none() && address.is_empty() && country.is_none() && tax_id.is_none() {
-                let shown = serde_json::json!({ "name": c.name, "address": c.address, "country": c.country, "tax_id": c.tax_id });
-                return emit(cli.json, &shown, || {
-                    [&c.name, &c.address, &c.country, &c.tax_id].iter().filter(|v| !v.is_empty()).map(|v| v.as_str()).collect::<Vec<_>>().join("\n")
-                });
-            }
-            let address = (!address.is_empty()).then(|| address.join("\n"));
-            changed(&mut s, &Op::Company { name, address, country, tax_id }, &[], cli.json)
+            let shown = serde_json::json!({ "name": c.name, "address": c.address, "country": c.country, "tax_id": c.tax_id });
+            emit(cli.json, &shown, || [&c.name, &c.address, &c.country, &c.tax_id].iter().filter(|v| !v.is_empty()).map(|v| v.as_str()).collect::<Vec<_>>().join("\n"))
         }
         Cmd::PaymentOptions { change } => {
             let mut s = Store::open(&here)?;
             let options = &s.books.config.payment;
-            // An option by its id, or the start of one alone; an id that
-            // names none is the model's to refuse.
-            let find = |id: &str| -> Result<String> {
-                if options.contains_key(id) {
-                    return Ok(id.to_string());
-                }
-                match &options.keys().filter(|k| k.starts_with(id)).collect::<Vec<_>>()[..] {
-                    [k] => Ok((*k).clone()),
-                    [] => Ok(id.to_string()),
-                    some => bail!("{id} is the start of more than one payment option: {}", some.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")),
-                }
-            };
             let others = |id: &str| options.keys().filter(|k| *k != id).cloned().collect::<Vec<_>>();
-            let op = match change {
+            // Without a flag, its questions are asked: the answers are its words.
+            let words = match change {
                 None | Some(PaymentCmd::List) => None,
-                // The flags answer the option's questions, as the terminal
-                // and the form do: what is not given is what they offer.
-                Some(PaymentCmd::Add { id, parts }) if parts.given() || ni() => {
-                    let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add, with its details as flags: `abo payment-options add --help`")?;
-                    let mut answers = parts.answers();
-                    answers.insert("id".into(), id);
-                    let (id, option) = flagged_option(&s, answers, others(""))?;
-                    Some(Op::OptionAdd { id, option })
-                }
-                Some(PaymentCmd::Add { id, .. }) => {
+                Some(PaymentCmd::Add { id, parts }) if !parts.given() && !ni() => {
                     let start = id.map(|id| questions::Answers::from([("id".into(), id)])).unwrap_or_default();
-                    let Some((id, option)) = ask_option(&s, start, others(""))? else {
+                    let Some((id, option)) = ask_option(&s.books, start, others(""))? else {
                         println!("Nothing added.");
                         return Ok(());
                     };
-                    Some(Op::OptionAdd { id, option })
+                    Some(crate::command::option_flags(&["payment-options", "add", &id], &model::OptionChange::all(&option), false))
                 }
-                Some(PaymentCmd::Edit { id, new_id, parts }) if new_id.is_some() || parts.given() || ni() => Some(Op::OptionEdit { id: find(&id)?, new_id, change: parts.change() }),
-                Some(PaymentCmd::Edit { id, .. }) => {
-                    let id = find(&id)?;
+                Some(PaymentCmd::Edit { id, new_id: None, parts }) if !parts.given() && !ni() => {
+                    let id = super::ops::option_named(&s.books, &id)?;
                     // Refused as the model refuses it, before any question.
                     let Some(o) = options.get(&id) else { bail!("there is no payment option {id}") };
                     let mut start = questions::option_answers(&id, o);
                     for k in ["label", "holder", "iban", "bic", "bank", "network", "address", "details"] {
                         start.entry(k.into()).or_default();
                     }
-                    let Some((new, o)) = ask_option(&s, start, others(&id))? else {
+                    let Some((new, o)) = ask_option(&s.books, start, others(&id))? else {
                         println!("Nothing changed.");
                         return Ok(());
                     };
-                    Some(Op::OptionEdit { new_id: (new != id).then_some(new), id, change: model::OptionChange::all(&o) })
+                    let rename = (new != id).then(|| format!("--id={new}"));
+                    let edit: Vec<&str> = ["payment-options", "edit", &id].into_iter().chain(rename.as_deref()).collect();
+                    Some(crate::command::option_flags(&edit, &model::OptionChange::all(&o), true))
                 }
-                // Removed by its whole id alone: the start of one may name another than meant.
-                Some(PaymentCmd::Remove { id }) if !options.contains_key(&id) && find(&id).is_ok_and(|k| k != id) => {
-                    let k = find(&id)?;
-                    let what = format!("there is no payment option {id}: {k} is, and an option is removed by its whole id");
-                    let of = model::Subject::Do(vec![["payment-options", "remove", &k].iter().map(|w| w.to_string()).collect()]);
-                    return Err(s.offered(store::Refused::of(vec![model::Violation { of, ..model::Violation::new("OP", what) }]), ["payment-options", "remove", &id].map(String::from).into()).into());
-                }
-                Some(PaymentCmd::Remove { id }) => Some(Op::OptionRemove { id }),
+                Some(_) => Some(words),
             };
-            let what = op.is_some();
-            let commit = match &op {
-                Some(op) => s.change(op, &[])?,
+            let what = words.is_some();
+            let commit = match words {
+                Some(words) => s.make(words, None)?.commit,
                 None => None,
             };
             let options = s.books.config.payment.clone();
@@ -714,25 +420,10 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                 out.trim_end().to_string()
             })
         }
-        Cmd::Config { change } => {
-            let mut s = Store::open(&here)?;
+        Cmd::Config { change: change @ (None | Some(ConfigCmd::List | ConfigCmd::Get { .. })) } => {
+            let s = Store::open(&here)?;
             let keys = |s: &Store| flat(&toml::Value::try_from(&s.books.config).unwrap_or(toml::Value::Boolean(false)), "");
             match change {
-                None | Some(ConfigCmd::List) => {
-                    let all = keys(&s);
-                    // A value of more than one line, such as an address, its lines
-                    // beneath its key; an empty one, the key alone.
-                    emit(cli.json, &all, || {
-                        all.iter()
-                            .map(|(k, v)| match v.as_str() {
-                                "" => format!("{k} ="),
-                                v if v.contains('\n') => format!("{k} =\n{}", v.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")),
-                                v => format!("{k} = {v}"),
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                }
                 Some(ConfigCmd::Get { key }) => {
                     let mut at = toml::Value::try_from(&s.books.config)?;
                     for part in key.split('.') {
@@ -748,11 +439,20 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
                     };
                     emit(cli.json, &serde_json::json!({ "key": key, "value": shown }), || shown.clone())
                 }
-                Some(ConfigCmd::Set { after_today, key, value }) => {
-                    changed(&mut s, &Op::ConfigSet { key, value, after_today }, &[], cli.json)
-                }
-                Some(ConfigCmd::Unset { key }) => {
-                    changed(&mut s, &Op::ConfigUnset { key }, &[], cli.json)
+                _ => {
+                    let all = keys(&s);
+                    // A value of more than one line, such as an address, its lines
+                    // beneath its key; an empty one, the key alone.
+                    emit(cli.json, &all, || {
+                        all.iter()
+                            .map(|(k, v)| match v.as_str() {
+                                "" => format!("{k} ="),
+                                v if v.contains('\n') => format!("{k} =\n{}", v.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")),
+                                v => format!("{k} = {v}"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
                 }
             }
         }
@@ -797,75 +497,36 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
             let what = Store::open(&s.root)?.whats().last().cloned().unwrap_or_default();
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": what }), || format!("{}. Committed {commit}.", past(&what)))
         }
-        Cmd::Account { change } => {
-            let mut s = Store::open(&here)?;
-            match change {
-                None | Some(AccountCmd::List) => {
-                    let all: Vec<_> = s.books.accounts.iter().cloned().collect();
-                    emit(cli.json, &all, || all.join("\n"))
-                }
-                Some(AccountCmd::Add { account }) => changed(&mut s, &Op::AccountAdd(account.clone()), &[], cli.json),
-                Some(AccountCmd::Remove { account }) => changed(&mut s, &Op::AccountRemove(account.clone()), &[], cli.json),
-                Some(AccountCmd::Move { date, names }) => {
-                    let date = input::day(date.as_deref())?;
-                    let ops = super::ops::moves(&names, date)?;
-                    match &ops[..] {
-                        [op] => changed(&mut s, op, &[], cli.json),
-                        _ => changed_as(&mut s, crate::command::moves(&names, date), &[], cli.json),
-                    }
-                }
-            }
+        Cmd::Account { change: None | Some(AccountCmd::List) } => {
+            let all = Store::open(&here)?.books.accounts;
+            emit(cli.json, &all, || all.iter().cloned().collect::<Vec<_>>().join("\n"))
         }
-        Cmd::Commodity { change } => {
-            let mut s = Store::open(&here)?;
-            match change {
-                None | Some(CommodityCmd::List) => {
-                    let all = s.books.commodities.clone();
-                    emit(cli.json, &all, || all.iter().map(|(c, p)| format!("{c} {p}")).collect::<Vec<_>>().join("\n"))
-                }
-                Some(CommodityCmd::Add { code, places }) => changed(&mut s, &Op::CommodityAdd(code.clone(), places), &[], cli.json),
-                Some(CommodityCmd::Remove { code }) => changed(&mut s, &Op::CommodityRemove(code.clone()), &[], cli.json),
-            }
+        Cmd::Commodity { change: None | Some(CommodityCmd::List) } => {
+            let all = Store::open(&here)?.books.commodities;
+            emit(cli.json, &all, || all.iter().map(|(c, p)| format!("{c} {p}")).collect::<Vec<_>>().join("\n"))
         }
-        Cmd::Price { change } => {
-            let mut s = Store::open(&here)?;
-            match change {
-                None | Some(PriceCmd::List) => {
-                    #[derive(serde::Serialize)]
-                    struct Price {
-                        date: String,
-                        of: String,
-                        price: statement::Amount,
-                    }
-                    let all: Vec<Price> = s.books.prices.iter().map(|((c, d), p)| Price { date: d.to_string(), of: c.clone(), price: {
-                        // As declared, to more places than its commodity's where it has them.
-                        let mut a = statement::Amount::new(&s.books, p.quantity, &p.commodity);
-                        if p.quantity.normalize().scale() > s.books.places(&p.commodity) {
-                            a.quantity = p.quantity.normalize();
-                        }
-                        a
-                    } }).collect();
-                    emit(cli.json, &all, || {
-                        if all.is_empty() {
-                            return "No prices declared; `abo price add` declares one.".into();
-                        }
-                        all.iter().map(|p| format!("{} {} {}", p.date, p.of, p.price.text(" "))).collect::<Vec<_>>().join("\n")
-                    })
-                }
-                Some(PriceCmd::Add { date, code, price }) => {
-                    // The date first, as typed: left out, the commodity takes its place.
-                    if model::ymd(&date).is_none() && date.starts_with(|c: char| c.is_alphabetic()) {
-                        bail!("{date} is not a date: a price is added with the date first, such as 2026-09-30, then what is priced, then its price: `abo price add --help`");
-                    }
-                    let date = input::day(Some(&date))?;
-                    let price = input::amount(&s.books, &price.join(" "))?;
-                    changed(&mut s, &Op::PriceAdd { of: code.clone(), date, price }, &[], cli.json)
-                }
-                Some(PriceCmd::Remove { date, code }) => {
-                    let date = input::day(Some(&date))?;
-                    changed(&mut s, &Op::PriceRemove { of: code.clone(), date }, &[], cli.json)
-                }
+        Cmd::Price { change: None | Some(PriceCmd::List) } => {
+            let s = Store::open(&here)?;
+            #[derive(serde::Serialize)]
+            struct Price {
+                date: String,
+                of: String,
+                price: statement::Amount,
             }
+            let all: Vec<Price> = s.books.prices.iter().map(|((c, d), p)| Price { date: d.to_string(), of: c.clone(), price: {
+                // As declared, to more places than its commodity's where it has them.
+                let mut a = statement::Amount::new(&s.books, p.quantity, &p.commodity);
+                if p.quantity.normalize().scale() > s.books.places(&p.commodity) {
+                    a.quantity = p.quantity.normalize();
+                }
+                a
+            } }).collect();
+            emit(cli.json, &all, || {
+                if all.is_empty() {
+                    return "No prices declared; `abo price add` declares one.".into();
+                }
+                all.iter().map(|p| format!("{} {} {}", p.date, p.of, p.price.text(" "))).collect::<Vec<_>>().join("\n")
+            })
         }
         Cmd::Check => {
             // The home fetched, and nothing here changed: books not as it
@@ -898,6 +559,26 @@ fn act(cli: Cli, here: PathBuf) -> Result<()> {
         }
         Cmd::Balance { args } => passthrough(&here, "balance", &args, cli.json),
         Cmd::Register { args } => passthrough(&here, "register", &args, cli.json),
+        // Every other is a change, which its words ask for (MODEL.md §5.6).
+        cmd => {
+            let mut s = Store::open(&here)?;
+            let asked = changed(&mut s, words, paper(&cmd).map(super::read).transpose()?, cli.json)?;
+            // How what a statement shows stands against the books, on its day.
+            if let ([Op::Record { account, commodity, date, balance, .. }], false, false) = (&asked.ops[..], cli.json, store::trying()) {
+                let r = views::reconciled(&s.books, account, commodity, *date, None);
+                let n = r.outstanding.len();
+                println!("{}", crate::model::answer::printed(&format!("The statement says {}.", views::Amount::new(&s.books, *balance, commodity).text(" "))));
+                match n {
+                    0 => println!("{}", crate::model::answer::printed(&format!("The books agree: {} in the books, all of it cleared.", r.books.text(" ")))),
+                    _ => {
+                        let left: Decimal = r.outstanding.iter().map(|o| o.amount.quantity).sum();
+                        let left = views::Amount::new(&s.books, left, commodity);
+                        println!("{}", crate::model::answer::printed(&format!("In the books {} on {date}; {n} posting{} not yet cleared, {} in all (`abo reconcile` lists them).", r.books.text(" "), if n == 1 { "" } else { "s" }, left.text(" "))));
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -985,68 +666,10 @@ pub(crate) fn statement(
     })
 }
 
-/// Operations as one change logged as one command (`Store::change_as`),
-/// each said as done.
-pub(crate) fn changed_as(s: &mut Store, argv: Vec<String>, also: &[(String, Vec<u8>)], json: bool) -> Result<()> {
-    let file = also.first().map(|(_, b)| store::sha256(b));
-    let ops = crate::command::ops(&argv, &s.books, file.as_deref()).map_err(anyhow::Error::msg)?;
-    let (commit, what) = s.change_as(argv, also)?;
-    let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
-    // The entries it made: the first as `entry`, as a change of one says it.
-    let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
-    let warnings = commit.as_ref().map(|_| s.books.cautions(entries.last().copied())).unwrap_or_default();
-    let r = serde_json::json!({ "commit": commit, "entry": entries.first(), "entries": entries, "what": what, "warnings": warnings });
-    let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
-    emit(json, &r, || match &commit {
-        None => "Nothing to change: the books say that already.".to_string(),
-        Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, &ops.iter().collect::<Vec<_>>(), before)),
-    })?;
-    still_after(s);
-    Ok(())
-}
-
-/// The account a statement is of, and its commodity: under one with an
-/// account for each commodity, the commodity's, or the one alone; the
-/// commodity, as given, or the one the account is named after or holds,
-/// else the company's.
-/// `--amount` of pay or write-off: in the debt's commodity, written or not;
-/// none where not given. Of what is no debt, what it owes is not asked:
-/// paying it, or writing it off, is refused as it is. `cost`: what was
-/// paid in another commodity is `--cost`, as the refusal says.
-pub(crate) fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
-    let Some(a) = amount else { return Ok(None) };
-    let how = format!("--cost '{a}'");
-    input::amount_owed(b, id, a, Some(how.as_str()).filter(|_| cost)).context("--amount")
-}
-
-fn statement_account(b: &model::Books, account: String, commodity: Option<String>, cmd: &str) -> Result<(String, String)> {
-    let mut account = account;
-    if b.accounts.contains(&account) && !b.postable(&account) {
-        let per: Vec<&String> = b.accounts.iter().filter(|a| a.len() > account.len() && a.starts_with(&account) && b.base_of(a) == account).collect();
-        match (&commodity, &per[..]) {
-            (Some(c), _) => account = model::suffixed(b, &account, c),
-            (None, [one]) => account = (*one).clone(),
-            (None, [first, ..]) => bail!(
-                "{account} has an account under it for each commodity, {}: a statement is of one, `abo {cmd} {first}`",
-                per.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
-            ),
-            (None, []) => {}
-        }
-    }
-    // What it holds with its accounts in commodities: one account in each.
-    let mut held: Vec<String> = b.balances().into_keys().filter(|(a, _)| b.same(a, &account)).map(|(_, c)| c).collect();
-    held.dedup();
-    let commodity = commodity
-        .or_else(|| account.rsplit_once(':').map(|(_, c)| c.to_string()).filter(|c| b.commodities.contains_key(c)))
-        .or_else(|| (held.len() == 1).then(|| held[0].clone()))
-        .unwrap_or_else(|| b.config.company.currency.clone());
-    Ok((account, commodity))
-}
-
 /// The accounts abo booked to in place of those named, the commodity's own
 /// under or beside them, said: `Liabilities:Payable` as
 /// `Liabilities:Payable:EUR`. Of `ops`, which made the entries after `before`.
-fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
+fn filled(b: &model::Books, ops: &[Op], before: usize) -> String {
     let mut said: Vec<String> = vec![];
     // Each operation that makes an entry, in turn: a document filed makes none.
     for (k, op) in ops.iter().filter(|o| !matches!(o, Op::File { .. })).enumerate() {
@@ -1077,39 +700,52 @@ fn filled(b: &model::Books, ops: &[&Op], before: usize) -> String {
     said.concat()
 }
 
-/// Make a change, and say what it made.
-/// A PDF given with an invoice written elsewhere, or its credit note: its
-/// hash and extension, for the operation, and the file as it is filed,
-/// named after the number it prints and dated as its entry.
-fn pdf(src: Option<&std::path::Path>, date: model::Date, number: &str, of: model::Of) -> Result<(Option<(String, String)>, Vec<(String, Vec<u8>)>)> {
-    let Some(src) = src else { return Ok((None, vec![])) };
-    let bytes = super::read(src)?;
-    let ext = store::sniff(&bytes).with_context(|| format!("{}", src.display()))?.0.to_string();
-    let sha256 = store::sha256(&bytes);
-    let path = model::Document { date, name: model::number_name(number), ext: ext.clone(), of: Some(of) }.path(&sha256);
-    Ok((Some((sha256, ext)), vec![(path, bytes)]))
+/// The file a command names, to be read and given with its words.
+fn paper(cmd: &Cmd) -> Option<&std::path::Path> {
+    match cmd {
+        Cmd::File { src, .. } => Some(src),
+        Cmd::Bill { scan, .. } => scan.as_deref(),
+        Cmd::Revert { document, .. } | Cmd::BookInvoice { document, .. } => document.as_deref(),
+        Cmd::Agreement { change: Some(AgreementCmd::Add { scan, .. } | AgreementCmd::Amend { scan, .. }) } => scan.as_deref(),
+        _ => None,
+    }
 }
 
-pub(crate) fn changed(s: &mut Store, op: &Op, also: &[(String, Vec<u8>)], json: bool) -> Result<()> {
-    let commit = s.change(op, also)?;
+/// Make the change `words` ask for, with the file they name, and say what it
+/// made.
+pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, json: bool) -> Result<store::Made> {
+    let asked = s.make(words, file)?;
+    let commit = &asked.commit;
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
+    let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
+    let warnings = commit.as_ref().map(|_| s.books.cautions(entries.last().copied())).unwrap_or_default();
+    let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
+    // One that may make more than one entry says each: the first as `entry`,
+    // as a change of one says it.
+    if asked.ops.len() > 1 || matches!(asked.ops[..], [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
+        let what = if commit.is_some() { s.did().to_vec() } else { vec![] };
+        let r = serde_json::json!({ "commit": commit, "entry": entries.first(), "entries": entries, "what": what, "warnings": warnings });
+        emit(json, &r, || match commit {
+            None => "Nothing to change: the books say that already.".to_string(),
+            Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, &asked.ops, before)),
+        })?;
+        still_after(s);
+        return Ok(asked);
+    }
     // As the log has it, which is the commit's subject.
     let what = s.whats().last().cloned().unwrap_or_default();
-    let what = what.as_str();
-    let entry = (s.books.entries.len() > before).then_some(s.books.entries.len());
+    let entry = entries.last().copied();
     let description = entry.map(|id| s.books.entries[id - 1].description.clone());
-    let warnings = commit.as_ref().map(|_| s.books.cautions(entry)).unwrap_or_default();
     let r = serde_json::json!({ "commit": commit, "entry": entry, "what": what, "warnings": warnings });
-    let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
-    emit(json, &r, || match (&commit, entry, description) {
+    emit(json, &r, || match (commit, entry, description) {
         (None, ..) => "Nothing to change: the books say that already.".to_string(),
         // What moves money is said with its amount, as the log says it.
-        (Some(c), Some(id), Some(_)) if matches!(op, Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }) => format!("{}: entry {id}.{}{}{warned}\nCommitted {c}.", past(what), exchanged(&s.books, id), filled(&s.books, &[op], before)),
-        (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{}{warned}\nCommitted {c}.", exchanged(&s.books, id), filled(&s.books, &[op], before)),
-        (Some(c), ..) => format!("{}.{warned} Committed {c}.", past(what)),
+        (Some(c), Some(id), Some(_)) if matches!(&asked.ops[0], Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }) => format!("{}: entry {id}.{}{}{warned}\nCommitted {c}.", past(&what), exchanged(&s.books, id), filled(&s.books, &asked.ops, before)),
+        (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{}{warned}\nCommitted {c}.", exchanged(&s.books, id), filled(&s.books, &asked.ops, before)),
+        (Some(c), ..) => format!("{}.{warned} Committed {c}.", past(&what)),
     })?;
     still_after(s);
-    Ok(())
+    Ok(asked)
 }
 
 /// What entry `id` booked as an exchange gain or loss, said: a payment that
@@ -1167,27 +803,11 @@ pub(crate) fn past(what: &str) -> String {
 }
 
 
-/// Issue an invoice or a credit note, and say so.
-/// `given`: the VAT rate was given, not chosen by abo's default.
-pub(crate) fn issue(s: &mut Store, op: impl Fn(String) -> Op, json: bool, given: bool) -> Result<()> {
-    let r = crate::invoice::issue(s, op)?;
-    for w in r.warnings.iter().filter(|_| !store::trying()) {
-        eprintln!("Warning: {}", crate::model::answer::printed(w));
-    }
-    let e = &s.books.entries[r.entry - 1];
-    let what = if e.kind.credits().is_some() { "Credit note" } else { "Invoice" };
-    let vat = match &e.kind {
-        model::Kind::Debt(model::Debt::Issued { content, .. }) => vat_said(&s.books, content, given),
-        _ => String::new(),
-    };
-    emit(json, &r, || format!("{what} {} for {}{vat}: {}\nCommitted {}.", r.number, r.total.text(" "), r.pdf, r.commit))
-}
-
-/// The VAT an invoice charges, as its line says it: ", VAT 10%", ", no VAT";
-/// and a warning where its customer's tax number names a country and the
-/// company's names none, which the default rate cannot then tell apart.
-pub(crate) fn vat_said(b: &model::Books, c: &model::Content, given: bool) -> String {
-    let (rate, why, configured) = views::vat_taken(b, c, given);
+/// The VAT invoice `id` charges, which `op` issued, as its line says it: ",
+/// VAT 10%", ", no VAT"; and why. Nothing of a credit note.
+fn vat_of(b: &model::Books, id: usize, op: &Op) -> String {
+    let (Op::Invoice { rate, .. }, Some(model::Kind::Debt(model::Debt::Issued { content, .. }))) = (op, b.entry(id).map(|e| &e.kind)) else { return String::new() };
+    let (rate, why, configured) = views::vat_taken(b, content, rate.is_some());
     // A rate abo chose may be another: the flag that says so.
     let tail = if configured { "; --vat-rate gives another" } else { "" };
     format!(", {rate} ({why}{tail})")
@@ -1316,7 +936,7 @@ pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Vi
             if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Receive { .. }) {
                 return None;
             }
-            Some(act(cli, s.root.clone()))
+            Some(act(cli, s.root.clone(), words.clone()))
         };
         for c in first {
             run(c)?.ok()?;

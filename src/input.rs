@@ -392,12 +392,10 @@ pub fn filed(b: &Books, text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-/// The document `bytes`, filed: the operation, and the file at the path it
-/// is filed at. What it is, is told from what it holds, not from its name.
+/// The document of hash `sha256`, of the kind `ext`, filed.
 /// Named after `issuer`, and dated `date`; an invoice written elsewhere, or
 /// its credit note, after the number it prints, and dated as it unless said.
-pub fn filing(b: &Books, bytes: Vec<u8>, date: Option<model::Date>, issuer: &str, of: Option<model::Of>) -> Result<(Op, (String, Vec<u8>))> {
-    let ext = crate::store::sniff(&bytes)?.0.to_string();
+pub fn filing(b: &Books, sha256: String, ext: String, date: Option<model::Date>, issuer: &str, of: Option<model::Of>) -> Result<Op> {
     let printed = match &of {
         Some(model::Of::Entry(id)) => b.entry(*id).and_then(|e| {
             let credit = matches!(e.kind, model::Kind::Reversal { of, .. } if b.entry(of).is_some_and(|x| x.kind.elsewhere().is_some()));
@@ -419,23 +417,30 @@ pub fn filing(b: &Books, bytes: Vec<u8>, date: Option<model::Date>, issuer: &str
             (name, date, of)
         }
     };
-    let sha256 = crate::store::sha256(&bytes);
-    let path = model::Document { date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(&sha256);
-    Ok((Op::File { sha256, date, name, ext, of }, (path, bytes)))
+    Ok(Op::File { sha256, date, name, ext, of })
 }
 
 /// What is paid or written off of the debt `id`, as typed: in what it is
 /// owed in, written or not. None where `id` is no debt: paying it is refused
 /// as it is. `cost`: where what was paid in another commodity is given.
-pub fn amount_owed(b: &Books, id: usize, text: &str, cost: Option<&str>) -> Result<Option<Decimal>> {
+pub fn amount_owed(b: &Books, id: usize, text: &str, cost: bool) -> Result<Option<Decimal>> {
     let Some(d) = b.debt(id) else { return Ok(None) };
     let owed = d.owed.commodity;
     let x = amount_in(Some(&owed), text)?;
     if x.commodity != owed {
-        let also = cost.map(|c| format!("; what was paid in {} is {c}", x.commodity)).unwrap_or_default();
+        let also = if cost { format!("; what was paid in {} is what it cost, --cost", x.commodity) } else { String::new() };
         bail!("the amount {text} is in {}, and {} is owed in {owed}: give the amount in {owed}{also}", x.commodity, model::name(b, id));
     }
     Ok(Some(x.quantity))
+}
+
+/// The balance a statement in `commodity` prints, that written or not.
+pub fn balance(commodity: &str, text: &str) -> Result<Decimal> {
+    let a = amount_in(Some(commodity), text).map_err(|_| unreadable(format!("the balance {text} is not a number, such as 1250.00 or -40.00")))?;
+    match a.commodity == commodity {
+        true => Ok(a.quantity),
+        false => Err(unreadable(format!("the balance {text} is in {}, and the statement is in {commodity}", a.commodity))),
+    }
 }
 
 /// `ENTRY.N`: posting N of entry ENTRY, from 0, as `abo reconcile` gives it.
@@ -529,9 +534,8 @@ fn a_document_is_filed_as_what_it_is_of() {
     let more = model::ExternalMore { number: "A-7".into(), ..Default::default() };
     let day: model::Date = "2026-03-01".parse().unwrap();
     b = model::apply(&b, &Op::External { date: day, description: "Sold".into(), postings, more, document: None }, "2026-12-01".parse().unwrap()).unwrap();
-    let pdf = || b"%PDF-1.4\n%%EOF\n".to_vec();
-    let (op, (path, _)) = filing(&b, pdf(), None, "Anyone", Some(model::Of::Entry(1))).unwrap();
+    let file = |date, issuer, of| filing(&b, "0".repeat(64), "pdf".into(), date, issuer, of);
+    let op = file(None, "Anyone", Some(model::Of::Entry(1))).unwrap();
     assert!(matches!(op, Op::File { date, of: Some(model::Of::External(1)), .. } if date == day), "{op:?}");
-    assert!(path.starts_with("invoices/"), "{path}");
-    assert!(filing(&b, pdf(), Some(day), "??", None).is_err());
+    assert!(file(Some(day), "??", None).is_err());
 }

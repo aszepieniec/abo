@@ -42,6 +42,26 @@ pub(crate) fn where_read(words: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// `words` without the flags every command takes, which say nothing of what
+/// it asks for. ponytail: one of these as another flag's value, `--item
+/// --json`, is left out too; nothing it could mean is a value abo takes.
+pub(crate) fn own(words: Vec<String>) -> Vec<String> {
+    let (mut out, mut it) = (vec![], words.into_iter());
+    while let Some(w) = it.next() {
+        match w.as_str() {
+            "--json" | "--ni" => {}
+            "--dir" => drop(it.next()),
+            d if d.starts_with("--dir=") => {}
+            "--" => {
+                out.push(w);
+                out.extend(it.by_ref());
+            }
+            _ => out.push(w),
+        }
+    }
+    out
+}
+
 /// The words of a command, `abo` left off, as clap reads them.
 pub(crate) fn parsed(argv: &[String]) -> Result<Cli, String> {
     use clap::FromArgMatches as _;

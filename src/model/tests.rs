@@ -3295,6 +3295,17 @@ fn abo_toml_keeps_its_format() {
 fn commands_read_back_as_written(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, op, n| {
         let Some(op) = op else { return Ok(()) };
+        // An option's questions leave none of what they offer blank.
+        let offered = match op {
+            Op::OptionAdd { id, option } => Some(Op::OptionAdd { id: id.clone(), option: crate::cli_tests::offered(m, option.clone()) }),
+            _ => None,
+        };
+        let mut filled = m.clone();
+        let (op, n) = match &offered {
+            Some(o) if apply_in_place(&mut filled, o).is_ok() => (o, &filled),
+            Some(_) => return Ok(()),
+            None => (op, n),
+        };
         let argv = crate::command::argv(op, m);
         // A date outside the years 1 to 9999 no command or form takes.
         if has_unwritable_date(&argv.join(" ")) {

@@ -511,7 +511,7 @@ pub(crate) fn plan(s: &Store, argv: &[String], files: &[(String, Vec<u8>)], made
 
 fn make(s: &mut Store, verb: &str, words: Vec<String>, files: Vec<(String, Vec<u8>)>) -> Result<String> {
     let argv = ["corporate", verb, "--"].iter().map(|w| w.to_string()).chain(words).collect();
-    s.make(Change::new(Work::Corporate(argv), files)?)?.context("git committed nothing of it: is a directory on the way a git repository of its own?")
+    s.make_change(Change::new(Work::Corporate(argv), files)?)?.context("git committed nothing of it: is a directory on the way a git repository of its own?")
 }
 
 /// `abo corporate add`: each file, by its name and bytes, into `dir`.

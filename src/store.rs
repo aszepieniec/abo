@@ -3,7 +3,7 @@
 //! it, and committed with the line of the log that says what made it.
 
 use crate::mend::{listed, Mend, Problem};
-use crate::model::{self, Books, Files, Op, Violation};
+use crate::model::{self, Books, Files, Violation};
 use crate::making::{Change, Plan, Who, Work};
 use crate::repo::{self, Stamp};
 use anyhow::{bail, Context as _, Result};
@@ -79,6 +79,14 @@ pub(crate) fn on_trial<T>(s: Store, f: impl FnOnce() -> T) -> T {
     TRIED.with(|t| *t.borrow_mut() = Some(s));
     let _done = Done;
     f()
+}
+
+/// A change made (`Store::make`).
+pub struct Made {
+    /// Its commit; none where it changes nothing the books say.
+    pub commit: Option<String>,
+    /// What its words asked for, in turn.
+    pub ops: Vec<model::Op>,
 }
 
 /// A change the rules refuse, with the rules it would break.
@@ -521,25 +529,6 @@ impl Store {
         Ok((base.at == self.at).then_some(base))
     }
 
-    /// Apply `op`, write what changed, with `also` — documents and PDFs, by
-    /// their path — and commit, logged as the command that makes it.
-    /// Refused, nothing is written. None where the change changes nothing:
-    /// no commit, no line.
-    pub fn change(&mut self, op: &Op, also: &[(String, Vec<u8>)]) -> Result<Option<String>> {
-        self.make(Change::new(Work::Op(op.clone()), also.to_vec())?)
-    }
-
-    /// The change the command `argv` makes, of several operations it may be:
-    /// a bill paid when it came, a bill filed with its scan. They are read
-    /// from its words, as the log's are, so that what is made is what the
-    /// log says, and one undo takes it back (G-O8). `also` is the document it
-    /// names, if one. With what each operation did, in turn.
-    pub fn change_as(&mut self, argv: Vec<String>, also: &[(String, Vec<u8>)]) -> Result<(Option<String>, Vec<String>)> {
-        let file = also.first().map(|(_, b)| sha256(b));
-        let commit = self.make(Change::new(Work::Command(argv, file), also.to_vec())?)?;
-        Ok((commit, self.did.clone()))
-    }
-
     /// A change as `make` would make it, on the books on trial.
     pub(crate) fn tried(&mut self, p: Plan) -> Option<String> {
         self.log.whats.push(p.whats.join("; "));
@@ -759,7 +748,7 @@ impl Store {
 
     /// Take back the change of this name, while it is the last.
     pub fn undo_of(&mut self, name: &str) -> Result<String> {
-        self.make(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")
+        self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")
     }
 
     /// The undo of the change `name`, worked out: abo's files from the state

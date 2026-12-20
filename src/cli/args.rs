@@ -5,7 +5,6 @@ use crate::model;
 use crate::questions;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use rust_decimal::Decimal;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -473,11 +472,6 @@ pub(crate) enum AccountCmd {
 }
 
 /// A commodity's places, said in words when they are none.
-fn places(s: &str) -> Result<u32, String> {
-    // How many the model says (I-K0): here, only that it is a number.
-    s.parse::<u32>().map_err(|_| format!("{s} is not a number of places: the digits after the point, 0 to 8, such as 2"))
-}
-
 #[derive(Subcommand)]
 pub(crate) enum CommodityCmd {
     /// The commodities, with their places. The same as no subcommand.
@@ -486,8 +480,8 @@ pub(crate) enum CommodityCmd {
     Add {
         code: String,
         /// Its places: the digits after the point, 0 to 8; 2 for most currencies.
-        #[arg(allow_negative_numbers = true, value_parser = places)]
-        places: u32,
+        #[arg(allow_negative_numbers = true)]
+        places: String,
     },
     /// Take out a commodity nothing is in.
     Remove { code: String },
@@ -702,7 +696,7 @@ pub(crate) enum Cmd {
         date: Option<String>,
         /// Payment terms. Defaults to invoice.terms_days.
         #[arg(long, allow_hyphen_values = true)]
-        due_days: Option<i64>,
+        due_days: Option<String>,
         /// Percent. Defaults to none for a customer known to be in another
         /// country: when both the customer's tax number and the company's
         /// begin with a country's code (as EU VAT numbers do, IE6388047V) and
@@ -711,7 +705,7 @@ pub(crate) enum Cmd {
         /// the rate whatever the customer. The invoice says which it took,
         /// and why.
         #[arg(long, allow_hyphen_values = true)]
-        vat_rate: Option<Decimal>,
+        vat_rate: Option<String>,
         /// Commodity to invoice in. Defaults to the company currency.
         #[arg(long)]
         currency: Option<String>,
@@ -782,7 +776,7 @@ pub(crate) enum Cmd {
         date: Option<String>,
         /// The closing balance printed on the statement.
         #[arg(long, allow_hyphen_values = true)]
-        balance: Option<Decimal>,
+        balance: Option<String>,
     },
     /// Record a statement (a bank's, a wallet's, a count of the cash box):
     /// its closing balance, and the postings it shows, as `ENTRY.N` from
@@ -802,7 +796,7 @@ pub(crate) enum Cmd {
         date: Option<String>,
         /// The closing balance printed on the statement, or counted.
         #[arg(long, allow_hyphen_values = true)]
-        balance: Decimal,
+        balance: String,
         /// Every posting to it not yet cleared, dated on or before it.
         #[arg(long)]
         all: bool,
