@@ -8410,3 +8410,53 @@ fn a_difference_past_the_end_names_the_last_line() {
     let said = checked(&dir);
     assert!(said.contains(&format!("journal/main.journal:{n}: not as the books hold it")), "{said}");
 }
+
+// Round 31.
+
+/// A spend dated before the entry that put the holding there was booked:
+/// the holding was settled as booked, not by day, and stood below nought on
+/// the days between. A holding is what its entries come to by day (I-E5,
+/// on every day); a backdated entry is settled on what was held on its day,
+/// and refused where a later entry took what it would take.
+#[test]
+fn a_holding_keeps_to_its_side_on_every_day() {
+    let dir = books("r31-days", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "1.00", "EUR"]);
+    for a in ["Assets:A", "Assets:B", "Expenses:X"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Buy", "Assets:A 10 USD @@ 9 EUR", "Assets:Bank"]);
+    refused(&dir, &["post", "--date", "2027-02-01", "--desc", "Early", "Expenses:X 10 USD", "Assets:A -10 USD"], "Assets:A holds -10.00 USD on 2027-02-01");
+    // Spent on its day and after: what a backdated spend would take is gone.
+    ok(&dir, &["post", "--date", "2027-03-05", "--desc", "Spend", "Expenses:X 10 USD", "Assets:A -10 USD"]);
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", "In", "Assets:B 5 USD @@ 4 EUR", "Assets:Bank"]);
+    refused(&dir, &["post", "--date", "2027-03-03", "--desc", "Also", "Expenses:X 4 USD", "Assets:A -4 USD"], "Assets:A holds -4.00 USD on 2027-03-05");
+    // One that takes nothing a later one took is booked, at its day's lots.
+    ok(&dir, &["post", "--date", "2027-03-03", "--desc", "Part", "Expenses:X 2 USD", "Assets:B -2 USD"]);
+    ok(&dir, &["check"]);
+}
+
+/// An entry that put lots in a holding and took from them too, reverted,
+/// left a gain: the reversal took the lots given back in day order, not the
+/// one its entry put in. It takes the very lots, and leaves nothing.
+#[test]
+fn a_reversal_of_an_entry_that_adds_and_takes_leaves_nothing() {
+    for method in ["fifo", "average"] {
+        let dir = books(&format!("r31-revert-{method}"), &["--vat", "none"]);
+        if method == "average" {
+            ok(&dir, &["config", "set", "company.cost_method", method]);
+        }
+        ok(&dir, &["commodity", "add", "USD", "2"]);
+        ok(&dir, &["price", "add", "2027-01-01", "USD", "0.95", "EUR"]);
+        for a in ["Assets:W", "Expenses:X"] {
+            ok(&dir, &["account", "add", a]);
+        }
+        ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Buy", "Assets:W 100 USD @@ 90 EUR", "Assets:Bank"]);
+        let before = ok(&dir, &["balance", "--cost", "Assets:W"]);
+        ok(&dir, &["post", "--date", "2027-03-06", "--desc", "X", "Assets:W -130 USD", "Assets:W 50 USD @@ 50 EUR", "Assets:Bank -50", "Expenses:X 130 USD"]);
+        let v = ok(&dir, &["revert", "2", "--date", "2027-03-07"]);
+        assert_eq!(ok(&dir, &["balance", "--cost", "Assets:W"]), before, "{method}: {v}");
+        assert_eq!(exchange_differences(&dir).0, None, "{method}");
+    }
+}

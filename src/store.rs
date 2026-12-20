@@ -750,12 +750,14 @@ impl Store {
     /// are as it left them. Undo of an undo is redo. It names the change it
     /// takes back, so that it takes back no other (MODEL.md §5.3, §5.6).
     pub fn undo(&mut self) -> Result<String> {
+        self.fresh()?;
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
         self.undo_of(&last.id)
     }
 
     /// Take back the change of this name, while it is the last.
     pub fn undo_of(&mut self, name: &str) -> Result<String> {
+        self.fresh()?;
         self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")
     }
 

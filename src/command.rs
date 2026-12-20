@@ -187,16 +187,17 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             }
             a.extend([s("--"), id.clone()]);
         }
-        Op::PartnerEdit { id, lines, tax_id, employee, shareholder } => {
+        Op::PartnerEdit { id, name, address, tax_id, employee, shareholder } => {
             a = vec![s("partner"), s("edit")];
-            if let Some(l) = lines {
-                a.extend(lines_flags(l));
+            a.extend(name.iter().map(|n| flag("name", n)));
+            if let Some(l) = address {
+                a.extend(address_flags(l));
             }
             a.extend(tax_id.iter().map(|t| flag("tax-id", t)));
             a.extend(employee.map(|e| flag("employee", &if e { "yes" } else { "no" })));
             a.extend(shareholder.map(|e| flag("shareholder", &if e { "yes" } else { "no" })));
             // Given nothing, its tax number as it is: else the command asks.
-            if lines.is_none() && tax_id.is_none() && employee.is_none() && shareholder.is_none() {
+            if name.is_none() && address.is_none() && tax_id.is_none() && employee.is_none() && shareholder.is_none() {
                 a.push(flag("tax-id", &m.partners.get(id).map_or("", |p| p.tax_id.as_str())));
             }
             a.extend([s("--"), id.clone()]);
@@ -267,14 +268,18 @@ fn period(p: &model::Period) -> String {
 /// A partner's lines as flags: the name, then a line of the address each,
 /// or, with none, the address given empty, as an edit clears it.
 pub fn lines_flags(lines: &str) -> Vec<String> {
-    let mut it = lines.split('\n');
-    let mut v = vec![format!("--name={}", it.next().unwrap_or(""))];
-    let address: Vec<String> = it.map(|l| format!("--address={l}")).collect();
-    if address.is_empty() {
-        v.push("--address=".into());
-    }
-    v.extend(address);
+    let (name, address) = lines.split_once('\n').unwrap_or((lines, ""));
+    let mut v = vec![format!("--name={name}")];
+    v.extend(address_flags(address));
     v
+}
+
+/// An address as flags, a line each; none as one given blank.
+fn address_flags(address: &str) -> Vec<String> {
+    match address {
+        "" => vec!["--address=".into()],
+        a => a.split('\n').map(|l| format!("--address={l}")).collect(),
+    }
 }
 
 /// A version as flags: when, and its invoice template, a field each.

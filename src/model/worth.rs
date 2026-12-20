@@ -97,7 +97,7 @@ impl Lot {
 
 /// `want`, of the lots' sign, taken out of `lots`: what was taken, and what
 /// of `want` is left once they are used up.
-fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lot)>, Decimal) {
+fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, day: Date, on: &On) -> (Vec<(LotId, Lot)>, Decimal) {
     let (mut took, mut left) = (vec![], want);
     let mut some = |l: &mut (LotId, Lot), q: Decimal| {
         let q = upto(upto(left, q), l.1.quantity);
@@ -108,12 +108,15 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lo
         left
     };
     // Those the entry taken back put in go first, then those this one gives
-    // back in its stead.
+    // back in its stead; of each, those of the part's day first: a reversal
+    // takes out the very lots its entry put in (MODEL.md §2.3).
     let mut after = want;
     let (undone, own) = (on.undoes, on.undoes.map(|_| on.id));
     for of in [undone, own].into_iter().flatten() {
-        for l in lots.iter_mut().filter(|l| l.0 .0 == of) {
-            after = some(l, want);
+        for that_day in [true, false] {
+            for l in lots.iter_mut().filter(|l| l.0 .0 == of && (l.1.day == day) == that_day) {
+                after = some(l, want);
+            }
         }
     }
     let all: Decimal = lots.iter().map(|l| l.1.quantity).sum();
@@ -134,13 +137,6 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lo
 }
 
 impl Holdings {
-    /// Holdings with a lot of nought or off their side, and what each
-    /// holds (I-E5).
-    pub(super) fn amiss(&self) -> Vec<(&Key, Decimal)> {
-        let off = |k: &Key, l: &[(LotId, Lot)]| l.iter().any(|x| x.1.quantity.is_zero() || above(x.1.quantity) != side(k));
-        self.0.iter().filter(|(k, l)| off(k, l)).map(|(k, l)| (k, l.iter().map(|x| x.1.quantity).sum())).collect()
-    }
-
     /// What posting `n` of an entry settled before put in this holding.
     fn put(&mut self, key: Key, id: EntryId, n: usize, s: &Settled) {
         let lots = self.0.entry(key).or_default();
@@ -233,7 +229,7 @@ impl Settling<'_> {
             let mut left = p.quantity;
             if let Some((k, lots)) = g.holding.as_ref().and_then(|k| Some((k, self.held.get_mut(k)?))) {
                 if lots.first().is_some_and(|l| l.1.quantity.is_sign_negative() != left.is_sign_negative()) {
-                    let (took, l) = take(lots, -left, on);
+                    let (took, l) = take(lots, -left, p.day, on);
                     left = -l;
                     s.worth -= took.iter().map(|t| t.1.worth).sum::<Decimal>();
                     if p.worth.is_none() {
@@ -330,15 +326,69 @@ impl Books {
         })
     }
 
-    /// What is held, from what each entry took and put.
-    pub(super) fn hold(&mut self) {
+    /// What entry `id` took and put, by holding.
+    fn moved(&self, id: EntryId) -> Vec<(Key, usize, Settled)> {
+        self.postings(id).iter().enumerate().filter_map(|(n, p)| Some((self.holding(id, p)?, n, self.settled(id, n, p)))).collect()
+    }
+
+    /// What is held after the entries `ids`, taken in that order.
+    fn held_after(&self, ids: impl Iterator<Item = EntryId>) -> Holdings {
         let mut held = Holdings::default();
-        for id in 1..=self.entries.len() {
-            let moved: Vec<_> = self.postings(id).iter().enumerate().filter_map(|(n, p)| Some((self.holding(id, p)?, n, self.settled(id, n, p)))).collect();
+        for id in ids {
+            let moved = self.moved(id);
             moved.iter().for_each(|(k, n, s)| held.put(k.clone(), id, *n, s));
             moved.into_iter().for_each(|(k, _, s)| held.took(k, &s));
         }
-        self.holdings = held.into();
+        held
+    }
+
+    /// What is held, from what each entry took and put.
+    pub(super) fn hold(&mut self) {
+        self.holdings = self.held_after(1..=self.entries.len()).into();
+    }
+
+    /// Each holding off its side of nought at the end of a day, with that
+    /// day and what it held then; or that took a lot not there on its day
+    /// (I-E5). The entries are taken by day, and of one day as booked.
+    pub(super) fn amiss(&self) -> Vec<(Key, Date, Decimal)> {
+        let mut ids: Vec<EntryId> = (1..=self.entries.len()).filter(|&id| self.postings(id).iter().any(|p| self.holding(id, p).is_some())).collect();
+        ids.sort_by_key(|&id| (self.entries[id - 1].date, id));
+        let mut held: BTreeMap<Key, Vec<(LotId, Lot)>> = BTreeMap::new();
+        let mut found: BTreeMap<Key, (Date, Decimal)> = BTreeMap::new();
+        for (i, &id) in ids.iter().enumerate() {
+            let day = self.entries[id - 1].date;
+            let moved = self.moved(id);
+            for (k, n, s) in &moved {
+                held.entry(k.clone()).or_default().extend(s.put.iter().enumerate().map(|(j, l)| ((id, *n, j), *l)));
+                // A lot of nought worth something.
+                if s.put.iter().any(|l| l.quantity.is_zero()) {
+                    found.entry(k.clone()).or_insert((day, Decimal::ZERO));
+                }
+            }
+            // What a lot not there, or not all there, gives is wanting: it
+            // stands as held on the other side.
+            for (k, _, s) in &moved {
+                let lots = held.entry(k.clone()).or_default();
+                for (of, t) in &s.took {
+                    match lots.iter_mut().find(|(i, _)| i == of) {
+                        Some((_, l)) => {
+                            l.quantity -= t.quantity;
+                            l.worth -= t.worth;
+                        }
+                        None => lots.push((*of, Lot { day: t.day, quantity: -t.quantity, worth: -t.worth })),
+                    }
+                }
+                lots.retain(|l| !l.1.quantity.is_zero());
+            }
+            if ids.get(i + 1).is_none_or(|&next| self.entries[next - 1].date != day) {
+                for (k, lots) in &held {
+                    if lots.iter().any(|x| above(x.1.quantity) != side(k)) {
+                        found.entry(k.clone()).or_insert((day, lots.iter().map(|x| x.1.quantity).sum()));
+                    }
+                }
+            }
+        }
+        found.into_iter().map(|(k, (d, q))| (k, d, q)).collect()
     }
 
     /// Whether `ps` balance as typed (N17): for each commodity, the amounts
@@ -419,12 +469,26 @@ impl Books {
                 Given { account: p.account.clone(), commodity: p.amount.commodity.clone(), holding: self.holding(id, p), parts }
             })
             .collect();
+        // On what was held on its day: of an entry dated before another,
+        // what the entries of its day and before put and took.
+        let backdated = given.iter().any(|g| g.holding.is_some()) && self.entries[..id - 1].iter().any(|e| e.date > day);
+        let mut then = if backdated { self.held_after((1..id).filter(|&i| self.entries[i - 1].date <= day)) } else { Holdings::default() };
         let mut held = std::mem::take(&mut self.holdings);
         let price = |c: &str| other.get(c).map(|(q, w)| w / q).or_else(|| self.rate(c, day));
         let settled = match given.iter().any(|g| g.holding.is_some()) {
+            true if backdated => then.settle(&given, &on, price),
             true => Arc::make_mut(&mut held).settle(&given, &on, price),
             false => Holdings::default().settle(&given, &on, price),
         };
+        if let (true, Ok((out, _))) = (backdated, &settled) {
+            let h = Arc::make_mut(&mut held);
+            for (n, s) in out.iter().enumerate() {
+                if let Some(k) = &given[n].holding {
+                    h.put(k.clone(), id, n, s);
+                    h.took(k.clone(), s);
+                }
+            }
+        }
         self.holdings = held;
         let Ok((settled, exchange)) = settled else { return };
         let mut lots = BTreeMap::new();
@@ -702,7 +766,7 @@ mod tests {
             // Nothing held: what goes out is of what came in, and no gain.
             let mut l = Ledger::default();
             both(&mut l, 10, 1);
-            assert!(l.entries[0].exchange.is_zero() && l.held.amiss().is_empty());
+            assert!(l.entries[0].exchange.is_zero() && l.held.0.values().flatten().all(|x| x.1.quantity > Decimal::ZERO));
             assert_eq!(l.sums()[&("Assets:W".into(), "USD".into())].0, Decimal::from(9));
             l.revert(0, d(3));
             assert!(l.sums().is_empty(), "{:?}", l.sums());

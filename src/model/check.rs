@@ -722,9 +722,9 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         }
     }
 
-    for ((a, c, _), q) in m.holdings.amiss() {
-        let (kind, side) = if class(a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
-        say!(@of Subject::Account(a.clone()), "I-E5", "{a} holds {} {c}, and {kind} holds nothing {side} nought of another commodity than the company's", super::grouped(q, m.places(c), c, " "));
+    for ((a, c, _), day, q) in m.amiss() {
+        let (kind, side) = if class(&a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
+        say!(@of Subject::Account(a.clone()), "I-E5", "{a} holds {} {c} on {day}, and {kind} holds nothing {side} nought of another commodity than the company's, on any day", super::grouped(q, m.places(&c), &c, " "));
     }
 
     // 3.3 Bills.

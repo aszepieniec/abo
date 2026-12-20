@@ -71,18 +71,19 @@ pub fn lean(mut op: Op, m: &Books, today: Date) -> Op {
                 op = of(f);
             }
         }
-        Op::PartnerEdit { id, lines, tax_id, employee, shareholder } => {
+        Op::PartnerEdit { id, name, address, tax_id, employee, shareholder } => {
             #[derive(Clone, Default)]
             struct Fields {
-                lines: Option<String>,
+                name: Option<String>,
+                address: Option<String>,
                 tax_id: Option<String>,
                 employee: Option<bool>,
                 shareholder: Option<bool>,
             }
-            let of = |f: Fields| Op::PartnerEdit { id: id.clone(), lines: f.lines, tax_id: f.tax_id, employee: f.employee, shareholder: f.shareholder };
-            let mut f = Fields { lines, tax_id, employee, shareholder };
-            lean!(f, of; lines tax_id employee shareholder);
-            if f.lines.is_some() || f.tax_id.is_some() || f.employee.is_some() || f.shareholder.is_some() {
+            let of = |f: Fields| Op::PartnerEdit { id: id.clone(), name: f.name, address: f.address, tax_id: f.tax_id, employee: f.employee, shareholder: f.shareholder };
+            let mut f = Fields { name, address, tax_id, employee, shareholder };
+            lean!(f, of; name address tax_id employee shareholder);
+            if f.name.is_some() || f.address.is_some() || f.tax_id.is_some() || f.employee.is_some() || f.shareholder.is_some() {
                 op = of(f);
             }
         }

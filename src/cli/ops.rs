@@ -284,14 +284,9 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             one(Op::PartnerAdd { id, partner })
         }
         Cmd::Partner { change: Some(PartnerCmd::Edit { id, details, employee, shareholder }) } => {
-            // Of the name and the address, the one not given is as it was.
-            let lines = (details.name.is_some() || !details.address.is_empty()).then(|| {
-                let was = m.partners.get(&id).map_or("", |p| p.lines.as_str());
-                let (name, address) = was.split_once('\n').unwrap_or((was, ""));
-                let address = if details.address.is_empty() { address.to_string() } else { details.address.join("\n") };
-                joined(details.name.as_deref().unwrap_or(name), &address)
-            });
-            one(Op::PartnerEdit { id, lines, tax_id: details.tax_id, employee: yes_no("employee", employee)?, shareholder: yes_no("shareholder", shareholder)? })
+            // Of the name and the address, the one not given is no part of it.
+            let address = (!details.address.is_empty()).then(|| details.address.join("\n"));
+            one(Op::PartnerEdit { id, name: details.name, address, tax_id: details.tax_id, employee: yes_no("employee", employee)?, shareholder: yes_no("shareholder", shareholder)? })
         }
         Cmd::Partner { change: Some(PartnerCmd::Remove { id }) } => one(Op::PartnerRemove { id }),
         // Added, its signed copy filed, the one it replaces ended: one change.

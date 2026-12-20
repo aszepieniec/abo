@@ -305,7 +305,9 @@ pub enum Draw {
     PartnerEdit {
         which: Index,
         #[strategy(proptest::option::of(text()))]
-        lines: Option<String>,
+        name: Option<String>,
+        #[strategy(proptest::option::of(text()))]
+        address: Option<String>,
         #[strategy(proptest::option::of(prop_oneof![Just("DE123456789".to_string()), Just(String::new())]))]
         tax_id: Option<String>,
         employee: Option<bool>,
@@ -569,7 +571,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             Op::PriceRemove { of, date }
         }
         Draw::PartnerAdd { id, lines, tax_id, employee, shareholder } => Op::PartnerAdd { id, partner: Partner { lines, tax_id: tax_id.unwrap_or_default(), employee, shareholder } },
-        Draw::PartnerEdit { which, lines, tax_id, employee, shareholder } => Op::PartnerEdit { id: pick(&which, &partners).unwrap_or_else(|| "zz-none".into()), lines, tax_id, employee, shareholder },
+        Draw::PartnerEdit { which, name, address, tax_id, employee, shareholder } => Op::PartnerEdit { id: pick(&which, &partners).unwrap_or_else(|| "zz-none".into()), name, address, tax_id, employee, shareholder },
         Draw::PartnerRemove(i) => Op::PartnerRemove { id: pick(&i, &partners).unwrap_or_else(|| "zz-none".into()) },
         Draw::AgreementAdd { id, parties, version } => {
             let parties: Vec<Id> = parties.iter().map(|i| pick(i, &partners).unwrap_or_else(|| "acme".into())).collect();
@@ -1257,7 +1259,7 @@ fn given_texts(m: &Books, op: &Op) -> Vec<String> {
         Op::PriceAdd { of, price, .. } => v.extend([of.clone(), price.commodity.clone()]),
         Op::PriceRemove { of, .. } => v.push(of.clone()),
         Op::PartnerAdd { id, partner } => v.extend([id.clone(), partner.lines.clone(), partner.tax_id.clone()]),
-        Op::PartnerEdit { id, lines, tax_id, .. } => v.extend([Some(id.clone()), lines.clone(), tax_id.clone()].into_iter().flatten()),
+        Op::PartnerEdit { id, name, address, tax_id, .. } => v.extend([Some(id.clone()), name.clone(), address.clone(), tax_id.clone()].into_iter().flatten()),
         Op::PartnerRemove { id } | Op::AgreementRemove { id } => v.push(id.clone()),
         // A template's fields, and each line of them, are quoted as given.
         Op::Amend { id, version } => v.extend([id.clone()].into_iter().chain(template_texts(version))),

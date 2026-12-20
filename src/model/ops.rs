@@ -58,7 +58,7 @@ pub enum Op {
     /// Refused if the id is taken.
     PartnerAdd { id: Id, partner: Partner },
     /// The details given; no invoice changes.
-    PartnerEdit { id: Id, lines: Option<String>, tax_id: Option<String>, employee: Option<bool>, shareholder: Option<bool> },
+    PartnerEdit { id: Id, name: Option<String>, address: Option<String>, tax_id: Option<String>, employee: Option<bool>, shareholder: Option<bool> },
     /// While nothing names them (I-T2).
     PartnerRemove { id: Id },
     /// An active agreement of one version; refused if the id is taken.
@@ -163,7 +163,7 @@ impl Op {
             Op::AccountAdd(_) | Op::AccountRemove(_) | Op::AccountMove { from: _, to: _, date: _ } | Op::CommodityAdd(_, _) | Op::CommodityRemove(_) => vec![],
             Op::PriceAdd { of: _, date: _, price: _ } | Op::PriceRemove { of: _, date: _ } => vec![],
             Op::PartnerAdd { id, partner: Partner { lines, tax_id, employee: _, shareholder: _ } } => list(vec![id, lines, tax_id]),
-            Op::PartnerEdit { id, lines, tax_id, employee: _, shareholder: _ } => list([Some(id), lines.as_ref(), tax_id.as_ref()].into_iter().flatten().collect()),
+            Op::PartnerEdit { id, name, address, tax_id, employee: _, shareholder: _ } => list([Some(id), name.as_ref(), address.as_ref(), tax_id.as_ref()].into_iter().flatten().collect()),
             Op::AgreementAdd { id, parties, version: v } => [vec![id.clone()], parties.clone(), version(v)].concat(),
             Op::Amend { id, version: v } => [vec![id.clone()], version(v)].concat(),
             Op::AgreementEnd { id, status } => vec![id.clone(), format!("{status:?}")],
@@ -755,10 +755,15 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
             n.partners.insert(id, Partner { lines: lines(&partner.lines), tax_id: partner.tax_id.trim().to_string(), employee: partner.employee, shareholder: partner.shareholder });
         }
-        Op::PartnerEdit { id, lines: l, tax_id, employee, shareholder } => {
+        Op::PartnerEdit { id, name, address, tax_id, employee, shareholder } => {
             let p = n.partners.get_mut(&id).ok_or(format!("there is no partner {}", shown(&id)))?;
-            if let Some(l) = l {
-                p.lines = lines(&l);
+            // The name is the first line, the address the others: each as
+            // it was where not given.
+            if name.is_some() || address.is_some() {
+                let (was_name, was_address) = p.lines.split_once('\n').unwrap_or((&p.lines, ""));
+                let name = name.unwrap_or_else(|| was_name.to_string());
+                let address = address.unwrap_or_else(|| was_address.to_string());
+                p.lines = lines(&format!("{name}\n{address}"));
             }
             if let Some(t) = tax_id {
                 p.tax_id = t.trim().to_string();

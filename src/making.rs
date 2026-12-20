@@ -241,12 +241,8 @@ impl Store {
     /// if one: the one way a change of the state is made, so that none has
     /// another reader (MODEL.md §5.6).
     pub fn make(&mut self, words: Vec<String>, file: Option<Vec<u8>>) -> Result<Made> {
-        // A command is read on the home's last commit, fetched first; a form
-        // on the books its page showed (MODEL.md §5.6).
         // ponytail: `make_change` fetches again; one fetch, if clones' commands are ever slow.
-        if repo::GIVEN.try_with(|_| ()).is_err() && !store::trying() {
-            self.home()?;
-        }
+        self.fresh()?;
         let Asked { ops, words: whole } = self.asked(&words, file.as_deref())?;
         let work = match (whole, &ops[..]) {
             (Some(argv), _) => Work::Command(argv, file.as_deref().map(store::sha256)),
@@ -255,6 +251,15 @@ impl Store {
         };
         let files = file.into_iter().map(|b| (String::new(), b)).collect();
         Ok(Made { commit: self.make_change(Change::new(work, files)?)?, ops })
+    }
+
+    /// A command is read on the home's last commit, fetched first; a form
+    /// on the books its page showed (MODEL.md §5.6).
+    pub(crate) fn fresh(&mut self) -> Result<()> {
+        if repo::GIVEN.try_with(|_| ()).is_err() && !store::trying() {
+            self.home()?;
+        }
+        Ok(())
     }
 
     /// What `words` ask for on these books, today; or refused, with the ways
