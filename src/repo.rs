@@ -314,20 +314,38 @@ pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Resu
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `cmd` run with `input` on its standard input: the one place abo writes to
+/// a program it runs. One that ends with its input unread is no failure
+/// here: how it ended, and what it said, is what it gives. The command line
+/// has a closed pipe end abo (`cli_main`), for `abo log | head`; a program
+/// that ends early must not, least of all once a change is made, so the
+/// thread that writes takes no such signal.
+pub(crate) fn fed(cmd: &mut Command, input: Vec<u8>) -> std::io::Result<std::process::Output> {
+    use std::{io::Write as _, process::Stdio};
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{SigSet, Signal};
+            if SigSet::from(Signal::SIGPIPE).thread_block().is_err() {
+                return;
+            }
+        }
+        // Ignored: the program ended before it read it all, and says why.
+        let _ = stdin.map(|mut i| i.write_all(&input));
+    });
+    let out = child.wait_with_output();
+    // Ignored: it only writes, and what came of it is the program's answer.
+    let _ = writer.join();
+    out
+}
+
 /// git run in `root` with `input` on its standard input.
 pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, String)], input: &[u8]) -> Result<String> {
-    use std::io::Write as _;
-    let mut child = git()
-        .current_dir(root)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("running git")?;
-    child.stdin.take().context("running git")?.write_all(input)?;
-    let out = child.wait_with_output()?;
+    let mut cmd = git();
+    cmd.current_dir(root).args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    let out = fed(&mut cmd, input.to_vec()).context("running git")?;
     let doing = args.first().copied().unwrap_or_default();
     anyhow::ensure!(out.status.success(), "git {doing}: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())

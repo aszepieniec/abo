@@ -312,13 +312,8 @@ pub(crate) fn unlike(root: &Path, rev: &str, paths: &[&str]) -> Vec<String> {
         true => vec![],
         false => {
             let out = (|| {
-                use std::io::Write as _;
-                let mut c = repo::git().current_dir(root).args(["hash-object", "--no-filters", "--stdin-paths"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-                let mut stdin = c.stdin.take()?;
                 let list: String = on_disk.iter().map(|p| format!("{p}\n")).collect();
-                let writer = std::thread::spawn(move || stdin.write_all(list.as_bytes()));
-                let out = c.wait_with_output().ok()?;
-                writer.join().ok()?.ok()?;
+                let out = repo::fed(repo::git().current_dir(root).args(["hash-object", "--no-filters", "--stdin-paths"]), list.into_bytes()).ok()?;
                 out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect::<Vec<_>>())
             })();
             // Not hashed: as git says, from its own reading.

@@ -351,10 +351,7 @@ fn days(period: &str) -> Result<(Option<String>, Option<String>)> {
     // the books' last day, here the first: none. A period holding the first
     // day there is, or the last, leaves that end open.
     let bounds = "0001-01-01 first\n  a  1\n  b\n9999-12-31 last\n  a  1\n  b\n";
-    let mut hledger = crate::hledger().args(["--no-conf", "-f", "-", "print", "-p", period])
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().context("running hledger")?;
-    std::io::Write::write_all(&mut hledger.stdin.take().context("hledger's input")?, bounds.as_bytes())?;
-    let held = hledger.wait_with_output()?;
+    let held = crate::repo::fed(crate::hledger().args(["--no-conf", "-f", "-", "print", "-p", period]), bounds.into()).context("running hledger")?;
     let text = String::from_utf8_lossy(&held.stdout);
     let from = from.filter(|_| !text.contains(" first"));
     let to = to.filter(|_| !text.contains(" last"));

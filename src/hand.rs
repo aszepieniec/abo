@@ -76,14 +76,9 @@ pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
         let o = match blanked {
             false => cmd.arg(&path).args(["print", "-O", "json"]).output(),
             true => {
-                use std::io::Write as _;
                 // Its includes read as from its own folder.
                 cmd.arg("-").args(["print", "-O", "json"]).current_dir(path.parent().unwrap_or(root));
-                cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-                cmd.spawn().and_then(|mut c| {
-                    c.stdin.take().map(|mut i| i.write_all(text.as_bytes())).transpose()?;
-                    c.wait_with_output()
-                })
+                crate::repo::fed(&mut cmd, text.clone().into_bytes())
             }
         }
         .map_err(|e| format!("{}: hledger cannot be run: {e}", crate::store::HAND))?;

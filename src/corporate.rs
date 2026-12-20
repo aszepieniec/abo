@@ -780,16 +780,12 @@ fn plan_rm(s: &Store, t: &Tree, paths: &[String], made: bool) -> Result<Plan> {
 /// moved. Its requests are a line each, so no path may hold a newline,
 /// which no name abo gives does.
 pub(crate) fn blobs(root: &Path, at: &str, paths: &[String]) -> Result<Vec<Vec<u8>>> {
-    use std::io::Write as _;
     if let Some(p) = paths.iter().find(|p| p.contains('\n')) {
         anyhow::bail!("{}: a name with a newline, which abo does not move: take it out with git", crate::model::answer::printed(p));
     }
-    let mut child = crate::repo::git().current_dir(root).args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
-    let mut stdin = child.stdin.take().unwrap();
     let asked: String = paths.iter().map(|p| format!("{at}:{p}\n")).collect();
-    let writer = std::thread::spawn(move || stdin.write_all(asked.as_bytes()));
-    let out = child.wait_with_output()?;
-    writer.join().map_err(|_| anyhow::anyhow!("git cat-file: writing to it failed"))??;
+    let out = crate::repo::fed(crate::repo::git().current_dir(root).args(["cat-file", "--batch"]), asked.into_bytes())?;
+    anyhow::ensure!(out.status.success(), "git cat-file: {}", String::from_utf8_lossy(&out.stderr).trim());
     let (mut at, mut all) = (0, vec![]);
     for p in paths {
         let end = out.stdout[at..].iter().position(|b| *b == b'\n').map(|e| at + e).ok_or_else(|| anyhow::anyhow!("git cat-file: no answer for {p}"))?;

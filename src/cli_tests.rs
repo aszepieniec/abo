@@ -1518,6 +1518,28 @@ fn git_at(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// A program that ends with its input unread gives its answer, and abo
+/// writes to none but by `repo::fed`: a git that failed as abo wrote to it
+/// ended abo by the closed pipe, with nothing said and the change made.
+#[cfg(unix)]
+#[test]
+fn a_program_that_ends_early_does_not_end_abo() {
+    let o = crate::repo::fed(Command::new("sh").args(["-c", "echo why >&2; exit 3"]), vec![b'x'; 1 << 22]).unwrap();
+    assert_eq!((o.status.code(), &o.stderr[..]), (Some(3), &b"why\n"[..]));
+    let (mut dirs, mut wrong) = (vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")], vec![]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if name.ends_with(".rs") && !name.contains("tests") && name != "repo.rs" && std::fs::read_to_string(&p).unwrap().replace("std::process::", "").contains("stdin(Stdio::piped") {
+                wrong.push(p);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "a program is written to other than by repo::fed: {wrong:?}");
+}
+
 /// Every command git is given in a change fails in turn, undone or done:
 /// said made exactly when it is made, with what failed after (G-O19).
 #[cfg(unix)]
