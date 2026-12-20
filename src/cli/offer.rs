@@ -15,15 +15,25 @@ pub type Offer = Vec<Vec<String>>;
 #[derive(Clone, Debug, Default)]
 pub struct Ways {
     pub typed: Vec<String>,
-    /// Each command of each, with the operations it makes: none where it
-    /// makes none of the model's, a corporate document's say.
-    pub offers: Vec<Vec<(Vec<String>, Vec<Op>)>>,
+    pub offers: Vec<Way>,
+}
+
+/// One offer, and what its last command is refused for still, where it is:
+/// rules the refusal it is offered for did not name.
+#[derive(Clone, Debug, Default)]
+pub struct Way {
+    /// Each command, with the operations it makes: none where it makes none
+    /// of the model's, a corporate document's say.
+    pub steps: Vec<(Vec<String>, Vec<Op>)>,
+    pub still: Vec<Violation>,
 }
 
 /// What is wanted that only a person knows, as data: the command line and a
 /// page each say it in words of their own, and neither may leave one out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wanted {
+    /// Whether a bill is another, just like one booked already.
+    Another,
     /// How many places a commodity not declared has.
     Places(String),
     Price(String),
@@ -63,20 +73,35 @@ pub enum Wanted {
 const TRIES: usize = 40;
 const SHOWN: usize = 3;
 
-/// The offers for `typed`, refused for `v` on books `m`. `taken` tries
-/// commands in turn on those books, and says what refuses the last of them:
-/// none where it is taken, None where one before it is refused, or another
-/// thing is amiss.
-pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMut(&[Vec<String>]) -> Option<Vec<Violation>>) -> Vec<Offer> {
+/// Whether a command takes out of the books what they hold.
+fn takes_out(c: &[String]) -> bool {
+    let is = |i: usize, w: &[&str]| c.get(i).is_some_and(|x| w.contains(&x.as_str()));
+    is(0, &["unrecord", "revert", "unfile", "uncomment", "undo"]) || is(1, &["remove", "rm"])
+}
+
+/// The offers for `typed`, refused for `v` on books `m`, each with what its
+/// last command is refused for still. `taken` tries commands in turn on those
+/// books, and says what refuses the last of them: none where it is taken,
+/// None where one before it is refused, or another thing is amiss. An offer
+/// mends slips: it takes nothing out of the books for a rule `v` does not
+/// name, and is shown with that rule instead (MODEL.md §5.7).
+pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMut(&[Vec<String>]) -> Option<Vec<Violation>>) -> Vec<(Offer, Vec<Violation>)> {
+    let named = |x: &Violation| v.iter().any(|y| y.code == x.code);
     let mut left = TRIES;
-    let mut found: Vec<Offer> = vec![];
+    let mut found: Vec<(Offer, Vec<Violation>)> = vec![];
+    let mut still: Vec<(Offer, Vec<Violation>)> = vec![];
     let mut seen = std::collections::BTreeSet::from([vec![typed.to_vec()]]);
     // Each offer begun, with what refuses it still: first those fewest
     // steps from the command as given.
     let mut todo = std::collections::VecDeque::from([(vec![typed.to_vec()], v.to_vec())]);
     while let Some((offer, v)) = todo.pop_front() {
+        let may = |x: &Violation, c: &Offer| named(x) || !c[offer.len() - 1..].iter().any(|c| takes_out(c));
         // Whole: commands that do it between them, of which none is spare.
-        for (next, whole) in v.iter().flat_map(|x| candidates(m, &offer, x).into_iter().map(move |c| (c, matches!(x.of, Subject::Do(_))))) {
+        let all: Vec<(Offer, bool)> = v.iter().flat_map(|x| candidates(m, &offer, x).into_iter().filter(|c| may(x, c)).map(|c| (c, matches!(x.of, Subject::Do(_)))).collect::<Vec<_>>()).collect();
+        if all.is_empty() && !v.iter().any(named) {
+            still.push((offer.clone(), v.clone()));
+        }
+        for (next, whole) in all {
             if left == 0 || found.len() >= SHOWN {
                 return found;
             }
@@ -87,8 +112,8 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
             match taken(&next) {
                 Some(v) if v.is_empty() => {
                     let least = if whole { next } else { least(next, &mut taken) };
-                    if !found.contains(&least) {
-                        found.push(least);
+                    if !found.iter().any(|f| f.0 == least) {
+                        found.push((least, vec![]));
                     }
                 }
                 Some(v) if !whole => todo.push_back((next, v)),
@@ -96,6 +121,10 @@ pub fn offers(m: &Books, typed: &[String], v: &[Violation], mut taken: impl FnMu
                 None => {}
             }
         }
+    }
+    if found.is_empty() {
+        still.truncate(SHOWN);
+        return still;
     }
     found
 }
@@ -159,14 +188,6 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
             }
             vec![with(words)]
         }
-        // Under one number of the supplier's it is that bill: no flag
-        // makes it another.
-        ("N8", Subject::None) if !last.is_empty() => {
-            let mut words = last.clone();
-            let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
-            words.insert(end, "--again".into());
-            vec![with(words)]
-        },
         (_, Subject::Owing) => m.payable().map(|a| with([&last[..], &[a]].concat())).into_iter().collect(),
         _ => vec![],
     }
@@ -257,6 +278,9 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
             (_, Subject::Owing) | ("I-B2", _) => Wanted::Owed,
             ("N12", Subject::Field("cost")) => Wanted::NoCost,
             ("N12", Subject::Account(_)) => Wanted::Opposite,
+            // Under one number of the supplier's it is that bill: no flag
+            // makes it another.
+            ("N8", Subject::None) => Wanted::Another,
             ("N8", Subject::Entry(id)) => Wanted::OtherNumber(*id),
             ("N9", Subject::Shown { paid, .. }) => Wanted::Correct { paid: *paid },
             _ => continue,
@@ -272,6 +296,7 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
 impl std::fmt::Display for Wanted {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
+            Wanted::Another => write!(f, "whether it is another bill, just like that one: --again says it is, `abo bill --help`"),
             Wanted::Places(c) => write!(f, "to declare {c}, how many places it has: `abo commodity add --help`"),
             Wanted::Price(_) => write!(f, "its price, or that of what it is priced in: `abo price add --help`"),
             Wanted::PriceBy(c, d) => write!(f, "the price of {c} on {d}, or before: `abo price add --help`"),
@@ -299,10 +324,14 @@ impl std::fmt::Display for Wanted {
 pub(crate) fn after(m: &Books, ways: &Ways, v: &[Violation], dir: Option<&std::path::Path>) -> Option<String> {
     let mut out = vec![];
     if !ways.offers.is_empty() {
-        let each = ways.offers.iter().map(|o| said(&o.iter().map(|(c, _)| c.clone()).collect(), &ways.typed, dir));
+        let each = ways.offers.iter().map(|o| {
+            let said = said(&o.steps.iter().map(|(c, _)| c.clone()).collect(), &ways.typed, dir);
+            if o.still.is_empty() { said } else { format!("{said}, which is refused still:{}", o.still.iter().map(|v| format!("\n    {v}")).collect::<String>()) }
+        });
         out.push(format!("Try:\n  {}", each.collect::<Vec<_>>().join("\n  ")));
     }
-    let wanted = wanted(v);
+    let all: Vec<Violation> = v.iter().chain(ways.offers.iter().flat_map(|o| &o.still)).cloned().collect();
+    let wanted = wanted(&all);
     if !wanted.is_empty() {
         out.push(format!("Wanted:\n  {}", wanted.iter().map(Wanted::to_string).collect::<Vec<_>>().join("\n  ")));
     }

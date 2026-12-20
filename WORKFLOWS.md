@@ -938,7 +938,7 @@ None changes what the books hold. Recorded here, to mend together:
 ## Swarm round 29, on abo's commands and abo-web (bfb24f6): found 2026-12-20
 
 abo-web at d3e3054. Each finding counted was made again from fresh books.
-8 wrong, 2 stuck, 4 doubtful. Not mended: put to the user.
+8 wrong, 2 stuck, 4 doubtful. Put to the user one by one; mended as decided, see below.
 
 **What became of a change, or how the books stand, said without knowing it:**
 1. Wrong: the home takes a push and the line then drops: abo says "the change
@@ -992,6 +992,29 @@ counted.
 **Held:** some 7,900 figures of reports and pages against hledger; about 12,000
 faulted runs, no change half made; 197 ids and 51 invoice numbers of five random
 runs over a failing line, all distinct; 657 commands offered, none refused.
+
+**Decided and mended, 2026-12-20:**
+- 1, 2, 6: a change is made where the log of the books' home holds its id, and
+  in no other case (MODEL §5.6). git's exit status and words decide nothing,
+  and abo says of a change that it is in the books, that it is not in them as
+  last read, or that they cannot be read now. `abo give-up` has abo no longer
+  try, and does not say "not made".
+- 3, 4: Ctrl-C does nothing from the change's commit until the answer is
+  printed, and abo reads both refs after git moved them.
+- 5: while the home cannot be read, abo-web's pages hold no form, one that
+  comes is not processed, and what was typed is shown again.
+- 7: a git that fails when asked to read is outside the model.
+- 8: no offer holds `--again`; one refused still is shown with what refuses
+  it; a statement is taken out only for a rule the refusal names.
+- 9: a document no standing entry names is taken out in a closed period too;
+  closing a period names those in it; pages show a button only where abo
+  takes the command.
+- 10: abo-web asks abo which documents wait, what is overdue, what a write-off
+  may go to, which day is closed and whether an entry can be reverted.
+- 11: a forgiven bill goes back to the account its expense was moved to.
+- 12, 13: what an entry adds to a holding goes in before what it takes out.
+- 14: stays, a limit in MODEL §10. A blank invoice field takes the usual
+  default, as MODEL now says.
 
 ## Swarm round 28, on abo's commands and abo-web (fceaf52): found 2026-12-19
 

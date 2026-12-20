@@ -1,6 +1,6 @@
 //! The making of a change (MODEL.md §5.6). Given on the books `Store` was
 //! read with, it is made on those their home holds last, or refused for what
-//! it would replace there; where the home is not heard to answer, it waits,
+//! it would replace there; where the home's log is not seen to hold it, it waits,
 //! and the next change or page takes it up here first (`current`).
 
 use crate::home::{self, NotTaken, Told};
@@ -101,7 +101,7 @@ impl std::error::Error for Differs {}
 /// Whether `e` is the change's own refusal, final, and not a failure of this
 /// computer's, which another try may get past.
 fn ended(e: &anyhow::Error) -> bool {
-    e.is::<store::Refused>() || e.is::<Differs>() || e.is::<crate::input::NotFound>() || matches!(e.downcast_ref(), Some(NotTaken::Refused(_)))
+    e.is::<store::Refused>() || e.is::<Differs>() || e.is::<crate::input::NotFound>()
 }
 
 impl Change {
@@ -309,7 +309,10 @@ impl Store {
         }
         // By a setup abo does not work in; what the home holds, it is asked.
         crate::files::changed_here(&self.root)?;
-        self.apart = None;
+        // Said once, as how they stand to their home, and asked anew now.
+        if let Some(why) = self.apart.take() {
+            self.problems.retain(|p| *p != why);
+        }
         before_this(&self.root, &c.id)?;
         let given = repo::given(&c.id);
         let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
@@ -354,7 +357,7 @@ impl Store {
             let ops = crate::command::ops(&c, &self.books, None).unwrap_or_default();
             (c, ops)
         };
-        r.1 = crate::cli::offer::Ways { typed, offers: offers.into_iter().map(|o| o.into_iter().map(read).collect()).collect() };
+        r.1 = crate::cli::offer::Ways { typed, offers: offers.into_iter().map(|(o, still)| crate::cli::offer::Way { steps: o.into_iter().map(read).collect(), still }).collect() };
         r
     }
 
@@ -487,7 +490,7 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
     let made = seen.again(root, &c)?;
     seen.forward(root);
     if made {
-        told.push(Told { made, said: format!("{what}, given before, whose answer was not heard then, is made: the books' home holds it") });
+        told.push(Told { made, said: format!("{what}, given before, is made: the books' home holds it") });
         return Ok(told);
     }
     // The home moved on without it, and takes that commit no more.
@@ -508,7 +511,7 @@ pub fn current(root: &Path) -> Result<Vec<Told>> {
         // Named by what was made: a number or an id may be another there.
         Ok(commit) => {
             let now = commit.map(|c| home::what(root, &c)).filter(|n| *n != what).map(|n| format!(", as {n}")).unwrap_or_default();
-            Told { made: true, said: format!("{what}, given before, whose answer was not heard then, is made now{now}, on the books as their home holds them") }
+            Told { made: true, said: format!("{what}, given before, is made now{now}, on the books as their home holds them") }
         }
         Err(e) if ended(&e) => Told { made: false, said: format!("{what}, given before, is not made: {e:#}") },
         Err(e) => return Err(e.context(format!("{what}, given before, waits still"))),

@@ -238,11 +238,10 @@ pub struct Told {
     pub said: String,
 }
 
-/// What a change sent to the home came to, by the home's last commit
-/// (MODEL.md §8): made where that holds its commit; not made, for good,
-/// where the home has moved on without it, as it then takes it no more;
-/// open where the home's last commit is still the one it was made on, and a
-/// push under way may yet land.
+/// What the home's last commit says of the change whose commit `c` is
+/// (MODEL.md §5.6): made where its log holds the change's id; gone by where
+/// its branch is no longer at the commit `c` was made on, and so never comes
+/// to `c`; open where it is there still.
 #[derive(Clone, Copy, PartialEq)]
 enum Fate {
     Made,
@@ -251,13 +250,19 @@ enum Fate {
 }
 
 fn fate(root: &Path, c: &str, tip: &str) -> Fate {
-    if below(root, c, tip) {
-        Fate::Made
-    } else if below(root, tip, c) {
-        Fate::Open
-    } else {
-        Fate::Not
+    match id_of(root, c) {
+        Some(id) if crate::store::log_at(root, tip).is_some_and(|l| crate::log::holds(&l, &id)) => Fate::Made,
+        Some(_) if below(root, tip, c) => Fate::Open,
+        // No line of its own: abo's files written again, by an abo before.
+        None if below(root, c, tip) => Fate::Made,
+        _ => Fate::Not,
     }
+}
+
+/// The id of the change whose commit `c` is: that of the line it appends.
+fn id_of(root: &Path, c: &str) -> Option<String> {
+    let (log, was) = (crate::store::log_at(root, c)?, crate::store::log_at(root, &format!("{c}^")));
+    (was.as_ref() != Some(&log)).then(|| Some(crate::log::Line::read(log.lines().last()?)?.id)).flatten()
 }
 
 /// A commit as its change is said: by its subject.
@@ -265,31 +270,38 @@ pub(crate) fn what(root: &Path, c: &str) -> String {
     format!("\"{}\"", git(root, &["log", "-1", "--format=%s", c]).unwrap_or_default())
 }
 
-/// The change that waits given up: it is known not to be taken, or made.
-/// False where it is there still, and the next command finds what became
-/// of it: nothing is said not made then that may yet be sent.
+/// The change that waits forgotten: it is ended, or given up. False where it
+/// is there still, and the next command looks for it again.
 pub(crate) fn drop_sent(root: &Path) -> bool {
     rev(root, SENT).is_none() || repo::git_in(root, &["update-ref", "-d", SENT]).is_ok()
 }
 
+/// `abo give-up`: abo no longer tries to make the change that waits. What it
+/// is, said; none where none waits. Whether it is in the books is not known.
+pub(crate) fn given_up(root: &Path) -> Result<Option<String>> {
+    let Some(c) = rev(root, SENT) else { return Ok(None) };
+    let what = what(root, &c);
+    repo::git_in(root, &["update-ref", "-d", SENT])?;
+    Ok(Some(what))
+}
+
 /// The id of the change that waits, if one does.
 pub(crate) fn waits(root: &Path) -> Option<String> {
-    let log = crate::store::log_at(root, &rev(root, SENT)?)?;
-    Some(crate::log::Line::read(log.lines().last()?)?.id)
+    id_of(root, &rev(root, SENT)?)
 }
 
 /// Where git pushes for the home, if that is another address than it
-/// fetches the home from: what is taken there, the home may not hold.
+/// fetches the home from: why a change may never come to be there. It is
+/// said, and decides nothing.
 fn elsewhere(root: &Path, h: &Home) -> Option<String> {
     let url = |a: &[&str]| repo::git_in(root, &[&["remote", "get-url"][..], a, &["--", &h.remote]].concat()).map(|u| u.trim().to_string()).ok();
     let (to, home) = (url(&["--push"])?, url(&[])?);
     (to != home).then(|| format!("git pushes to {to}, and not to the home: {} has it push there", Mend::PushThere { remote: h.remote.clone(), url: home }))
 }
 
-/// How a change that waits is given up: the home, refusing it in no words
-/// abo knows, would hold every change after it up.
+/// What is done of a change that waits, and how it is given up.
 fn give_up(c: &Mend) -> String {
-    format!(" Do not give it again; where the home will never take it, {c} gives it up, and it is not made")
+    format!(" It waits: the next command that changes the books, or page of abo-web's, looks for it first, makes it if it is not there, and says so. Do not give it again; {c} has abo no longer try")
 }
 
 fn rev(root: &Path, r: &str) -> Option<String> {
@@ -329,14 +341,14 @@ pub fn compared(root: &Path) -> Option<Pulled> {
     let head = rev(root, "HEAD").unwrap_or_default();
     let sent = rev(root, SENT).map(|c| (fate(root, &c, &tip), what(root, &c)));
     if let Some((Fate::Open | Fate::Not, what)) = &sent {
-        return Some(Pulled::Behind(Problem::new(format!("{what}, sent to the books' home, {}, whose answer was not heard, waits: the next command that changes the books makes it first, and says what became of it.", h.named())).with(Mend::GiveUp, give_up)));
+        return Some(Pulled::Behind(Problem::new(format!("{what}, given before, is not in the books, as their home, {}, holds them now.", h.named())).with(Mend::GiveUp, give_up)));
     }
     if head != tip && !below(root, &head, &tip) {
         return apart(root, &h).map(Pulled::Behind);
     }
     // Said here, it waits no more.
     drop_sent(root);
-    let told = sent.map(|(_, what)| Told { made: true, said: format!("{what}, given before, whose answer was not heard then, is made: the books' home, {}, holds it", h.named()) });
+    let told = sent.map(|(_, what)| Told { made: true, said: format!("{what}, given before, is made: the books' home, {}, holds it", h.named()) });
     if head == tip {
         return told.map(Pulled::Settled);
     }
@@ -377,15 +389,15 @@ impl Seen {
         }
     }
 
-    /// The commit `c` of the change that waits, sent again unless the home
-    /// holds it: made, true; false where the home moved on without it, and
-    /// takes that commit no more.
+    /// The commit `c` of the change that waits, handed to git again unless the
+    /// home's log holds the change: made, true; false where the home moved on
+    /// without it, and never comes to that commit.
     pub fn again(&mut self, root: &Path, c: &str) -> Result<bool> {
         match fate(root, c, &self.tip) {
             Fate::Made => {}
             Fate::Not => return Ok(false),
-            Fate::Open => match send(root, c, true) {
-                Ok(_) => self.tip = c.into(),
+            Fate::Open => match send(root, c) {
+                Ok(tip) => self.tip = tip.unwrap_or_else(|| c.into()),
                 Err(e) if matches!(e.downcast_ref(), Some(NotTaken::Moved)) => return Ok(false),
                 Err(e) => return Err(e),
             },
@@ -408,62 +420,28 @@ pub enum Pulled {
     Apart(Problem),
 }
 
-/// What a push came to.
-enum Pushed {
-    Taken,
-    /// The home held the very commit already.
-    Held,
-    /// By the home, or by git before it: what was said.
-    Refused(String),
-    /// Sent, or perhaps sent, and no answer heard.
-    Unheard(String),
-    /// The home not reached, and nothing sent.
-    Unsent(String),
-}
-
-/// Commit `c` pushed to the home's branch.
-fn push(root: &Path, h: &Home, c: &str) -> Pushed {
-    let to = format!("{c}:{}", h.branch);
-    let out = match repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &to]).output() {
+/// Commit `c` handed to git, to move the home's branch to it: what git and
+/// the home said, for whoever runs them to read. Nothing turns on it.
+fn push(root: &Path, h: &Home, c: &str) -> String {
+    let out = match repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &format!("{c}:{}", h.branch)]).output() {
         Ok(o) => o,
-        Err(e) => return Pushed::Unsent(format!("git could not be run: {e}")),
+        Err(e) => return format!("git could not be run: {e}"),
     };
-    if out.status.success() {
-        // Without -q, which keeps `=`, nothing to send, unsaid.
-        let held = String::from_utf8_lossy(&out.stdout).lines().any(|l| l.starts_with("=\t"));
-        return if held { Pushed::Held } else { Pushed::Taken };
-    }
-    // What the home said, on stderr; and git's reason, which `--porcelain`
+    // The home's words are on stderr; git's reason, which `--porcelain`
     // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    let mut said: Vec<String> = err.lines().map(|l| l.trim_start_matches("remote:").trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:")).collect();
-    let reasons: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l).to_string()).collect();
-    let rejected = reasons.iter().any(|r| r.contains("rejected]"));
-    said.extend(reasons);
-    if said.is_empty() {
-        said.push("it gave no reason".into());
-    }
-    let said = said.join(" ");
-    // git's words where the line fails before the home has answered at all,
-    // and nothing is sent yet; and no word of a line, where a hook of these
-    // books refused the push before it began.
-    let unmet = ["Could not read from remote repository", "hung up upon initial contact", "unable to access"].iter().any(|w| err.contains(w));
-    let hook = out.status.code() == Some(1) && !["hung up", "disconnect", "fatal:", "RPC failed"].iter().any(|w| err.contains(w));
-    match (rejected, unmet, hook) {
-        (true, ..) | (_, _, true) => Pushed::Refused(said),
-        (_, true, _) => Pushed::Unsent(said),
-        _ => Pushed::Unheard(said),
-    }
+    let (err, said) = (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    let words = err.lines().map(|l| l.trim_start_matches("remote:").trim()).filter(|l| !l.is_empty() && !l.starts_with("error: failed to push") && !l.starts_with("hint:"));
+    let reasons = said.lines().filter_map(|l| l.strip_prefix("!\t")).map(|l| l.rsplit('\t').next().unwrap_or(l));
+    words.chain(reasons).collect::<Vec<_>>().join(" ")
 }
 
-/// Why the home does not hold a change's commit sent to it.
+/// Why a change's commit, handed to git, is not known to be in the home.
 #[derive(Debug)]
 pub(crate) enum NotTaken {
-    /// Its branch is no longer at the commit the change was made on.
+    /// The home's log does not hold it, and its branch is no longer at the
+    /// commit the change was made on.
     Moved,
-    /// Refused, every push of it answered: said, with why.
-    Refused(String),
-    /// An answer was not heard: the change waits (MODEL.md §5.6).
+    /// Not there as yet, or the home cannot be read: it waits (MODEL.md §5.6).
     Waits(Problem),
 }
 
@@ -471,7 +449,6 @@ impl std::fmt::Display for NotTaken {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             NotTaken::Moved => write!(f, "the books' home took another's change first"),
-            NotTaken::Refused(s) => f.write_str(s),
             NotTaken::Waits(p) => p.fmt(f),
         }
     }
@@ -479,61 +456,44 @@ impl std::fmt::Display for NotTaken {
 
 impl std::error::Error for NotTaken {}
 
-/// A change's commit `c`, made in git's store alone, sent to the home: made
-/// once the home holds it. False where the books are their own home, and
-/// nothing is sent. `before`: pushed before, and an answer not heard. `SENT`
-/// keeps `c` from before its first push until the caller is done with it.
-pub(crate) fn send(root: &Path, c: &str, before: bool) -> Result<bool> {
+/// How often a commit is handed to git before its change waits: another's
+/// push may hold the branch a moment.
+const HANDED: u32 = 3;
+
+/// A change's commit `c`, made in git's store alone, handed to git for the
+/// home, and the home's log then read: made where that holds the change, and
+/// the home's last commit given. None where the books are their own home.
+/// `SENT` keeps `c` from before until the caller is done with it.
+pub(crate) fn send(root: &Path, c: &str) -> Result<Option<String>> {
     if is_own(root) {
-        return Ok(false);
+        return Ok(None);
     }
     // Neither: never taken for books that are their own home, whose change
     // would be made here alone.
     let h = of(root).context("abo could not read which home these books have, so the change is not made; run the command again")?;
     repo::git_in(root, &["update-ref", SENT, c])?;
-    let waits = |said: String| Err(NotTaken::Waits(Problem::new(format!("the books' home, {}, was not heard to take {}: {said}. The change waits, and is kept here: the next command that changes the books, or page of abo-web's, makes it first, once the home is reached, and says what became of it.", h.named(), what(root, c))).with(Mend::GiveUp, give_up)).into());
-    // Not made, where nothing is left that may send it.
-    let refused = |said: String, then: &str| match drop_sent(root) {
-        true => Err(NotTaken::Refused(format!("the books' home, {}, {said}; the change is not made. {then}", h.named())).into()),
-        false => waits(said),
-    };
     let spec = format!("+{}:{}", h.branch, h.tracking);
-    let mut unheard = before;
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        let (said, mut again) = match push(root, &h, c) {
-            Pushed::Taken | Pushed::Held => match elsewhere(root, &h) {
-                None => return Ok(true),
-                Some(said) => (said, false),
-            },
-            Pushed::Unsent(said) if !unheard => return refused(format!("was not reached to send the change: {said}"), "Run the command again once it is"),
-            // Another push being taken, whose lock it holds a moment.
-            Pushed::Refused(said) => (said.clone(), said.contains("lock") && tries < 20), // git's words
-            Pushed::Unsent(said) => (said, false),
-            Pushed::Unheard(said) => {
-                unheard = true;
-                (said, tries == 1)
-            }
+    for tries in 1.. {
+        let git = push(root, &h, c);
+        let waits = |known: String, why: String| {
+            let why = if why.is_empty() { why } else { format!(" ({why})") };
+            Err(NotTaken::Waits(Problem::new(format!("{known}{why}.")).with(Mend::GiveUp, give_up)).into())
         };
-        // What refused it, or fell silent, says nothing of a push before,
-        // which the home may have taken: its last commit does.
-        let tip = repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).ok().and_then(|_| rev(root, &h.tracking));
-        match tip.as_ref().map(|tip| fate(root, c, tip)) {
-            Some(Fate::Made) => return Ok(true),
-            Some(Fate::Not) => return Err(NotTaken::Moved.into()),
-            Some(Fate::Open) => {}
-            None => again = false,
+        let words = |git: String| if git.is_empty() { git } else { format!("git: {git}") };
+        // Whatever git said of it.
+        let tip = repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).and_then(|_| rev(root, &h.tracking).context("the home's branch is not there"));
+        let tip = match tip {
+            Ok(tip) => tip,
+            Err(e) => return waits(format!("the books' home, {}, cannot be read now, so abo does not know whether {} is in the books", h.named(), what(root, c)), if git.is_empty() { format!("{e:#}") } else { words(git) }),
+        };
+        match fate(root, c, &tip) {
+            Fate::Made => return Ok(Some(tip)),
+            Fate::Not => return Err(NotTaken::Moved.into()),
+            Fate::Open if tries < HANDED => std::thread::sleep(std::time::Duration::from_millis(50 << (tries - 1))),
+            Fate::Open => return waits(format!("{} is not in the books, as their home, {}, holds them now", what(root, c), h.named()), elsewhere(root, &h).unwrap_or_else(|| words(git))),
         }
-        if again {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            continue;
-        }
-        if !unheard {
-            return refused(format!("did not take the change: {said}"), "What refused it is to be mended first; then run the command again");
-        }
-        return waits(said);
     }
+    unreachable!("each try past the last returns")
 }
 
 /// What `HEAD` holds that the home, as last fetched, does not, said with

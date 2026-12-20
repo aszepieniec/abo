@@ -1374,7 +1374,10 @@ fn days(m: &Books, n: &Books) -> (BTreeSet<Date>, BTreeSet<Date>) {
     // booked again goes by its new day alone: its entry was reverted.
     let (new, gone) = parts(&m.documents, documents);
     dated.extend(new.iter().map(|(_, d)| d.date));
-    touched.extend(new.iter().chain(&gone).filter(|(_, d)| d.version().is_none()).map(|(_, d)| d.date));
+    touched.extend(new.iter().filter(|(_, d)| d.version().is_none()).map(|(_, d)| d.date));
+    // One taken out changes none either, where no entry that stands is its.
+    let standing = m.standing();
+    touched.extend(gone.iter().filter(|(_, d)| d.entry().or(d.invoice()).is_some_and(|of| standing[of])).map(|(_, d)| d.date));
     (dated, touched)
 }
 
@@ -1386,7 +1389,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         ($code:literal, $($t:tt)*) => { v.push(Violation::new($code, format!($($t)*))) };
     }
     let closed_through = m.config.company.closed_through;
-    let closed = |d: Date| closed_through.is_some_and(|c| d <= c);
+    let closed = |d: Date| m.closed(d);
     let added = n.entries.get(m.entries.len());
     // N15: nothing new is booked to an account moved. What follows an
     // entry made before the move posts where it did — a reversal, a credit
@@ -1501,8 +1504,9 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                 _ => no!("N4", "{to} is not an income or an expense account; what a supplier forgives is written off to income, or against the expense it was booked to"),
             }
         }
-        // Against an expense, only the one the bill was booked to: what it takes back.
-        if m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToPay) && class(to) == "Expenses") && !m.postings(*debt).iter().any(|p| p.account == *to || m.base_of(&p.account) == to.as_str()) {
+        // Against an expense, only the one the bill was booked to, or the one
+        // that was since moved to: what it takes back.
+        if m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToPay) && class(to) == "Expenses") && !m.takes_back(*debt, to) {
             let booked: Vec<String> = m.postings(*debt).into_iter().map(|p| p.account).filter(|a| class(a) == "Expenses").collect();
             no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
         }

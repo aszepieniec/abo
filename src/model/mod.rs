@@ -1631,6 +1631,33 @@ impl Books {
         self.postings(p).iter().any(|x| matches!(class(&x.account), "Income" | "Expenses") && !ops::exchange(self, &x.account))
     }
 
+    /// Whether day `d` is in a closed period (N2).
+    pub fn closed(&self, d: Date) -> bool {
+        self.config.company.closed_through.is_some_and(|c| d <= c)
+    }
+
+    /// Whether debt `d` has something open past its due date.
+    pub fn overdue(&self, d: EntryId, standing: &[bool], today: Date) -> bool {
+        !self.open(d, standing).is_zero() && self.entry(d).and_then(|e| e.kind.debt()?.due()).is_some_and(|due| due < today)
+    }
+
+    /// Whether `to` is an account entry `d` posted to, or the one that was
+    /// since moved to: what a write-off against an expense takes back (N4).
+    pub fn takes_back(&self, d: EntryId, to: &str) -> bool {
+        let is = |a: &str| a == to || self.base_of(a) == to;
+        self.postings(d).iter().any(|p| is(&p.account) || self.moved_to(&p.account).is_some_and(|a| is(&a)))
+    }
+
+    /// The accounts debt `d` may be written off to (N4, N15).
+    pub fn write_off_accounts(&self, d: EntryId) -> Vec<&Account> {
+        let classes = self.written_off_to(d).unwrap_or_default();
+        let bill = self.is_to_pay(d);
+        (self.accounts.iter())
+            .filter(|a| classes.contains(&class(a)) && self.postable(a) && self.moved_to(a).is_none())
+            .filter(|a| !bill || class(a) != "Expenses" || self.takes_back(d, a))
+            .collect()
+    }
+
     /// Debt `d`'s status: none but for a bill or an invoice.
     pub fn status(&self, d: EntryId, standing: &[bool]) -> Option<Status> {
         let owed = self.debt(d)?.owed.quantity;

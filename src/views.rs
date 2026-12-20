@@ -82,7 +82,7 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
                 due: due.filter(|_| !credit).map(|d| d.to_string()).unwrap_or_default(),
                 open: (!credit).then(|| money(open)),
                 status: if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) },
-                overdue: !credit && standing[id] && !open.is_zero() && due.is_some_and(|d| d < today),
+                overdue: !credit && b.overdue(id, &standing, today),
                 credits: credit.then(|| b.number_text(inv).unwrap_or_default()),
                 has_open: !open.is_zero(),
             })
@@ -220,7 +220,7 @@ pub fn bills(b: &Books, today: model::Date) -> Vec<BillRow> {
                 number: (!more.number.is_empty()).then(|| more.number.clone()),
                 partner: more.partner.clone(),
                 due: more.due.map(|x| x.to_string()),
-                overdue: !open.is_zero() && more.due.is_some_and(|x| x < today),
+                overdue: b.overdue(id, &standing, today),
             })
         })
         .collect()
@@ -229,8 +229,13 @@ pub fn bills(b: &Books, today: model::Date) -> Vec<BillRow> {
 /// The documents filed and not booked: none names a bill that stands, nor
 /// is an agreement's or an external invoice's, which no bill books.
 pub fn waiting(b: &Books) -> Vec<String> {
+    waiting_through(b, model::Date::MAX)
+}
+
+/// Those of them dated on `day` or before it.
+pub fn waiting_through(b: &Books, day: model::Date) -> Vec<String> {
     let standing = b.standing();
-    b.documents.iter().filter(|(_, d)| d.version().is_none() && d.invoice().is_none() && d.entry().is_none_or(|of| !standing[of])).map(|(h, d)| d.path(h)).collect()
+    b.documents.iter().filter(|(_, d)| d.date <= day && d.version().is_none() && d.invoice().is_none() && d.entry().is_none_or(|of| !standing[of])).map(|(h, d)| d.path(h)).collect()
 }
 
 #[derive(serde::Serialize)]

@@ -906,6 +906,10 @@ pub(crate) enum Cmd {
     /// books' branch back where abo left it. What was edited by hand is kept
     /// aside, said where. It makes no commit (MODEL.md §8).
     Restore,
+    /// Have abo no longer try to make a change that waits, one it did not
+    /// find in the books when they were last read. If it turns up there
+    /// later, it is made, and shown as any other.
+    GiveUp,
     /// The books' home's hook: a push read from standard input, refused
     /// unless the home takes it (MODEL.md §8). Run by git; by hand only
     /// with --install, in a home abo makes no change in, a bare repository.

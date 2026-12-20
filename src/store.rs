@@ -665,6 +665,14 @@ impl Store {
             let had = self.books.agreements.get(a).map_or(x.versions.len(), |x| x.versions.len());
             (had + 1..=x.versions.len()).filter_map(|v| crate::views::stays(&n, a, v)).for_each(note);
         }
+        // A period closed over documents no bill books yet: closed all the
+        // same, and they are named (MODEL.md §5.2).
+        if let Some(c) = n.config.company.closed_through.filter(|c| self.books.config.company.closed_through.is_none_or(|b| b < *c)) {
+            let waiting = crate::views::waiting_through(&n, c);
+            if !waiting.is_empty() {
+                note(format!("filed in the period now closed, and booked by no bill: {}. A bill dated in it is booked no more; a document is taken out still, and filed again on an open day", waiting.join(", ")));
+            }
+        }
         self.log.before = Some(was);
         self.books = n;
         self.log.text = log;
@@ -1229,7 +1237,7 @@ fn opened<T>(dir: &Path, make: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let r = (|| -> Result<T> {
         std::fs::create_dir(&new)?;
         let t = make(&new)?;
-        let _held = repo::Unstopped::new();
+        let _held = repo::Unstopped::till_answered();
         std::fs::rename(new.join(".git"), dir.join(".git")).context("the books could not be moved into place")?;
         crate::files::print(dir, &repo::head(dir), &[]).said.into_iter().for_each(note);
         Ok(t)

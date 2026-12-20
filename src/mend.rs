@@ -26,7 +26,7 @@ pub enum Mend {
     Install,
     /// git pushes where it fetches from.
     PushThere { remote: String, url: String },
-    /// The change that waits dropped.
+    /// abo no longer tries to make the change that waits.
     GiveUp,
     /// The books' commit pushed to a home that holds no branch.
     PushNew { remote: String, branch: String },
@@ -137,7 +137,7 @@ impl Mend {
             Mend::BareHome { url, bare, remote } => vec![git(&["clone", "--bare", url, bare]), step("abo", At::Anywhere, &["--dir", bare, "receive", "--install"]), git(&["remote", "set-url", remote, bare])],
             Mend::Install => vec![step("abo", At::Home, &["receive", "--install"])],
             Mend::PushThere { remote, url } => vec![git(&["remote", "set-url", "--push", remote, url])],
-            Mend::GiveUp => vec![git(&["update-ref", "-d", "refs/abo/sent"])],
+            Mend::GiveUp => vec![step("abo", At::Books, &["give-up"])],
             Mend::PushNew { remote, branch } => vec![git(&["push", "-u", remote, &format!("HEAD:refs/heads/{branch}")])],
             Mend::SetHead(b) => vec![step("git", At::Home, &["symbolic-ref", "HEAD", &format!("refs/heads/{b}")])],
             Mend::Push { remote, branch } => vec![git(&["push", remote, &format!("HEAD:{branch}")])],

@@ -345,6 +345,10 @@ pub(crate) fn fed(cmd: &mut Command, input: Vec<u8>) -> std::io::Result<std::pro
 pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, String)], input: &[u8]) -> Result<String> {
     let mut cmd = git();
     cmd.current_dir(root).args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    // git sets its own answer to Ctrl-C, whatever it was started with: in a
+    // group of its own, none is sent to it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let out = fed(&mut cmd, input.to_vec()).context("running git")?;
     let doing = args.first().copied().unwrap_or_default();
     anyhow::ensure!(out.status.success(), "git {doing}: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -491,9 +495,9 @@ pub fn git_identity() -> (String, String) {
 }
 
 /// While held, Ctrl-C and the signals a terminal or a shutdown sends are
-/// ignored, by abo and by the git it runs: a change is not stopped between
-/// its commit and its push, or the push's taking back, but by SIGKILL
-/// (MODEL.md §8). Each signal's action is put back whole when dropped, a
+/// ignored by abo, and do not reach the git that moves the books (`git_input`):
+/// a change is not stopped between its commit and abo's answer, but by
+/// SIGKILL (MODEL.md §5). Each signal's action is put back whole when dropped, a
 /// server's handler too.
 pub(crate) struct Unstopped(#[cfg(unix)] Vec<(nix::sys::signal::Signal, nix::sys::signal::SigAction)>);
 
@@ -509,6 +513,17 @@ impl Unstopped {
         }
         #[cfg(not(unix))]
         Unstopped()
+    }
+}
+
+impl Unstopped {
+    /// As `new`; and, where one command is all this process does, till it
+    /// ends, its answer printed.
+    pub(crate) fn till_answered() -> Unstopped {
+        if ONE_COMMAND.load(std::sync::atomic::Ordering::Relaxed) {
+            std::mem::forget(Unstopped::new());
+        }
+        Unstopped::new()
     }
 }
 

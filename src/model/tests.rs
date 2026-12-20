@@ -1202,11 +1202,14 @@ fn an_offer_is_taken_whole_whatever_was_moved() {
                 }
             }
             let typed = said(t)[..].to_vec();
-            for offer in crate::cli::offer::offers(&m, &typed, &v, |o| applied(&m, o, today)) {
+            for (offer, still) in crate::cli::offer::offers(&m, &typed, &v, |o| applied(&m, o, today)) {
                 tried += 1;
+                assert!(!offer.iter().flatten().any(|w| w == "--again" && !typed.contains(w)), "{t}: {offer:?} says it for the person");
+                // Refused still, for what was not said yet.
+                assert!(still.iter().all(|x| v.iter().all(|y| x.code != y.code)), "{t}: {offer:?}: {still:?}");
                 // Made one after another, the last of them that command.
                 let mut n = m.clone();
-                for c in &offer {
+                for c in &offer[..offer.len() - usize::from(!still.is_empty())] {
                     for op in crate::command::ops(c, &n, None).unwrap() {
                         n = apply(&n, &op, today).unwrap_or_else(|v| panic!("{t}\n  offers {offer:?}: {v:?}"));
                     }

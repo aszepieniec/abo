@@ -128,7 +128,11 @@ fn typed(dir: &Path, o: &Output) {
         let t = run(&copy, &words);
         let _ = std::fs::remove_dir_all(&copy);
         let after = then.exists().then(|| run(&then, &words));
-        if whole.contains(argv) && argv[1] != "check" {
+        // Said with what it is refused for still, it is refused so.
+        let still = said.lines().filter(|l| l.ends_with("`, which is refused still:")).any(|l| suggested::suggested(l).last() == Some(argv));
+        if still {
+            assert!(!t.status.success(), "abo says {argv:?} is refused still, and takes it\nIt was said in: {said}");
+        } else if whole.contains(argv) && argv[1] != "check" {
             let taken = t.status.success() || after.is_some_and(|o| o.status.success());
             assert!(taken, "abo offers {argv:?}, and refuses it: {}\nIt was said in: {said}", err(&t));
         }
@@ -410,8 +414,8 @@ fn no_bill_is_booked_in_a_closed_period() {
     let path = file(&dir, "Acme", "2026-06-30");
     close(&dir, "2026-06-30");
     refused(&dir, &["bill", "--desc", "Acme", "--document", &path, "Expenses:General=5.00", "Liabilities:Payable=-5.00"], "N2");
-    // Nor is its document filed, nor taken out.
-    refused(&dir, &["unfile", &path], "N2");
+    // Nor is a document filed; one no entry books is taken out (round 29).
+    ok(&dir, &["unfile", &path]);
     let late = dir.parent().unwrap().join("late.pdf");
     std::fs::write(&late, b"%PDF-1.4\nlate\n%%EOF\n").unwrap();
     refused(&dir, &["file", late.to_str().unwrap(), "--date", "2026-06-01", "--issuer", "Late"], "N2");
@@ -6004,8 +6008,8 @@ fn an_unreachable_home_refuses_a_change() {
 }
 
 /// A push the home refuses — a hook of its own, not abo's, refuses it —
-/// takes the change back in the clone, with git's reason, which
-/// `--porcelain` writes on stdout: it was said empty.
+/// changes nothing in the clone: the change is not in the home's log, so it
+/// waits, git's reason shown, until it is there or given up (round 29).
 #[cfg(unix)]
 #[test]
 fn a_change_the_home_refuses_is_taken_back() {
@@ -6017,11 +6021,19 @@ fn a_change_the_home_refuses_is_taken_back() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let head = git_out(&a, &["rev-parse", "HEAD"]);
     let log = read(&a, "abo.log");
-    let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "did not take the change");
+    let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is not in the books, as their home");
     assert!(said.contains("pre-receive hook declined"), "{said}");
     assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), head);
     assert_eq!(read(&a, "abo.log"), log);
     assert!(git_out(&a, &["status", "--porcelain"]).trim().is_empty());
+    // Given up, as it says: it holds nothing up, and is not said not made.
+    assert!(named(&checked(&a), "abo give-up") == "abo give-up" && said.contains("`abo give-up`"), "{said}");
+    std::fs::remove_file(&hook).unwrap();
+    let said = ok(&a, &["give-up"]);
+    assert!(said.contains("\"Book X\" was not in the books when they were last read") && !said.contains("not made"), "{said}");
+    assert_eq!(ok(&a, &["give-up"]).trim(), "No change waits.");
+    ok(&a, &["account", "add", "Expenses:Car"]);
+    assert_eq!(log_len(&a), log.lines().count() + 1);
 }
 
 /// A branch from before the last change, a change made on it, and merged
@@ -6596,7 +6608,7 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
         let mut c = abo(&dir, &["check"]);
         // A clone stopped once its home took the change is behind it:
         // said so, with the change, and the mend named brings it in.
-        if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains("whose answer was not heard, waits") {
+        if home.exists() && err(&c).contains("the books hold 1 problem") && !String::from_utf8_lossy(&c.stdout).contains("is not in the books, as their home") {
             let said = String::from_utf8_lossy(&c.stdout).into_owned();
             assert!(said.contains("behind their home") && said.contains("is made"), "{at}\n{said}");
             assert_eq!(log(&dir), had, "{at}: check changed the books");
@@ -6605,7 +6617,7 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
         }
         // Killed once sent, before its answer: it waits, said so, and the
         // next change makes it first, below.
-        let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains("whose answer was not heard, waits");
+        let unsettled = home.exists() && String::from_utf8_lossy(&c.stdout).contains("is not in the books, as their home");
         if unsettled {
             assert!(err(&c).contains("the books hold 1 problem") && String::from_utf8_lossy(&c.stdout).contains("To mend them: as it says"), "{at}\n{}{}", String::from_utf8_lossy(&c.stdout), err(&c));
         } else {
@@ -6616,7 +6628,7 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
         assert!(now == was || now == was + 1, "{at}: {was} lines, then {now}");
         if o.status.success() {
             assert_eq!(now, was + 1, "{at}: said made");
-        } else if !all && !err(&o).contains("is made") && !err(&o).contains("waits") {
+        } else if !all && !err(&o).contains("is made") && !err(&o).contains("waits") && !err(&o).contains("cannot be read now") {
             assert_eq!(now, was, "{at}: said not made");
         }
         for f in [".git/abo-changing", ".git/index.lock", ".git/HEAD.lock", ".git/abo-index", ".git/abo-index.lock", ".git/abo-staging", ".abo/aside"] {
@@ -6751,11 +6763,11 @@ fn a_change_the_home_took_unheard_is_not_made_twice() {
     let refs: usize = String::from_utf8_lossy(&refs.stdout).trim().parse().unwrap();
     std::fs::write(&cut, refs.to_string()).unwrap();
     let args = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
-    let said = refused(&c, &args, "was not heard to take \"Book Rent\"");
+    let said = refused(&c, &args, "cannot be read now, so abo does not know whether \"Book Rent\" is in the books");
     assert!(said.contains("Do not give it again") && !said.contains("un the command again"), "{said}");
     std::fs::remove_file(&cut).unwrap();
     let next = abo(&c, &["account", "add", "Expenses:Car"]);
-    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, whose answer was not heard then, is made"), "{}", err(&next));
+    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, is made"), "{}", err(&next));
     assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 1);
 }
 
@@ -6969,7 +6981,7 @@ fn a_push_that_lands_late_is_made_once() {
     git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
     std::fs::remove_file(&lost).unwrap();
     let next = abo(&c, &["account", "add", "Expenses:Car"]);
-    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, whose answer was not heard then, is made"), "{}", err(&next));
+    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, is made"), "{}", err(&next));
     assert_eq!(rents(&h), 1);
     assert!(ok(&c, &["check"]).contains("No problems"));
     // Typed again, it is another.
@@ -6998,13 +7010,13 @@ fn what_became_of_a_change_not_heard_is_said() {
     };
     // Where the home never moved; where it moved on without it.
     unheard(&RENT);
-    next("\"Book Rent\", given before, whose answer was not heard then, is made: ");
+    next("\"Book Rent\", given before, is made: ");
     assert_eq!(rents(&h), 1);
     unheard(&RENT);
     post(&other, "One");
     let said = checked(&c);
     assert!(said.contains("\"Book Rent\"") && said.contains("waits"), "{said}");
-    next("\"Book Rent\", given before, whose answer was not heard then, is made now");
+    next("\"Book Rent\", given before, is made now");
     assert_eq!(rents(&h), 2);
     // Made, and pulled before anything said so.
     unheard(&RENT);
@@ -7062,24 +7074,24 @@ fn a_change_that_waits_is_made_with_its_files() {
     assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
 }
 
-/// A home that refuses for good, by a hook here or a line it never opens,
-/// leaves nothing unsettled.
+/// What keeps git from the home, a hook here or a line that never opens, is
+/// no word of the home's log: the change waits, and is made once that ends.
 #[cfg(unix)]
 #[test]
-fn a_push_never_sent_is_not_made() {
+fn a_change_kept_from_the_home_waits() {
     use std::os::unix::fs::PermissionsExt as _;
     let (h, c, _) = over_a_bad_line("r24-never");
     let hook = c.join(".git/hooks/pre-push");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(&hook, "#!/bin/sh\necho not today >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    refused(&c, &RENT, "the change is not made");
+    assert!(refused(&c, &RENT, "waits").contains("not today"));
     std::fs::remove_file(&hook).unwrap();
     git(&c, &["config", "remote.origin.pushurl", "/nowhere/books.git"]);
-    refused(&c, &RENT, "the change is not made");
+    refused(&c, &["account", "add", "Expenses:Car"], "\"Book Rent\" is not in the books, as their home");
     git(&c, &["config", "--unset", "remote.origin.pushurl"]);
+    ok(&c, &["account", "add", "Expenses:Car"]);
     assert!(ok(&c, &["check"]).contains("No problems"));
-    ok(&c, &RENT);
     assert_eq!(rents(&h), 1);
 }
 
@@ -7392,7 +7404,7 @@ fn a_change_the_home_took_is_not_said_taken_back() {
     assert!(next.status.success() && !err(&next).contains("taken back"), "{}", err(&next));
     // The next change says it is made. Typed again, it is another (§5.6).
     let next = abo(&a, &args);
-    assert!(next.status.success() && err(&next).contains("\"Book Mine\", given before, whose answer was not heard then, is made"), "{}", err(&next));
+    assert!(next.status.success() && err(&next).contains("\"Book Mine\", given before, is made"), "{}", err(&next));
     assert_eq!(read(&a, "abo.log").matches("--desc=Mine").count(), 2);
 }
 
@@ -7583,15 +7595,16 @@ fn a_command_refused_while_another_waits_says_it_is_not_made() {
 /// Pushed to another place than the home, a change was said made, and the
 /// home never held it.
 #[test]
-fn a_change_pushed_elsewhere_is_not_made() {
+fn a_change_pushed_elsewhere_waits() {
     let h = bare_home(&books("r27-elsewhere", &["--vat", "none"]));
     let (c, other) = (clone_of(&h, "c", false), clone_of(&h, "other", true));
     git(&c, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
-    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not made");
+    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not in the books, as their home");
     assert!(said.contains(other.to_str().unwrap()), "{said}");
     assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
     git(&c, &["config", "--unset", "remote.origin.pushurl"]);
-    ok(&c, &["account", "add", "Expenses:Car"]);
+    ok(&c, &["account", "add", "Expenses:Van"]);
+    assert!(read(&c, "abo.log").contains("Expenses:Car"));
     // The home's by another address: made.
     git(&c, &["remote", "set-url", "--push", "origin", &format!("file://{}", h.display())]);
     ok(&c, &["account", "add", "Expenses:Boat"]);
@@ -8174,4 +8187,124 @@ fn an_invoice_written_elsewhere_says_where_it_is_booked() {
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
     let said = ok(&dir, &["book-invoice", "--number", "INV-1", "--desc", "Work", "--date", "2027-01-05", "Assets:Receivable  100 USD @@ 90 EUR", "Income:Sales"]);
     assert!(said.contains("Assets:Receivable is booked as Assets:Receivable:USD"), "{said}");
+}
+
+// ---- round 29 ----
+
+/// The home took the change, and its whole answer came, then the line went;
+/// or the change went to the home by an address of its own, and the line the
+/// home is read over went. git's words were read as the home's no, and the
+/// change, given again as told, was booked twice. Only the home's log says.
+#[cfg(unix)]
+#[test]
+fn only_the_homes_log_says_whether_a_change_is_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for apart in [false, true] {
+        let h = bare_home(&books(if apart { "r29-pushurl" } else { "r29-line" }, &["--vat", "none"]));
+        let c = clone_of(&h, "c", false);
+        let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
+        std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; down='{}'\n[ -e \"$down\" ] && exit 255\neval \"$c\"\ncase \"$c\" in *receive-pack*) touch \"$down\"; echo Connection closed by remote host >&2; exit 255;; esac\n", down.display())).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
+        git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+        git(&c, &["config", "ssh.variant", "ssh"]);
+        if apart {
+            git(&c, &["remote", "set-url", "--push", "origin", h.to_str().unwrap()]);
+            let hook = h.join("hooks/post-receive");
+            std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", down.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let said = refused(&c, &RENT, "abo does not know whether \"Book Rent\" is in the books");
+        assert!(said.contains("Do not give it again") && !said.contains("not made"), "{said}");
+        std::fs::remove_file(&down).unwrap();
+        let o = abo(&c, &["check"]);
+        assert!(String::from_utf8_lossy(&o.stdout).contains("\"Book Rent\", given before, is made"), "{}", String::from_utf8_lossy(&o.stdout));
+        assert_eq!(rents(&h), 1);
+    }
+}
+
+/// Ctrl-C once the change is made, its answer not printed yet: abo ended
+/// without a word, and the change, given again, was booked twice.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_is_not_heard_before_the_answer() {
+    let dir = books("r29-ctrl-c", &["--vat", "none"]);
+    let o = with_git(&dir, "case \" $* \" in *\" --short \"*) kill -INT $PPID; sleep 0.1;; esac", &RENT);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("Committed"), "{said}{}", err(&o));
+    // git's own sight of it as it moves the books: killed between the two
+    // it moves, the branch is moved all the same, or said not to be.
+    let o = with_git(&dir, "case \" $* \" in *\" update-ref -m \"*) if [ ! -e \"$0.once\" ]; then touch \"$0.once\"; in=$(cat | grep -v 'update HEAD'); printf '%s\\n' \"$in\" | git \"$@\"; exit 1; fi;; esac", &["post", "--date", "2027-02-02", "--desc", "Tea", "Expenses:General 3", "Assets:Bank"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"]));
+    assert!(ok(&dir, &["check"]).contains("No problems"));
+    clean(&dir);
+}
+
+/// A bill booked already, typed again with a slip in an account, was offered
+/// with `--again`, and nothing said it was booked; and so with a statement
+/// in its way, taken out. What a person is to say is left to them.
+#[test]
+fn an_offer_says_nothing_for_the_person() {
+    let dir = books("r29-again", &["--vat", "none"]);
+    let bill = |to: &str, at: &str| abo(&dir, &["bill", "--date", "2027-01-01", "--desc", "Rent", &format!("{to} 100"), at]);
+    assert!(bill("Expenses:General", "Liabilities:Payable").status.success());
+    let said = err(&bill("Expenses:General", "Liabilities:payable"));
+    assert!(said.contains("Try:") && said.contains("'Liabilities:Payable  -100 EUR'`, which is refused still:\n    N8") && said.contains("bill 1"), "{said}");
+    assert!(!said.split("Wanted:").next().unwrap().contains("--again") && said.contains("--again says it is"), "{said}");
+    let said = err(&bill("Expenses:General", "Liabilities:Payable"));
+    assert!(!said.contains("Try:") && said.contains("--again says it is"), "{said}");
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "0", "--all"]);
+    let said = refused(&dir, &["bill", "--date", "2027-01-10", "--desc", "Pens", "Expenses:Genera 12", "Assets:Bank"], "I-A1");
+    assert!(said.contains("which is refused still:\n    N7") && !said.contains("abo unrecord"), "{said}");
+}
+
+/// A document filed, its period then closed, could be booked nowhere and
+/// taken out by no one: it is no figure's, and is taken out. Closing names it.
+#[test]
+fn a_document_no_entry_books_leaves_a_closed_period() {
+    let dir = books("r29-closed", &["--vat", "none"]);
+    let scan = dir.with_extension("pdf");
+    std::fs::write(&scan, "%PDF-1.4\nr29\n%%EOF\n").unwrap();
+    let file = |d: &str| ok(&dir, &["file", "--date", d, "--issuer", "shop", scan.to_str().unwrap()]);
+    file("2027-01-20");
+    let path = git_out(&dir, &["ls-files", "bills/2027/"]).lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    let o = abo(&dir, &["config", "set", "company.closed_through", "2027-01-31"]);
+    assert!(o.status.success() && err(&o).contains(&path), "{}", err(&o));
+    refused(&dir, &["bill", "--document", &path, "--desc", "Pens", "Expenses:General 5", "Liabilities:Payable"], "N2");
+    ok(&dir, &["unfile", &path]);
+    file("2027-02-01");
+    let path = git_out(&dir, &["ls-files", "bills/2027/"]).lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
+    ok(&dir, &["bill", "--document", &path, "--desc", "Pens", "Expenses:General 5", "Liabilities:Payable"]);
+}
+
+/// A bill's expense account moved, what was forgiven of it went back to
+/// neither name: N15 refused the old one and N4 the new.
+#[test]
+fn a_forgiven_bill_goes_back_to_where_its_expense_moved() {
+    let dir = books("r29-moved", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Expenses:Office"]);
+    ok(&dir, &["bill", "--date", "2027-01-01", "--desc", "Pens", "Expenses:Office 100", "Liabilities:Payable"]);
+    ok(&dir, &["account", "move", "Expenses:Office", "Expenses:Bureau", "--date", "2027-01-05"]);
+    refused(&dir, &["write-off", "1", "--to", "Expenses:Office", "--amount", "10", "--date", "2027-01-06"], "N15");
+    refused(&dir, &["write-off", "1", "--to", "Expenses:General", "--amount", "10", "--date", "2027-01-06"], "N4");
+    let s = abo::store::Store::open(&dir).unwrap();
+    let to = s.books.write_off_accounts(1);
+    assert!(to.iter().any(|a| *a == "Expenses:Bureau") && !to.iter().any(|a| *a == "Expenses:Office" || *a == "Expenses:General"), "{to:?}");
+    ok(&dir, &["write-off", "1", "--to", "Expenses:Bureau", "--amount", "10", "--date", "2027-01-06"]);
+}
+
+/// A coin bought into an empty wallet with its fee paid from it, as one
+/// entry: refused as held on both sides of nought.
+#[test]
+fn a_fee_comes_out_of_what_the_entry_bought() {
+    let dir = books("r29-fee", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["account", "add", "Expenses:Fees"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Coin", "Assets:Wallet  0.01 BTC @@ 800 EUR", "Assets:Bank  -800 EUR", "Assets:Wallet  -0.001 BTC", "Expenses:Fees  0.001 BTC"]);
+    let said = ok(&dir, &["balance", "Assets:Wallet"]);
+    assert!(said.contains("0.00900000 BTC"), "{said}");
+    ok(&dir, &["revert", "1", "--date", "2027-01-06"]);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }

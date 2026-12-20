@@ -347,6 +347,14 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
         }
         Cmd::Receive { .. } => crate::home::receive(),
+        Cmd::GiveUp => {
+            let root = repo::books_root(&here)?.context("not in a company's books")?;
+            let what = crate::home::given_up(&root)?;
+            emit(cli.json, &serde_json::json!({ "given_up": what }), || match &what {
+                None => "No change waits.".to_string(),
+                Some(w) => format!("{w} was not in the books when they were last read. abo no longer tries to make it. If it turns up in them later, it is made: `abo log` shows it."),
+            })
+        }
         Cmd::Restore => {
             let said = Store::open(&here)?.restore()?;
             emit(cli.json, &serde_json::json!({ "restored": said }), || match said.is_empty() {

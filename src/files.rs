@@ -205,13 +205,13 @@ pub(crate) fn commit(root: &Path, base: &Base, held: &Tree, stamp: &Stamp, m: &M
     })();
     store::cleared(&index);
     let c = r?;
-    let _held = repo::Unstopped::new();
-    home::send(root, &c, false)?;
+    let _held = repo::Unstopped::till_answered();
+    home::send(root, &c)?;
     let why = format!("commit: {}", m.msg.lines().next().unwrap_or_default());
     match moved(root, base, &c, &why) {
         Ok(said) => said.into_iter().for_each(store::note),
         Err(e) if base.own => return Err(e),
-        // Made, all the same (MODEL.md §5): the next fetch says so here.
+        // Made, as the home's log holds it: the next fetch says so here.
         Err(e) => store::note(format!("the books' home took the change, and it is made; this copy could not note it yet ({e:#}), and the next command that changes the books does")),
     }
     // Ignored: the commit is made, and git ignores this hook's answer too.
@@ -250,30 +250,43 @@ pub(crate) fn moved(root: &Path, base: &Base, to: &str, why: &str) -> Result<Vec
     let (name, held, head) = &base.refs;
     let zero = "0".repeat(to.len());
     let or = |h: &str| if h.is_empty() { zero.clone() } else { h.to_string() };
-    let (mut refs, mut said) = (String::from("start\n"), vec![]);
+    let (mut books, mut branch, mut said) = (String::new(), String::new(), vec![]);
     if base.own {
-        refs += &format!("update {name} {to} {}\n", or(held));
+        books = format!("update {name} {to} {}\n", or(held));
         if head != to {
-            refs += &format!("update HEAD {to} {}\n", or(head));
+            branch += &format!("update HEAD {to} {}\n", or(head));
         }
         // Whose files stand on disk until they are written.
         if !head.is_empty() && rev(root, SHOWN).is_none() {
-            refs += &format!("update {SHOWN} {head}\n");
+            branch += &format!("update {SHOWN} {head}\n");
         }
         if !head.is_empty() && !below(root, head, &base.at) && !below(root, head, to) {
             let aside = format!("aside-{}", &head[..7]);
-            refs += &format!("update refs/heads/{aside} {head}\n");
+            branch += &format!("update refs/heads/{aside} {head}\n");
             said.push(format!("the books' branch was at commit {}, which abo's history does not hold: that is kept as the branch {aside}, and the books' branch is where abo left it, with what was done since", &head[..7]));
         }
     } else if rev(root, name).is_none_or(|t| !below(root, to, &t)) {
-        refs += &format!("update {name} {to}\n");
+        books = format!("update {name} {to}\n");
     }
-    if refs == "start\n" {
+    if books.is_empty() {
         return Ok(said);
     }
-    refs += "prepare\ncommit\n";
-    // A git stopped once it had moved them says it failed: they say.
-    repo::git_input(root, &["update-ref", "-m", why, "--stdin"], &[], refs.as_bytes()).map(drop).or_else(|e| if rev(root, name).as_deref() == Some(to) { Ok(()) } else { Err(e) })?;
+    let set = |refs: &str| repo::git_input(root, &["update-ref", "-m", why, "--stdin"], &[], format!("start\n{refs}prepare\ncommit\n").as_bytes());
+    // What git says of it is said, and decides nothing: the books' commit is
+    // read, and the branch after it.
+    let mut tries = 1;
+    while let (git, true) = (set(&format!("{books}{branch}")), rev(root, name).as_deref() != Some(to)) {
+        if tries == 3 || rev(root, name).unwrap_or_default() != *held {
+            return Err(git.err().unwrap_or_else(|| anyhow::anyhow!("git moved nothing")).context("the change is not in the books"));
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if base.own && rev(root, "HEAD").as_deref() != Some(to) {
+        if let Err(e) = set(&branch) {
+            said.push(format!("the books' branch could not be moved to the change ({e:#}): the next command that changes the books, or {}, moves it", Mend::Restore));
+        }
+    }
     Ok(said)
 }
 

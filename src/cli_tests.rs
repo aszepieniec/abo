@@ -1798,15 +1798,20 @@ fn an_offer_is_taken_whole(#[strategy(plan())] plan: Vec<Step>, slips: Vec<(prop
         let o = typed(&copy, &argv);
         let said = String::from_utf8_lossy(&o.stderr).into_owned();
         let Some(offers) = said.split("Try:\n").nth(1) else { continue };
-        for line in offers.lines().take_while(|l| l.starts_with("  ")) {
+        for line in offers.lines().take_while(|l| l.starts_with("  ")).filter(|l| !l.starts_with("    ")) {
             let mut run: Vec<Vec<String>> = line.split('`').skip(1).step_by(2).map(|c| crate::command::unshell(c).unwrap()).collect();
-            if line.ends_with("first, then this again") {
+            if line.contains("first, then this again") {
                 run.push(argv.clone());
             }
+            // Refused still, as it says: all but its last is taken.
+            let still = line.ends_with(", which is refused still:").then(|| run.pop().unwrap());
             fresh();
             for c in run {
                 let o = typed(&copy, &c);
                 prop_assert!(o.status.success(), "{:?} was offered\n{}\nand {:?} is refused: {}", argv, line, c, String::from_utf8_lossy(&o.stderr));
+            }
+            if let Some(c) = still {
+                prop_assert!(!typed(&copy, &c).status.success(), "{:?} was offered as refused still, and is taken", c);
             }
         }
     }
@@ -2602,7 +2607,7 @@ eval "$c"
                 let held = now.contains(&id);
                 prop_assert!(said.insert(id.clone(), held).is_none());
                 prop_assert!(o.stderr.contains("given before"), "what became of {} is not said: {}", id, o.stderr);
-                prop_assert_eq!(o.stderr.contains("is not made"), !held, "{}", o.stderr);
+                prop_assert!(!held || !o.stderr.contains(", given before, is not made"), "{}", o.stderr);
             }
         }
         waits[which] = still;
