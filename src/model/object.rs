@@ -1,5 +1,5 @@
 //! The books as one JSON object, the difference between two, and what puts a
-//! difference onto an object (RESULTS.md, 1): what a line of the log holds of
+//! difference onto an object (MODEL.md §5.4): what a line of the log holds of
 //! the change it records, and all that is read of it.
 
 use super::{Accounts, Agreement, Amount, Books, Comment, Config, Document, Entry, EntryId, Hash, Id, Partner, Statement};

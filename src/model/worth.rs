@@ -322,7 +322,6 @@ impl Books {
         let (day, home) = (e.date, self.config.company.currency.clone());
         let back = e.kind.reverses().filter(|of| *of < id);
         let on = On { id, day, undoes: e.kind.names(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
-        let issued = e.kind.issued().is_some();
         let mut ps = self.postings(id);
         if back.is_none() && rest.is_none() && !kept && !Books::balances_typed(&ps) {
             return false;
@@ -419,13 +418,10 @@ impl Books {
                 ps.push(Posting::new(&to, exchange, &home));
             }
         }
-        // An invoice's postings follow from what it says (§2.4).
-        if !issued {
-            let e = Arc::make_mut(&mut self.entries[id - 1]);
-            e.lots = lots;
-            if let Some(own) = e.kind.postings_mut() {
-                *own = ps;
-            }
+        let e = Arc::make_mut(&mut self.entries[id - 1]);
+        e.lots = lots;
+        if let Some(own) = e.kind.postings_mut() {
+            *own = ps;
         }
         !unknown.is_empty()
     }

@@ -8,9 +8,9 @@ pub(crate) mod store;
 pub(crate) mod text;
 
 use crate::mend::Mend;
-use crate::model::{self, Files};
+use crate::model;
 use crate::repo;
-use crate::store::{HAND, LAST, OPENING};
+use crate::store::{HAND, LAST};
 use anyhow::{bail, Context as _, Result};
 use std::path::Path;
 
@@ -184,20 +184,17 @@ pub fn upgrade(dir: &Path, change_closed: bool) -> Result<(String, Vec<String>)>
         let ls: Vec<&str> = ls.iter().map(|l| comment_of(l, toml)).collect();
         said(&mut inbox, format!("in {name}, at line {at}"), ls);
     }
-    // The opening: the state read, each posting's worth settled (§9, 4).
-    let opening: Files = model::render_signed(&settled);
-    let json = serde_json::to_string_pretty(&opening)? + "\n";
-    let state = model::parse(&opening).map_err(|e| anyhow::anyhow!("the opening does not read back: {}; this is a bug in abo", e.join("; ")))?;
+    // The log's first line: the state read, each posting's worth settled, is
+    // its result (§9, 4).
+    let what = "Give the books a log";
+    let result = model::object::obj(&settled);
+    let state = model::object::books(&result).map_err(|e| anyhow::anyhow!("the books do not read back: {e}; this is a bug in abo"))?;
     let stamp = repo::Stamp::now(&root)?;
-    let argv = vec!["init".to_string(), format!("--from={OPENING}")];
-    let log_text = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), Some(&crate::store::sha256(json.as_bytes())), &crate::store::change_id()?, &argv).map_err(anyhow::Error::msg)?;
+    let argv = vec!["upgrade".to_string()];
+    let log_text = crate::log::appended("", &stamp, repo::USER.try_with(Clone::clone).ok().as_deref(), &crate::store::change_id()?, &crate::log::Did { argv: &argv, file: None, what, result: &result }).map_err(anyhow::Error::msg)?;
     if !inbox.is_empty() && root.join(HAND).exists() {
         bail!("{HAND} is there already; move it out of the books first");
     }
-    if root.join(OPENING).exists() {
-        bail!("{OPENING} is there already; move it out of the books first");
-    }
-    let what = "Give the books a log";
     let msg = crate::store::message(what, &argv, repo::user().as_deref());
     // The commit made in git's store alone, the hand journal in it, then
     // HEAD and abo's last commit moved to it at once: stopped before, the
@@ -206,7 +203,6 @@ pub fn upgrade(dir: &Path, change_closed: bool) -> Result<(String, Vec<String>)>
     let mut files: Vec<(&str, &[u8])> = vec![];
     let new = model::render(&state);
     files.extend(new.iter().map(|(k, v)| (k.as_str(), v.as_bytes())));
-    files.push((OPENING, json.as_bytes()));
     files.push((log, log_text.as_bytes()));
     if !inbox.is_empty() {
         files.push((HAND, inbox.as_bytes()));

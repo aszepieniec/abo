@@ -270,31 +270,24 @@ fn logless(dir: &Path) {
 }
 
 /// The books as `abo upgrade` would leave them had the abo before the log
-/// kept them with abo's files as `edit` changes them: their opening those
-/// files, their log its one line (MODEL §9). How books come to hold a
-/// problem, now that no hand edit changes them.
-fn opened_from(dir: &Path, edit: impl Fn(&str, String) -> String) {
-    use sha2::Digest as _;
-    let listed = Command::new("git").args(["ls-files"]).current_dir(dir).output().unwrap().stdout;
-    let mut files = serde_json::Map::new();
-    for f in String::from_utf8(listed).unwrap().lines() {
-        let ours = ["abo.toml", "partners.toml", "bills/index", "contracts/index", "invoices/index"].contains(&f)
-            || (f.starts_with("journal/") && f.ends_with(".journal"))
-            || (f.starts_with("invoices/") && f.ends_with(".json"))
-            || (f.starts_with("contracts/") && f.ends_with(".toml") && f.matches('/').count() == 1);
-        if ours {
-            let text = edit(f, read(dir, f));
-            std::fs::write(dir.join(f), &text).unwrap();
-            files.insert(f.to_string(), text.into());
-        }
+/// held them as `edit` changes them, as JSON: their log its one line
+/// (MODEL §9). How books come to hold a problem, now that no hand edit
+/// changes them.
+fn opened_from(dir: &Path, edit: impl Fn(String) -> String) {
+    use abo::model::object;
+    let (m, _) = abo::log::replay(&read(dir, "abo.log")).unwrap();
+    let was = object::obj(&m).to_string();
+    let now = edit(was.clone());
+    let m = object::books(&serde_json::from_str(&now).unwrap()).unwrap();
+    for (f, text) in abo::model::render(&m) {
+        let f = dir.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
     }
-    let json = serde_json::to_string_pretty(&files).unwrap() + "\n";
-    let hash: String = sha2::Sha256::digest(json.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(dir.join("opening.json"), &json).unwrap();
-    std::fs::write(dir.join("abo.log"), format!("2026-01-01T10:00:00+01:00\tt\tt@example.invalid\t\t-\t{hash}\tabo init --from=opening.json\n")).unwrap();
+    std::fs::write(dir.join("abo.log"), format!("2026-01-01T10:00:00+01:00\tt\tt@example.invalid\t\t-\t\t{}\tabo upgrade\tGive the books a log\t{}\n", "0".repeat(32), object::obj(&m))).unwrap();
     git(dir, &["add", "-A"]);
     // As `abo upgrade` commits it: its message holds the log's line.
-    by_hand(dir, "Give the books a log\n\nabo init --from=opening.json");
+    by_hand(dir, "Give the books a log\n\nabo upgrade");
     from_before(dir);
 }
 
@@ -889,10 +882,10 @@ fn abo_toml_is_checked_when_read() {
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
     assert_eq!(read(&dir, "abo.toml"), toml);
     // Read from an opening, what it breaks is said, and nothing is added.
-    for (from, to, says) in [("receivable = \"Assets:Receivable\"", "receivable = \"Income:Sales\"", "I-C3"),
-                             ("Liabilities:VAT:Output", "Liabilities:VAT:Owed", "I-A1 (what is named is declared): Liabilities:VAT:Owed is not declared")] {
+    for (from, to, says) in [("\"receivable\":\"Assets:Receivable\"", "\"receivable\":\"Income:Sales\"", "I-C3"),
+                             ("\"output\":\"Liabilities:VAT:Output\"", "\"output\":\"Liabilities:VAT:Owed\"", "I-A1 (what is named is declared): Liabilities:VAT:Owed is not declared")] {
         let dir = books(&format!("config-check-{}", says.len()), &[]);
-        opened_from(&dir, |f, t| if f == "abo.toml" { t.replace(from, to) } else { t });
+        opened_from(&dir, |t| t.replacen(from, to, 1));
         let o = abo(&dir, &["check"]);
         assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains(says), "{says}: {}", String::from_utf8_lossy(&o.stdout));
         refused(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"], "does not mend");
@@ -1301,7 +1294,7 @@ fn git(dir: &Path, args: &[&str]) {
 fn a_change_that_mends_a_problem_goes_ahead() {
     let dir = books("mend", &[]);
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
-    opened_from(&dir, |f, t| if f == "journal/accounts.journal" { t.replace("account Expenses:General\n", "") } else { t });
+    opened_from(&dir, |t| t.replace("\"Expenses:General\":{},", ""));
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(said.contains("journal/2026.journal:") && said.contains("I-A1") && said.contains("abo account add Expenses:General"), "{said}");
@@ -1510,7 +1503,7 @@ fn a_change_on_books_with_problems_says_they_remain() {
     // but what mends them; the warning stays for what a change leaves.
     let dir = books("still", &[]);
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
-    opened_from(&dir, |f, t| if f == "journal/2026.journal" { t.replace("-5.00 EUR", "-4.00 EUR") } else { t });
+    opened_from(&dir, |t| t.replace("-5 EUR", "-4 EUR"));
     refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Expenses:General=1.00", "Assets:Bank=-1.00"], "does not mend");
     assert!(String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).contains("its postings sum to 1.00 EUR, not nought"));
 }
@@ -1521,7 +1514,7 @@ fn a_change_on_books_with_problems_says_they_remain() {
 fn only_a_change_that_mends_goes_ahead_on_broken_books() {
     let dir = books("mends-only", &[]);
     ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Fees", "Expenses:General=5.00", "Assets:Bank=-5.00"]);
-    opened_from(&dir, |f, t| if f == "journal/accounts.journal" { t.replace("account Expenses:General\n", "") } else { t });
+    opened_from(&dir, |t| t.replace("\"Expenses:General\":{},", ""));
     refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"], "does not mend");
     ok(&dir, &["account", "add", "Expenses:General"]);
     ok(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"]);
@@ -2494,7 +2487,7 @@ fn a_debt_is_owed_under_the_account_named_per_commodity() {
     // An invoice as abo booked one before: on the receivable itself.
     ok(&old, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2026-03-01"]);
     // Opened from what an abo before wrote so (MODEL §9).
-    opened_from(&old, |f, t| if ["journal/2026.journal", "journal/accounts.journal", "invoices/2026/2026-0001.json"].contains(&f) { t.replace("account Assets:Receivable:EUR\n", "").replace("Assets:Receivable:EUR     ", "Assets:Receivable         ").replace("Assets:Receivable:EUR", "Assets:Receivable") } else { t });
+    opened_from(&old, |t| t.replace("Assets:Receivable:EUR", "Assets:Receivable"));
     ok(&old, &["check"]);
     ok(&old, &["invoice", "--to", "C", "--item", "1|10|More", "--date", "2026-03-01"]);
     ok(&old, &["invoice", "--to", "Hudson", "--item", "1|1500|Consulting", "--currency", "USD", "--date", "2026-03-02", "--vat-rate", "0", "--vat-reason", "Export"]);
@@ -2769,7 +2762,7 @@ fn a_change_keeps_modes_and_needs_no_writable_abo() {
 fn a_problem_the_books_hold_is_said_as_theirs() {
     let dir = books("held-too-large", &[]);
     ok(&dir, &["post", "--date", "2026-01-05", "--desc", "Pens", "--", "Expenses:General  12.50 EUR", "Assets:Bank  -12.50 EUR"]);
-    opened_from(&dir, |f, t| if f == "journal/2026.journal" { t.replace("12.50", "2000000000000.00") } else { t });
+    opened_from(&dir, |t| t.replace("12.5 EUR", "2000000000000 EUR"));
     refused(&dir, &["partner", "add", "acme", "--name", "Acme"], "that this change does not mend");
 }
 
@@ -2907,10 +2900,10 @@ fn taking_a_change_back_keeps_what_was_there() {
     for d in ["2026-01-05", "2026-01-06"] {
         ok(&dir, &["post", "--date", d, "--desc", "Pens", "--", "Expenses:General  12.50 EUR", "Assets:Bank  -12.50 EUR"]);
     }
-    opened_from(&dir, |f, t| if f == "journal/2026.journal" { t.replace("12.50", "2000000000000.00") } else { t });
+    opened_from(&dir, |t| t.replace("12.5 EUR", "2000000000000 EUR"));
     let o = abo(&dir, &["check"]);
     let said = String::from_utf8_lossy(&o.stdout);
-    assert_eq!(said.matches("2000000000000.00 is too large").count() - said.matches("-2000000000000.00 is too large").count(), 1, "{said}");
+    assert_eq!(said.matches("2000000000000 is too large").count() - said.matches("-2000000000000 is too large").count(), 1, "{said}");
 }
 
 /// A directory's `.keep` in two capitals, holding different things, was
@@ -5692,7 +5685,7 @@ fn upgrade_writes_an_older_comments_writer_from_history() {
     refused(&dir, &["check"], "`abo upgrade`");
     ok(&dir, &["upgrade"]);
     assert_eq!(r11_writer(&dir, 1), "carol");
-    assert!(read(&dir, "opening.json").contains("carol <carol@example.invalid>"));
+    assert!(read(&dir, "abo.log").contains("\"email\":\"carol@example.invalid\""));
     assert_eq!(ok(&dir, &["check"]).trim(), "No problems.");
 }
 
@@ -5779,17 +5772,16 @@ fn a_missing_abo_toml_or_log_is_written_back() {
 }
 
 /// After a reset to before `abo upgrade`, restore committed books without
-/// opening.json, and could not put it back: it comes with the log, from
+/// the opening, and could not put it back: it is the log's first line, from
 /// abo's last commit.
 #[test]
 fn restore_after_a_reset_to_before_the_upgrade_puts_back_the_opening() {
     let dir = books("r19-opening", &["--vat", "none"]);
-    opened_from(&dir, |_, t| t);
+    opened_from(&dir, |t| t);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
     let log = read(&dir, "abo.log");
     git(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
     ok(&dir, &["restore"]);
-    assert!(git_out(&dir, &["ls-tree", "--name-only", "HEAD"]).contains("opening.json"));
     assert_eq!(read(&dir, "abo.log"), log);
     assert!(checked(&dir).contains("No problems"));
 }
@@ -6287,7 +6279,7 @@ fn upgrade_stopped_leaves_the_old_books_or_the_whole_upgrade() {
     assert!(!abo(&dir, &["upgrade"]).status.success());
     std::fs::remove_file(dir.join(".git/hooks/reference-transaction")).unwrap();
     assert!(git_out(&dir, &["show", "HEAD:journal/hand.journal"]).contains("; NOTE: the red folder\n2027-03-01 Taxi\n"));
-    assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("abo init --from=opening.json"));
+    assert!(git_out(&dir, &["show", "HEAD:abo.log"]).contains("\tabo upgrade\t"));
     // The next abo ends it: its files written.
     refused(&dir, &["upgrade"], "already");
     ok(&dir, &["account", "add", "Expenses:Rent"]);
@@ -6653,7 +6645,7 @@ fn restore_after_a_reset_past_the_upgrade_writes_the_hand_journal() {
 }
 
 /// Two clones of a bare home each upgraded: two logs, and the second told
-/// to make again `abo init --from=opening.json`, which abo refuses. The
+/// to make again the line that opened the books, which abo refuses. The
 /// upgrade in a clone with a home is refused, naming the home; and no
 /// set-aside advice names a log's first line.
 #[test]
@@ -7167,7 +7159,8 @@ fn a_bill_made_to_stand_again_is_held_to_its_number() {
 }
 
 /// An invoice written elsewhere, reverted, its agreement amended from before
-/// it, and made to stand again: it was then under another version (N10).
+/// it, and made to stand again: it was then under another version. It keeps
+/// the one it was booked under, and abo says so as it is amended.
 #[test]
 fn an_invoice_made_to_stand_again_keeps_its_version() {
     let dir = books("r23-version", &["--vat", "none"]);
@@ -7178,7 +7171,14 @@ fn an_invoice_made_to_stand_again_keeps_its_version() {
     ok(&dir, &["revert", "2"]);
     ok(&dir, &["revert", "3"]);
     ok(&dir, &["agreement", "amend", "acme-work", "--from", "2026-06-01", "--ni"]);
-    refused(&dir, &["revert", "4"], "more than one version");
+    ok(&dir, &["revert", "4"]);
+    let under = |dir: &Path| serde_json::from_str::<serde_json::Value>(&ok(dir, &["--json", "agreement", "show", "acme-work"])).unwrap()["invoices"][0]["version"].clone();
+    assert_eq!(under(&dir), 1);
+    let o = run(&dir, &["agreement", "amend", "acme-work", "--from", "2026-07-01", "--ni"]);
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
+    assert!(o.status.success() && said.contains("Version 3 of acme-work takes effect on 2026-07-01") && said.contains("X-1") && said.contains("under version 1"), "{said}");
+    assert_eq!(under(&dir), 1);
+    assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
 /// Changes of a clone the home does not hold were offered as the commands
@@ -7998,7 +7998,7 @@ fn an_upgrade_made_is_not_said_to_have_failed() {
 fn an_undo_of_what_is_not_the_last_offers_what_is_taken() {
     let dir = books("r27-undo", &["--vat", "none"]);
     ok(&dir, &["account", "add", "Expenses:Car"]);
-    let name = read(&dir, "abo.log").lines().last().unwrap().split('\t').nth(4).unwrap().to_string();
+    let name = read(&dir, "abo.log").lines().last().unwrap().split('\t').nth(6).unwrap().to_string();
     ok(&dir, &["account", "add", "Expenses:Boat"]);
     let o = run(&dir, &["undo", &name]);
     let said = err(&o);

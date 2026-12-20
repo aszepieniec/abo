@@ -123,7 +123,7 @@ impl Change {
         }
         let Some(raw) = text.strip_prefix(&was).and_then(|l| l.strip_suffix('\n')).filter(|l| !l.contains('\n')) else { return Ok(Err("it is no one change of the log's")) };
         const UNREAD: &str = "its line of the log does not read";
-        let Some(Line { id: Some(id), file, user, command, .. }) = Line::read(raw) else { return Ok(Err(UNREAD)) };
+        let Some(Line { id, file, user, command, .. }) = Line::read(raw) else { return Ok(Err(UNREAD)) };
         let (Some(line), Some(argv)) = (Line::read(raw).and_then(|l| l.writer()), crate::command::unshell(&command)) else { return Ok(Err(UNREAD)) };
         let parent = now.as_of(&format!("{c}^"))?;
         let who = Who { stamp: Stamp { name: line.name, email: line.email, time: line.time, tz: line.tz }, user: Some(user).filter(|u| !u.is_empty()) };

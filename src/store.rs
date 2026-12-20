@@ -46,8 +46,15 @@ pub struct Store {
 struct Log {
     text: String,
     whats: Vec<String>,
-    before: Option<Books>,
+    before: Option<serde_json::Value>,
     broken: Option<Problem>,
+}
+
+impl Log {
+    /// The books before the last line; none where that opened them.
+    fn before(&self) -> Result<Option<Books>> {
+        self.before.as_ref().map(model::object::books).transpose().map_err(anyhow::Error::msg)
+    }
 }
 
 thread_local! {
@@ -203,9 +210,6 @@ pub fn sha256(bytes: &[u8]) -> String {
 /// The hand journal, the person's own (MODEL.md §2.11): none of abo's files.
 pub const HAND: &str = "journal/hand.journal";
 
-/// The opening an `abo upgrade` wrote (MODEL.md §9).
-pub const OPENING: &str = "opening.json";
-
 /// Whether `rel` is a text file of abo's that `render` may write: the
 /// settings, the partners, a journal but the hand journal, an index, an
 /// invoice's `.json`, an agreement (MODEL.md §7.1).
@@ -254,9 +258,9 @@ pub fn text_files(root: &Path) -> Result<Files> {
     Ok(f)
 }
 
-/// The paths of abo's files git is asked of: the log, the opening, what
+/// The paths of abo's files git is asked of: the log, what
 /// `render` writes, the documents and PDFs (MODEL.md §7.1).
-pub(crate) const OURS: [&str; 8] = ["abo.log", "opening.json", "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"];
+pub(crate) const OURS: [&str; 7] = ["abo.log", "abo.toml", "partners.toml", "journal", "invoices", "bills", "contracts"];
 
 /// The state kept in `.abo/`, keyed by the log it is the replay of
 /// (MODEL.md §5.4): working state, never committed.
@@ -267,9 +271,10 @@ struct Cached {
     len: usize,
     /// Its lines.
     lines: usize,
-    /// The state, as `render_signed` writes it; and the one before its last line.
-    files: Files,
-    before: Option<Files>,
+    /// The state, and the one before its last line, as `object::obj` writes
+    /// them: the same whichever abo wrote it.
+    now: serde_json::Value,
+    before: Option<serde_json::Value>,
     whats: Vec<String>,
 }
 
@@ -277,45 +282,28 @@ const CACHE: &str = ".abo/state.json";
 
 /// The log `text` of the books at `root` replayed: from the state kept in
 /// `.abo/` where that replays a part of it, which is kept anew.
-fn replayed(root: &Path, at: &str, text: &str) -> std::result::Result<crate::log::Replayed, String> {
-    let opening = |h: &str| bytes_of(root, at, OPENING, h);
+fn replayed(root: &Path, text: &str) -> std::result::Result<crate::log::Replayed, String> {
     let cached: Option<Cached> = std::fs::read(root.join(CACHE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let from = cached.filter(|c| text.len() >= c.len && text.is_char_boundary(c.len) && sha256(text[..c.len].as_bytes()) == c.key && c.lines > 0);
     let (lines, stopped) = crate::log::read(text);
-    let mut cached_lines = None;
-    let mut r = match from.and_then(|c| {
-        let books = model::parse(&c.files).ok()?;
-        // The state before its last line, wanted only where an undo follows.
-        let before = match lines.get(c.lines).is_some_and(|l| l.argv().is_some_and(|a| crate::log::undoes(&a))) {
-            true => Some(model::parse(c.before.as_ref()?).ok()?),
-            false => c.before.as_ref().and_then(|f| model::parse(f).ok()),
-        };
-        Some(crate::log::Replayed { books, before, whats: c.whats, read: c.lines, stopped: None })
-    }) {
-        Some(mut r) if r.read <= lines.len() => {
-            let n = r.read;
-            cached_lines = Some(n);
-            r.on(&lines, n);
-            if r.stopped.is_none() {
-                r.stopped = stopped;
-            }
-            r
-        }
-        _ => crate::log::Replayed::of(text, &opening)?,
+    let kept = from.as_ref().map_or(0, |c| c.lines);
+    let mut r = match from.filter(|c| c.lines <= lines.len() && c.whats.len() == c.lines) {
+        Some(c) => crate::log::Replayed::on(&lines, c.now, c.lines, c.before, c.whats)?,
+        None => crate::log::Replayed::of(text)?,
     };
+    if r.stopped.is_none() {
+        r.stopped = stopped;
+    }
     // Kept for the next command: the part of the log read, where it is
     // more than the state kept already.
-    if cached_lines == Some(r.read) {
-        r.whats.truncate(r.read);
-        return Ok(r);
+    if kept != r.read {
+        let len: usize = text.split_inclusive('\n').take(r.read).map(str::len).sum();
+        let keep = Cached { key: sha256(text[..len].as_bytes()), len, lines: r.read, now: r.now.clone(), before: r.before.clone(), whats: r.whats.clone() };
+        if let Ok(json) = serde_json::to_vec(&keep) {
+            // Ignored: without the cache the log is replayed whole.
+            let _ = std::fs::create_dir_all(root.join(".abo")).and_then(|()| write_whole(&root.join(CACHE), &json, false));
+        }
     }
-    let len: usize = text.split_inclusive('\n').take(r.read).map(str::len).sum();
-    let keep = Cached { key: sha256(text[..len].as_bytes()), len, lines: r.read, files: model::render_signed(&r.books), before: r.before.as_ref().map(model::render_signed), whats: r.whats.clone() };
-    if let Ok(json) = serde_json::to_vec(&keep) {
-        // Ignored: without the cache the log is replayed whole.
-        let _ = std::fs::create_dir_all(root.join(".abo")).and_then(|()| write_whole(&root.join(CACHE), &json, false));
-    }
-    r.whats.truncate(r.read);
     Ok(r)
 }
 
@@ -412,7 +400,7 @@ impl Store {
         }
         let held = std::sync::Arc::new(crate::files::tree(&root, &base.at)?);
         let mut problems: Vec<Problem> = base.apart.iter().cloned().collect();
-        let r = replayed(&root, &base.at, &text).map_err(|e| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {e}")))?;
+        let r = replayed(&root, &text).map_err(|e| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {e}")))?;
         let mut broken = r.stopped.as_ref().map(|e| {
             // In its chain, as abo's commits hold it, and not read: a newer
             // abo's (§7.5).
@@ -425,7 +413,7 @@ impl Store {
         let violations = model::check(&books);
         problems.extend(violations.iter().map(|v| Problem::new(place(&rendered, &v.of).map_or_else(|| v.to_string(), |at| format!("{at}: {v}"))).of(v)));
         // Each document and PDF as the hash the state holds says.
-        for p in documents(&root, &text, &books, &base.at, &held)? {
+        for p in documents(&root, &books, &base.at, &held)? {
             problems.push(p.clone());
             broken.get_or_insert(p);
         }
@@ -555,7 +543,7 @@ impl Store {
     /// A change as `make` would make it, on the books on trial.
     pub(crate) fn tried(&mut self, p: Plan) -> Option<String> {
         self.log.whats.push(p.whats.join("; "));
-        self.log.before = Some(std::mem::replace(&mut self.books, p.after));
+        self.log.before = Some(model::object::obj(&std::mem::replace(&mut self.books, p.after)));
         self.did = p.whats;
         TRIED.with(|t| *t.borrow_mut() = Some(self.clone()));
         Some(String::new())
@@ -572,7 +560,7 @@ impl Store {
 
     /// How many entries the books held before the last change made.
     pub fn entries_before(&self) -> usize {
-        self.log.before.as_ref().map_or(0, |b| b.entries.len())
+        self.log.before.as_ref().and_then(|b| b["ids"].as_u64()).unwrap_or_default() as usize
     }
 
     /// The commit these books were read from, or left at by abo's change.
@@ -586,7 +574,7 @@ impl Store {
 
     /// The line of the log, from 0, that holds the change `id`.
     pub(crate) fn line_of(&self, id: &str) -> Option<usize> {
-        self.log.text.lines().position(|l| crate::log::Line::read(l).is_some_and(|l| l.id.as_deref() == Some(id)))
+        self.log.text.lines().position(|l| crate::log::Line::read(l).is_some_and(|l| l.id == id))
     }
 
     /// These books as they were at commit `c`: the state and the log it
@@ -605,8 +593,7 @@ impl Store {
     }
 
     fn as_read(&self, text: String) -> Result<Store> {
-        let opening = |h: &str| bytes_of(&self.root, &self.at, OPENING, h);
-        let r = crate::log::Replayed::of(&text, &opening).map_err(anyhow::Error::msg)?;
+        let r = crate::log::Replayed::of(&text).map_err(anyhow::Error::msg)?;
         if let Some(e) = r.stopped {
             bail!("{e}");
         }
@@ -670,13 +657,27 @@ impl Store {
         let gone: Vec<String> = names.into_iter().filter(|k| !new.contains_key(k)).chain(removed).collect();
         // Its line of the log, from the command its message holds: the one
         // value both are written from (MODEL.md §5.4).
-        let log = crate::log::appended(&self.log.text, stamp, user.as_deref(), file.as_deref(), id, &argv).map_err(anyhow::Error::msg)?;
+        // With what it came to, which is what the books are read from.
+        let was = model::object::obj(&self.books);
+        let result = model::object::diff(&was, &model::object::obj(&n));
+        let mut read = was.clone();
+        model::object::patch(&mut read, &result);
+        if model::object::books(&read).as_ref() != Ok(&n) {
+            bail!("the result the log would hold gives other books than this change, and nothing is made; this is a bug in abo: {result}");
+        }
+        let log = crate::log::appended(&self.log.text, stamp, user.as_deref(), id, &crate::log::Did { argv: &argv, file: file.as_deref(), what: &subject, result: &result }).map_err(anyhow::Error::msg)?;
         let mut puts: Vec<(String, Vec<u8>)> = new.into_iter().filter(|(k, v)| old.get(k).map(Vec::as_slice) != Some(v.as_bytes())).map(|(k, v)| (k, v.into_bytes())).collect();
         puts.extend(also);
         puts.push((crate::log::PATH.into(), log.clone().into_bytes()));
         let msg = message(&subject, &argv, user.as_deref());
         let Some(commit) = crate::files::commit(&self.root, &base, &self.held, stamp, &crate::files::Made { puts: &puts, gone: &gone, exec: &exec, msg: &msg })? else { return Ok(None) };
-        self.log.before = Some(std::mem::replace(&mut self.books, n));
+        // Of each version it gave an agreement, what stays under another.
+        for (a, x) in &n.agreements {
+            let had = self.books.agreements.get(a).map_or(x.versions.len(), |x| x.versions.len());
+            (had + 1..=x.versions.len()).filter_map(|v| crate::views::stays(&n, a, v)).for_each(note);
+        }
+        self.log.before = Some(was);
+        self.books = n;
         self.log.text = log;
         self.log.whats.push(subject);
         self.did = whats;
@@ -707,8 +708,8 @@ impl Store {
             return Ok(Some(Problem::new(format!("the last commit, {c}, is not a change abo made, and `abo undo` takes back only abo's own last change. Yours is taken back with git as you see fit; what abo booked, as any entry, by `abo revert`"))));
         }
         // What the model's undo refuses: an issued invoice taken back.
-        let Some(before) = &self.log.before else { return Ok(Some(Problem::new("the last line of the log has nothing before it to go back to"))) };
-        Ok(model::undo(&self.books, before).err().map(Problem::new))
+        let Some(before) = self.log.before()? else { return Ok(Some(Problem::new("the last line of the log has nothing before it to go back to"))) };
+        Ok(model::undo(&self.books, &before).err().map(Problem::new))
     }
 
     /// The PDF of invoice or credit note `id`, if the books have it.
@@ -753,7 +754,7 @@ impl Store {
     /// takes back, so that it takes back no other (MODEL.md §5.3, §5.6).
     pub fn undo(&mut self) -> Result<String> {
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
-        self.undo_of(&last.name())
+        self.undo_of(&last.id)
     }
 
     /// Take back the change of this name, while it is the last.
@@ -769,13 +770,13 @@ impl Store {
         let refused = |why: String| refused_for(why, model::Subject::None);
         let instead = |words: &[&str]| model::Subject::Do(vec![words.iter().map(|w| w.to_string()).collect()]);
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
-        if last.name() != name {
+        if last.id != name {
             let what = self.log.whats.last().cloned().unwrap_or_default();
             return Err(refused_for(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone", last.name, last.email), instead(&["undo"])));
         }
         // An invoice issued is cancelled, whatever else holds the undo up.
         let issued = self.books.number_text(self.books.entries.len()).filter(|_| self.books.entries.last().is_some_and(|e| e.kind.issued().is_some()));
-        let after = self.log.before.as_ref().map(|b| model::undo(&self.books, b)).transpose().map_err(|why| refused_for(why, issued.map_or(model::Subject::None, |n| instead(&["credit", &n]))))?;
+        let after = self.log.before()?.map(|b| model::undo(&self.books, &b)).transpose().map_err(|why| refused_for(why, issued.map_or(model::Subject::None, |n| instead(&["credit", &n]))))?;
         // Of these books as they were, where it was made before: made, it
         // was not refused.
         let at = self.at();
@@ -848,17 +849,12 @@ impl Store {
 }
 
 /// Each hash the state `m` holds of a file beside it, with its path: every
-/// document, every PDF abo issued, and the opening.
-fn hashed(log: &str, m: &Books) -> Vec<(String, String)> {
+/// document, and every PDF abo issued.
+fn hashed(m: &Books) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = m.documents.iter().map(|(h, d)| (d.path(h), h.clone())).collect();
     for id in 1..=m.entries.len() {
         if let (Some(n), model::Kind::Debt(model::Debt::Issued { pdf, .. }) | model::Kind::Reversal { paper: Some(model::Paper::Issued { pdf, .. }), .. }) = (m.number_text(id), &m.entries[id - 1].kind) {
             v.push((model::invoice_path(&n, "pdf"), pdf.clone()));
-        }
-    }
-    if let Some(l) = log.lines().next().and_then(crate::log::Line::read) {
-        if l.command.contains("--from=") && !l.file.is_empty() {
-            v.push((OPENING.into(), l.file));
         }
     }
     v
@@ -866,13 +862,13 @@ fn hashed(log: &str, m: &Books) -> Vec<(String, String)> {
 
 /// What is wrong with the files beside the state (MODEL.md §8): one the
 /// books' commit does not hold, or not as its hash says.
-fn documents(root: &Path, log: &str, m: &Books, at: &str, held: &crate::files::Tree) -> Result<Vec<Problem>> {
+fn documents(root: &Path, m: &Books, at: &str, held: &crate::files::Tree) -> Result<Vec<Problem>> {
     // Those found whole before, by git's name for the bytes and their hash.
     let known = root.join(".abo/whole");
     let mut whole = std::fs::read_to_string(&known).unwrap_or_default();
     let seen: std::collections::HashSet<String> = whole.lines().map(String::from).collect();
     let (mut problems, mut unread) = (vec![], vec![]);
-    for (rel, hash) in hashed(log, m) {
+    for (rel, hash) in hashed(m) {
         match held.get(&rel) {
             Some(b) if seen.contains(&format!("{} {hash}", b.oid)) => {}
             Some(b) => unread.push((rel, hash, b.oid.clone())),
@@ -1205,12 +1201,12 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         }
         let stamp = Stamp::now(dir).map_err(|_| NoIdentity)?;
         // The log's first line, which opens the books (MODEL.md §5.4).
-        let log = crate::log::appended("", &stamp, repo::user().as_deref(), None, &change_id()?, &argv).map_err(anyhow::Error::msg)?;
+        let what = format!("Open the books for {}", b.config.company.name);
+        let log = crate::log::appended("", &stamp, repo::user().as_deref(), &change_id()?, &crate::log::Did { argv: &argv, file: None, what: &what, result: &model::object::obj(&b) }).map_err(anyhow::Error::msg)?;
         put(dir, crate::log::PATH, log.as_bytes())?;
         repo::git_in(dir, &["add", "-A"])?;
         // Added though a .gitignore names `*.log`.
         repo::git_in(dir, &["add", "--force", "--", crate::log::PATH])?;
-        let what = format!("Open the books for {}", b.config.company.name);
         repo::git_env(dir, &["commit", "-q", "-m", &message(&what, &argv, repo::user().as_deref())], &stamp.env())?;
         // New books are their own home (MODEL.md §8).
         crate::home::own(dir, Some("master"));

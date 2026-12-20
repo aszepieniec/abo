@@ -7,7 +7,7 @@ that keeps them, and the text abo writes for each state. Where it departs from h
 says so.
 
 The definitions are also code: `src/model`, whose types, `check`, `apply`,
-`render`, `parse` and `replay` are the ones below, and whose tests are the claims this
+`render` and `replay` are the ones below, and whose tests are the claims this
 document makes (§11). Where the two differ, the code is wrong or this is, and
 a test is what says which.
 
@@ -20,11 +20,13 @@ a test is what says which.
 
 **The log** is the file `abo.log` in the books: a list of lines, oldest
 first, one for each change abo made, each holding the command that made it
-(§5.4). A line is only ever added at its end.
+and its result, what it came to (§5.4). A line is only ever added at its end.
 
-**Replay** is a function `replay: Log → Books`, the state the log's
-commands make, run in order from empty books (§5.4). The books' state is
-`replay(log)`: no other file, and no commit, says what the books hold.
+**Replay** is a function `replay: Log → Books`, the state the results of the
+log's lines give, each put onto the one before, the first onto nothing
+(§5.4). It reads no command, applies no operation and works out no amount.
+The books' state is `replay(log)`: no other file, and no commit, says what
+the books hold.
 
 **The representation** is a function `render: Books → Files`, from a state
 to the text files abo writes (§7.1): `abo.toml`, the journal, each
@@ -33,13 +35,6 @@ and the indexes. abo writes each as `render(replay(log))` has it, and reads
 none of them back. The binary files — bills' and agreements' documents,
 invoices' PDFs — are not rendered but kept as they came or were made; the
 state holds the hash of each (§2.5).
-
-**Reading** is a function `parse: Files → Books ∪ {Problems}`, with
-
-    parse(render(m)) = m        for every m ∈ M.
-
-It has one use: the opening of books kept before the log, whose state is
-read from the files an older abo wrote (§9).
 
 **An operation** is a partial function `M → M`: defined where its
 preconditions hold, and then giving a state that again satisfies every
@@ -54,21 +49,28 @@ it was given on (§5.6). The log holds each id at most once.
 **A refusal** is a rule and the values that break it; **an offer** is a
 list of commands the books take (§5.7).
 
-**Each fact is held once.** A field of the state is one of two things:
+**Each fact is held once.** A field of the state is one of three things:
 
 - an *input*: something said from outside that nothing else in the state
   determines — a posting a person wrote, an invoice's lines, a document's
-  date; or
+  date;
+- an *outcome*: a value booked or printed that abo works out as it makes a
+  change, by a rule that rounds, chooses, counts or takes a default — what a
+  posting is worth, an invoice's VAT, its number; or
 - a *check*: a value from outside that the state also determines, kept to be
   compared with it — a statement's balance, which the bank states and the
   cleared postings sum to; a PDF's or a document's hash, which the file on
   disk has.
 
-Everything else is a function of the state (§2.7): an invoice's number, its
-amounts and its postings; a reversal's postings; a document's path; whether
-a debt is settled. A value stored twice can disagree with itself, and needs an
-invariant to say it does not; a value derived cannot. So an invariant (§4)
-says only that an input is well formed, or that a check agrees.
+An outcome is worked out once, by the abo that makes the change, and kept. So
+what was booked and printed does not depend on which abo reads it (G-F6).
+
+Everything else is a sum, a difference or a comparison of these (§2.7): a
+balance, what is open on a debt, whether it is settled; or is neither booked
+nor printed: a document's path, how a file is written out. An invariant (§4)
+says only that an input is well formed, that a check agrees, or that outcomes
+fit one another. None works an outcome out again to compare it with the one
+kept: books are not wrong because an abo rounded otherwise.
 
 **hledger compatibility** is the condition that for every `m ∈ M`:
 
@@ -345,9 +347,8 @@ What follows, with no rule of its own:
 
 ### 2.4 Kinds
 
-What an entry *is* is its kind. Every kind but an invoice abo issued, whose
-postings follow from what it says, holds its postings as they were settled
-(§2.3).
+What an entry *is* is its kind. Every kind holds its postings as they were
+settled (§2.3).
 
 ```rust
 enum Kind {
@@ -359,7 +360,7 @@ enum Kind {
 }
 
 enum Debt {
-    Issued { content: Content, pdf: Hash },    // by abo; its PDF's hash is a check
+    Issued { content: Content, pdf: Hash, made: Made },  // by abo; its PDF's hash is a check
     Received(Received),                        // written elsewhere, booked as it says
 }
 
@@ -370,10 +371,21 @@ struct Received {
     due:       Option<Date>,  // on or after its date
     partner:   Option<Id>,    // who sent it, or whom it is to (§2.9)
     agreement: Option<Id>,    // what it is issued under, if any (§2.9)
+    version:   Option<usize>, // the agreement's, in force on its date when it was booked
+}
+
+/// The outcomes of issuing an invoice, as printed and booked.
+struct Made {
+    number:   Text,           // 2026-0017 (§2.7)
+    version:  Option<usize>,  // the agreement's, in force on the day it is for (§2.9)
+    amounts:  Vec<Decimal>,   // of each line (§2.5)
+    net: Decimal, vat: Decimal, total: Decimal,
+    home_net: Decimal, home_vat: Decimal,   // in the company's currency
+    postings: Vec<Posting>,
 }
 
 enum Paper {                                   // the credit note a reversal is
-    Issued { note: Text, pdf: Hash },          // by abo, numbered in the invoices' series
+    Issued { number: Text, note: Text, pdf: Hash },  // by abo, numbered in the invoices' series
     Received(Text),                            // written elsewhere, by its number
 }
 ```
@@ -386,6 +398,7 @@ A **debt** is an entry of kind `Debt`. Of every debt are defined:
 | `due` | `content.due` | `due` |
 | `partner` | `content.to` | `partner` |
 | `agreement` | `content.agreement` | `agreement` |
+| `version` | `made.version` | `version` |
 
 and what it owes, `debt(e)` (§2.7). What is asked of debts is asked of these:
 what is owed, when, and by or to whom. Which of the two it is decides only
@@ -438,13 +451,13 @@ out, as the entry is added:
   the account holds another commodity on the credit note's day or a later
   one.
 
-The amounts are those of §2.5. An entry so defined balances by construction,
-and cannot disagree with what the invoice says or with what it reverses.
+The amounts are those of §2.5, and a credit note's its invoice's, negated. The
+entry balances by construction as it is added, and is kept.
 
 Whether a debt is settled is not stored: it is settled when its payments have
 taken off all it owes (§2.7). It is cancelled when it is reversed.
 
-What today's tags say is derived, not stored:
+What today's tags say, and where it is held:
 
 - `takes-back:` and `cancels:` are what a reversal *means*: the reversal of a
   payment takes it back, of a bill's booking cancels the bill, of a reversal
@@ -455,7 +468,8 @@ What today's tags say is derived, not stored:
 - `sha256:` belongs to the bill's document (§2.5), not to the entry that books
   it.
 - `reconciled:` is the date of a statement, which is not an entry (§2.6).
-- `invoice:` — the number — is the invoice's place in its year (§2.7).
+- `invoice:` — the number — is kept with the invoice or the credit note
+  (§2.7).
 
 ### 2.5 Bills' documents, and invoices' contents and PDFs
 
@@ -588,7 +602,8 @@ no `to`. `period` is what the invoice is for, printed on it, as an invoice
 must say when its supply was made; it says nothing more, under an agreement
 or not.
 
-The amounts, each rounded half away from nought to the commodity's places:
+The amounts, worked out as the invoice is issued, each rounded half away from
+nought to the commodity's places:
 
     amount(line) = quantity × unit_price
     net          = Σ amount(line)
@@ -608,9 +623,8 @@ VAT at `net_home` and `vat_home`. The PDF states the VAT at `vat_home` too.
 Everything an invoice depends on that can change later — the configured
 accounts, the VAT rate, the payment options, a price — it holds as it was when
 issued. Those are inputs to it, not copies: the configuration says what holds
-now, the invoice what held then. A commodity's places do not change while
-anything is in it (§5.1), so the amounts, computed again, are always the ones
-printed.
+now, the invoice what held then. The amounts are kept too, and read as kept:
+the ones printed, whatever rounds later (G-F6).
 
 **An invoice's PDF** is made once, when the invoice is issued, from its content
 and the company's template, and kept as made; a credit note's from the
@@ -619,10 +633,7 @@ is the company's to change, and an invoice already sent must not change with
 it. Its hash is a check, so that a PDF changed or lost since is a problem
 abo reports (§8).
 
-Every invoice in the books is one abo issued, so every invoice has both. An
-invoice issued elsewhere — before abo, or by other software — is not an
-invoice to the model; DESIGN M8 specifies one, the external invoice, not
-built yet.
+An external invoice (§2.4) has neither: its PDF is the document it came as.
 
 **Other supporting documents** — a receipt, a bank's confirmation — are left
 out of the model. Should they be wanted, they would be kept as bills' and
@@ -664,10 +675,9 @@ same.
 
 | Derived | Definition |
 |---|---|
-| `postings(e)` | §2.4 |
-| `amount`, `net`, `vat`, `total` | of an invoice: §2.5 |
+| `postings(e)` | those its kind holds (§2.4) |
 | `claims(e)` | of an external invoice or its credit note, the number of its year its printed number claims: its date's year, then digits, with something but letters and digits between them: `2026-003` and `2026/0003` claim 3, `2026-0020` 20, `INV-77` none |
-| `number(e)` | of an invoice or credit note abo issued: its year, and the lowest number above nought that no entry of that year with a smaller id claims or has: `2026-0017` |
+| `next(y)` | the number the next invoice or credit note of year `y` is given, and keeps: the lowest above nought that no entry of that year claims or has: `2026-0017` |
 | `path(document)` | §2.5 |
 | `balance(account, commodity, period)` | the sum of the postings, in that commodity and period, to the accounts under it; hledger computes the same (§1) |
 | `reversed(e)` | a standing `Reversal` names `e` |
@@ -692,7 +702,7 @@ same.
 greater id than what it reverses (I-E3), they are defined by induction on the
 id, from the last entry down.
 
-An invoice's number is counted, not stored. Without external invoices, the
+An invoice's number is counted as it is issued, and kept. Without external invoices, the
 numbers of a year run 1, 2, 3, … with no gap and no repeat. Twelve invoices
 written before abo, printed 2026-001 to 2026-012 and booked first, make
 abo's first 2026-0013. One printed 2026-0020, booked later, leaves 20 out of
@@ -822,18 +832,19 @@ agreement as its terms say is to add a version with an `until`; to end it
 otherwise, to terminate it.
 
 **The day an invoice is for** is its period's first day, if it has a
-period, else its date. An invoice under an agreement is under the version
-in force on that day: November's, invoiced in arrears on 3 December, is
+period, else its date. An invoice under an agreement is issued under the
+version in force on that day, and holds which it is: November's, invoiced in arrears on 3 December, is
 under November's terms, even if new terms began on 1 December. For the
 same reason it may be dated after the agreement's last day; so may any
 invoice under it (I-T4). One for a day before the first version is under
 none.
 
-**What was issued keeps its version.** The version an invoice was issued
-under is derived — the version in force on the day it is for — so it must
-stay the one in force: a version is not added that takes effect on or
-before the day a standing invoice under the agreement is for (N10). New
-terms begin after what has been invoiced.
+**What was issued keeps its version**, its amounts with it, whatever version
+is added after, and when it is reversed and made to stand again. A version may
+take effect on a day already invoiced: the next invoice for such a day is
+under it. As the day may be a slip, `abo agreement amend` and the agreement's
+page then say which standing invoices are for that day or a later one, and
+under which version they stay.
 
 An agreement's documents — the contract, each amendment — are kept as bills'
 documents are, each naming its version (§2.5).
@@ -855,9 +866,9 @@ comment taken out is therefore given again. Nothing but `uncomment` names a
 comment, and only `comment` and `uncomment` change one; abo-web calls them.
 
 Its **writer** is the name, email, gateway user and date of the log line
-whose `comment` added it (§5.4). Replay sets it from the line, so undo, redo
-and restore keep it as they keep the line. It is none only for a comment
-that an opening holds without one (§9).
+whose `comment` added it (§5.4), and is in that line's result, so undo, redo
+and restore keep it. It is none only for a comment
+of books from before the log that says none (§9).
 
 A comment moves nothing and is not an entry. It is written in the journal,
 under the entry it is on (§7.2), for whoever reads the journal; that entry's
@@ -984,11 +995,11 @@ not in the books.
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-F1 | abo's files say the state: each is what `render(replay(log))` writes, and `parse(render(m)) = m`, so an opening is read back as the state it was written from | §1, §7 | `files_say_the_state`, `a_result_gives_the_books_after` |
+| G-F1 | abo's files say the state: each is what `render(replay(log))` writes; and what a change came to, put onto the books before it, gives the books after it | §1, §5.4, §7 | `a_result_gives_the_books_after` |
 | G-F2 | A change to abo's files on disk, by hand or by git, changes no state, no report, no document and no change made after it: `abo check` notes it, at its file and line; abo writes the file again, by `abo restore` or with its next change, and keeps the edited one; restoring again changes nothing | §8 | `edits_are_noticed`, `restoring_is_idempotent` |
 | G-F3 | The books are those of one commit, read from git: whatever the files on disk, git's index or the branch hold, the books are as abo left them, and a commit by hand that changes abo's files is kept as another branch | §5.4, §8 | `edits_are_noticed`, `a_broken_log_is_written_back` |
 | G-F5 | Books holding a problem are read; while their state breaks a rule, the only change made is one that mends one and brings none, and none while one is I-K3's or I-D1's; `abo check` fails exactly while one is there, and every command it offers to mend them runs | §8 | `hand_edits_are_checked_and_restored`, `every_command_check_offers_runs` |
-| G-F6 | A command once logged keeps its meaning: a log an older abo wrote replays in a newer one to the state it made; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
+| G-F6 | What is booked does not depend on which abo reads it: replay applies no rule that rounds, chooses or counts, so a log gives every abo that reads its fields the same state, and the same amounts, numbers and files; a line a newer abo wrote is said so, and nothing is changed; what fresh books' `abo.toml` holds is frozen | §5.4, §7.5 | `abo_toml_keeps_its_format`, `old_logs_replay_as_made` |
 | G-F8 | The hand journal is the person's: abo writes, commits and takes out nothing there, but the upgrade's commit, which writes it new (§9), and no report reads it. For each entry abo says that its books hold it already, where entries of abo's equal it (§2.11), each taken for one entry typed at most; or the command that books it, offered only where the entries it books, applied to the books, equal the entry typed: its date, its description, and its postings by account, amount and cost; or that no command of abo's books it as typed, the rule the first command refused breaks said and the nearest named with no arguments | §2.11 | `the_hand_journal_is_the_persons`, `hand_entries_are_offered_their_command` |
 
 ### Debts
@@ -1036,7 +1047,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 |---|---|---|---|
 | G-B1 | Each document has a path of its own and is filed once; it keeps its entry, a bill, a plain entry or a credit, while the entry stands, and follows it when it is booked again | I-B1 | `document_paths_are_distinct`, `documents_alike_are_refused`, `documents_keep_their_bill`, `a_document_follows_its_bill`, `an_entry_booked_by_hand_takes_a_document` |
 | G-B2 | A bill is not booked twice by mistake: one owing what a standing bill owes, within a week of it or under the same number of the supplier's, is booked only when said to be another; one under a standing bill's number of the supplier's, owing the same, never; one from a partner under a number of theirs a standing bill of theirs has, never, whatever either owes | N8 | `bills_alike_are_refused_unless_another` |
-| G-B3 | What a bill says of itself besides its postings, the supplier's number, when it is due and who sent it, is read back as said, by abo and by hledger alike, and a due date is never before the bill | I-B3 | `files_say_the_state`, `hledger_reads_entries_as_written` |
+| G-B3 | What a bill says of itself besides its postings, the supplier's number, when it is due and who sent it, is read back as said, by abo and by hledger alike, and a due date is never before the bill | I-B3 | `hledger_reads_entries_as_written` |
 
 ### A partner, and their agreements
 
@@ -1044,14 +1055,14 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 |---|---|---|---|
 | G-T1 | Whatever names a partner or an agreement — an invoice, a bill, an entry, an agreement, a document — names one there is; one is removed exactly when nothing names it, an agreement's own signed copies aside, which go with it | I-T1, I-T2 | `a_partner_is_removable_iff_unnamed`, `an_agreement_is_removable_iff_unnamed` |
 | G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo, or with its agreement, removed while nothing else names it; one terminated or subsumed stays so and takes no new version, and no agreement is subsumed, through others, by itself | I-T3, I-T5, N11 | `versions_are_kept`, `ended_agreements_stay_ended` |
-| G-T3 | An invoice under an agreement is to one of its parties, on any day; the version in force on the day it is for stays the one it was issued under, while it stands | I-T4, N10 | `invoices_under_an_agreement_are_to_its_parties`, `what_is_issued_keeps_its_version` |
+| G-T3 | An invoice under an agreement is to one of its parties, on any day; it is issued under the version in force on the day it is for, and stays under it, with its amounts | I-T4, I-T2, §2.9 | `invoices_under_an_agreement_are_to_its_parties`, `what_is_issued_keeps_its_version` |
 | G-T4 | What a partner owes, and is owed, in each commodity, is what their debts have open | I-T2, I-P1 | `partners_owe_what_their_debts_have_open` |
 
 ### Comments
 
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
-| G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `files_say_the_state`, `entries_never_change`, `hledger_reads_entries_as_written` |
+| G-N1 | A comment is on a bill or an invoice, and is read back as written; no entry changes for one but in the comments written under it, and hledger reads none of its text as a tag | I-N1, §7 | `a_result_gives_the_books_after`, `entries_never_change`, `hledger_reads_entries_as_written` |
 | G-N2 | Who wrote a comment, and when, is the writer and date of the log line that added it, through any undo, redo or restore since | §2.10, §5.4 | `comments_are_signed_by_their_line` |
 | G-N3 | On the pages, a comment is taken out only by whoever wrote it, or by an admin: behind the gateway, by their user name, its `user:`; else by name and email both | §2.10 | `abo-web::comments_are_taken_out_by_their_author_or_an_admin` |
 
@@ -1093,7 +1104,7 @@ does, and that the books do not depend on the tree.
 | G-O5 | Every command does what its operation does in the model: taken exactly when the model takes it; then the files say the model's state, with every document and PDF beside them; refused, with the rules the model names, in JSON and in words, and nothing written; undo as §5.3. What the commands show is the model's | §5 | `the_cli_is_the_model`, `refusals_in_words_name_their_rules`, `what_abo_shows_is_the_models`, `lists_show_what_the_books_hold`, `reports_read_the_books_as_the_model_does`, `a_key_set_reads_back_through_the_cli`, `company_changes_only_what_it_is_told`, `payment_options_follow_add_edit_remove`, `pay_takes_what_is_open_from_money`, `record_all_clears_everything`, `a_document_filed_for_a_bill_names_it` |
 | G-O6 | Changes given at once, in one copy or several, are each made once or refused, one after another, whatever pushes are lost, late or sent again; what abo says became of one is so; and no copy is held up by what it sent, once its home is reached | §5.6, §5.8 | `changes_at_once_are_each_made`, `a_change_is_in_the_log_once_or_refused`, `a_change_unheard_waits_until_the_home_is_heard`, `a_change_given_before_anothers_stands_as_the_table_says`, `a_part_is_compared_by_its_value` |
 | G-O7 | `abo init`, and the form that asks its questions in the browser, open books that read with no problem, configured as told; or refuse and leave nothing behind | §2.8 | `init_opens_valid_books_or_nothing`, `abo-web::a_new_company_opens_like_init` |
-| G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that replaying the log gives the state the live run gave, and the log's commands, run in order in an empty directory on any later day, each document or opening read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
+| G-O8 | Every change abo makes is one line of the log, appended by its commit, whose message holds the line's command; a change of several operations, the one command that makes them all (§5.4). The command is written resolved, every default the CLI read from the books written out, a document named where it is filed (§5.4), so that the log's commands, run in order by the abo that wrote them, in an empty directory on any later day, each document read from the books or from the commit that filed it, make the same books, invoice PDFs aside: one made again is made at another moment, by whatever typst and fonts are there. One function writes an operation as its command, another reads a command back into operations, and reading what the first wrote gives the operation back | §5.4 | `the_log_makes_each_change_again`, `a_change_of_several_operations_is_one_line_of_the_log`, `each_commit_holds_its_line`, `commands_read_back_as_written`, `replay_gives_the_live_state`, `abo-web::the_web_is_the_model` |
 | G-O9 | A report changes nothing in the books, wherever it is told to write: a PDF, or hledger's output file, goes outside them or is refused | §5 | `a_report_changes_nothing_in_the_books` |
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
 | G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, nor does a reset of HEAD, as the log on disk must extend abo's last commit's, nor another copy, as each change is made on the home's last commit and the home's log only grows (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
@@ -1160,10 +1171,11 @@ checked in one place, `check`, on the state an operation produces and on the
 state replay gives (§5.4).
 
 Each is numbered so that tests and refusals can name it. An invariant is a
-property of the state alone, and says that an input is well formed or that a
-check agrees (§1). Rules that also need the day a change is made, or today's
+property of the state alone, and says that an input is well formed, that a
+check agrees or that outcomes fit one another (§1). Rules that also need the day a change is made, or today's
 configuration, are conditions on the change, in §4.9. Numbers once used are
-not reused: those missing below were rules about a value now derived.
+not reused: those missing below were rules about a value now derived, or, N10,
+about one now kept.
 
 ### 4.1 Accounts and commodities
 
@@ -1212,7 +1224,7 @@ not reused: those missing below were rules about a value now derived.
   takes fits.
   Checked first, and alone: the rest computes with these numbers. So while
   the books hold one, no change is made, not even one that takes out
-  another. No operation makes one, and `abo upgrade` writes no opening that
+  another. No operation makes one, and `abo upgrade` writes no state that
   holds one (§9).
 - **I-D1** Every date is in the years 1 to 9999, which the files write as four
   digits and hledger reads. Checked first, and alone, with I-K3.
@@ -1261,7 +1273,8 @@ not reused: those missing below were rules about a value now derived.
   VAT, and VAT it charges comes to more than nought once rounded to the
   commodity's places; its receivable is an asset, its income an income account,
   its output VAT a liability. An exempt invoice says why. Its total does not come to nought at its home price. A home price is above nought and in
-  another commodity. A credit note's `of` is an invoice.
+  another commodity. The total it keeps is its net and its VAT, and each of its
+  lines has an amount. A credit note's `of` is an invoice.
 - **I-I2** Within a year, invoices and credit notes abo issued are dated in
   the order of their ids, so their numbers follow their dates. External
   invoices are dated as they were written.
@@ -1413,10 +1426,6 @@ each the new state holds no more. An agreement's document has none for N2.
   neither letters nor digits is the same as none. Where both bills name the same partner, the number alone says
   so, whatever either owes; where they name two, their numbers say nothing
   of each other.
-- **N10** No version is added to an agreement that takes effect on or before
-  the day a standing invoice issued under it is for: it was issued under the
-  version then in force, which is derived, and so must stay in force
-  (§2.9).
 - **N11** An agreement not active stays as it is: no version is added to it,
   and its status does not change (§2.9).
 - **N12** An account holds one commodity at a time, that of its latest
@@ -1489,7 +1498,8 @@ undo, while nothing has happened since.
 - **I-T2** What names a partner or an agreement names one there is: a bill's
   partner, an invoice's `to` and `agreement`, a plain entry's link's partner
   and agreement, an agreement's parties, the
-  agreement one is subsumed by, a document's version.
+  agreement one is subsumed by, a document's version, the version an invoice is
+  under.
 - **I-T3** An agreement has a party or more, none twice, and a version or
   more. A version's `from` is on or after the `from` of the version added
   before it, and its `until`, if it has one, on or after its `from`. An
@@ -1750,9 +1760,9 @@ the states after and before the last operation, `undo(after, before)`:
 books it is given on, and is defined only where that change is the last. Given
 twice, or on books that have changed since, it takes back nothing else.
 
-In the books, it appends the line `abo undo <id>` to the log. Replay
-makes of it `undo(after, before)`, where `after` is the state the line
-above it left and `before` the state before that line. The line above may
+In the books, it appends the line `abo undo <id>` to the log, whose result
+takes `after`, the state the line above it left, to `undo(after, before)`,
+where `before` is the state before that line. The line above may
 itself be an undo: undo of an undo is redo of what it took back, allowed
 while nothing has happened since.
 
@@ -1768,7 +1778,7 @@ not abo's and holds a change not committed. `abo restore` makes no commit
 
 The log is the file `abo.log` at the books' root. Each change abo makes
 appends one line at its end, in the commit that makes the change; no line is
-changed or taken out after. A line is eight fields, separated by tabs:
+changed or taken out after. A line is ten fields, separated by tabs:
 
 | Field | What it holds |
 |---|---|
@@ -1777,42 +1787,65 @@ changed or taken out after. A line is eight fields, separated by tabs:
 | email | the commit's author's email |
 | user | the gateway's user, where the change came through it; else empty |
 | before | the first 16 hex digits of the SHA-256 of the line above, without its newline; `-` on the first line |
-| file | the SHA-256 of the one file the line writes beside the state — a document filed, an invoice's or a credit note's PDF, the opening (§9) — else empty |
+| file | the SHA-256 of the one file the line writes beside the state — a document filed, an invoice's or a credit note's PDF — else empty |
 | id | the change's id (§5.6) |
-| command | the command, as `command::shell` writes it, a newline in a word written `\n` |
+| command | the command, as `command::shell` writes it, a newline in a word written `\n`: what was asked |
+| what | what the change did, as its commit's subject says it |
+| result | what the change came to, as JSON on one line |
 
-A line of seven fields, without the id, was written before changes had ids,
-and is read as a change of no id.
+**The state as an object.** `obj(m)` is the state `m` written as one JSON
+object. Each map of §2.1 is an object under its name, by its keys; each set,
+an object by its members, each with the value `{}`; each number a string in
+its shortest form, so that −3 and −3.00 are written alike; a gap, and a field
+with no value, is left out. No value is `null`.
+
+**The difference** of objects `a` and `b`, `diff(a, b)`, is the object that
+holds, for each name `k`: `null`, where `a` has `k` and `b` has not;
+`diff(a.k, b.k)`, where both are objects and they differ; `b.k`, where `b` has
+`k`, and `a` has not or has another value there, one of the two being no
+object; and nothing, where they are equal. `patch(a, d)` is the JSON merge
+patch of RFC 7396, and as no value is `null`,
+
+    patch(a, diff(a, b)) = b        for all a, b.
+
+**The result** of a change that takes the books from `m` to `n` is
+`diff(obj(m), obj(n))`. So the first line's, from books that are `{}`, is the
+whole state; that of a command under `corporate/` (§10) is `{}`; that of a
+comment holds who wrote it; and that of several operations made as one change
+is one difference.
+
+**Replay.** With `r₁ … rₖ` the results of a log's lines, in order,
+
+    obj(replay(log)) = patch(… patch(patch({}, r₁), r₂) …, rₖ).
+
+The rules that round, choose and count, which give the outcomes of §1, are
+private to the module that applies an operation, so no other code can call
+them, replay, `check`, the pages and the reports among it: the compiler
+refuses it. What wants such a value before it is booked, a preview or a form,
+applies the operation and reads the state it gives. Two are not private, as
+they say what would be and not what is booked: the number the next invoice
+takes, and the version of an agreement in force on a day.
+
+The invariants are checked once, on the state replay ends with (§8).
 
 **The command is written resolved**: every value the operation took that
 the CLI or a form read from the books or the day — a date, a default, a
 template's field, a partner's address, a price, an answer to a question —
 is written out in it, a document named by the path it is filed at. So the
-command makes the same change on any later day, on the same state, and
-replaying the log gives the state the live run gave. The values `apply` takes
+command makes the same change on any later day, on the same state. It is kept
+for a person, who reads what was asked; for the commit's message; and for a
+change that waits, which is made again from it on other books (§5.6), where it
+has another result. Replay does not read it. The values `apply` takes
 from the books where the operation names none are written into it by one
 function, `filled(op, m)`: `apply` makes `filled(op, m)`, and the command
 written is of `filled(op, m)`. A name,
 email or user that holds a tab or a newline is refused, as no line could
-hold it. A document is known to the state by its hash, which the file field
-gives; its bytes are not needed to replay the log, only to write the file
-again.
-
-**Replay.** The state is the log's lines applied in order to empty books.
-The first line opens them: `abo init` with its configuration, or `abo init
---from=opening.json`, the state an opening holds (§9). Each later line is
-read into the operations its command makes on the state above it, by
-`command::ops`, which inverts `command::argv` and takes the line's file
-hash and writer where the operation needs them; then they are applied. An
-`abo undo` line makes the state of §5.3; a corporate command (§10) leaves
-the state as it was. Each line was checked when it was made, by the rules
-and the conditions of its day, so replay applies it without them, and
-checks the invariants once, on the state it ends with (§8).
+hold it.
 
 **The `before` field** makes the lines a hash chain: a line that now follows
 another line than the one it was written after — taken in from another
-copy, moved, or below one changed or taken out — does not hold the hash of
-the line above it. abo commits no log out of its chain, so a commit that
+copy, moved, or below one changed or taken out, its result too — does not hold
+the hash of the line above it. abo commits no log out of its chain, so a commit that
 holds one is not abo's (§8).
 
 **The commit.** Every commit abo makes appends one line to the log; its
@@ -1822,8 +1855,8 @@ text; then the gateway's user, where there is one, as git's trailer
 its commit's subject; both the line and the message are written from the one
 value, and a property checks that they agree (`each_commit_holds_its_line`).
 Before the commit is made, the line's command is read back and applied to the
-books before it; where that gives other books than the change, nothing is
-made, and abo says that it is a bug in abo.
+books before it, and its result is put onto them; where either gives other
+books than the change, nothing is made, and abo says that it is a bug in abo.
 
 **A commit of abo's** is one whose message holds, as a line of its own, the
 command of the last line of the log its tree holds, and whose log holds its
@@ -1837,19 +1870,19 @@ made its own home, it is the last commit of abo's from HEAD back, along
 first parents, or HEAD where a home would take HEAD after that one (§8). A
 clone has the home's last commit in its place, and records none.
 
-**Its cost.** abo replays the whole log for each command: time linear in its
-lines, and one `check`. Should that pass a second, as the few thousand lines
-of a busy year might, the state replayed is kept in `.abo/`, keyed by the
-SHA-256 of the log it is the replay of, and only the lines after it are
-replayed. It is working state, never committed, and taken out whenever it
-does not match.
+**Its cost.** abo puts the results of the whole log together for each command:
+time linear in its lines, and one `check`. Less is read where `.abo/` holds
+`obj` of the state a first part of the log gives, and of the one before that
+part's last line, by the SHA-256 of that part: then the lines after it are put
+onto it. No rule is in it, so it is the same whichever abo wrote it. It is
+working state, never committed, and not read where it does not match.
 
 Two or three operations may be made as one change: each applied to the
 state the one before leaves, each checked as if alone, none made if any is
 refused. The change is one commit and one line of the log, the one command
-that makes it all, so that replay makes it as one change, and an undo of it
+that makes it all, with one result, and an undo of it
 takes back all. The operations are `ops(command)`, read from the command by
-the function that replays the log. The command line and a form write the
+one function. The command line and a form write the
 command, and neither makes the operations itself:
 
 - a bill paid when it came (G-O13), the `bill` and the `pay` of what the
@@ -2168,7 +2201,6 @@ Seven workflows change shape under the model:
 
 ```
 abo.log                      # the log (§5.4): the state is its replay
-opening.json                 # of books kept before the log: the files of the state they opened with (§9)
 abo.toml                     # the configuration, written by render
 journal/main.journal         # includes accounts.journal, then each year, in order; then, when the last id given is a gap, `; next id: N`
 journal/accounts.journal     # declarations, written by render
@@ -2188,7 +2220,7 @@ templates/…                  # the company's, not the model's (§10)
 corporate/…                  # the corporate documents, arranged as the company arranges them; not the model's (§10)
 ```
 
-**abo's files** are the log, the opening, every file `render` writes, and
+**abo's files** are the log, every file `render` writes, and
 every file under `bills/`, `contracts/` and `invoices/`. Only abo writes
 them, and no one edits them by hand. The hand journal, `templates/` and
 `corporate/` are not abo's files.
@@ -2266,15 +2298,13 @@ or `    ;` blank:
     ...
 ```
 
-Who wrote a comment is in the log (§2.10), not here; an opening's journal
-alone writes it under the tag (§9).
+Who wrote a comment is in the log (§2.10), not here.
 
 hledger reads a tag wherever a word is followed by a colon in a comment, and
 so would read `Note: id: 7` in a comment's text as two tags of the entry,
 one of them a second id. A colon in the text is therefore written `꞉`
-(U+A789), which hledger reads as a letter, and `parse` reads back as a
-colon; I-N1 keeps U+A789 out of the text, so that each is read back as
-written.
+(U+A789), which hledger reads as a letter; I-N1 keeps U+A789 out of the text,
+so that one text here is of one comment.
 
 An entry names another by its id. What that id is — an invoice's number, a
 bill's issuer — is in the description abo writes for the entry ("Pay Invoice
@@ -2284,9 +2314,8 @@ Revert — so that a customer named `(Acme) GmbH` or `*Star Ltd` is not read by
 hledger as a code or a status; a `;` in a name is written `,` there, and kept
 as given in the invoice's content.
 
-A derived value written out — an invoice's postings and number, a statement's
-assertion — is written for hledger and for a person
-reading; `parse` does not read it as a fact.
+The files are written for hledger and for a person reading. abo reads nothing
+back from them.
 
 An external invoice carries its number as the tag's value, and its due
 date, agreement and partner, each if it has one; the credit note that
@@ -2358,31 +2387,24 @@ Written by `render` from `config`, its first line `log = "abo.log"`, then
 keys in a fixed order, values in their
 canonical forms (an IBAN in groups of four, a BIC in capitals). In
 `abo.toml` and the `.json` files a number is written in its shortest form,
-`8.1`, not `8.10`, so that one value is one text. abo reads it only in an
-opening (§9); every change goes through `abo config`, `abo company` and `abo
+`8.1`, not `8.10`, so that one value is one text. abo does not read it; every
+change goes through `abo config`, `abo company` and `abo
 payment-options`. A key added after the first format is written only where
 its value is not its default, so that fresh books' `abo.toml` stays as
 frozen in `src/model/format/abo.toml`, which a test holds `render` to: a
 change to it is made on purpose.
 
-**Commands across versions.** A command abo has logged keeps its meaning:
-every later abo makes the same change of it, on the same state. A change of
-meaning — a default, a rounding, where an operation posts — is made as a new
-command or a new flag, never as a new reading of a line already logged. An
-abo that cannot read a line whose hash chain holds says that a newer abo may
-have written it, and changes nothing. So a log replays in every later abo to
-the state it made.
+**Results across versions.** A field of the state added later is left out
+where it has the value that books without it had, and read so where it is
+absent: so a log an older abo wrote is read by every later one. An abo that
+meets a field it does not know, in a line whose hash chain holds, says that a
+newer abo may have written it, and changes nothing. A command may change its
+meaning, or go: no state is read from one.
 
 **The first line** says that the books are the replay of their log. An abo
 before the log refuses a key it does not know, and with it every command on
 the books, `restore` and `tidy` included: so none commits a change the log
-does not hold, an invoice number the log gives again. An opening's
-`abo.toml`, written by an abo before the log, has no such line.
-
-An opening's `abo.toml` is read as the abo that wrote it meant it: a key
-absent is at its default, which is what abo did before the key was added;
-`bill.payable`, absent, is the first declared liability whose name holds
-`payable` and that owes in its own name or in its accounts in commodities.
+does not hold, an invoice number the log gives again.
 
 ### 7.6 partners.toml and contracts/
 
@@ -2516,9 +2538,9 @@ and reports still read the books. There are three kinds:
 1. **How the copy is set up, or stands to its home**: the two setups, and a
    clone apart from its home, below. It is said first: until it is mended no
    other mend is taken, and none is offered.
-2. **What `B` holds is not whole**: a document, a PDF or the opening that it
+2. **What `B` holds is not whole**: a document or a PDF that it
    does not hold, or not as its hash says; or a line of its log that abo
-   cannot read or apply, where the log holds its chain: a newer abo wrote it
+   cannot read, where the log holds its chain: a newer abo wrote it
    (§7.5), and the state is the replay of the lines above it. No change is
    made. The mend is the history of a copy that holds the books whole, or a
    newer abo. A log that does not hold its chain, or that `B` does not hold,
@@ -2741,11 +2763,11 @@ log, in one commit:
    held and owed of each commodity; a year closed in part, in its two parts.
    Where one of a closed period differs, it makes nothing and says them, but
    with `--change-closed`.
-   It writes that state, without its notes, the writer under each comment
-   included, into `opening.json`: an object of each file's path and its text.
-   It is the **opening**, written once.
-5. It starts the log with `abo init --from=opening.json`, the opening's
-   hash its file field (§5.4), and writes abo's files from the log:
+   Each invoice's number, version, amounts and postings are kept as that abo
+   worked them out and printed them, by its rules, a copy of which the upgrade
+   holds.
+5. It starts the log with the line `abo upgrade`, whose result is that state,
+   without its notes, whole (§5.4), and writes abo's files from the log:
    `abo.toml` among them, whose first line an abo before the log refuses
    (§7.5).
 
@@ -2756,11 +2778,8 @@ is ignored from that transaction until the files are written. The books are
 therefore, at any point the upgrade stops, either as they were or with HEAD
 holding the whole upgrade.
 
-Replay reads the opening with `parse`, which reads a comment's writer
-written under its tag, `; by: <name> <<email>>`, `; user: <user>` and `;
-at:` as git's `%ai`, as only an opening holds it. Commits before the
-upgrade are outside G-O8, as commits made before commits held their
-commands are. With the model, one set of invariants holds, and the 76
+Commits before the upgrade are outside G-O8, as commits made before commits
+held their commands are. With the model, one set of invariants holds, and the 76
 rule-version switches are gone.
 
 ---
@@ -2774,7 +2793,7 @@ rule-version switches are gone.
 - **Corporate documents** (`corporate/…`) — the articles, a registry extract,
   the minutes of a general meeting — are files in a tree of directories the
   company arranges as it likes. They are not `Document`s (§2.5): no hash is
-  held, no path is derived, and nothing in the state names one. `parse`
+  held, no path is derived, and nothing in the state names one. abo
   reads nothing under `corporate/`, so no file there is a problem (§8), and
   books with no `corporate/` read as before; an `abo.toml` there is a file
   kept, and abo run below it finds the books above it.

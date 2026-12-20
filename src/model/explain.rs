@@ -309,8 +309,6 @@ pub(super) fn explain(m: &Books, op: &Op, n: &Books, new: Vec<Broken>, condition
             "I-A2" if has("I-A3") => true,
             // A customer named by a partner that is not there: that is said.
             "I-I1" => matches!(op, Op::Invoice { .. }) && has("I-T2") && new.iter().any(|b| matches!(&b.fault, Fault::Of(_, _, Subject::Field("customer")))),
-            // A version over what is issued: N10 says why.
-            "I-T4" => matches!(op, Op::Amend { .. }) && has("N10"),
             _ => false,
         }
     });

@@ -337,7 +337,7 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             }
             tags.extend(more.partner.clone().map(|p| ("partner", p)));
         }
-        Kind::Debt(Debt::Issued { content, pdf }) => {
+        Kind::Debt(Debt::Issued { content, pdf, .. }) => {
             tags.push(("invoice", number.clone()));
             tags.extend(content.agreement.clone().map(|a| ("agreement", a)));
             tags.extend(partner.map(|p| ("partner", p)));
@@ -355,7 +355,7 @@ fn entry(m: &Noted, id: EntryId, e: &Entry, f: &mut Files) -> String {
             let file = InvoiceFile { content, pdf: pdf.clone() };
             f.insert(json(&number), serde_json::to_string_pretty(&file).unwrap() + "\n");
         }
-        Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {
+        Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf, .. }), .. } => {
             tags.push(("invoice", number.clone()));
             tags.push(("credits", of.to_string()));
             let file = CreditFile { note: note.clone(), pdf: pdf.clone() };
@@ -670,6 +670,7 @@ fn parse_noting(f: &Files, hledger: Hledger) -> Result<(Noted, Vec<Note>), Vec<S
     while m.entries.len() + 1 < next {
         m.entries.push(Entry::gone().into());
     }
+    m.books.derive_invoices();
     m.books.derive_postings();
     // Entries typed by hand, as hledger reads them, after abo's: given the
     // next ids, which abo tidy writes them with.
@@ -1308,20 +1309,20 @@ fn parse_block<'a>(
     let kind = match names[..] {
         _ if may(&["id", "bill"], &["number", "due", "partner"]) => {
             let due = tag("due").map(date).transpose()?;
-            Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from), agreement: None }))
+            Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: tag("number").unwrap_or_default().to_string(), due, partner: tag("partner").map(String::from), agreement: None, version: None }))
         }
         ["id", "pays"] => Kind::Payment { of: id(tag("pays").unwrap())?, postings },
         _ if may(&["id", "reverses"], &["number"]) => Kind::Reversal { of: id(tag("reverses").unwrap())?, paper: tag("number").map(|n| Paper::Received(n.into())), postings: vec![] },
         _ if may(&["id", "external-invoice"], &["due", "agreement", "partner"]) => {
-            Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }))
+            Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: tag("external-invoice").unwrap().to_string(), due: tag("due").map(date).transpose()?, partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from), version: None }))
         }
         _ if may(&["id", "invoice"], &["agreement", "partner"]) => {
             let file: InvoiceFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::Debt(Debt::Issued { content: Box::new(file.content), pdf: file.pdf })
+            Kind::Debt(Debt::Issued { content: Box::new(file.content), pdf: file.pdf, made: Default::default() })
         }
         ["id", "invoice", "credits"] => {
             let file: CreditFile = serde_json::from_str(read_json(tag("invoice").unwrap())?).map_err(|e| e.to_string())?;
-            Kind::Reversal { of: id(tag("credits").unwrap())?, postings: vec![], paper: Some(Paper::Issued { note: file.note, pdf: file.pdf }) }
+            Kind::Reversal { of: id(tag("credits").unwrap())?, postings: vec![], paper: Some(Paper::Issued { number: String::new(), note: file.note, pdf: file.pdf }) }
         }
         _ if may(&["id"], &["agreement", "partner"]) => Kind::Plain(postings, Link { partner: tag("partner").map(String::from), agreement: tag("agreement").map(String::from) }),
         [] => return Err("an entry without an `; id:` line: abo writes an id, and what kind of entry it is, under every entry's date line".into()),

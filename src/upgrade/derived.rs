@@ -107,6 +107,59 @@ impl Books {
         out
     }
 
+    /// What that abo worked out of each invoice at every reading, and its
+    /// files do not say: the numbers, counted, the amounts, the version and
+    /// the postings (§2.4). Its rules as they were, whatever this abo's are:
+    /// they give what was printed.
+    pub(super) fn derive_invoices(&mut self) {
+        for id in 1..=self.entries.len() {
+            let Some(e) = self.entry(id).cloned() else { continue };
+            let under = |m: &Books, a: Option<&Id>, d: Date| m.agreements.get(a?)?.versions.iter().rposition(|v| v.from <= d).map(|i| i + 1);
+            let year = e.date.year();
+            let number = e.kind.numbered().then(|| {
+                let taken: BTreeSet<usize> = (1..id).filter(|&x| self.entries[x - 1].date.year() == year).filter_map(|x| self.claims(x).or_else(|| self.number(x))).map(|(_, n)| n).collect();
+                format!("{year:04}-{:04}", (1..).find(|n| !taken.contains(n)).unwrap_or_default())
+            });
+            let mut kind = e.kind;
+            match &mut kind {
+                Kind::Debt(Debt::Issued { content: c, made, .. }) => {
+                    **made = self.came_to(c).unwrap_or(Made { net: Decimal::MAX, total: Decimal::MAX, ..Default::default() });
+                    made.number = number.unwrap_or_default();
+                    made.version = under(self, c.agreement.as_ref(), c.period.map_or(e.date, |p| p.from));
+                }
+                Kind::Debt(Debt::Received(r)) => r.version = under(self, r.agreement.as_ref(), e.date),
+                Kind::Reversal { paper: Some(Paper::Issued { number: n, .. }), .. } => *n = number.unwrap_or_default(),
+                _ => continue,
+            }
+            std::sync::Arc::make_mut(&mut self.entries[id - 1]).kind = kind;
+        }
+    }
+
+    /// The amounts and postings of `c`; none where one does not fit.
+    fn came_to(&self, c: &Content) -> Option<Made> {
+        let p = self.places(&c.commodity);
+        let amounts = c.lines.iter().map(|l| Some(round(l.quantity.checked_mul(l.unit_price)?, p))).collect::<Option<Vec<_>>>()?;
+        let net = amounts.iter().try_fold(Decimal::ZERO, |n, q| n.checked_add(*q))?;
+        let vat = match c.vat {
+            InvoiceVat::Charged { rate } => round(net.checked_mul(rate)? / Decimal::ONE_HUNDRED, p),
+            _ => Decimal::ZERO,
+        };
+        let total = net.checked_add(vat)?;
+        let (mut home_net, mut home_vat, mut home) = (net, vat, &c.commodity);
+        if let Some(h) = &c.home {
+            home = &h.price.commodity;
+            let p = self.places(home);
+            (home_net, home_vat) = (round(net.checked_mul(h.price.quantity)?, p), round(vat.checked_mul(h.price.quantity)?, p));
+        }
+        let worth = home_net.checked_add(home_vat)?;
+        let mut postings = vec![Posting::new(&c.accounts.receivable, total, &c.commodity)];
+        postings[0].cost = (c.home.is_some() && !worth.is_zero()).then(|| Amount { quantity: worth, commodity: home.clone() });
+        let apart = c.accounts.output.is_some();
+        postings.push(Posting::new(&c.accounts.income, if apart { -home_net } else { -worth }, home));
+        postings.extend(c.accounts.output.iter().filter(|_| !home_vat.is_zero()).map(|o| Posting::new(o, -home_vat, home)));
+        Some(Made { amounts, net, vat, total, home_net, home_vat, postings, ..Default::default() })
+    }
+
     /// The postings of a credit note and of a reversal, which that abo wrote
     /// and never read: worked out, so that one changed by hand is seen.
     pub(super) fn derive_postings(&mut self) {

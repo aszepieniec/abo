@@ -2307,9 +2307,11 @@ fn a_broken_log_is_written_back() {
     assert_eq!((&s.books, s.notes_on_disk()), (&n, vec![]));
 }
 
-/// G-F6: a log an older abo wrote replays to the state it made, as the
-/// files it wrote then say it; a line a newer abo wrote is said so, and
-/// nothing is changed.
+/// G-F6: a log another abo wrote replays to the state it made, as the files
+/// say it, whatever that abo's rules were: this one rounded down and counted
+/// otherwise, so that a VAT of 0.02 is kept where this abo's rules give 0.03,
+/// and 2025-0007 where they give 2025-0003. A line a newer abo wrote is said
+/// so, and nothing is changed.
 #[test]
 fn old_logs_replay_as_made() {
     let log = include_str!("model/format/old.log");
@@ -2317,9 +2319,12 @@ fn old_logs_replay_as_made() {
     let (m, violations) = crate::log::replay(log).unwrap();
     assert_eq!(violations, vec![]);
     assert_eq!(model::render(&m), files);
+    let made = |id: usize| m.entries[id - 1].kind.made().unwrap();
+    assert_eq!((made(5).vat.to_string(), made(5).total.to_string(), m.number_text(7).unwrap()), ("0.02".into(), "0.33".into(), "2025-0007".into()));
+    assert_eq!(m.next_number(2025), "2025-0003");
     let (_parent, books) = opened();
     let text = std::fs::read_to_string(books.join("abo.log")).unwrap();
-    let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, None, &crate::log::drawn().unwrap(), &args(&["frobnicate", "--all"])).unwrap();
+    let mut newer = crate::log::appended(&text, &crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_764_590_400, tz: "+0100".into() }, None, &crate::log::drawn().unwrap(), &crate::log::Did { argv: &args(&["frobnicate", "--all"]), file: None, what: "Frobnicate", result: &serde_json::json!({ "frobs": {} }) }).unwrap();
     std::fs::write(books.join("abo.log"), &newer).unwrap();
     // Committed as that abo commits it: its message holds the line.
     crate::repo::git_in(&books, &["commit", "-q", "-am", "Frobnicate\n\nabo frobnicate --all"]).unwrap();
@@ -2581,7 +2586,7 @@ eval "$c"
     };
     let sent = |c: &Path| Command::new("git").args(["rev-parse", "-q", "--verify", "refs/abo/sent"]).current_dir(c).output().unwrap().status.success();
     // The id of the line a clone's waiting commit adds.
-    let last = |c: &Path, rev: &str| git_at(c, &["show", &format!("{rev}:abo.log")]).lines().last().and_then(crate::log::Line::read).map(|l| l.name()).unwrap_or_default();
+    let last = |c: &Path, rev: &str| git_at(c, &["show", &format!("{rev}:abo.log")]).lines().last().and_then(crate::log::Line::read).map(|l| l.id).unwrap_or_default();
     // By id: whether it was said made, and not made; by clone, what waits.
     let mut said: std::collections::BTreeMap<String, bool> = Default::default();
     let mut waits: [Option<String>; 2] = [None, None];
@@ -2609,7 +2614,7 @@ eval "$c"
         }
         if !o.ok && waits[which].is_none() {
             // Refused: the home holds no line more of this clone's.
-            let mine = now.strip_prefix(before.as_str()).unwrap_or_default().lines().filter_map(crate::log::Line::read).map(|l| l.name()).filter(|id| !said.contains_key(id)).count();
+            let mine = now.strip_prefix(before.as_str()).unwrap_or_default().lines().filter_map(crate::log::Line::read).map(|l| l.id).filter(|id| !said.contains_key(id)).count();
             let raced = now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc=Race").count() + now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc='Race").count();
             prop_assert!(mine <= raced, "{:?} is refused, and made: {:?}", argv, o.json);
         }
@@ -2652,11 +2657,11 @@ eval "$c"
     // Every line but the racer's is of a change said made: one refused, or
     // dropped, has none, however late what was sent of it arrives.
     for l in was.lines().skip(opened_with).filter_map(crate::log::Line::read).filter(|l| !l.command.contains("Race ")) {
-        prop_assert_eq!(said.get(&l.name()), Some(&true), "{} is in the log, and was never said made", l.command);
+        prop_assert_eq!(said.get(&l.id), Some(&true), "{} is in the log, and was never said made", l.command);
     }
     for (id, made) in &said {
         prop_assert_eq!(was.matches(id.as_str()).count() >= 1, *made, "{}", id);
-        let lines = was.lines().filter_map(crate::log::Line::read).filter(|l| l.name() == *id).count();
+        let lines = was.lines().filter_map(crate::log::Line::read).filter(|l| l.id == *id).count();
         prop_assert_eq!(lines, *made as usize, "{} is in the log {} times", id, lines);
     }
     let o = abo(&clones[1], start(), &args(&["check"]));

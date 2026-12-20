@@ -275,7 +275,7 @@ pub(crate) fn drop_sent(root: &Path) -> bool {
 /// The id of the change that waits, if one does.
 pub(crate) fn waits(root: &Path) -> Option<String> {
     let log = crate::store::log_at(root, &rev(root, SENT)?)?;
-    Some(crate::log::Line::read(log.lines().last()?)?.name())
+    Some(crate::log::Line::read(log.lines().last()?)?.id)
 }
 
 /// Where git pushes for the home, if that is another address than it

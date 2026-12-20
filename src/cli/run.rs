@@ -1141,7 +1141,7 @@ fn exchanged(b: &model::Books, id: usize) -> String {
         .filter(|p| model::exchange(b, &p.account))
         .map(|p| {
             let loss = b.base_of(&p.account) == model::EXCHANGE_LOSSES;
-            let (what, q, c) = (if loss { "loss" } else { "gain" }, p.amount.quantity.abs(), &p.amount.commodity);
+            let (what, q, c) = (if loss { "loss" } else { "gain" }, model::padded(p.amount.quantity.abs(), b.places(&p.amount.commodity)), &p.amount.commodity);
             let side = |d: &model::Owed| if d.sign > nought { ("brings in", if loss { "less" } else { "more" }) } else { ("costs", if loss { "more" } else { "less" }) };
             match &of {
                 _ if loss != (p.amount.quantity > nought) => format!("\nIt takes back an exchange {what} of {q} {c}, booked to {}.", p.account),

@@ -665,28 +665,17 @@ fn last(plan: &[Step]) -> Books {
     end(plan).0
 }
 
-/// T1: for every state reached, the files say it — `parse(render(m)) = m`,
-/// and with each comment's writer, `parse(render_signed(m)) = m`. Since
-/// `parse` is a function, `render` is then injective.
-#[proptest]
-fn files_say_the_state(#[strategy(plan())] plan: Vec<Step>) {
-    walk(&plan, |_, _, n| {
-        prop_assert_eq!(parse(&render(n)), Ok(n.clone()));
-        let mut signed = n.clone();
-        for c in signed.comments.values_mut() {
-            c.by = Some(Writer { name: "Anna Nowak".into(), email: "anna@example.com".into(), user: Some("anna".into()), time: 1764590400, tz: "-0130".into() });
-        }
-        prop_assert_eq!(parse(&render_signed(&signed)), Ok(signed));
-        Ok(())
-    })?;
-}
-
 /// G-F1: what a change came to, put onto the books before it, gives the books
 /// after it; and the object the books are written as reads back as them.
 #[proptest]
 fn a_result_gives_the_books_after(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, _, n| {
-        let (was, is) = (object::obj(m), object::obj(n));
+        // Each comment holds who wrote it, as a line's gives it.
+        let mut n = n.clone();
+        for c in n.comments.values_mut() {
+            c.by = Some(Writer { name: "Anna Nowak".into(), email: "anna@example.com".into(), user: Some("anna".into()), time: 1764590400, tz: "-0130".into() });
+        }
+        let (was, is) = (object::obj(m), object::obj(&n));
         for (a, b) in [(&was, &is), (&is, &was), (&serde_json::json!({}), &is)] {
             // As a line of the log holds it.
             let d: serde_json::Value = serde_json::from_str(&object::diff(a, b).to_string()).unwrap();
@@ -694,7 +683,7 @@ fn a_result_gives_the_books_after(#[strategy(plan())] plan: Vec<Step>) {
             object::patch(&mut x, &d);
             prop_assert_eq!(&x, b);
         }
-        prop_assert_eq!(object::books(&is), Ok(n.clone()));
+        prop_assert_eq!(object::books(&is), Ok(n));
         Ok(())
     })?;
 }
@@ -869,14 +858,12 @@ pub enum Edit {
 }
 
 /// §8: an edit to canonical files is noticed — they are not `render(m)`,
-/// which the store compares them with — and reading them never panics,
-/// whatever the edit.
+/// which the store compares them with.
 #[proptest]
 fn edits_are_noticed(#[strategy(plan())] plan: Vec<Step>, file: Index, edit: Edit) {
     let m = last(&plan);
     let f = edited(&m, &file, &edit);
     prop_assert_ne!(&f, &render(&m), "an edit changes the files");
-    let _ = parse(&f);
 }
 
 /// Refusing everything would pass the rest: of the steps 100 plans draw, at
@@ -1423,14 +1410,21 @@ fn invoice_numbers_run_without_gaps(#[strategy(plan())] plan: Vec<Step>) {
 fn invoices_post_what_they_say(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
         for (i, e) in n.entries.iter().enumerate() {
-            let Kind::Debt(Debt::Issued { content: c, .. }) = &e.kind else { continue };
-            let (net, vat, total) = n.totals(c);
+            let Kind::Debt(Debt::Issued { content: c, made, .. }) = &e.kind else { continue };
+            let (net, vat, total) = (made.net, made.vat, made.total);
             prop_assert_eq!(net + vat, total);
+            let p = n.places(&c.commodity);
+            prop_assert_eq!(&made.amounts, &c.lines.iter().map(|l| round(l.quantity * l.unit_price, p)).collect::<Vec<_>>());
+            prop_assert_eq!(net, made.amounts.iter().sum::<Decimal>());
+            let rate = if let InvoiceVat::Charged { rate } = c.vat { rate } else { Decimal::ZERO };
+            prop_assert_eq!(vat, round(net * rate / Decimal::ONE_HUNDRED, p));
             let ps = n.postings(i + 1);
             let to = |a: &str| -> Decimal { ps.iter().filter(|p| p.account == a).map(|p| p.amount.quantity).sum() };
             prop_assert_eq!(to(&c.accounts.receivable), total);
             // Income and VAT in the company's currency: at the home price.
-            let (net, vat) = n.home_totals(c);
+            let (net, vat) = (made.home_net, made.home_vat);
+            let (k, p) = c.home.as_ref().map_or((Decimal::ONE, p), |h| (h.price.quantity, n.places(&h.price.commodity)));
+            prop_assert_eq!((net, vat), (round(made.net * k, p), round(made.vat * k, p)));
             match &c.accounts.output {
                 Some(out) => {
                     prop_assert_eq!(to(out), -vat);
@@ -1441,8 +1435,7 @@ fn invoices_post_what_they_say(#[strategy(plan())] plan: Vec<Step>) {
             // In another commodity, the receivable is in it at its cost in
             // the company's currency, and income and VAT are in that.
             let home = c.home.as_ref().map_or(&c.commodity, |h| &h.price.commodity);
-            let (hn, hv) = n.home_totals(c);
-            prop_assert!(ps[0].amount.commodity == c.commodity && ps[0].cost.as_ref().map(|x| x.quantity) == c.home.as_ref().map(|_| hn + hv).filter(|q| !q.is_zero()));
+            prop_assert!(ps[0].amount.commodity == c.commodity && ps[0].cost.as_ref().map(|x| x.quantity) == c.home.as_ref().map(|_| net + vat).filter(|q| !q.is_zero()));
             prop_assert!(ps[1..].iter().all(|p| p.amount.commodity == *home && p.cost.is_none()));
         }
         Ok(())
@@ -2220,7 +2213,8 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     n.accounts = m.accounts.iter().map(|a| f(a)).collect();
     for e in &mut n.entries {
         match &mut std::sync::Arc::make_mut(e).kind {
-            Kind::Debt(Debt::Issued { content, .. }) => {
+            Kind::Debt(Debt::Issued { content, made, .. }) => {
+                made.postings.iter_mut().for_each(|p| p.account = f(&p.account));
                 let a = &mut content.accounts;
                 a.receivable = f(&a.receivable);
                 a.income = f(&a.income);
@@ -2460,7 +2454,7 @@ fn extremes_survive_hledger(#[strategy(0u32..9)] places: u32, negative: bool, #[
     m = apply(&m, &Op::Post { date: today, description: "Exchange".into(), postings: vec![exchange, back], link: Default::default(), document: None }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
     let over = Op::Post { date: today, description: "Over".into(), postings: vec![Posting::new("Equity:Opening", top + unit, "ZZZ"), Posting::new("Assets:Bank", -(top + unit), "ZZZ")], link: Default::default(), document: None };
     prop_assert!(apply(&m, &over, today).is_err_and(|v| v.iter().any(|v| v.code == "I-K3")));
-    prop_assert_eq!(parse(&render(&m)), Ok(m.clone()));
+    prop_assert_eq!(object::books(&object::obj(&m)), Ok(m.clone()));
     hledger(&m, None).map_err(TestCaseError::fail)?;
     let outs = hledger_runs(&m, &[&["print", "-O", "csv"]]).map_err(TestCaseError::fail)?;
     let amounts: Vec<Decimal> = csv(&outs[0]).into_iter().skip(1).map(|r| Decimal::from_str_exact(&r[8]).unwrap()).collect();
@@ -2471,7 +2465,7 @@ fn extremes_survive_hledger(#[strategy(0u32..9)] places: u32, negative: bool, #[
 /// I-E0 and §2.2, which are a reading of hledger's syntax: any description
 /// and any account segment the rules allow, hledger reads exactly as
 /// written; and any text the configuration and an invoice may hold comes back
-/// from abo.toml and the .json unchanged.
+/// from the log unchanged.
 #[proptest(cases = 96)]
 fn any_text_the_rules_allow_survives(
     // Valid by construction: no hidden character, no `;`, begun by no status
@@ -2513,7 +2507,7 @@ fn any_text_the_rules_allow_survives(
             Err(v) => prop_assert!(false, "{:?}", v),
         }
     }
-    prop_assert_eq!(parse(&render(&m)), Ok(m.clone()));
+    prop_assert_eq!(object::books(&object::obj(&m)), Ok(m.clone()));
     let outs = hledger_runs(&m, &[&["print", "-O", "json"], &["accounts", "--declared"]]).map_err(TestCaseError::fail)?;
     let json: Vec<serde_json::Value> = serde_json::from_str(&outs[0]).unwrap();
     prop_assert_eq!(json[0]["tdescription"].as_str().unwrap(), description.as_str());
@@ -2921,29 +2915,32 @@ fn invoices_under_an_agreement_are_to_its_parties(#[strategy(plan())] plan: Vec<
     }
 }
 
-/// G-T3: the version in force on the date of an invoice issued under an
-/// agreement stays the one it was issued under, while the invoice stands.
+/// G-T3: an invoice is under the version in force, on the day it is for, as
+/// it is issued or booked, and stays under it, with all that was worked out
+/// of it, whatever is changed after: a version that takes effect before it
+/// is taken, and changes nothing of it.
 #[proptest]
 fn what_is_issued_keeps_its_version(#[strategy(plan())] plan: Vec<Step>) {
-    walk(&plan, |m, op, n| {
-        let ns = n.standing();
-        for (a, ag) in &m.agreements {
-            for e in m.invoices_under(a, &m.standing()).into_iter().filter(|&e| ns.get(e).copied().unwrap_or(false)) {
-                let date = m.invoice_day(e).unwrap();
-                if let Some(x) = n.agreements.get(a) {
-                    prop_assert_eq!(x.in_force(date), ag.in_force(date), "{:?} moved the version of {} under {}", op, e, a);
-                }
+    let version = |m: &Books, e: EntryId| m.entry(e).and_then(|x| x.kind.debt()).and_then(|d| d.version());
+    let in_force = |m: &Books, e: EntryId| m.under(e).and_then(|a| m.agreements[a].in_force(m.invoice_day(e)?));
+    walk(&plan, |m, _, n| {
+        for e in 1..=n.entries.len() {
+            match m.entry(e).filter(|_| n.entry(e).is_some()) {
+                Some(was) => prop_assert_eq!((version(m, e), was.kind.made(), was.kind.given()), (version(n, e), n.entries[e - 1].kind.made(), n.entries[e - 1].kind.given())),
+                None => prop_assert_eq!(version(n, e), in_force(n, e)),
             }
         }
         Ok(())
     })?;
-    // A version on the same terms, from the last invoice's date: refused.
+    // A version on the same terms, from the last invoice's date.
     let (m, today) = end(&plan);
     for (a, ag) in &m.agreements {
-        let Some(date) = m.invoices_under(a, &m.standing()).into_iter().filter_map(|e| m.invoice_day(e)).max() else { continue };
+        let Some((date, e)) = m.invoices_under(a, &m.standing()).into_iter().filter_map(|e| Some((m.invoice_day(e)?, e))).max() else { continue };
         let same = Version { from: date, ..ag.versions.last().unwrap().clone() };
-        let r = apply(&m, &Op::Amend { id: a.clone(), version: same }, today);
-        prop_assert!(r.as_ref().is_err_and(|v| v.iter().any(|x| x.code == "N10" || x.code == "N11")), "a version from {} was added to {}, invoiced then: {:?}", date, a, r.map(|_| ()));
+        match apply(&m, &Op::Amend { id: a.clone(), version: same }, today) {
+            Ok(n) => prop_assert_eq!(&n.entries[e - 1], &m.entries[e - 1]),
+            Err(v) => prop_assert!(v.iter().all(|x| x.code == "N11" || x.code == "I-T3"), "a version from {} was not added to {}: {:?}", date, a, v),
+        }
     }
 }
 

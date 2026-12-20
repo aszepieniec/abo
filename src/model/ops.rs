@@ -354,7 +354,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     p.account = suffixed_on(m, &p.account, &p.amount.commodity, Some(date));
                 }
             }
-            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: more.number, due: more.due, partner: more.partner, agreement: None }))).into());
+            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings, number: more.number, due: more.due, partner: more.partner, agreement: None, version: None }))).into());
             if let Some(h) = document {
                 booked_with(m, &mut n, &h, date, "bill")?;
             }
@@ -408,11 +408,14 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let accounts = InvoiceAccounts { receivable, income, output };
             let first = customer.lines().next().unwrap_or("").trim().to_string();
             let content = Content { to: more.to, agreement: more.agreement, period: more.period, customer, customer_tax_id: more.customer_tax_id, commodity, home, lines, vat, due, pay_to, reference, note, accounts };
-            n.entries.push(entry(date, String::new(), Kind::Debt(Debt::Issued { content: Box::new(content), pdf })).into());
+            let day = content.period.map_or(date, |p| p.from);
+            let made = Made { number: m.next_number(date.year()), version: in_force(m, content.agreement.as_ref(), day), ..made(m, &content) };
+            let number = made.number.clone();
+            n.entries.push(entry(date, String::new(), Kind::Debt(Debt::Issued { content: Box::new(content), pdf, made: Box::new(made) })).into());
             // The number first: a name may begin with what the date line
             // reads as a status or a code, `*` or `(`; and `;` would begin a
             // comment. The name itself is kept as given, in the content.
-            std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Invoice {} | {}", n.number_text(next).unwrap(), first.replace(';', ","));
+            std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Invoice {number} | {}", first.replace(';', ","));
         }
         Op::Credit { invoice, date, note, pdf } => {
             let of = about(invoice)?;
@@ -424,8 +427,8 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     n.accounts.insert(p.account.clone());
                 }
             }
-            n.entries.push(entry(date, String::new(), Kind::Reversal { of: invoice, postings, paper: Some(Paper::Issued { note, pdf }) }).into());
-            std::sync::Arc::make_mut(&mut n.entries[next - 1]).description = format!("Credit note {} | {of}", n.number_text(next).unwrap());
+            let number = m.next_number(date.year());
+            n.entries.push(entry(date, format!("Credit note {number} | {of}"), Kind::Reversal { of: invoice, postings, paper: Some(Paper::Issued { number: number.clone(), note, pdf }) }).into());
         }
         Op::Pay { debt, date, amount, from, cost } => n.entries.push(payment(m, debt, date, amount, &from, cost, "Pay")?.into()),
         Op::External { date, description, mut postings, mut more, document } => {
@@ -444,7 +447,8 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                     suffixed_on(m, &p.account, &p.amount.commodity, Some(date))
                 };
             }
-            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: more.number, due: more.due, partner: more.partner, agreement: more.agreement }))).into());
+            let version = in_force(m, more.agreement.as_ref(), date);
+            n.entries.push(entry(date, description, Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings, number: more.number, due: more.due, partner: more.partner, agreement: more.agreement, version }))).into());
             filed_with(m, &mut n, document, date, Of::External(next))?;
         }
         Op::WriteOff { debt, date, to, amount, credit, document } => {
@@ -793,6 +797,70 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
     let new: Vec<Account> = added.chain(recorded).filter(|a| !n.accounts.contains(a) && n.base_of(a) != a && a.rsplit_once(':').is_some_and(|(_, c)| n.is_commodity(c))).collect();
     n.accounts.extend(new);
     Ok(n)
+}
+
+/// What invoice `c` comes to: each line and the VAT rounded to the
+/// commodity's places, and net and VAT in the company's currency at the home
+/// price, each rounded to its places. Where a product or a sum does not fit,
+/// a total past every bound, which I-K3 refuses.
+///
+/// Private, as `in_force` is, so that only a change works these out: the
+/// compiler keeps every reader, replay, the checks, the reports and the
+/// pages, to what was kept (MODEL.md §5.4, G-F6).
+fn made(m: &Books, c: &Content) -> Made {
+    let of = || -> Option<Made> {
+        let p = m.places(&c.commodity);
+        let amounts = c.lines.iter().map(|l| Some(round(l.quantity.checked_mul(l.unit_price)?, p))).collect::<Option<Vec<_>>>()?;
+        let net = amounts.iter().try_fold(Decimal::ZERO, |n, q| n.checked_add(*q))?;
+        let vat = match c.vat {
+            InvoiceVat::Charged { rate } => round(net.checked_mul(rate)? / Decimal::ONE_HUNDRED, p),
+            _ => Decimal::ZERO,
+        };
+        let total = net.checked_add(vat)?;
+        let (home_net, home_vat) = match &c.home {
+            Some(h) => {
+                let p = m.places(&h.price.commodity);
+                (round(net.checked_mul(h.price.quantity)?, p), round(vat.checked_mul(h.price.quantity)?, p))
+            }
+            None => (net, vat),
+        };
+        home_net.checked_add(home_vat)?;
+        let mut v = Made { amounts, net, vat, total, home_net, home_vat, ..Default::default() };
+        v.postings = posted(c, &v);
+        Some(v)
+    };
+    of().unwrap_or(Made { net: Decimal::MAX, total: Decimal::MAX, ..Default::default() })
+}
+
+/// The receivable debited with the total; income credited with the net
+/// and output VAT with the VAT, or income with the total where the VAT
+/// is not booked apart. In another commodity, the receivable is in it at
+/// its cost in the company's currency, and income and VAT are in that.
+fn posted(c: &Content, of: &Made) -> Vec<Posting> {
+    let (net, vat) = (of.home_net, of.home_vat);
+    let home = c.home.as_ref().map_or(&c.commodity, |h| &h.price.commodity);
+    let p = |a: &str, q| Posting::new(a, q, home);
+    let mut receivable = Posting::new(&c.accounts.receivable, of.total, &c.commodity);
+    // Nought, it is no cost: I-I1 refuses the invoice for it.
+    if c.home.is_some() && !(net + vat).is_zero() {
+        receivable.cost = Some(Amount { quantity: net + vat, commodity: home.clone() });
+    }
+    let mut v = vec![receivable];
+    match &c.accounts.output {
+        Some(out) => {
+            v.push(p(&c.accounts.income, -net));
+            if !vat.is_zero() {
+                v.push(p(out, -vat));
+            }
+        }
+        None => v.push(p(&c.accounts.income, -(net + vat))),
+    }
+    v
+}
+
+/// The version of agreement `a` an invoice for `day` is issued under.
+fn in_force(m: &Books, a: Option<&Id>, day: Date) -> Option<usize> {
+    m.agreements.get(a?)?.in_force(day)
 }
 
 /// A partner's lines as kept: each trimmed, the blank ones left out, but
@@ -1660,30 +1728,10 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N8", "{}, dated {}, owes the same, {q} {}, on {}; to book another like it, say it is another", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account);
         }
     }
-    // So with an invoice under an agreement that stands again: it was under
-    // the version in force when it was booked, and would be under the one in
-    // force now.
-    // ponytail: the state does not say which version came after the invoice,
-    // so any two in effect by its day refuse it; keep the entry count with
-    // each version if that ever refuses one that did not change.
-    for id in again {
-        let Some((a, day)) = m.under(id).and_then(|a| Some((a, m.invoice_day(id)?))) else { continue };
-        if m.agreements.get(a).is_some_and(|x| x.versions.iter().filter(|v| v.from <= day).count() > 1) {
-            no!("N10", "{} is for {day}, under agreement {a}, of which more than one version took effect by then: made to stand again, it could be under another than it was booked under; book it again instead", name(m, id));
-        }
-    }
-    // What was issued keeps its version: no version takes effect on or
-    // before the day a standing invoice under the agreement is for, which
-    // is under the one in force then.
-    if let Op::Amend { id, version } = op {
+    if let Op::Amend { id, .. } = op {
         if let Some(a) = m.agreements.get(id) {
             if a.status != AgreementStatus::Active {
                 no!("N11", "agreement {id} is not active, {}, its last day {}; an agreement not active takes no new version", status_word(&a.status), a.ended_on().unwrap());
-            }
-            let standing = m.standing();
-            if let Some(last) = m.invoices_under(id, &standing).into_iter().max_by_key(|&e| m.invoice_day(e)).filter(|&e| m.invoice_day(e).is_some_and(|d| version.from <= d)) {
-                let day = m.invoice_day(last).unwrap_or_default();
-                no!("N10", "{} is for {day}, under agreement {id} and the version in force then; a new version takes effect after {day}", name(m, last));
             }
         }
     }

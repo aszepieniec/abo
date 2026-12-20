@@ -209,7 +209,6 @@ pub fn rule(code: &str) -> &'static str {
         "N7" => "nothing is booked on or before an account's statement",
         "N8" => "a bill is booked once",
         "N9" => "nothing a statement shows is reverted",
-        "N10" => "an agreement's version in force for an invoice stays",
         "N11" => "an agreement not active stays as it is",
         "N12" => "an account holds one commodity at a time",
         "N13" => "a new account's name is written one way",
@@ -490,9 +489,9 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     // What is owed is paid in amounts, so it is bounded as they are.
     let mut v = vec![];
     for (i, e) in m.entries.iter().enumerate() {
-        if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
+        if let Some(made) = e.kind.made() {
             let past = |q: Decimal| q.abs() >= Decimal::from(BOUND);
-            if m.checked_totals(content).is_none_or(|(net, _, total)| past(net) || past(total)) || m.checked_home_totals(content).is_none_or(|(net, vat)| past(net) || past(vat) || past(net + vat)) {
+            if [made.net, made.vat, made.total, made.home_net, made.home_vat].into_iter().any(past) || past(made.home_net + made.home_vat) {
                 v.push(Broken { code: "I-K3", fault: Fault::Of(Whose::Entry(i + 1), format!("the invoice's total is not below {big} in magnitude"), Subject::Total(i + 1)) });
             }
         }
@@ -759,13 +758,13 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     for (i, e) in m.entries.iter().enumerate() {
         let id = i + 1;
         match &e.kind {
-            Kind::Debt(Debt::Issued { content: c, pdf }) => {
-                let (_, vat, total) = m.totals(c);
+            Kind::Debt(Debt::Issued { content: c, pdf, made }) => {
+                let (vat, total) = (made.vat, made.total);
                 let charged = matches!(c.vat, InvoiceVat::Charged { .. });
                 let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
                 let (customer, reason) = (c.customer.lines().next().unwrap_or_default().trim(), match &c.vat { InvoiceVat::Exempt { reason } => reason.trim(), _ => "-" });
                 let rate = match c.vat { InvoiceVat::Charged { rate } => rate, _ => Decimal::ZERO };
-                let nought = c.home.is_some() && !total.is_zero() && { let (n, v) = m.home_totals(c); (n + v).is_zero() };
+                let nought = c.home.is_some() && !total.is_zero() && (made.home_net + made.home_vat).is_zero();
                 // The first thing wrong, and what of it is asked for.
                 let wrong = match () {
                     _ if c.lines.is_empty() => Some(("an invoice needs a line".into(), Subject::None)),
@@ -778,6 +777,8 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
                     _ if reason.is_empty() => Some(("at 0% VAT, say why no VAT is charged".into(), Subject::Field("reason"))),
                     _ if !text_ok(reason) => Some(("the reason for 0% VAT holds a hidden character".into(), Subject::None)),
                     _ if c.home.as_ref().is_some_and(|h| h.price.quantity <= Decimal::ZERO || h.price.commodity == c.commodity) => Some(("it converts at a price not above nought, or in its own commodity".into(), Subject::None)),
+                    // As kept: nothing is worked out again, and compared.
+                    _ if made.net + vat != total || made.amounts.len() != c.lines.len() => Some(("the total kept is not its net and its VAT, or its lines have not each an amount".into(), Subject::None)),
                     _ if nought => Some(("it comes to nought in the company's currency, at its price".into(), Subject::None)),
                     _ if class(&c.accounts.income) != "Income" => Some((format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income), Subject::None)),
                     _ if class(&c.accounts.receivable) != "Assets" || !c.accounts.output.as_ref().is_none_or(|o| class(o) == "Liabilities" && charged) => Some(("what is owed is booked to an asset, and the VAT charged to a liability".into(), Subject::None)),
@@ -791,7 +792,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
                     no!("I-I1", Fault::Of(Whose::Entry(id), why, of));
                 }
             }
-            Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf }), .. } => {
+            Kind::Reversal { of, paper: Some(Paper::Issued { note, pdf, .. }), .. } => {
                 if !matches!(m.entry(*of), Some(Entry { kind: Kind::Debt(Debt::Issued { .. }), .. })) {
                     whose!(Whose::Entry(id), "I-I1", "{} is not an invoice", name(m, *of));
                 } else if !lines_ok(note) {
@@ -1132,6 +1133,12 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
         };
         if let Some((what, x)) = named {
             no!(@fault "I-T2", Fault::NamesNone(id, what, x.clone()));
+        }
+        // The version it was issued under is one of its agreement's.
+        if let Some((v, a)) = e.kind.debt().and_then(|d| Some((d.version()?, d.agreement()))) {
+            if !a.and_then(|a| m.agreements.get(a)).is_some_and(|x| (1..=x.versions.len()).contains(&v)) {
+                no!("I-T2", "{} is under version {v} of its agreement, and there is no such version", name(m, id));
+            }
         }
     }
     for (id, a) in &m.agreements {

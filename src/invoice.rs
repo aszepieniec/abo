@@ -92,26 +92,26 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
     };
     let credit = invoice != id;
     let inv = m.entry(invoice).context("the invoice is not there")?;
-    let Kind::Debt(Debt::Issued { content: c, .. }) = &inv.kind else { bail!("entry {invoice} is not an invoice") };
+    let Kind::Debt(Debt::Issued { content: c, made, .. }) = &inv.kind else { bail!("entry {invoice} is not an invoice") };
     let places = m.places(&c.commodity);
     let sign = if credit { -Decimal::ONE } else { Decimal::ONE };
     let cur = c.commodity.as_str();
     let fmt = |d: Decimal| stated(d * sign, places, cur);
-    let (net, vat, total) = m.totals(c);
     let items = c
         .lines
         .iter()
-        .map(|l| ItemOut {
+        .zip(&made.amounts)
+        .map(|(l, amount)| ItemOut {
             description: l.description.clone(),
             quantity: (l.quantity * sign).normalize().to_string(),
             unit: price(l.unit_price, places, cur),
-            amount: fmt(l.quantity * l.unit_price),
+            amount: fmt(*amount),
         })
         .collect();
     let (rate, reason, home) = match &c.vat {
         InvoiceVat::NotRegistered => (Decimal::ZERO, String::new(), None),
         InvoiceVat::Exempt { reason } => (Decimal::ZERO, reason.clone(), None),
-        InvoiceVat::Charged { rate } => (*rate, String::new(), c.home.as_ref().filter(|_| !vat.is_zero())),
+        InvoiceVat::Charged { rate } => (*rate, String::new(), c.home.as_ref().filter(|_| !made.vat.is_zero())),
     };
     let currency = &m.config.company.currency;
     let co = &m.config.company;
@@ -131,10 +131,10 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
         currency: c.commodity.clone(),
         reference: c.reference.clone(),
         items,
-        net: fmt(net),
+        net: fmt(made.net),
         vat_rate: rate.normalize().to_string(),
-        vat: fmt(vat),
-        total: fmt(total),
+        vat: fmt(made.vat),
+        total: fmt(made.total),
         note,
         payment: pay,
         credits: if credit { m.number_text(invoice).unwrap_or_default() } else { String::new() },
@@ -142,7 +142,7 @@ fn data_of(m: &crate::model::Books, id: usize) -> Result<(Data, bool)> {
         customer_tax_id: c.customer_tax_id.clone(),
         vat_reason: reason,
         period: c.period.map(|p| format!("{} – {}", p.from, p.to)).unwrap_or_default(),
-        vat_home: home.map(|_| stated(m.home_totals(c).1 * sign, m.places(currency), currency)).unwrap_or_default(),
+        vat_home: home.map(|_| stated(made.home_vat * sign, m.places(currency), currency)).unwrap_or_default(),
         vat_home_currency: home.map(|_| currency.clone()).unwrap_or_default(),
         vat_home_price: home.map(|h| format!("1 {} = {} {}, {}", c.commodity, price(h.price.quantity, m.places(&h.price.commodity), &h.price.commodity), h.price.commodity, h.date)).unwrap_or_default(),
         preview: String::new(),

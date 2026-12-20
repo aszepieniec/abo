@@ -421,6 +421,9 @@ pub struct VersionView {
     /// Its place, from 1.
     pub n: usize,
     pub from: String,
+    /// The invoices for its days that stay under an earlier version, said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
     pub until: Option<String>,
     /// Its invoice template, by the invoice form's names; empty for none.
     pub template: std::collections::BTreeMap<String, String>,
@@ -437,6 +440,21 @@ pub struct InvoiceUnder {
     pub partner: String,
     /// The version in force on its date.
     pub version: usize,
+}
+
+/// Of version `v` of agreement `id`, from 1: the standing invoices for the day
+/// it takes effect or a later one, issued or booked under an earlier version,
+/// which they stay under (MODEL.md §2.9). The day may be a slip.
+pub fn stays(b: &Books, id: &str, v: usize) -> Option<String> {
+    let from = b.agreements.get(id)?.versions.get(v.checked_sub(1)?)?.from;
+    let under = |e: usize| b.entries[e - 1].kind.debt().and_then(|d| d.version()).unwrap_or(0);
+    let stay: Vec<String> = b
+        .invoices_under(id, &b.standing())
+        .into_iter()
+        .filter(|&e| under(e) < v && b.invoice_day(e).is_some_and(|d| d >= from))
+        .map(|e| format!("{}, under {}", model::name(b, e), if under(e) == 0 { "no version".into() } else { format!("version {}", under(e)) }))
+        .collect();
+    (!stay.is_empty()).then(|| format!("Version {v} of {id} takes effect on {from}; what was issued before it for that day or later stays as it was issued: {}", stay.join("; ")))
 }
 
 /// Agreement `id`, as of `today`.
@@ -456,6 +474,7 @@ pub fn agreement(b: &Books, id: &str, today: model::Date) -> Option<AgreementVie
             from: v.from.to_string(),
             until: v.until.map(|d| d.to_string()),
             template: v.template.clone().unwrap_or_default(),
+            stays: stays(b, id, i + 1),
             documents: b.documents.iter().filter(|(_, d)| d.version() == Some((id, i + 1))).map(|(h, d)| d.path(h)).collect(),
         })
         .collect();
@@ -465,7 +484,7 @@ pub fn agreement(b: &Books, id: &str, today: model::Date) -> Option<AgreementVie
         .rev()
         .map(|e| {
             let date = b.entries[e - 1].date;
-            InvoiceUnder { entry: e, date: date.to_string(), what: model::name(b, e), partner: b.partner_of(e).cloned().unwrap_or_default(), version: b.invoice_day(e).and_then(|d| a.in_force(d)).unwrap_or(0) }
+            InvoiceUnder { entry: e, date: date.to_string(), what: model::name(b, e), partner: b.partner_of(e).cloned().unwrap_or_default(), version: b.entries[e - 1].kind.debt().and_then(|d| d.version()).unwrap_or(0) }
         })
         .collect();
     Some(AgreementView {

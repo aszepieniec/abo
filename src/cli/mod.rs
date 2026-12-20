@@ -53,6 +53,7 @@ pub(crate) fn parsed(argv: &[String]) -> Result<Cli, String> {
 
 /// The configuration `abo init` with the words `argv` opens books with:
 /// its flags answering its questions, as they do with `--ni`.
+#[cfg(test)]
 pub(crate) fn init_config(argv: &[String]) -> Result<crate::model::Config, String> {
     let args::Cmd::Init { name, flags } = parsed(argv)?.cmd else { return Err("not `abo init`".into()) };
     let mut given = flags.answers().map_err(|e| format!("{e:#}"))?.unwrap_or_default();

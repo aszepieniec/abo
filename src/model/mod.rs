@@ -1,6 +1,6 @@
 //! The books as MODEL.md defines them, executable: the state, what is derived
 //! from it, its invariants (`check`), its operations (`apply`), and its one
-//! text (`render`, `parse`). The tests are the document's claims (§11).
+//! text (`render`). The tests are the document's claims (§11).
 //!
 //! Each fact is held once. A field is an input — something said from outside
 //! that nothing else determines — or a check — a number from outside that is
@@ -26,7 +26,7 @@ pub use check::{account_canonical, account_ok, canonical_account, check, commodi
 pub use explain::{name, near};
 pub(crate) use explain::shown;
 pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
-pub use text::{parse, render, render_signed, Files, TAGS};
+pub use text::{render, Files, TAGS};
 
 pub use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -309,12 +309,39 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Debt {
-    /// Written by abo: an invoice, and its PDF's hash (a check). Its number
-    /// is counted, and its postings follow from what it says.
-    Issued { content: Box<Content>, pdf: Hash },
+    /// Written by abo: an invoice, its PDF's hash (a check), and what abo
+    /// worked out as it issued it.
+    Issued { content: Box<Content>, pdf: Hash, made: Box<Made> },
     /// Written elsewhere, and booked as it says: a supplier's bill, or an
     /// invoice of the company's that abo did not issue.
     Received(Received),
+}
+
+/// What abo worked out of an invoice as it issued it, and printed and booked
+/// (§2.4): kept, and worked out by nothing that reads it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct Made {
+    /// `2026-0001`.
+    pub number: String,
+    /// Of the agreement it is under, the version in force on the day it is
+    /// for, from 1; none where none was.
+    pub version: Option<usize>,
+    /// What each line comes to, in the order of the lines.
+    #[serde(serialize_with = "shorts")]
+    pub amounts: Vec<Decimal>,
+    #[serde(serialize_with = "short")]
+    pub net: Decimal,
+    #[serde(serialize_with = "short")]
+    pub vat: Decimal,
+    #[serde(serialize_with = "short")]
+    pub total: Decimal,
+    /// The net and the VAT in the company's currency.
+    #[serde(serialize_with = "short")]
+    pub home_net: Decimal,
+    #[serde(serialize_with = "short")]
+    pub home_vat: Decimal,
+    pub postings: Vec<Posting>,
 }
 
 /// Who owes a debt.
@@ -339,14 +366,18 @@ pub struct Received {
     pub due: Option<Date>,
     pub partner: Option<Id>,
     pub agreement: Option<Id>,
+    /// Of that agreement, the version in force on its date when it was
+    /// booked, from 1; none where none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<usize>,
 }
 
 /// The credit note a reversal is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Paper {
-    /// Issued by abo: what it says, and its PDF's hash (a check).
-    Issued { note: String, pdf: Hash },
+    /// Issued by abo: its number, what it says, and its PDF's hash (a check).
+    Issued { number: String, note: String, pdf: Hash },
     /// Written elsewhere, by the number it prints.
     Received(String),
 }
@@ -377,6 +408,14 @@ impl Debt {
         match self {
             Debt::Issued { content, .. } => content.agreement.as_ref(),
             Debt::Received(r) => r.agreement.as_ref(),
+        }
+    }
+
+    /// The version of its agreement it was issued or booked under.
+    pub fn version(&self) -> Option<usize> {
+        match self {
+            Debt::Issued { made, .. } => made.version,
+            Debt::Received(r) => r.version,
         }
     }
 }
@@ -459,7 +498,7 @@ pub struct Document {
     pub of: Option<Of>,
 }
 
-/// What an invoice says. Its amounts, its number and its postings follow.
+/// What an invoice says. What follows from it is in `Made`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
@@ -877,6 +916,11 @@ pub(crate) fn short<S: serde::Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S:
     s.collect_str(&d.normalize())
 }
 
+/// Numbers, each so.
+fn shorts<S: serde::Serializer>(v: &[Decimal], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(v.iter().map(|d| d.normalize().to_string()))
+}
+
 /// Commercial rounding: half away from nought.
 pub fn round(d: Decimal, places: u32) -> Decimal {
     d.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero)
@@ -955,13 +999,13 @@ impl Entry {
 }
 
 impl Kind {
-    /// Its own postings: none of an invoice abo issued, whose follow from
-    /// what it says.
+    /// Its postings.
     pub fn postings(&self) -> &[Posting] {
         match self {
             Kind::Plain(p, _) | Kind::Debt(Debt::Received(Received { postings: p, .. })) => p,
             Kind::Payment { postings, .. } | Kind::Reversal { postings, .. } => postings,
-            Kind::Debt(Debt::Issued { .. }) | Kind::Gone => &[],
+            Kind::Debt(Debt::Issued { made, .. }) => &made.postings,
+            Kind::Gone => &[],
         }
     }
 
@@ -969,7 +1013,8 @@ impl Kind {
         match self {
             Kind::Plain(p, _) | Kind::Debt(Debt::Received(Received { postings: p, .. })) => Some(p),
             Kind::Payment { postings, .. } | Kind::Reversal { postings, .. } => Some(postings),
-            Kind::Debt(Debt::Issued { .. }) | Kind::Gone => None,
+            Kind::Debt(Debt::Issued { made, .. }) => Some(&mut made.postings),
+            Kind::Gone => None,
         }
     }
 
@@ -1038,6 +1083,23 @@ impl Kind {
         match self {
             Kind::Reversal { paper: Some(Paper::Received(number)), .. } => Some(number),
             k => k.elsewhere().map(|r| r.number.as_str()),
+        }
+    }
+
+    /// What abo worked out of an invoice it issued, if it is one.
+    pub fn made(&self) -> Option<&Made> {
+        match self {
+            Kind::Debt(Debt::Issued { made, .. }) => Some(made),
+            _ => None,
+        }
+    }
+
+    /// The number abo gave an invoice or a credit note it issued.
+    pub fn given(&self) -> Option<&str> {
+        match self {
+            Kind::Debt(Debt::Issued { made, .. }) => Some(&made.number),
+            Kind::Reversal { paper: Some(Paper::Issued { number, .. }), .. } => Some(number),
+            _ => None,
         }
     }
 
@@ -1180,8 +1242,8 @@ impl Books {
     }
 
     /// The day invoice `id` is for: its period's first, if it has one, else
-    /// its date. An invoice under an agreement is under the version in
-    /// force then: November's, sent in December, under November's terms.
+    /// its date. Under an agreement it was issued under the version in force
+    /// then: November's, sent in December, under November's terms.
     pub fn invoice_day(&self, id: EntryId) -> Option<Date> {
         match &self.entry(id)?.kind {
             Kind::Debt(Debt::Issued { content, .. }) => Some(content.period.map_or(self.entries[id - 1].date, |p| p.from)),
@@ -1239,80 +1301,9 @@ impl Books {
         self.commodities.get(c).copied().unwrap_or(0)
     }
 
-    /// An entry's postings: its own, or those its kind gives.
+    /// An entry's postings.
     pub fn postings(&self, id: EntryId) -> Vec<Posting> {
-        let Some(e) = self.entry(id) else { return vec![] };
-        match &e.kind {
-            Kind::Debt(Debt::Issued { content, .. }) => self.invoice_postings(content),
-            k => k.postings().to_vec(),
-        }
-    }
-
-    /// Net, VAT and total, each line and the VAT rounded to the commodity's
-    /// places.
-    pub fn totals(&self, c: &Content) -> (Decimal, Decimal, Decimal) {
-        self.checked_totals(c).unwrap_or_default()
-    }
-
-    /// None where a sum or product does not fit, which I-K3 refuses.
-    pub fn checked_totals(&self, c: &Content) -> Option<(Decimal, Decimal, Decimal)> {
-        let p = self.places(&c.commodity);
-        let mut net = Decimal::ZERO;
-        for l in &c.lines {
-            net = net.checked_add(round(l.quantity.checked_mul(l.unit_price)?, p))?;
-        }
-        let vat = match c.vat {
-            InvoiceVat::Charged { rate, .. } => round(net.checked_mul(rate)? / Decimal::ONE_HUNDRED, p),
-            _ => Decimal::ZERO,
-        };
-        Some((net, vat, net.checked_add(vat)?))
-    }
-
-    /// Net and VAT in the company's currency: at the home price, each
-    /// rounded to its places, in another commodity; as they are, in its own.
-    pub fn home_totals(&self, c: &Content) -> (Decimal, Decimal) {
-        self.checked_home_totals(c).unwrap_or_default()
-    }
-
-    /// None where a product does not fit, which I-K3 refuses.
-    pub fn checked_home_totals(&self, c: &Content) -> Option<(Decimal, Decimal)> {
-        let (net, vat, _) = self.checked_totals(c)?;
-        match &c.home {
-            Some(h) => {
-                let p = self.places(&h.price.commodity);
-                let (n, v) = (round(net.checked_mul(h.price.quantity)?, p), round(vat.checked_mul(h.price.quantity)?, p));
-                n.checked_add(v)?;
-                Some((n, v))
-            }
-            None => Some((net, vat)),
-        }
-    }
-
-    /// The receivable debited with the total; income credited with the net
-    /// and output VAT with the VAT, or income with the total where the VAT
-    /// is not booked apart. In another commodity, the receivable is in it at
-    /// its cost in the company's currency, and income and VAT are in that.
-    fn invoice_postings(&self, c: &Content) -> Vec<Posting> {
-        let (_, _, total) = self.totals(c);
-        let (net, vat) = self.home_totals(c);
-        let home = c.home.as_ref().map_or(&c.commodity, |h| &h.price.commodity);
-        let p = |a: &str, q| Posting::new(a, q, home);
-        let mut receivable = Posting::new(&c.accounts.receivable, total, &c.commodity);
-        // Nought, it is no cost: I-I1 refuses the invoice for it.
-        if c.home.is_some() && !(net + vat).is_zero() {
-            receivable.cost = Some(Amount { quantity: net + vat, commodity: home.clone() });
-        }
-        let mut v = vec![receivable];
-        match &c.accounts.output {
-            Some(out) => {
-                v.push(p(&c.accounts.income, -net));
-                if !vat.is_zero() {
-                    v.push(p(out, -vat));
-                }
-            }
-            None => v.push(p(&c.accounts.income, -(net + vat))),
-        }
-        v
+        self.entry(id).map(|e| e.kind.postings().to_vec()).unwrap_or_default()
     }
 
     /// The number in its year that entry `id`, an external invoice or its
@@ -1324,45 +1315,25 @@ impl Books {
         claimed(e.kind.printed()?, e.date.year())
     }
 
-    /// The numbers of `year` taken before entry `upto` (one past the last
-    /// for all): claimed by an external invoice or credit note, or given to
-    /// an invoice or credit note abo issued.
-    fn taken(&self, year: i16, upto: EntryId) -> BTreeSet<usize> {
-        let mut taken = BTreeSet::new();
-        for id in 1..upto.min(self.entries.len() + 1) {
-            let e = &self.entries[id - 1];
-            if e.date.year() != year {
-                continue;
-            }
-            if let Some((_, n)) = self.claims(id) {
-                taken.insert(n);
-            } else if e.kind.numbered() {
-                let n = (1..).find(|n| !taken.contains(n)).unwrap_or_default();
-                taken.insert(n);
-            }
-        }
-        taken
-    }
-
-    /// An invoice's or credit note's number, abo's: its year, and the lowest
-    /// number above nought no earlier entry took (§2.7). ponytail: a scan
-    /// per call; index them if books grow large.
+    /// An invoice's or credit note's number, abo's: its year, and its place
+    /// in it, as it was given (§2.7).
     pub fn number(&self, id: EntryId) -> Option<(i16, usize)> {
-        let e = self.entry(id).filter(|e| e.kind.numbered())?;
-        let y = e.date.year();
-        let taken = self.taken(y, id);
-        Some((y, (1..).find(|n| !taken.contains(n)).unwrap_or_default()))
+        let (y, n) = self.entry(id)?.kind.given()?.split_once('-')?;
+        Some((y.parse().ok()?, n.parse().ok()?))
     }
 
     /// The number an invoice or credit note goes by: abo's, or the one an
     /// external invoice or its credit note prints.
     pub fn number_text(&self, id: EntryId) -> Option<String> {
-        self.number(id).map(|(y, n)| format!("{y:04}-{n:04}")).or_else(|| self.entry(id)?.kind.printed().map(String::from))
+        let k = &self.entry(id)?.kind;
+        k.given().or_else(|| k.printed()).map(String::from)
     }
 
-    /// The number the next invoice or credit note of `year` takes.
+    /// The number the next invoice or credit note of `year` takes: the
+    /// lowest above nought that no entry of the year claims or has (§2.7).
+    /// What one has that is issued, its entry keeps.
     pub fn next_number(&self, year: i16) -> String {
-        let taken = self.taken(year, usize::MAX);
+        let taken: BTreeSet<usize> = (1..=self.entries.len()).filter(|&id| self.entries[id - 1].date.year() == year).filter_map(|id| self.claims(id).or_else(|| self.number(id))).map(|(_, n)| n).collect();
         format!("{year:04}-{:04}", (1..).find(|n| !taken.contains(n)).unwrap_or_default())
     }
 
@@ -1708,9 +1679,9 @@ impl Books {
                 }),
                 _ => None,
             },
-            Kind::Debt(Debt::Issued { content, .. }) => Some(Owed {
+            Kind::Debt(Debt::Issued { content, made, .. }) => Some(Owed {
                 account: content.accounts.receivable.clone(),
-                owed: Amount { quantity: self.totals(content).2, commodity: content.commodity.clone() },
+                owed: Amount { quantity: made.total, commodity: content.commodity.clone() },
                 sign: Decimal::ONE,
             }),
             // Its one debit: what the customer owes (I-I5).

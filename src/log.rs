@@ -1,15 +1,15 @@
 //! The log, `abo.log` (MODEL.md §5.4): a line for each change abo makes,
-//! appended by its commit, each holding the hash of the line above. What
-//! the state is the replay of.
+//! appended by its commit, each holding the hash of the line above, and the
+//! result of its change: what the state is put together from.
 
-use crate::model::{self, Books, Violation};
+use crate::model::{self, object, Books, Violation};
+use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
 /// Where the log is, from the books' root.
 pub const PATH: &str = "abo.log";
 
-/// A line of the log: eight fields, separated by tabs; seven, without the
-/// id, where it was written before changes had ids.
+/// A line of the log: ten fields, separated by tabs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// The commit's author date, `2026-11-04T09:12:05+01:00`.
@@ -23,15 +23,29 @@ pub struct Line {
     /// The SHA-256 of the one file the line writes beside the state, else empty.
     pub file: String,
     /// The change's id (MODEL.md §5.6), as `drawn` writes one.
-    pub id: Option<String>,
-    /// The command, as `command::shell` writes it.
+    pub id: String,
+    /// The command, as `command::shell` writes it: what was asked. No state
+    /// is read from it.
     pub command: String,
+    /// What the change did, as its commit's subject says it.
+    pub what: String,
+    /// What it came to: the difference it made to the books, as JSON
+    /// (`object::diff`).
+    pub result: String,
 }
 
-/// Whether the command of these words is an undo: of the change above it, by
-/// its name, or, in a line from before ids, by none.
+/// What a change adds to the log besides who made it, and when.
+pub struct Did<'a> {
+    pub argv: &'a [String],
+    /// The SHA-256 of the one file it writes beside the state, if one.
+    pub file: Option<&'a str>,
+    pub what: &'a str,
+    pub result: &'a Value,
+}
+
+/// Whether the command of these words is an undo.
 pub fn undoes(argv: &[String]) -> bool {
-    argv.len() <= 2 && argv.first().is_some_and(|a| a == "undo")
+    argv.first().is_some_and(|a| a == "undo")
 }
 
 /// An id for a change, drawn at random: 128 bits, as 32 hex digits.
@@ -49,29 +63,19 @@ pub fn is_id(id: &str) -> bool {
 impl Line {
     /// The line as the log holds it, without its newline.
     pub fn text(&self) -> String {
-        [&self.date, &self.name, &self.email, &self.user, &self.before, &self.file].into_iter().chain(&self.id).chain([&self.command]).map(String::as_str).collect::<Vec<_>>().join("\t")
+        [&self.date, &self.name, &self.email, &self.user, &self.before, &self.file, &self.id, &self.command, &self.what, &self.result].map(String::as_str).join("\t")
     }
 
     /// A line of the log, read back: None for one that is not its fields.
     pub fn read(text: &str) -> Option<Line> {
         let f: Vec<&str> = text.split('\t').collect();
-        let (date, name, email, user, before, file, id, command) = match f[..] {
-            [date, name, email, user, before, file, id, command] if is_id(id) => (date, name, email, user, before, file, Some(id.to_string()), command),
-            [date, name, email, user, before, file, command] => (date, name, email, user, before, file, None, command),
-            _ => return None,
-        };
-        Some(Line { date: date.into(), name: name.into(), email: email.into(), user: user.into(), before: before.into(), file: file.into(), id, command: command.into() })
+        let [date, name, email, user, before, file, id, command, what, result] = f[..] else { return None };
+        is_id(id).then(|| Line { date: date.into(), name: name.into(), email: email.into(), user: user.into(), before: before.into(), file: file.into(), id: id.into(), command: command.into(), what: what.into(), result: result.into() })
     }
 
     /// The command's words, `abo` left off.
     pub fn argv(&self) -> Option<Vec<String>> {
         crate::command::unshell(&self.command)
-    }
-
-    /// What an undo of it names it by: its id; a line from before ids, its
-    /// hash, as the line below it holds.
-    pub fn name(&self) -> String {
-        self.id.clone().unwrap_or_else(|| hash(&self.text()))
     }
 
     /// Who wrote it and when, as a comment it adds is signed.
@@ -116,14 +120,14 @@ pub fn read(text: &str) -> (Vec<Line>, Option<String>) {
     let mut ids = std::collections::BTreeSet::new();
     for (i, raw) in text.lines().enumerate() {
         let Some(l) = Line::read(raw) else {
-            return (out, Some(format!("{PATH}:{}: not a line of the log: eight fields, separated by tabs, or seven, as before changes had ids", i + 1)));
+            return (out, Some(format!("{PATH}:{}: not a line of the log: ten fields, separated by tabs", i + 1)));
         };
         let want = above.map_or_else(|| "-".to_string(), hash);
         if l.before != want {
             return (out, Some(format!("{PATH}:{}: does not follow the line above it: it holds {}, where that line's hash is {want}", i + 1, l.before)));
         }
-        if let Some(id) = l.id.clone().filter(|id| !ids.insert(id.clone())) {
-            return (out, Some(format!("{PATH}:{}: the change {id} is in the log already: a change is made once", i + 1)));
+        if !ids.insert(l.id.clone()) {
+            return (out, Some(format!("{PATH}:{}: the change {} is in the log already: a change is made once", i + 1, l.id)));
         }
         above = Some(raw);
         out.push(l);
@@ -132,8 +136,8 @@ pub fn read(text: &str) -> (Vec<Line>, Option<String>) {
 }
 
 /// The log `text` with a line appended: the change `id`, made by `stamp`, through
-/// the gateway's `user` where there is one, writing the file `file`.
-pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, file: Option<&str>, id: &str, argv: &[String]) -> Result<String, String> {
+/// the gateway's `user` where there is one, which did `did`.
+pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, id: &str, did: &Did) -> Result<String, String> {
     let user = user.unwrap_or_default();
     // No field can hold a tab or a newline: the line would not read back.
     if let Some(bad) = [&stamp.name, &stamp.email, user].into_iter().find(|v| v.contains(['\t', '\n', '\r'])) {
@@ -146,9 +150,12 @@ pub fn appended(text: &str, stamp: &crate::repo::Stamp, user: Option<&str>, file
         email: stamp.email.clone(),
         user: user.to_string(),
         before,
-        file: file.unwrap_or_default().to_string(),
-        id: Some(id.to_string()),
-        command: crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+        file: did.file.unwrap_or_default().to_string(),
+        id: id.to_string(),
+        command: crate::command::shell(&did.argv.iter().map(String::as_str).collect::<Vec<_>>()),
+        // One field, whatever a name in it holds.
+        what: did.what.split(['\t', '\n', '\r']).collect::<Vec<_>>().join(" "),
+        result: did.result.to_string(),
     };
     let mut out = text.to_string();
     if !out.is_empty() && !out.ends_with('\n') {
@@ -172,12 +179,12 @@ pub fn file_of(ops: &[&model::Op]) -> Option<String> {
     })
 }
 
-/// The books the log `text` makes: each line applied in turn to empty
-/// books, unchecked, as each was checked when it was made (MODEL.md §5.4),
-/// and the invariants checked once, on the state it ends with: what that
-/// says is beside the books. An opening is read by `opening`, from its hash.
+/// The books the log `text` makes: each line's result put onto the books
+/// before it, the first onto none (MODEL.md §5.4). No command is read, and no
+/// amount worked out. What breaks an invariant in the state it ends with is
+/// beside the books.
 pub fn replay(text: &str) -> Result<(Books, Vec<Violation>), String> {
-    let r = Replayed::of(text, &|_| None)?;
+    let r = Replayed::of(text)?;
     if let Some(e) = r.stopped {
         return Err(e);
     }
@@ -185,110 +192,82 @@ pub fn replay(text: &str) -> Result<(Books, Vec<Violation>), String> {
     Ok((r.books, v))
 }
 
-/// The opening `abo upgrade` wrote, by its hash: its bytes, where abo has
-/// them (MODEL.md §9).
-pub type Opening<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
-
 /// What replaying a log gives: the state, the one before its last line,
 /// what each line did, and where it stopped, if it did.
 #[derive(Clone, Debug)]
 pub struct Replayed {
     pub books: Books,
-    /// The state before the last line read: what `abo undo` goes back to.
-    pub before: Option<Books>,
-    /// What each line read did, as `command::subject` says it.
+    /// The state as the object the results are put onto.
+    pub now: Value,
+    /// That of the state before the last line read: what `abo undo` goes
+    /// back to. None at the first line.
+    pub before: Option<Value>,
+    /// What each line read did.
     pub whats: Vec<String>,
     /// The lines read.
     pub read: usize,
-    /// The first line that does not read, or that abo cannot apply, said
-    /// at its number: the state is the replay of the lines above it.
+    /// The first line whose result this abo cannot read, said at its number:
+    /// the state is that of the lines above it.
     pub stopped: Option<String>,
 }
 
 impl Replayed {
     /// The log `text` replayed from its first line.
-    pub fn of(text: &str, opening: Opening) -> Result<Replayed, String> {
+    pub fn of(text: &str) -> Result<Replayed, String> {
         let (lines, stopped) = read(text);
-        let Some(first) = lines.first() else {
+        if lines.is_empty() {
             return Err(stopped.unwrap_or_else(|| format!("{PATH} is empty: its first line opens the books")));
-        };
-        let argv = first.argv().ok_or_else(|| format!("{PATH}:1: not a command"))?;
-        let books = opened(&argv, &first.file, opening).map_err(|e| format!("{PATH}:1: {e}"))?;
-        let what = match argv.iter().any(|a| a.starts_with("--from=")) {
-            true => "Open the books from what an abo before the log kept".to_string(),
-            false => format!("Open the books for {}", books.config.company.name),
-        };
-        let mut r = Replayed { books, before: None, whats: vec![what], read: 1, stopped: None };
-        r.on(&lines, 1);
+        }
+        let mut r = Replayed::on(&lines, json!({}), 0, None, vec![])?;
         if r.stopped.is_none() {
             r.stopped = stopped;
         }
         Ok(r)
     }
 
-    /// The log's `lines` from its line `from` (from 0) on applied in turn, up
-    /// to the first that cannot be.
-    pub fn on(&mut self, lines: &[Line], from: usize) {
-        for (i, l) in lines.iter().enumerate().skip(from) {
-            let at = |e: String| format!("{PATH}:{}: {e}", i + 1);
-            // The state before this line is kept where the next line takes
-            // it back, and for the last: what an undo of it goes back to.
-            let keep = lines.get(i + 1).is_none_or(|n| n.argv().is_some_and(|a| undoes(&a)));
-            match self.step(l, &lines[i - 1], keep) {
-                Ok(()) => self.read = i + 1,
+    /// The log's `lines` from its line `from` (from 0) on put onto `now`, the
+    /// state of those above, whose last was put onto `before`, and which did
+    /// `whats`.
+    pub fn on(lines: &[Line], mut now: Value, from: usize, mut before: Option<Value>, mut whats: Vec<String>) -> Result<Replayed, String> {
+        let results: Option<Vec<Value>> = lines.iter().skip(from).map(|l| serde_json::from_str(&l.result).ok().filter(Value::is_object)).collect();
+        let mut amiss = None;
+        for (i, (l, d)) in lines.iter().skip(from).zip(results.iter().flatten()).enumerate() {
+            if from + i + 1 == lines.len() && from + i > 0 {
+                before = Some(now.clone());
+            }
+            object::patch(&mut now, d);
+            whats.push(l.what.clone());
+        }
+        if results.is_some() {
+            match object::books(&now) {
+                Ok(books) => return Ok(Replayed { books, now, before, whats, read: lines.len(), stopped: None }),
+                Err(e) => amiss = Some(e),
+            }
+        }
+        // Read line by line, up to the first that gives no books this abo
+        // can read.
+        let (mut now, mut last) = (json!({}), None);
+        for (i, l) in lines.iter().enumerate() {
+            let was = now.clone();
+            let books = match serde_json::from_str::<Value>(&l.result).ok().filter(Value::is_object) {
+                Some(d) => {
+                    object::patch(&mut now, &d);
+                    object::books(&now)
+                }
+                None => Err("its result is no object of JSON".into()),
+            };
+            match books {
+                Ok(books) => last = Some(Replayed { books, now: now.clone(), before: (i > 0).then_some(was), whats: lines[..=i].iter().map(|l| l.what.clone()).collect(), read: i + 1, stopped: None }),
                 Err(e) => {
-                    self.stopped = Some(at(e));
-                    return;
+                    let e = format!("{PATH}:{}: its result is not one this abo reads, a newer abo may have written it: {e}", i + 1);
+                    return match last {
+                        Some(r) => Ok(Replayed { stopped: Some(e), ..r }),
+                        None => Err(e),
+                    };
                 }
             }
         }
-    }
-
-    /// Line `l`, below `above`, applied: its operations, or, an undo,
-    /// `undo(after, before)`.
-    fn step(&mut self, l: &Line, above: &Line, keep: bool) -> Result<(), String> {
-        let argv = l.argv().ok_or("not a command")?;
-        if undoes(&argv) {
-            if argv.get(1).is_some_and(|n| *n != above.name()) {
-                return Err("an undo of a change that is not the one above it".into());
-            }
-            let back = self.before.take().ok_or("an undo with no change above it to take back")?;
-            let n = model::undo(&self.books, &back)?;
-            // Undo of this undo: the state it took back.
-            let was = std::mem::replace(&mut self.books, n);
-            self.before = keep.then_some(was);
-            let last = self.whats.last().cloned().unwrap_or_default();
-            self.whats.push(undone(&last));
-            return Ok(());
-        }
-        let ops = crate::command::ops(&argv, &self.books, (!l.file.is_empty()).then_some(l.file.as_str()))?;
-        let was = keep.then(|| self.books.clone());
-        let writer = l.writer();
-        let mut whats = vec![];
-        for op in &ops {
-            let had: std::collections::BTreeSet<usize> = self.books.comments.keys().copied().collect();
-            // What it did, of the books before it where it takes something
-            // out; else of those after, as invoice numbers are.
-            let gone = matches!(op, model::Op::Unfile { .. } | model::Op::Uncomment { .. } | model::Op::Unrecord { .. });
-            if gone {
-                whats.push(crate::command::subject(op, &self.books, &self.books));
-            }
-            model::apply_in_place(&mut self.books, op)?;
-            if !gone {
-                whats.push(crate::command::subject(op, &self.books, &self.books));
-            }
-            // A comment is signed by its line (MODEL.md §2.10).
-            for (_, c) in self.books.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !had.contains(id)) {
-                c.by = writer.clone();
-            }
-        }
-        self.before = was;
-        self.whats.push(match whats.is_empty() {
-            // Outside the state: a corporate command, said as its words.
-            true => corporate_what(&argv),
-            false => joined(&whats),
-        });
-        Ok(())
+        Err(amiss.unwrap_or_default())
     }
 }
 
@@ -309,25 +288,6 @@ pub fn joined(whats: &[String]) -> String {
     whats.iter().enumerate().map(|(i, w)| if i == 0 { w.clone() } else { lower(w) }).collect::<Vec<_>>().join("; ")
 }
 
-/// What a corporate command did, as `corporate` says it.
-fn corporate_what(argv: &[String]) -> String {
-    crate::corporate::subject(argv)
-}
-
-/// The books the first line, `abo init` with the words `argv`, opens: its
-/// configuration, or, `--from`, the opening whose hash is `file`.
-pub fn opened(argv: &[String], file: &str, opening: Opening) -> Result<Books, String> {
-    match argv.first().map(String::as_str) {
-        Some("init") if argv.iter().any(|a| a.starts_with("--from=")) => {
-            let bytes = opening(file).ok_or_else(|| "its opening is in none of the books' files and commits: put opening.json back by hand".to_string())?;
-            let files: model::Files = serde_json::from_slice(&bytes).map_err(|e| format!("its opening is not an object of each file's path and its text: {e}"))?;
-            model::parse(&files).map_err(|e| format!("its opening cannot be read: {}", e.join("; ")))
-        }
-        Some("init") => Ok(crate::store::opening(crate::cli::init_config(argv)?)),
-        _ => Err("the first line is no `abo init`".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,8 +295,12 @@ mod tests {
     #[test]
     fn a_line_reads_back_and_holds_the_hash_of_the_one_above() {
         let stamp = crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_762_243_925, tz: "+0100".into() };
-        let one = appended("", &stamp, None, None, &drawn().unwrap(), &["init".into(), "Test".into()]).unwrap();
-        let two = appended(&one, &stamp, Some("ann"), Some("ab"), &drawn().unwrap(), &["post".into(), "--desc=a b".into()]).unwrap();
+        let add = |text: &str, stamp: &crate::repo::Stamp, user, file, id: &str, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            appended(text, stamp, user, id, &Did { argv: &argv, file, what: "Do\tit", result: &json!({ "a": "b\tc\n" }) })
+        };
+        let one = add("", &stamp, None, None, &drawn().unwrap(), &["init", "Test"]).unwrap();
+        let two = add(&one, &stamp, Some("ann"), Some("ab"), &drawn().unwrap(), &["post", "--desc=a b"]).unwrap();
         let l = lines(&two).unwrap();
         assert_eq!(l[0].before, "-");
         assert_eq!(l[0].date, "2025-11-04T09:12:05+01:00");
@@ -349,28 +313,32 @@ mod tests {
         let swapped: String = two.lines().rev().map(|l| format!("{l}\n")).collect();
         assert!(lines(&swapped).is_err());
         assert!(lines(&two.replacen("Test", "Tesd", 1)).is_err());
-        // An id is in the log once; a line from before ids has none.
-        let id = l[1].id.clone().unwrap();
-        let twice = appended(&two, &stamp, None, None, &id, &["undo".into()]).unwrap();
+        assert_eq!((l[1].what.as_str(), l[1].result.as_str()), ("Do it", r#"{"a":"b\tc\n"}"#));
+        // An id is in the log once.
+        let id = l[1].id.clone();
+        let twice = add(&two, &stamp, None, None, &id, &["undo"]).unwrap();
         let (read_, stopped) = read(&twice);
         assert!(read_.len() == 2 && stopped.is_some_and(|e| e.contains("in the log already")));
-        let old = Line { id: None, ..l[0].clone() }.text();
-        assert_eq!((old.split('\t').count(), Line::read(&old).unwrap().id), (7, None));
         assert!(Line::read(&l[1].text().replace(&id, "1234")).is_none());
         let tabbed = crate::repo::Stamp { name: "A\tB".into(), ..stamp };
-        assert!(appended("", &tabbed, None, None, &drawn().unwrap(), &["undo".into()]).is_err());
+        assert!(add("", &tabbed, None, None, &drawn().unwrap(), &["undo"]).is_err());
     }
 
-    /// Replay's cost, on a log of `ABO_REPLAY_LINES` lines (5 000 unless
-    /// given): bills, their payments, entries, invoices and comments, a day
-    /// apart. `cargo test --release -- --ignored --nocapture replay_time`.
+    /// Replay's cost, and a line's length, on a log of `ABO_REPLAY_LINES`
+    /// lines (5 000 unless given): bills, their payments, entries, invoices
+    /// and comments. `cargo test --release -- --ignored --nocapture replay_time`.
     #[test]
     #[ignore]
     fn replay_time() {
         let n: usize = std::env::var("ABO_REPLAY_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
         let stamp = crate::repo::Stamp { name: "A B".into(), email: "a@b.c".into(), time: 1_735_689_600, tz: "+0100".into() };
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let mut log = appended("", &stamp, None, None, &drawn().unwrap(), &w(&["init", "Test", "LLC", "--currency", "EUR", "--vat", "none"])).unwrap();
+        let init = w(&["init", "Test", "LLC", "--currency", "EUR", "--vat", "none"]);
+        let mut books = crate::store::opening(crate::cli::init_config(&init).unwrap());
+        books.commodities.insert("EUR".into(), 2);
+        let mut now = object::obj(&books);
+        let mut log = appended("", &stamp, None, &drawn().unwrap(), &Did { argv: &init, file: None, what: "", result: &now }).unwrap();
+        let mut commands = 0;
         let start: model::Date = "2020-01-01".parse().unwrap();
         let (mut entries, mut bills, mut last_bill) = (0usize, vec![], None);
         for i in 1..n {
@@ -397,12 +365,21 @@ mod tests {
                     (w(&["post", &date, &format!("--desc=Coffee {i}"), "--", "Expenses:General  3.20 EUR", "Assets:Cash  -3.20 EUR"]), None)
                 }
             };
-            log = appended(&log, &stamp, None, file.as_deref(), &drawn().unwrap(), &argv).unwrap();
+            for op in crate::command::ops(&argv, &books, file.as_deref()).unwrap() {
+                model::apply_in_place(&mut books, &op).unwrap();
+            }
+            let is = object::obj(&books);
+            let line = appended("", &stamp, None, &drawn().unwrap(), &Did { argv: &argv, file: file.as_deref(), what: "", result: &object::diff(&now, &is) }).unwrap();
+            let mut line = Line::read(line.trim_end()).unwrap();
+            line.before = hash(log.lines().last().unwrap());
+            commands += line.command.len();
+            log += &(line.text() + "\n");
+            now = is;
         }
         let t = std::time::Instant::now();
         let (m, v) = replay(&log).unwrap();
         let took = t.elapsed();
         assert!(v.is_empty(), "{v:?}");
-        println!("replayed {n} lines, {} entries, {} comments, in {took:?}", m.entries.len(), m.comments.len());
+        println!("replayed {n} lines, {} entries, {} comments, in {took:?}; {} bytes of log, {commands} of them commands", m.entries.len(), m.comments.len(), log.len());
     }
 }
