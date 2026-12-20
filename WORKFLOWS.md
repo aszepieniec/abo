@@ -792,6 +792,7 @@ wrong and stuck findings, each verified before it is counted):
 | 26, 61873a8 | 7, and 2 doubtful | not counted | not counted | not counted |
 | 27, a14d60c | 9, and 3 doubtful | not counted | not counted | not counted |
 | 28, fceaf52 | 15, and 3 doubtful | not counted | not counted | not counted |
+| 29, bfb24f6 | 10, and 4 doubtful | not counted | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -933,6 +934,64 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 29, on abo's commands and abo-web (bfb24f6): found 2026-12-20
+
+abo-web at d3e3054. Each finding counted was made again from fresh books.
+8 wrong, 2 stuck, 4 doubtful. Not mended: put to the user.
+
+**What became of a change, or how the books stand, said without knowing it:**
+1. Wrong: the home takes a push and the line then drops: abo says "the change
+   is not made ... run the command again", and given again it is booked twice;
+   an invoice is issued twice. A push that failed is read as refused by the
+   words git's error lacks (`home::push`, `hook`), where 5.6 has it wait.
+2. Wrong: the same, where the remote has a push address of its own and the
+   home cannot be read after (`home::send`, `elsewhere`).
+3. Wrong: Ctrl-C as git moves abo's last commit and the branch: abo says
+   "Committed" with the branch left behind. One of the two is read as proof of
+   both (`files.rs`). Twice in 1,500 random Ctrl-C's; the next change or `abo
+   restore` mends it.
+4. Wrong (G-O19): Ctrl-C just after a change is made ends abo without a word;
+   given again, it is booked twice. 23 in 1,500 (`store.rs`, the signals let
+   through before the answer is printed). The tester had it doubtful.
+5. Wrong: a form sent while the home is not reached is answered that the books
+   do not hold together. The one fact is in `apart` and in `problems`, and
+   `make_change` clears the first alone.
+6. Doubtful: `abo check` offers to give up a waiting change, "and it is not
+   made"; a push delivered late makes it.
+7. Doubtful: `abo restore` says there is nothing to write where a git it asked
+   failed (`files.rs`).
+
+**A way out offered that does not do, or does not say, what it is:**
+8. Wrong: a bill booked already, typed again with a slip in an account, is
+   offered with the slip mended and `--again`: that it is booked already is
+   not said. `offer::offers` drops what refused the steps on its way. So too
+   with a statement (N7) and an account moved (N15).
+9. Stuck: a document filed, and not booked as its period is closed: Book it,
+   Delete and Upload are offered on the page, and N2 refuses each.
+10. Stuck: the PDF of an external invoice reverted is offered as a bill to
+    book. abo-web has a `waiting` of its own, beside `views::waiting`.
+11. Doubtful: a bill's expense account moved, what is forgiven of it is written
+    off against neither name: N15 refuses the old and N4 the new. Income does.
+
+**What a posting is worth:**
+12. Wrong: an entry with two postings of opposite sign to one holding, which
+    holds less than goes out, is refused by I-E5, for a reason that is not so.
+    `Holdings::settle` takes lots out for every posting before it puts any in.
+13. Wrong: the same where it holds enough: the entry is taken, and its exchange
+    gain is not booked. What was given up is kept by commodity, not by holding,
+    where 2.3 says "another holding".
+14. Doubtful: an invoice in a commodity priced through another is booked at a
+    price rounded to 8 places, and a report uses the whole product: 0.05 in
+    50,189.65 apart.
+
+MODEL 5.6 says a flag left blank means none; for an invoice's terms, VAT rate
+and tax number the code takes the books' default: text and code differ, not
+counted.
+
+**Held:** some 7,900 figures of reports and pages against hledger; about 12,000
+faulted runs, no change half made; 197 ids and 51 invoice numbers of five random
+runs over a failing line, all distinct; 657 commands offered, none refused.
 
 ## Swarm round 28, on abo's commands and abo-web (fceaf52): found 2026-12-19
 
