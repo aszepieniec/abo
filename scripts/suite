@@ -6,9 +6,13 @@
 # cores the rest of the machine kept busy meanwhile is written with it, and a
 # figure is to be compared only with one taken as quiet, under 1.
 set -euo pipefail
+abo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$(git rev-parse --show-toplevel)"
 out=$(mktemp); trap 'rm -f "$out"' EXIT
 cargo test --release -j "${JOBS:-4}" --no-run
+# The abo the tests run, which they would build themselves, in the time, if
+# it were older than its source (`cli_tests::exe`).
+cargo build --release -j "${JOBS:-4}" --bin abo --manifest-path "$abo/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}"
 # Time all cores were at work, in hundredths of a second.
 busy() { awk '/^cpu / { print $2 + $3 + $4 + $6 + $7 + $8 }' /proc/stat; }
 start=$(date +%s) was=$(busy)
