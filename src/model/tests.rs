@@ -711,6 +711,8 @@ fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #
     }
     m.config.company.cost_method = if average { CostMethod::Average } else { CostMethod::Fifo };
     m.accounts.extend(["Expenses:Other".to_string(), "Assets:Dollars".to_string()]);
+    // In use, whatever the plan moved: a reversal posts where one moved went.
+    m.moved.retain(|a, _| a != "Expenses:Other" && a != "Assets:Dollars");
     m.commodities.insert("USD".into(), 2);
     let usd = |a: &str, q: i64| Posting::new(a, Decimal::new(q, 2), "USD");
     let bought = |q: i64, eur: i64| vec![Posting { cost: Some(Amount { quantity: Decimal::new(eur, 2), commodity: "EUR".into() }), ..usd("Assets:Dollars", q) }, Posting::new("Equity:Opening", Decimal::new(-eur, 2), "EUR")];
