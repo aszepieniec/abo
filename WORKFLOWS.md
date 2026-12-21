@@ -847,6 +847,7 @@ wrong and stuck findings, each verified before it is counted):
 | 33, bccb133 | 16, and 9 doubtful | 3 of the 16 | not counted | not counted |
 | 34, ebfa6d0 | 11, and 8 doubtful | 8 of the 11 | not counted | not counted |
 | 35, 943c3dc | 1, and 4 doubtful | 1 of the 1 | not counted | not counted |
+| 36, 2d78566 | 3, and 6 doubtful | 1 of the 3 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -988,6 +989,34 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 36, on abo's commands and abo-web (2d78566): found and mended 2026-12-22
+
+abo-web at aa869d2. 3 wrong and 6 doubtful; each mended with a test in
+`tests/regressions.rs` of either repository.
+
+1. Wrong: a bill booked again with the document of one reverted kept it when
+   the first stood again; a document keeps the bills it was of, and goes back
+   to the one that stands again.
+2. Wrong: a revert that nothing cures was refused for all later entries tried
+   with it, naming a payment of another; it is refused for itself.
+3. Wrong, of round 35's mend 5: abo-web asked the home its branch, but read
+   the books' branch off the note git made at clone; the note is set from the
+   home's answer at each request.
+4. Doubtful: `--with` kept the day asked, and said that what went with it
+   rested on it; the day is the latest of them all, and it goes with it.
+5. Doubtful: a terminated agreement's last day was said to be the day given,
+   where its own end came earlier.
+6. Doubtful: a bill paid before its day was refused with I-P2 beside I-E3;
+   I-P2 needs I-E3.
+7. Doubtful: `--commodity`, `--from` and `--account` given blank were taken
+   as named.
+8. Doubtful, of abo-web: a bill form's VAT where none is reclaimed was taken
+   off the total and dropped; it is refused.
+9. Doubtful, of abo-web: a bill paid when it came, of lines, came back to be
+   booked again unpaid, or refused; its lines say what paid it.
+
+Mended as rough: edits set aside twice in a second no longer share a directory.
 
 ## Swarm round 35, on abo's commands and abo-web (943c3dc): found and mended 2026-12-21
 

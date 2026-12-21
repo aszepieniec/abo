@@ -8082,3 +8082,37 @@ fn round_35_rules_places_and_blanks() {
     assert!(ok(&books, &["invoices"]).contains("0.00100000 BTC"), "{}", ok(&books, &["invoices"]));
     clean(&dir);
 }
+
+/// Round 36: a bill that stood again lacked its document, kept by the bill
+/// booked with it since; a refusal named a payment of another trial; `--with`
+/// kept the day asked, and said what went with it rested on it; a terminated
+/// agreement's last day was the day given; I-P2 beside I-E3; blank flags.
+#[test]
+fn round_36_documents_reverts_and_flags() {
+    let dir = books("r36", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "sup", "--name", "Sup"]);
+    let path = file(&dir, "Sup", "2026-01-10");
+    ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "A", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["revert", "1", "--date", "2026-02-01"]);
+    ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "B", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["revert", "2", "--date", "2026-03-01"]);
+    assert!(!ok(&dir, &["bills"]).contains("Filed, not booked"));
+    refused(&dir, &["bill", "--document", &path, "--desc", "C", "Expenses:General 100", "Liabilities:Payable"], "the document of bill");
+    // Of an invoice written elsewhere, paid twice and reverted: the payment named.
+    ok(&dir, &["book-invoice", "--number", "E-1", "--date", "2026-04-01", "--desc", "E", "Assets:Receivable 500", "Income:Sales -500"]);
+    ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-02"]);
+    ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-03"]);
+    ok(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"]);
+    refused(&dir, &["revert", "9", "--date", "2026-04-11"], "entry 8 would stand again");
+    // Named with it, it goes back on its own day, and is said to go with it.
+    ok(&dir, &["bill", "--date", "2026-05-01", "--desc", "D", "Expenses:General 5", "Liabilities:Payable"]);
+    ok(&dir, &["bill", "--date", "2026-05-20", "--desc", "F", "Expenses:General 5", "Liabilities:Payable"]);
+    let said = ok(&dir, &["revert", "12", "--with", "13", "--date", "2026-05-02"]);
+    assert!(said.contains("dated 2026-05-20:") && !said.contains("rest on it"), "{said}");
+    ok(&dir, &["agreement", "add", "old", "--partner", "sup", "--from", "2026-01-01", "--until", "2026-06-30"]);
+    assert!(ok(&dir, &["agreement", "terminate", "old", "--until", "2027-03-01"]).contains("its last day 2026-06-30"));
+    let o = abo(&dir, &["bill", "--date", "2026-07-05", "--paid-on", "2026-07-01", "--desc", "G", "Expenses:General 5", "Assets:Bank"]);
+    assert!(err(&o).contains("I-E3") && !err(&o).contains("I-P2"), "{}", err(&o));
+    ok(&dir, &["record", "--commodity", "", "--balance", "0", "--date", "2026-01-01"]);
+    ok(&dir, &["unrecord", "--account", ""]);
+}

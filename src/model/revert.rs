@@ -47,7 +47,11 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
     let mut n = 0;
     while tried(&with).is_err() {
         if n == near.len() {
-            let v = tried(&with).err().unwrap_or(why);
+            let v = tried(&with).err().unwrap_or_default();
+            // Nothing cures what refuses it alone: that is said, of it alone.
+            if v.iter().all(|x| why.iter().any(|y| y.code == x.code)) {
+                return Err((vec![of], date, why));
+            }
             return Err((with.iter().rev().copied().collect(), day(&with), v));
         }
         let more = near.len().min((2 * n).max(1));

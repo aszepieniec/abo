@@ -507,7 +507,8 @@ pub fn agreement(b: &Books, id: &str, today: model::Date) -> Option<AgreementVie
         id: id.into(),
         parties: a.parties.clone(),
         status,
-        ended_on: a.ended_on().map(|d| d.to_string()),
+        // Its last day: the earlier of its own end and the one given it.
+        ended_on: a.ended_on().and(a.last_day()).map(|d| d.to_string()),
         ended: a.last_day().is_some_and(|l| l < today),
         subsumed_by,
         last_day: a.last_day().map(|d| d.to_string()),

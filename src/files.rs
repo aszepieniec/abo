@@ -295,7 +295,9 @@ fn write(root: &Path, to: &str, known: &[&str], out: &mut Printed) -> Result<()>
         let mut edited: Vec<&String> = todo.iter().copied().filter(|p| disk.contains_key(p.as_str()) && !as_stood(p)).collect();
         edited.retain(|p| !std::iter::once(to).chain(of.iter().copied()).any(|at| converted(root, at, p)));
         if !edited.is_empty() {
-            let dir = format!(".abo/aside/{}", Stamp::now(root).map(|s| s.time).unwrap_or_default());
+            // A second in which edits were put aside before: one of its own.
+            let at = format!(".abo/aside/{}", Stamp::now(root).map(|s| s.time).unwrap_or_default());
+            let dir = (1..).map(|i| if i == 1 { at.clone() } else { format!("{at}-{i}") }).find(|d| !root.join(d).exists()).unwrap_or(at);
             for p in edited {
                 let at = root.join(&dir).join(p);
                 std::fs::create_dir_all(at.parent().unwrap_or(root))?;

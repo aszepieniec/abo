@@ -28,7 +28,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
                 Some(model::Of::Version(id, n)) => a.push(flag("for", &format!("{id}/{n}"))),
                 None => {}
             }
-            let filed = model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256);
+            let filed = model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone(), was: vec![] }.path(sha256);
             // Where it is filed, from wherever it was read: in the books, beside
             // the command, on any machine.
             a.extend([s("--"), filed]);
@@ -115,7 +115,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             // Where its PDF is filed: the log reads it from the commit.
             if let Some((h, ext)) = document {
                 let of = model::Of::Reversal(m.entries.len() + 1);
-                a.push(flag("document", &model::Document { date: *date, name: model::number_name(number.as_deref().unwrap_or("credit note")), ext: ext.clone(), of: Some(of) }.path(h)));
+                a.push(flag("document", &model::Document { date: *date, name: model::number_name(number.as_deref().unwrap_or("credit note")), ext: ext.clone(), of: Some(of), was: vec![] }.path(h)));
             }
             a.extend([s("--"), entry.to_string()]);
         }
@@ -126,7 +126,7 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             a.extend(more.agreement.iter().map(|x| flag("agreement", x)));
             if let Some((h, ext)) = document {
                 let of = model::Of::External(m.entries.len() + 1);
-                a.push(flag("document", &model::Document { date: *date, name: model::number_name(&more.number), ext: ext.clone(), of: Some(of) }.path(h)));
+                a.push(flag("document", &model::Document { date: *date, name: model::number_name(&more.number), ext: ext.clone(), of: Some(of), was: vec![] }.path(h)));
             }
             a.push(s("--"));
             a.extend(postings.iter().map(posting));
@@ -335,7 +335,7 @@ pub fn agreement(op: &Op, scan: Option<&Op>, replaces: Option<&str>, m: &Books) 
 /// Where `op` files its document, where it files one.
 fn filed_at(op: Option<&Op>) -> Option<String> {
     let Some(Op::File { sha256, date, name, ext, of }) = op else { return None };
-    Some(model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256))
+    Some(model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone(), was: vec![] }.path(sha256))
 }
 
 /// `words` with `flags` more, before the `--` after which none is one.
@@ -350,7 +350,7 @@ pub fn with(mut words: Vec<String>, flags: Vec<String>) -> Vec<String> {
 pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
     match op {
         Op::Post { description, .. } => format!("Book {description}"),
-        Op::File { sha256, date, name, ext, of } => format!("File {}", model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone() }.path(sha256)),
+        Op::File { sha256, date, name, ext, of } => format!("File {}", model::Document { date: *date, name: name.clone(), ext: ext.clone(), of: of.clone(), was: vec![] }.path(sha256)),
         Op::Unfile { sha256 } => format!("Take out {}", m.documents.get(sha256).map_or(sha256.clone(), |d| d.path(sha256))),
         Op::Bill { description, .. } => format!("Book the bill {description}"),
         Op::Invoice { .. } => format!("Invoice {}", n.number_text(n.entries.len()).unwrap_or_default()),
@@ -391,7 +391,7 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
         Op::Amend { id, .. } => format!("Amend the agreement {id}: version {}", n.agreements.get(id).map_or(0, |a| a.versions.len())),
         Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on } } => format!("Subsume the agreement {id} by {by}, its last day {on}"),
         Op::AgreementEnd { id, status } => format!("Terminate the agreement {id}{}", match status {
-            model::AgreementStatus::Terminated { on } => format!(", its last day {on}"),
+            model::AgreementStatus::Terminated { on } => format!(", its last day {}", n.agreements.get(id).and_then(|a| a.last_day()).unwrap_or(*on)),
             _ => String::new(),
         }),
         Op::AgreementRemove { id } => format!("Remove the agreement {id}"),

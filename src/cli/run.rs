@@ -729,12 +729,12 @@ pub(crate) fn answer(was: &model::Books, b: &model::Books, ops: &[Op], what: &st
     } else if let [with @ .., Op::Revert { entry, date, .. }] = ops {
         let id = b.entries.len();
         // The last of them is the one asked for; those before it, the latest
-        // entry first, rest on it.
+        // entry first, go back with it.
         let others: Vec<String> = with.iter().enumerate().filter_map(|(i, op)| match op {
             Op::Revert { entry, .. } => Some(format!("\n  {}, by entry {}", model::name(was, *entry), was.entries.len() + 1 + i)),
             _ => None,
         }).collect();
-        let more = if others.is_empty() { String::new() } else { format!("\nTaken back with it, dated {date}, as they rest on it:{}", others.concat()) };
+        let more = if others.is_empty() { String::new() } else { format!("\nTaken back with it, dated {date}:{}", others.concat()) };
         format!("Reverted {}: entry {id}.{}{more}", model::name(was, *entry), exchanged(b, id))
     } else if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
         let (mut at, mut did) = (was.clone(), vec![]);

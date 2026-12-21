@@ -189,9 +189,9 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
     ("I-R3", "nothing is reversed while an entry names it", &[]),
     ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
-    ("I-P2", "no debt is paid more than it owes", &["I-I1", "I-R3", "I-R1"]),
     ("N2", "a closed period stays as it is", &[]),
     ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
+    ("I-P2", "no debt is paid more than it owes", &["I-I1", "I-R3", "I-R1", "I-E3"]),
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
     ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
     // Of an entry reverted twice, what is held means nothing.

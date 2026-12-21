@@ -513,6 +513,10 @@ pub struct Document {
     pub ext: String,
     /// What it is the document of; none: a bill not booked yet.
     pub of: Option<Of>,
+    /// The bills it was the document of before, reverted, the latest last:
+    /// one that stands again has it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<EntryId>,
 }
 
 /// What an invoice says. What follows from it is in `Made`.

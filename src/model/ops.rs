@@ -279,7 +279,10 @@ fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Re
         Some(d) if d.invoice().is_some() => Err(No::from(format!("{} is the PDF of {}, not {a} {what}'s document", d.path(h), name(m, d.invoice().unwrap_or_default())))),
         // Booked on its day, or later where that day is closed (N2).
         Some(d) if d.date > date => Err(No::from(format!("{} is dated {}; {a} {what} is dated on that day or later", d.path(h), d.date))),
-        Some(d) if d.entry().is_none_or(|of| !standing[of]) => Ok(d.of = Some(Of::Entry(next))),
+        Some(d) if d.entry().is_none_or(|of| !standing[of]) => {
+            d.was.extend(d.entry());
+            Ok(d.of = Some(Of::Entry(next)))
+        }
         Some(d) => Err(No { what: format!("{} is the document of {} already; another {what}'s document is filed first", d.path(h), name(m, d.entry().unwrap_or_default())), of: Subject::Unfiled }),
         None => Err(No { what: "no document is filed under that name or hash".into(), of: Subject::Unfiled }),
     }
@@ -305,7 +308,7 @@ fn filed_with(m: &Books, n: &mut Books, document: Option<(Hash, String)>, date: 
         }
         return Err(format!("this document is filed already, as {}", d.path(&h)));
     }
-    n.documents.insert(h, Document { date, name: number_name(printed), ext, of: Some(of) });
+    n.documents.insert(h, Document { date, name: number_name(printed), ext, of: Some(of), was: vec![] });
     Ok(())
 }
 
@@ -331,7 +334,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // that books it again under its date and number (MODEL.md §2.5).
             let again = |d: &Document| d.invoice().is_some_and(|was| !m.standing()[was]) && of.as_ref().is_some_and(|o| d.of.as_ref().is_some_and(|x| std::mem::discriminant(x) == std::mem::discriminant(o)));
             if let Some(d) = m.documents.get(&sha256).filter(|d| again(d)) {
-                n.documents.insert(sha256, Document { of, date, name, ext: d.ext.clone() });
+                n.documents.insert(sha256, Document { of, date, name, ext: d.ext.clone(), was: vec![] });
             } else if let Some(d) = m.documents.get(&sha256) {
                 let booked = match &d.of {
                     Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
@@ -341,7 +344,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 };
                 return Err(No::from(format!("this document is filed already, as {}{booked}", d.path(&sha256))));
             } else {
-                n.documents.insert(sha256, Document { date, name, ext, of });
+                n.documents.insert(sha256, Document { date, name, ext, of, was: vec![] });
             }
         }
         Op::Unfile { sha256 } => match m.documents.get(&sha256) {
@@ -508,6 +511,16 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let postings = m.postings(id).iter().map(Posting::negated).collect();
             n.entries.push(entry(date, format!("Revert {what}"), Kind::Reversal { of: id, paper: number.map(|t| Paper::Received(t.trim().to_string())), postings }).into());
             filed_with(m, &mut n, document, date, Of::Reversal(next))?;
+            // A bill that stands again has its document again, where the bill
+            // that took it over stands no more.
+            let stands = n.standing();
+            for d in n.documents.values_mut().filter(|d| d.entry().is_some_and(|of| !stands[of])) {
+                if let Some(i) = d.was.iter().rposition(|b| stands[*b]) {
+                    let b = d.was.remove(i);
+                    d.was.extend(d.entry());
+                    d.of = Some(Of::Entry(b));
+                }
+            }
         }
         Op::Record { account, commodity, date, balance, clears } => {
             // Of `Assets:Bank` in CHF: recorded on `Assets:Bank`, of it and of

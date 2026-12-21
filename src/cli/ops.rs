@@ -209,7 +209,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             // In what is paid: the debt's commodity, or the cost's.
             // Not named: the option's account, which the payment books in
             // its commodity's, and says so (`filled`).
-            let from = from.unwrap_or_else(|| {
+            let from = some(from).unwrap_or_else(|| {
                 let owed = m.debt(id).map(|d| d.owed.commodity).unwrap_or_default();
                 let a = m.paid_from_in(cost.as_ref().map_or(&owed, |c| &c.commodity));
                 let base = m.base_of(&a);
@@ -238,6 +238,9 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                 let (Ok((all, day)) | Err((all, day, _))) = model::reverting(m, entry, date, day);
                 ids = all.into_iter().filter(|id| *id != entry).collect();
                 date = day;
+            } else {
+                // Named or found, they go back on one day: the latest of theirs.
+                date = ids.iter().filter_map(|&id| Some(m.entry(id)?.date)).fold(date, std::cmp::max);
             }
             ids.sort_by(|a, b| b.cmp(a));
             ids.dedup();
@@ -252,7 +255,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             one(Op::External { date: on(date.as_deref())?, description, postings, more: model::ExternalMore { number, due: given(due)?, partner: some(partner), agreement: some(agreement) }, document })
         }
         Cmd::Record { account, commodity, date, balance, all, clears } => {
-            let (account, commodity) = statement_account(m, account.unwrap_or_else(|| m.paid_from()), commodity, "record --account")?;
+            let (account, commodity) = statement_account(m, some(account).unwrap_or_else(|| m.paid_from()), some(commodity), "record --account")?;
             let date = on(date.as_deref())?;
             let mut clears: std::collections::BTreeSet<model::PostingRef> = clears.iter().map(|c| input::posting_ref(c)).collect::<Result<_>>()?;
             if all {
@@ -265,7 +268,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         // The commodity as `record` and `reconcile` take it.
         Cmd::Unrecord { account, commodity } => {
-            let (account, commodity) = statement_account(m, account.unwrap_or_else(|| m.paid_from()), commodity, "unrecord --account")?;
+            let (account, commodity) = statement_account(m, some(account).unwrap_or_else(|| m.paid_from()), some(commodity), "unrecord --account")?;
             one(Op::Unrecord { account, commodity })
         }
         Cmd::Config { change: Some(ConfigCmd::Set { after_today, key, value }) } => one(Op::ConfigSet { key, value, after_today }),
