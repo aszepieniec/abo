@@ -20,6 +20,28 @@ last such run.
 
 ---
 
+## After round 31: the model gone through, fact by fact, 2026-12-21
+
+Each found by reading MODEL.md for what is worked out from the books as they
+are now, and tried on the build of f7eb1d7. None is mended; the definitions
+wait for a decision.
+
+1. What an entry was when booked is guessed from its postings and from the
+   settings as they are now. A credit takes back no VAT once the VAT method,
+   or `vat.input`, is set to another; small credits whose VAT rounds to nought
+   are left out of the sum, so credits of the whole leave 0.01 of VAT; the VAT
+   owed is of the accounts named now; a bill credited whole is "written off".
+2. A move is an entry of its own amounts. The profit and loss of the month of
+   the move shows the old account at -100 and the new at 100; an entry dated
+   before the move is taken under the new name, so also on or before a
+   statement of the old one (N7); and a move is known only by its postings, so
+   an entry from an account to itself is taken for one and not reverted.
+3. Which account of a commodity a posting goes to (N12) is told by what the
+   account holds that day, so the same reversal is taken or refused by what
+   the account was called.
+4. abo-web keeps the words of its notices in memory: another is shown after a
+   restart.
+
 ## A. Setting up
 
 ### A1. Open the books — Supported (CLI, browser)
