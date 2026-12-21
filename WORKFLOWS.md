@@ -848,6 +848,7 @@ wrong and stuck findings, each verified before it is counted):
 | 29, bfb24f6 | 10, and 4 doubtful | not counted | not counted | not counted |
 | 31, 57e88d4 | 6, and 3 doubtful | not counted | not counted | not counted |
 | 32, a38e9dd | 15, and 5 doubtful | 4 of the 15 | not counted | not counted |
+| 33, bccb133 | 16, and 9 doubtful | 3 of the 16 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -989,6 +990,80 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 33, on abo's commands and abo-web (bccb133): found 2026-12-21
+
+abo-web at 0cefe1b. 13 wrong, 3 stuck, 9 doubtful; each of the 16 made again
+from fresh books by the tester's script. None is mended, and nothing is
+decided. "New" marks what the mends since round 32 brought, told by running the
+same scripts on that round's build. One finding, 1, books a wrong figure.
+
+**What an entry gives back is taken in the wrong order.**
+1. Wrong: an entry that adds lots of two days to a holding and takes from it,
+   reverted, leaves an exchange difference: 0.50 CHF where nought is due.
+   Another day's lots of the entry taken back go before the reversal's own of
+   that day (`worth.rs`, 117-123). MODEL §2.3 reads so, G-H5 does not. Round
+   31's finding 4, of another shape.
+
+**A rule is judged of books that another broken rule leaves without meaning.**
+`needs` lacks what I-E5 and I-C3 presume, and I-E5 tells three faults apart by
+the sign of one number.
+2. Wrong: an entry that does not balance, or lacks a price, is refused for a
+   lot not there too.
+3. Wrong: an entry dated back that takes exactly what a later one took is told
+   the account "holds 0.00 USD", and no reason.
+4. Wrong: `pay --cost` of nought, or in the debt's commodity, is told the
+   payable holds 0.00 USD, "above nought".
+5. Wrong: one of several debts overpaid: the payable is said to hold what that
+   debt would.
+6. Wrong, new: an external invoice booked to the bank blames the payment
+   option, which is right; changed as told, the refusal stays.
+
+**What is brought along from a template or an old invoice is judged as typed.**
+7. Wrong, new: a reason for no VAT brought by a template or `--like` refuses
+   the invoice where a rate is charged or VAT is off, for a flag not given.
+8. Wrong: with VAT off, abo-web's forms are filled in with the old rate and
+   reason, and refused as shown; Correct, after its credit note is issued.
+
+**abo-web works out for itself what abo knows.**
+9. Wrong: a form that changes nothing (terms, cost method, closing date) is
+   answered with the last change of the log, another person's, and its Undo.
+10. Stuck: "Declare it now", then "Book it": refused as shown on other books,
+    as the page holds the commit from before its own declaring.
+11. Wrong: a bill's form refused once, mended, and sent twice is told it says
+    something else now: the document kept for it is gone.
+12. Stuck: two buttons abo refuses: a statement taken out in a closed period,
+    and an agreement removed that another, or an entry, names.
+13. Wrong, new: the books' branch is that of the first remote by name, not of
+    the one the branch follows. With a second remote, the right branch is
+    refused, or a wrong one taken.
+
+**Advice is one fixed sentence, whatever the case.**
+14. Stuck: a payment whose account has since taken another commodity cannot be
+    reverted; N12 says to post the opposite, which I-P3 refuses. The other
+    commodity posted elsewhere first, the revert is taken; abo does not say so.
+15. Wrong: an external invoice's PDF, filed again, is said to be booked by
+    nothing, and to be booked by its path; that is refused.
+
+**A name abo keeps for itself is guarded on one side.**
+16. Wrong: an account may be moved onto `Income:ExchangeGains` or
+    `Expenses:ExchangeLosses`, and not off again: sales are shown as exchange
+    gains, and each invoice is refused. `invoice.income` may be set to it too.
+
+**Doubtful:** what was typed is gone after a refusal on 11 smaller forms of
+abo-web; an invoice's page says "as given" of a configured rate once the setting
+changes; `--like` drops the payment options asked for; `bill --document
+--issuer` takes an issuer that does nothing; an offer to set what is set; `pay`
+from `Assets:Bank` where that was moved before any entry; `undo 77`, of no
+change, offers `undo`; terms of 99,999,999 days are taken; a home that answers
+http 200 with nothing counts as read.
+
+**Held:** 2,446 random entries, 555 reversals and 993 debts against sums made
+apart, but for finding 1 and one run stopped at a cent of rounding; 498 reports
+against hledger; 2,193 random changes out of the order of their dates; 250
+random invoices; 520 histories of settings; up to 36 forms sent at once, on
+plain books and on a clone, one made each time; pushes refused, dropped and
+late, none lost or made twice.
 
 ## Round 32's findings, by cause: decided and mended 2026-12-21
 
