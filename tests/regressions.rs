@@ -7772,6 +7772,15 @@ fn what_rests_on_an_entry_is_taken_back_with_it() {
     assert!(said.contains("dated 2026-04-03") && said.contains(&format!("entry {spent}")) && !said.contains("Ink"), "{said}");
     assert!(!ok(&dir, &["balance"]).contains("USD"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
+    // A payment taken back before is nought with its reversal, and stays so.
+    ok(&dir, &["bill", "--date", "2026-04-10", "--desc", "Cloud", "Expenses:General 2 USD", "Liabilities:Payable"]);
+    let cloud = ok(&dir, &["bills"]).lines().find(|l| l.contains("Cloud")).unwrap().split_whitespace().next().unwrap().to_string();
+    ok(&dir, &["pay", &cloud, "--amount", "1", "--cost", "1 EUR", "--date", "2026-04-11"]);
+    let last = entry(&dir, &["pay", &cloud, "--cost", "1 EUR", "--date", "2026-04-12"]);
+    ok(&dir, &["revert", &last, "--date", "2026-04-13"]);
+    let said = ok(&dir, &["revert", &cloud, "--date", "2026-04-14"]);
+    assert_eq!(said.matches("by entry").count(), 1, "{said}");
+    assert!(!ok(&dir, &["balance"]).contains("USD"));
     // An invoice abo issued is with the customer: never taken back so.
     ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-05-01"]);
     refused(&dir, &["revert", "2026-0001"], "I-R1");

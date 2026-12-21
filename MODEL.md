@@ -2291,14 +2291,14 @@ where it stands in the place of one that `e` reversed, or, of a debt or an
 account in another commodity, where that is off its side without `e`. `W` is
 sought so:
 
-1. `W` is `e`. If that is refused by a rule that no later entry could lift —
-   a closed period, a statement, an entry reversed already — it is refused.
+1. `W` is `e`. If `e` is reversed already, it is refused.
 2. The later entries that name one of `W`, or took of its lots, are added.
 3. While it is refused, the latest of the others that post to an account of
    theirs are added: one, two, four, and so on.
 4. Those without which it is taken too are left out, in halves, down to one.
 
-An invoice abo issued and a credit note are in no `W`, as the customer has
+An entry reversed since comes to nought with its reversal, and neither is in
+`W`. An invoice abo issued and a credit note are in no `W`, as the customer has
 them (I-R1): where `e` can be reverted only with one, it is refused.
 
 An entry a statement shows is reverted as any other. Its reversal is on the

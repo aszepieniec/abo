@@ -5,10 +5,6 @@
 use super::{apply, Books, Date, EntryId, Kind, Op, Violation};
 use std::collections::BTreeSet;
 
-/// The refusals more entries taken back may lift: what is paid, used, or
-/// booked again since. No other is of a later entry.
-const LATER: [&str; 6] = ["I-R3", "I-R1", "I-E5", "I-P2", "I-B1", "N8"];
-
 /// The entries reverted for `of` to be, the last first and `of` last, and the
 /// day they are reverted on: `date`, or the latest of theirs. Those only
 /// without which it is refused; or why it is, whatever is reverted with it.
@@ -21,10 +17,13 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
     let mut with = BTreeSet::from([of]);
     let Err(why) = tried(&with) else { return Ok((vec![of], date)) };
     let standing = m.standing();
-    if !standing.get(of).is_some_and(|&s| s) || !why.iter().all(|v| LATER.contains(&v.code)) || m.entry(of).is_none_or(|e| fixed(&e.kind)) {
+    if !standing.get(of).is_some_and(|&s| s) || m.entry(of).is_none_or(|e| fixed(&e.kind)) {
         return Err(why);
     }
-    let later: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && !fixed(&m.entries[id - 1].kind)).collect();
+    // One reversed since comes to nought with its reversal: neither is taken
+    // back, which would make the one stand again.
+    let undone = |k: &Kind| k.reverses().is_some_and(|x| x > of);
+    let later: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && !fixed(&m.entries[id - 1].kind) && !undone(&m.entries[id - 1].kind)).collect();
     // Those that name one of them, or took of what one put in.
     for &id in &later {
         let e = &m.entries[id - 1];
