@@ -2783,7 +2783,7 @@ fn any_entry_can_be_taken_back(#[strategy(plan())] plan: Vec<Step>, entry: Index
     let (all, on) = match super::reverting(&m, id, today, today) {
         Ok(r) => r,
         // What stands on paper with a customer stays (I-R1).
-        Err(v) => {
+        Err((_, _, v)) => {
             prop_assert!(m.entries[id..].iter().any(|e| e.kind.issued().is_some() || e.kind.credits().is_some()), "{:?}", v);
             return Ok(());
         }

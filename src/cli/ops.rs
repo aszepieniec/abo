@@ -58,9 +58,9 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
     let given = |d: Option<String>| some(d).map(|d| on(Some(&d))).transpose();
     let link = |partner, agreement| model::Link { partner: some(partner), agreement: some(agreement) };
     let filed = |d: Option<String>| d.map(|d| input::filed(m, &d)).transpose();
-    // Dated as its document, unless said; the model refuses another date,
+    // Dated as its document, unless said; the model refuses an earlier date,
     // and a document not filed.
-    let dated = |d: Option<&str>, document: &Option<String>| match (d, document.as_ref().and_then(|h| m.documents.get(h))) {
+    let dated = |d: Option<&str>, document: &Option<String>| match (d.filter(|d| !d.trim().is_empty()), document.as_ref().and_then(|h| m.documents.get(h))) {
         (None, Some(doc)) => Ok(doc.date),
         (d, _) => on(d),
     };
@@ -178,8 +178,10 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let lines: Vec<model::Line> = items.iter().enumerate().map(|(n, raw)| input::line(n + 1, raw)).collect::<Result<_>>()?;
             let commodity = currency.unwrap_or_else(|| m.config.company.currency.clone());
             // An option's id, or the start of one alone; anything else the model refuses.
+            // One given blank is none: every option, as with none given (§5.6).
             let pay_to = pay_to
                 .into_iter()
+                .filter(|id| !id.trim().is_empty())
                 .map(|id| match m.config.payment.keys().filter(|k| k.starts_with(&id)).collect::<Vec<_>>()[..] {
                     [k] if !m.config.payment.contains_key(&id) => k.clone(),
                     _ => id,
@@ -231,10 +233,10 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let mut ids = with.iter().map(|e| input::debt(m, e)).collect::<Result<Vec<_>>>()?;
             ids.retain(|id| *id != entry);
             if let (true, Paper::Given(_)) = (ids.is_empty(), paper) {
-                if let Ok((all, day)) = model::reverting(m, entry, date, day) {
-                    ids = all.into_iter().filter(|id| *id != entry).collect();
-                    date = day;
-                }
+                // Refused, it is refused for what would go back with it.
+                let (Ok((all, day)) | Err((all, day, _))) = model::reverting(m, entry, date, day);
+                ids = all.into_iter().filter(|id| *id != entry).collect();
+                date = day;
             }
             ids.sort_by(|a, b| b.cmp(a));
             ids.dedup();

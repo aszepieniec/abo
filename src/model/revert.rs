@@ -5,11 +5,15 @@
 use super::{apply, Books, Date, EntryId, Kind, Op, Violation};
 use std::collections::BTreeSet;
 
+/// What is refused: the entries, the last first and `of` last, the day, and why.
+pub type Refused = (Vec<EntryId>, Date, Vec<Violation>);
+
 /// The entries reverted for `of` to be, the last first and `of` last, and the
 /// day they are reverted on: `date`, or the latest of theirs. Those only
-/// without which it is refused; or why it is, whatever is reverted with it, or
-/// for its day alone.
-pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec<EntryId>, Date), Vec<Violation>> {
+/// without which it is refused. Refused whatever is reverted with it: of `of`
+/// alone where that is for `of` itself, else of all that would go back with
+/// it; refused for the day alone: of those, on it.
+pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec<EntryId>, Date), Refused> {
     let day = |ids: &BTreeSet<EntryId>| ids.iter().filter(|&&id| id != of).filter_map(|&id| Some(m.entry(id)?.date)).fold(date, Date::max);
     let tried_on = |ids: &BTreeSet<EntryId>, on: Date| {
         ids.iter().rev().try_fold(m.clone(), |n, &entry| apply(&n, &Op::Revert { entry, date: on, number: None, document: None }, today))
@@ -19,7 +23,7 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
     let Err(why) = tried(&with) else { return Ok((vec![of], date)) };
     let standing = m.standing();
     if !standing.get(of).is_some_and(|&s| s) || m.entry(of).is_none_or(|e| fixed(&e.kind)) {
-        return Err(why);
+        return Err((vec![of], date, why));
     }
     // One reversed since comes to nought with its reversal: neither is taken
     // back, which would make the one stand again.
@@ -32,15 +36,17 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
             with.insert(id);
         }
     }
-    let rests = with.clone();
     // Else as many of the latest that move an account of theirs, or are on a
-    // debt of theirs, as it takes: twice as many each time.
+    // debt of theirs, as it takes: twice as many each time; then the latest
+    // of all the others, likewise.
     let accounts: BTreeSet<_> = with.iter().flat_map(|&id| m.postings(id)).map(|p| p.account).collect();
-    let near: Vec<EntryId> = later.into_iter().rev().filter(|id| !with.contains(id) && m.postings(*id).iter().any(|p| accounts.contains(&p.account))).collect();
+    let (mut near, rest): (Vec<EntryId>, Vec<EntryId>) = later.into_iter().rev().filter(|id| !with.contains(id)).partition(|id| m.postings(*id).iter().any(|p| accounts.contains(&p.account)));
+    near.extend(rest);
     let mut n = 0;
     while tried(&with).is_err() {
         if n == near.len() {
-            return Err(why);
+            let v = tried(&with).err().unwrap_or(why);
+            return Err((with.iter().rev().copied().collect(), day(&with), v));
         }
         let more = near.len().min((2 * n).max(1));
         with.extend(&near[n..more]);
@@ -60,10 +66,13 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
         size /= 2;
     }
     let on = day(&with);
-    // Taken without them on their day: it is the day that is refused, closed
-    // say, and nothing else need go back.
-    if with != rests && on > day(&rests) && tried_on(&rests, on).is_ok() {
-        return Err(tried(&rests).err().unwrap_or(why));
+    // One that goes back only for its later day, which takes the rest past a
+    // closed one say, is no part of it: it is the day that is refused.
+    let core: BTreeSet<EntryId> = with.iter().copied().filter(|&id| id == of || tried_on(&with.iter().copied().filter(|&x| x != id).collect(), on).is_err()).collect();
+    if core != with {
+        if let Err(v) = tried(&core) {
+            return Err((core.iter().rev().copied().collect(), day(&core), v));
+        }
     }
     Ok((with.into_iter().rev().collect(), on))
 }

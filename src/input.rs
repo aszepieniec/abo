@@ -118,10 +118,13 @@ pub fn amount_in(default: Option<&str>, text: &str) -> Result<model::Amount> {
     if q.is_empty() || !q.chars().all(number_char) || c.chars().any(|c| c.is_whitespace() || number_char(c) || c == '-' || c == '+' || c == '"') {
         return Err(bad());
     }
-    // `12,50` typed is 12.50: no grouping has one digit or two after its
-    // mark. In a journal hledger reads it as 1250, so there it is refused.
+    // `12,50` typed is 12.50, and `0,125` 0.125: a comma that groups no
+    // thousands is a decimal point. `1,234` is either, and refused below. In
+    // a journal hledger reads a comma otherwise, so there it is refused.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let whole = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || MARKS[1..].contains(&c));
     let q = match q.split_once(',') {
-        Some((w, p)) if default.is_some() && !w.is_empty() && !w.contains('.') && (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) => format!("{w}.{p}"),
+        Some((w, p)) if default.is_some() && whole(w) && digits(p) && !(p.len() == 3 && w.bytes().any(|b| b != b'0')) => format!("{w}.{p}"),
         _ => q,
     };
     // One mark groups the digits before the point, by three or by four, the
@@ -133,6 +136,14 @@ pub fn amount_in(default: Option<&str>, text: &str) -> Result<model::Amount> {
     }
     if let [mark] = marks[..] {
         let groups: Vec<&str> = whole.split(mark).collect();
+        // `1,234` is 1.234 in much of Europe and 1234 elsewhere: not guessed.
+        if mark == ',' && groups.len() == 2 && places.is_empty() && !q.contains('.') {
+            return Err(unreadable(format!("{text}: is the comma a decimal point or does it group thousands? Write it without, as {} or {}", groups.concat(), groups.join("."))));
+        }
+        // A group of nought groups nothing: `0,125` is no thousands.
+        if groups[0].bytes().all(|b| b == b'0') {
+            return Err(bad());
+        }
         let size = groups[1].len();
         if !(size == 3 || size == 4) || groups[0].is_empty() || groups[0].len() > size || groups[1..].iter().any(|g| g.len() != size) {
             return Err(bad());
@@ -511,11 +522,13 @@ fn postings_as_hledger_writes_them() {
         assert_eq!(one(typed).unwrap(), is, "{typed}");
     }
     let half = Decimal::new(1250, 2);
-    for (typed, is) in [("12,50", half), ("12,5 EUR", half), ("-1 000,50", Decimal::new(-100050, 2)), ("1,000", Decimal::new(1000, 0))] {
+    for (typed, is) in [("12,50", half), ("12,5 EUR", half), ("-1 000,50", Decimal::new(-100050, 2)), ("0,125", Decimal::new(125, 3)), ("12345,6789", Decimal::new(123456789, 4))] {
         assert_eq!(amount_in(Some("EUR"), typed).unwrap().quantity, is, "{typed}");
     }
     assert!(amount_in(None, "12,50 EUR").is_err());
-    for typed in ["Expenses:General 1,50,00", "Expenses:General 12.50 EUR x", "Expenses:General 12 50", "Expenses:General 1 000,000", "Expenses:General 1,000,0000", "Expenses:General 12345,6789", "Expenses:General 1'000.000'0", "(Expenses:General) 5", "Assets:Bank  = 100", "Assets:Bank  100 = 500", "Assets:Bank = 100", "* Assets:Bank  100", "Assets:Bank  100 ; note"] {
+    // Either 1.234 or 1234: refused, as are a thousand of nought.
+    assert!(amount_in(Some("EUR"), "1,234").is_err() && amount_in(None, "0,125 EUR").is_err());
+    for typed in ["Expenses:General 1,50,00", "Expenses:General 12.50 EUR x", "Expenses:General 12 50", "Expenses:General 1 000,000", "Expenses:General 1,000,0000", "Expenses:General 1'000.000'0", "(Expenses:General) 5", "Assets:Bank  = 100", "Assets:Bank  100 = 500", "Assets:Bank = 100", "* Assets:Bank  100", "Assets:Bank  100 ; note"] {
         assert!(read(&[typed]).is_err(), "{typed}");
     }
     assert_eq!(one("Assets:Hi;There  5").unwrap(), "Assets:Hi;There|5 EUR|None");

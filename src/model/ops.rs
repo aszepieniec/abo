@@ -270,14 +270,15 @@ pub fn apply_in_place(m: &mut Books, op: &Op) -> Result<(), String> {
 }
 
 /// Document `h` named by the entry just added to `n`, a `what`: one filed
-/// and booked by none standing, dated as the entry.
+/// and booked by none standing, dated on or before the entry.
 fn booked_with(m: &Books, n: &mut Books, h: &Hash, date: Date, what: &str) -> Result<(), No> {
     let (next, standing) = (n.entries.len(), m.standing());
     let a = if what.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     match n.documents.get_mut(h) {
         Some(d) if d.version().is_some() => Err(No::from(format!("{} is an agreement's document, not {a} {what}'s", d.path(h)))),
         Some(d) if d.invoice().is_some() => Err(No::from(format!("{} is the PDF of {}, not {a} {what}'s document", d.path(h), name(m, d.invoice().unwrap_or_default())))),
-        Some(d) if d.date != date => Err(No::from(format!("{} is dated {}; {a} {what} is dated as its document", d.path(h), d.date))),
+        // Booked on its day, or later where that day is closed (N2).
+        Some(d) if d.date > date => Err(No::from(format!("{} is dated {}; {a} {what} is dated on that day or later", d.path(h), d.date))),
         Some(d) if d.entry().is_none_or(|of| !standing[of]) => Ok(d.of = Some(Of::Entry(next))),
         Some(d) => Err(No { what: format!("{} is the document of {} already; another {what}'s document is filed first", d.path(h), name(m, d.entry().unwrap_or_default())), of: Subject::Unfiled }),
         None => Err(No { what: "no document is filed under that name or hash".into(), of: Subject::Unfiled }),
@@ -1354,7 +1355,9 @@ fn days(m: &Books, n: &Books) -> (BTreeSet<Date>, BTreeSet<Date>) {
     // booked again goes by its new day alone: its entry was reverted.
     let (new, gone) = parts(&m.documents, documents);
     dated.extend(new.iter().map(|(_, d)| d.date));
-    touched.extend(new.iter().filter(|(_, d)| d.version().is_none()).map(|(_, d)| d.date));
+    // One filed before, booked now, changes no figure of its own day: the
+    // entry that books it is judged by its own.
+    touched.extend(new.iter().filter(|(h, d)| d.version().is_none() && m.documents.get(*h).is_none_or(|o| o.date != d.date)).map(|(_, d)| d.date));
     // One taken out changes none either, where no entry that stands is its.
     let standing = m.standing();
     touched.extend(gone.iter().filter(|(_, d)| d.entry().or(d.invoice()).is_some_and(|of| standing[of])).map(|(_, d)| d.date));
@@ -1433,6 +1436,9 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if let Op::WriteOff { debt, to, credit, .. } = op {
         // A credit is a price reduced, at what the debt was booked at: no
         // exchange difference (N3, N16).
+        if !*credit && exchange(m, to) {
+            no!("N16", "{to} is where abo books exchange differences itself; what is never paid, or forgiven, is written off to an account of its own");
+        }
         if *credit && exchange(m, to) {
             no!("N3", "{to} is where exchange gains and losses are booked, and a credit takes a price down at what the debt was booked at, realising none: credit it to the income or the expense the debt was booked to");
         }

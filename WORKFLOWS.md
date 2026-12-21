@@ -845,6 +845,7 @@ wrong and stuck findings, each verified before it is counted):
 | 31, 57e88d4 | 6, and 3 doubtful | not counted | not counted | not counted |
 | 32, a38e9dd | 15, and 5 doubtful | 4 of the 15 | not counted | not counted |
 | 33, bccb133 | 16, and 9 doubtful | 3 of the 16 | not counted | not counted |
+| 34, ebfa6d0 | 11, and 8 doubtful | 8 of the 11 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -986,6 +987,56 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 34, on abo's commands and abo-web (ebfa6d0): found and mended 2026-12-21
+
+abo-web at c26c5bc. 10 wrong, 1 stuck, 8 doubtful, each made again from fresh
+books by the tester's script, and each mended, with a test in
+`tests/regressions.rs` of either repository. Eight of the eleven came of round
+33's mends: the cascade of reversals, the bill form, a form mended on its page.
+
+**abo.**
+1. Wrong: `0,125` was booked as 125 and `1,2345` as 12,345. A comma that groups
+   no thousands is now a decimal point; `1,234`, which is either, is refused.
+2. Wrong: a revert asked on a closed day took an unrelated later entry back,
+   only to move its day past the closing. Such an entry is no part of it: the
+   day is refused (MODEL §5.9, step 5).
+3. Wrong: a revert that needed a later entry not sharing an account was
+   refused. The search goes on to all later entries, latest first, and is
+   then narrowed again (step 3).
+4. Wrong: a revert held up by a statement on what rests on the entry was told
+   of the entry alone, with advice that did not help. It is now told of all
+   that would go back, N7 and `abo unrecord` included.
+5. Wrong: an external invoice's credit note could be reverted. It stands, as
+   abo's own do (I-R1).
+6. Wrong: a debt could be written off to an exchange account (N16).
+7. Stuck: a bill whose document's day was closed could not be booked. An entry
+   is now dated on or after its document (I-B1), the first open day say; a
+   date given blank is the document's.
+8. Wrong: the Accounts page valued income and expenses in another currency at
+   the latest price; now at what they were booked at, as the P&L has them.
+9. Doubtful, mended: a VAT account in a commodity, or the account payments come
+   from, is refused as a VAT account; an agreement's template is held to the
+   settings' bounds; `--pay-to` given blank is every option; MODEL §5.7's
+   example agrees with its rule.
+
+**abo-web.**
+10. Wrong: a form mended on its page ("Add … as a new account") carried the
+    short commit, which no change since was compared with: made on books
+    changed meanwhile. It carries the whole commit.
+11. Wrong: a partner added under an id in use was shown again as that
+    partner's form, whose Save overwrote them.
+12. Wrong: a bill's lines written beside "Paid already?", the VAT or what it
+    is for dropped those; refused now, saying why.
+13. Wrong: Undo refused and sent again went to a page that answered nothing.
+14. Doubtful, mended: a bill paid when it came, corrected, came back unpaid;
+    one corrected after its period closed is dated on the first open day.
+
+**Rough, left:** amounts in a VAT rate, a price or terms take no comma; a
+form refused for books changed meanwhile asks for its document again and
+labels its fields raw; a stale company form puts back fields another
+changed; success messages name no amount; list orders; search by part of a
+number.
 
 ## Round 33's findings mended, and two people new to abo-web, 2026-12-21
 

@@ -1077,7 +1077,8 @@ impl Kind {
     /// The invoice a credit note abo issued cancels.
     pub fn credits(&self) -> Option<EntryId> {
         match self {
-            Kind::Reversal { of, paper: Some(Paper::Issued { .. }), .. } => Some(*of),
+            // Abo's, or one written elsewhere: the customer has it (I-R1).
+            Kind::Reversal { of, paper: Some(_), .. } => Some(*of),
             _ => None,
         }
     }

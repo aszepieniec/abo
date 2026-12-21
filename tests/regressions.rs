@@ -639,8 +639,8 @@ fn an_edit_whose_input_runs_out_changes_nothing() {
 fn a_bill_is_booked_once() {
     let dir = books("bill-booked-once", &[]);
     let b = bill(&dir, "Acme", "2026-03-01", "40.00");
-    refused(&dir, &["bill", "--date", "2026-03-02", "--desc", "Again", "--document", &b, "Expenses:General=60.00", "Liabilities:Payable=-60.00"],
-            "a bill is dated as its document");
+    refused(&dir, &["bill", "--date", "2026-02-28", "--desc", "Again", "--document", &b, "Expenses:General=60.00", "Liabilities:Payable=-60.00"],
+            "a bill is dated on that day or later");
     refused(&dir, &["bill", "--desc", "Again", "--document", &b, "Expenses:General=60.00", "Liabilities:Payable=-60.00"],
             "already; another bill's document is filed");
     clean(&dir);
@@ -7934,4 +7934,97 @@ fn a_closed_day_takes_nothing_else_back() {
     assert!(!said.contains("Phone"), "{said}");
     ok(&dir, &["revert", "1", "--date", "2026-10-05"]);
     assert!(ok(&dir, &["bills"]).lines().any(|l| l.contains("Phone") && l.contains("open")));
+}
+
+/// Round 34: a bill whose document's day was closed is booked on an open
+/// day; nothing is written off to an exchange account; VAT accounts and an
+/// agreement's template are held as the settings are; a blank --pay-to is
+/// every option.
+#[test]
+fn round_34_late_bills_and_settings() {
+    let dir = books("r34-late", &[]);
+    let doc = file(&dir, "Papeterie", "2026-11-10");
+    close(&dir, "2026-11-30");
+    refused(&dir, &["bill", "--document", &doc, "--date", "2026-11-09", "--desc", "Paper", "Expenses:General 36", "Liabilities:Payable"], "on that day or later");
+    ok(&dir, &["bill", "--document", &doc, "--date", "2026-12-01", "--desc", "Paper", "Expenses:General 36", "Liabilities:Payable"]);
+    // A date given blank is none: the document's.
+    let kiosk = file(&dir, "Kiosk", "2026-12-03");
+    ok(&dir, &["bill", "--document", &kiosk, "--date", "", "--desc", "Pens", "Expenses:General 4", "Liabilities:Payable"]);
+    let id = entry(&dir, &["invoice", "--to", "X", "--item", "1|100|W", "--date", "2026-12-02"]);
+    refused(&dir, &["write-off", &id, "--to", "Expenses:ExchangeLosses"], "where abo books exchange differences itself");
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:VAT:Input:USD"]);
+    refused(&dir, &["config", "set", "vat.input", "Assets:VAT:Input:USD"], "account in USD");
+    refused(&dir, &["config", "set", "vat.input", "Assets:Bank"], "which payments come from");
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
+    refused(&dir, &["agreement", "add", "a1", "--partner", "acme", "--from", "2026-01-01", "--template", "vat_rate=150", "--template", "items=1|100|W"], "not 0 to 100");
+    refused(&dir, &["agreement", "add", "a1", "--partner", "acme", "--from", "2026-01-01", "--template", "income=Expenses:General", "--template", "items=1|100|W"], "name an income account");
+    ok(&dir, &["payment-options", "add", "bank", "--iban", "CH93 0076 2011 6238 5295 7"]);
+    ok(&dir, &["payment-options", "add", "cash", "--kind", "cash", "--details", "Kiosk"]);
+    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|W", "--pay-to", ""]);
+    clean(&dir);
+}
+
+/// Round 34: a revert asked on a closed day took a later entry with it only
+/// to move its day; and one that took back a lot a reversal had put back was
+/// refused, as the search stopped at entries sharing an account.
+#[test]
+fn round_34_what_goes_back_with_an_entry() {
+    let dir = books("r34-revert", &[]);
+    ok(&dir, &["bill", "--date", "2026-02-01", "--desc", "Rent", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "1", "--date", "2026-03-01"]);
+    ok(&dir, &["revert", "2", "--date", "2026-04-01"]);
+    ok(&dir, &["pay", "1", "--date", "2026-04-15"]);
+    ok(&dir, &["post", "--date", "2026-04-20", "--desc", "Coffee", "Expenses:General 5", "Assets:Bank"]);
+    close(&dir, "2026-04-15");
+    let said = refused(&dir, &["revert", "3", "--date", "2026-04-12"], "first open day is 2026-04-16");
+    assert!(!said.contains("Coffee"), "{said}");
+    let said = ok(&dir, &["revert", "3", "--date", "2026-04-16"]);
+    assert!(said.contains("entry 4") && !said.contains("entry 5"), "{said}");
+    let dir = books("r34-putback", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    for a in ["Assets:Wallet", "Assets:Purse", "Expenses:Rent"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90 EUR"]);
+    ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy", "Assets:Purse 100 USD @@ 90 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Spend", "Expenses:Rent 100 USD", "Assets:Purse"]);
+    ok(&dir, &["revert", "2", "--date", "2026-04-01"]);
+    ok(&dir, &["revert", "1", "--date", "2026-04-01"]);
+    ok(&dir, &["post", "--date", "2026-04-05", "--desc", "Buy2", "Assets:Purse 50 USD @@ 45 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-04-06", "--desc", "Move", "Assets:Wallet 50 USD", "Assets:Purse"]);
+    ok(&dir, &["post", "--date", "2026-04-07", "--desc", "Spend2", "Expenses:General 50 USD", "Assets:Wallet"]);
+    let said = ok(&dir, &["revert", "3", "--date", "2026-05-01"]);
+    assert!(said.contains("entry 4") && !said.contains("entry 5") && !said.contains("entry 7"), "{said}");
+    clean(&dir);
+}
+
+/// Round 34: `0,125` was booked as 125; a revert held up by a statement on
+/// what rests on it was told of the entry alone; an external invoice's credit
+/// note was reverted.
+#[test]
+fn round_34_commas_statements_and_credit_notes() {
+    let dir = books("r34-comma", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Buy", "Assets:Wallet 0,125 BTC @@ 7500 EUR", "Assets:Bank"]);
+    assert!(read(&dir, "journal/2026.journal").contains("0.12500000 BTC"), "{}", read(&dir, "journal/2026.journal"));
+    refused(&dir, &["post", "--date", "2026-01-03", "--desc", "Fee", "Expenses:General 1,234", "Assets:Bank"], "is the comma a decimal point");
+    let dir = books("r34-statement", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["account", "add", "Liabilities:Loan"]);
+    ok(&dir, &["account", "add", "Assets:Card"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Loan", "Liabilities:Loan -0.1 BTC @@ 5000 EUR", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Dollars", "Assets:Card 100 USD @@ 90 EUR", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-03-15", "--desc", "Repay", "Liabilities:Loan 0.01 BTC @@ 100 USD", "Assets:Card"]);
+    ok(&dir, &["record", "--account", "Assets:Card", "--commodity", "USD", "--date", "2026-04-20", "--balance", "0", "--all"]);
+    refused(&dir, &["revert", "1", "--date", "2026-04-20"], "abo unrecord");
+    let dir = books("r34-credit-note", &["--vat", "none"]);
+    let pdf = dir.parent().unwrap().join("cn.pdf");
+    std::fs::write(&pdf, "%PDF-1.4\n% CN-1\n%%EOF\n").unwrap();
+    ok(&dir, &["book-invoice", "--number", "EXT-1", "--date", "2026-05-10", "--desc", "Old", "Assets:Receivable 1000", "Income:Sales -1000"]);
+    ok(&dir, &["revert", "1", "--date", "2026-05-14", "--number", "CN-1", "--document", &pdf.to_string_lossy()]);
+    refused(&dir, &["revert", "2", "--date", "2026-05-16"], "a credit note stands");
+    clean(&dir);
 }

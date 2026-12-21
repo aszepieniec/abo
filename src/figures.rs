@@ -266,7 +266,20 @@ pub struct Worth {
 pub fn worths(b: &Model) -> BTreeMap<String, Worth> {
     let home = &b.config.company.currency;
     let mut sums = BTreeMap::<String, Worth>::new();
-    for ((a, c), q) in b.balances() {
+    // Income, expenses and equity at what each posting was booked at, as the
+    // profit and loss has them (§2.7); what is held or owed at the latest price.
+    let booked = |a: &str| ["Income", "Expenses", "Equity"].contains(&crate::model::class(a));
+    for (_, _, p) in b.all_postings().into_iter().filter(|(_, _, p)| booked(&p.account)) {
+        for a in up(&p.account) {
+            let s = sums.entry(a).or_default();
+            match &p.cost {
+                _ if &p.amount.commodity == home => s.home += p.amount.quantity,
+                Some(c) if &c.commodity == home => s.home += c.quantity,
+                _ => *s.rest.entry(p.amount.commodity.clone()).or_default() += p.amount.quantity,
+            }
+        }
+    }
+    for ((a, c), q) in b.balances().into_iter().filter(|((a, _), _)| !booked(a)) {
         // Prices are dated today or before (N1): the last is the latest.
         let price = b.rate(&c, Date::MAX);
         for p in up(&a) {

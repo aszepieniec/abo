@@ -1335,7 +1335,8 @@ about one now kept.
 - **I-B1** A document's name and extension are well formed, and no two
   documents have one path — which takes two of one issuer and day whose hashes
   share their first 32 bits. Its `of`, when an entry, names a bill or
-  `Plain` entry, or a credit, dated as the document, and no two documents name the same
+  `Plain` entry, or a credit, dated on or after the document (on it, unless
+  that day was closed when it was booked), and no two documents name the same
   entry; when a version, one the agreement has (I-T2). A credit is held as a
   write-off: a `Payment` whose second posting, what takes it off its debt,
   is to income or an expense, as no payment from money is (N4); one that
@@ -2224,11 +2225,11 @@ An offer mends a slip, and says nothing for the person:
 - An offer takes something out of the books, a statement say, only for a rule
   the refusal names.
 
-So the rent booked already and typed again with a slip in an account is
-offered with the slip mended, and shown with N8 and the bill it is like; and
-so whether or not another offer is taken, declaring the account as typed say:
-an offer refused still is shown beside those taken, and none is left out for
-one taken.
+So the rent booked already, typed again with a slip in an account, is offered
+nothing for the slip: mended, it would want `--again` (N8), which no offer
+holds, and the refusal names the bill it is like. An offer refused still for
+another rule, declaring the account as typed say, is shown beside those taken,
+and none is left out for one taken.
 
 It is shown as `command(m, oᵢ)`, the function that writes the log's lines, with
 every value the command took by default; led by `--dir` where the person named
@@ -2294,10 +2295,12 @@ sought so:
 1. `W` is `e`. If `e` is reversed already, it is refused.
 2. The later entries that name one of `W`, or took of its lots, are added.
 3. While it is refused, the latest of the others that post to an account of
-   theirs are added: one, two, four, and so on.
+   theirs are added: one, two, four, and so on; then, likewise, the latest of
+   all the rest.
 4. Those without which it is taken too are left out, in halves, down to one.
-5. Where those added in 3 only move `d'`, and what 2 gave is taken on `d'` by
-   itself, it is `d` that is refused, closed say, and it is refused for that.
+5. An entry of `W` without which the rest is taken on `d'` goes back only to
+   move `d'`: where the rest is refused on its own day, closed say, it is
+   refused for that.
 
 An entry reversed since comes to nought with its reversal, and neither is in
 `W`. An invoice abo issued and a credit note are in no `W`, as the customer has

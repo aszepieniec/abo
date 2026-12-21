@@ -784,7 +784,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         }
         if let Some(of) = d.entry() {
             match m.entry(of) {
-                Some(Entry { date, .. }) if m.takes_document(of) && *date != d.date => whose!(whose(), "I-B1", "{} is dated {date}; its document cannot be dated {}", name(m, of), d.date),
+                Some(Entry { date, .. }) if m.takes_document(of) && *date < d.date => whose!(whose(), "I-B1", "{} is dated {date}; its document cannot be dated later, {}", name(m, of), d.date),
                 Some(_) if m.takes_document(of) => {}
                 _ => whose!(whose(), "I-B1", "{} is neither a bill, an entry booked by hand, nor a credit, which alone take a document", name(m, of)),
             }
@@ -997,7 +997,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         let id = i + 1;
         let target = |of| m.entry(of).map(|t| &t.kind);
         match &e.kind {
-            Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } if matches!(target(*of), Some(Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(Paper::Issued { .. }), .. })) => {
+            Kind::Reversal { of, paper: None | Some(Paper::Received(_)), .. } if matches!(target(*of), Some(Kind::Debt(Debt::Issued { .. }) | Kind::Reversal { paper: Some(_), .. })) => {
                 no!("I-R1", Fault::RevertsIssued(id, *of));
             }
             _ => {}
@@ -1133,6 +1133,20 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     if let Some((under, cy)) = c.invoice.receivable.rsplit_once(':').filter(|(_, cy)| m.commodities.contains_key(*cy)) {
         let name = m.now(under);
         say!("I-C3", "invoice.receivable names {under}:{cy}, its account in {cy}: what customers owe is in an account for each commodity under it, so name {name}");
+    }
+    // VAT is booked in the company's currency, on an account of its own.
+    let vat_keys: Vec<(&str, &Account)> = match &c.vat {
+        Vat::None => vec![],
+        Vat::Flat { account, .. } => vec![("vat.account", account)],
+        Vat::Effective { input, output } => vec![("vat.input", input), ("vat.output", output)],
+    };
+    for (key, a) in &vat_keys {
+        if let Some((under, cy)) = a.rsplit_once(':').filter(|(_, cy)| m.commodities.contains_key(*cy)) {
+            say!("I-C3", "{key} names {a}, {under}'s account in {cy}: VAT is booked in {}, so name {under}, or an account of its own", c.company.currency);
+        }
+        if c.payment.is_empty() && **a == m.paid_from() {
+            say!("I-C3", "{key} names {a}, which payments come from where no payment option names another: VAT is booked on an account of its own");
+        }
     }
     match &c.vat {
         Vat::None => {}
@@ -1288,6 +1302,14 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
                 } else if let Some((k, val)) = [("due_days", t.get("due_days").filter(|d| d.trim().parse::<u32>().is_err())), ("vat_rate", t.get("vat_rate").filter(|r| Decimal::from_str_exact(r.trim()).is_err()))].into_iter().find_map(|(k, v)| Some((k, v?))) {
                     let what = if k == "due_days" { "a whole number of days, as 30" } else { "a rate, as 8.1" };
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has {k} {}, which is not {what}", super::explain::shown(val));
+                } else if let Some(d) = t.get("due_days").and_then(|d| d.trim().parse::<u32>().ok()).filter(|d| *d > 3650) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} gives {d} days to pay, more than ten years");
+                } else if let Some(r) = t.get("vat_rate").and_then(|r| Decimal::from_str_exact(r.trim()).ok()).filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} has a rate of {r} percent, not 0 to 100");
+                } else if let Some(cy) = t.get("currency").map(|c| c.trim()).filter(|cy| !cy.is_empty() && *cy != m.config.company.currency && !m.commodities.contains_key(*cy)) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} is in {cy}, which is not declared");
+                } else if let Some(i) = t.get("income").map(|i| i.trim()).filter(|i| !i.is_empty() && (class(i) != "Income" || super::exchange(m, i))) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} books sales to {i}: name an income account of its own");
                 } else if let Some(l) = t.get("items").into_iter().flat_map(|i| i.lines()).filter(|l| !l.trim().is_empty()).find(|l| {
                     let p: Vec<&str> = l.splitn(3, '|').collect();
                     p.len() < 3 || Decimal::from_str_exact(p[0].trim()).is_err() || Decimal::from_str_exact(p[1].trim()).is_err()
