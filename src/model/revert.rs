@@ -28,7 +28,9 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
     // One reversed since comes to nought with its reversal: neither is taken
     // back, which would make the one stand again.
     let undone = |k: &Kind| k.reverses().is_some_and(|x| x > of);
-    let later: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && !fixed(&m.entries[id - 1].kind) && !undone(&m.entries[id - 1].kind)).collect();
+    // An id undo took back is a gap: nothing to revert.
+    let gone = |k: &Kind| matches!(k, Kind::Gone);
+    let later: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && !fixed(&m.entries[id - 1].kind) && !undone(&m.entries[id - 1].kind) && !gone(&m.entries[id - 1].kind)).collect();
     // Those that name one of them, or took of what one put in.
     for &id in &later {
         let e = &m.entries[id - 1];

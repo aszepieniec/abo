@@ -332,7 +332,12 @@ pub fn line(n: usize, raw: &str) -> Result<model::Line> {
     let (Some(q), Some(u), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
         bail!("line {n}, {raw:?}, is not `quantity|unit price|description`");
     };
-    let number = |what: &str, v: &str| Decimal::from_str_exact(v.trim()).map_err(|_| anyhow::anyhow!("line {n}, {raw:?}: the {what} {:?} is not a number, such as 2 or 12.50", v.trim()));
+    // `12,50` is 12.50, as in an amount; `1,234` is either, and refused.
+    let point = |v: &str| match v.trim().split_once(',') {
+        Some((w, p)) if !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && !(p.len() == 3 && w.bytes().any(|b| b != b'0')) => format!("{w}.{p}"),
+        _ => v.trim().to_string(),
+    };
+    let number = |what: &str, v: &str| Decimal::from_str_exact(&point(v)).map_err(|_| anyhow::anyhow!("line {n}, {raw:?}: the {what} {:?} is not a number, such as 2 or 12.50", v.trim()));
     let (quantity, unit_price) = (number("quantity", q)?, number("unit price", u)?);
     Ok(model::Line { description: d.to_string(), quantity, unit_price })
 }

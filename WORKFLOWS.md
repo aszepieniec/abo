@@ -846,6 +846,7 @@ wrong and stuck findings, each verified before it is counted):
 | 32, a38e9dd | 15, and 5 doubtful | 4 of the 15 | not counted | not counted |
 | 33, bccb133 | 16, and 9 doubtful | 3 of the 16 | not counted | not counted |
 | 34, ebfa6d0 | 11, and 8 doubtful | 8 of the 11 | not counted | not counted |
+| 35, 943c3dc | 1, and 4 doubtful | 1 of the 1 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -987,6 +988,27 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 35, on abo's commands and abo-web (943c3dc): found and mended 2026-12-21
+
+abo-web at bb08083. 1 wrong, found by two testers, and 4 doubtful; each mended
+with a test in `tests/regressions.rs` of either repository.
+
+1. Wrong, of round 34's mend 3: a revert searching all later entries took an
+   id undo had taken back for one, and was refused "no entry has the id N",
+   or refused where it is taken. Gaps are left out of the search.
+2. Doubtful: an entry reverted twice was refused with I-E5 and I-P2 beside
+   I-R1, of holdings that mean nothing; both need I-R1 now.
+3. Doubtful: books opened in BTC had two places; BTC's are eight (I-K0).
+4. Doubtful: a document filed for a day closed since was offered Delete alone
+   in abo-web, and its form gave the closed day. It is booked on the first
+   open day, by the terminal too where no date is given.
+5. Doubtful: the home's HEAD moved to another branch was not seen, as git
+   notes it at clone; abo-web asks the home at each fetch, and is read only
+   where the copy follows another branch.
+
+Mended as rough: `--document`, `--amount` and `--like` given blank are none;
+an invoice's line reads a comma as an amount does.
 
 ## Swarm round 34, on abo's commands and abo-web (ebfa6d0): found and mended 2026-12-21
 

@@ -188,12 +188,14 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-P1", "a payment pays one debt that stands", &["N4"]),
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
     ("I-R3", "nothing is reversed while an entry names it", &[]),
-    ("I-P2", "no debt is paid more than it owes", &["I-I1", "I-R3"]),
+    ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
+    ("I-P2", "no debt is paid more than it owes", &["I-I1", "I-R3", "I-R1"]),
     ("N2", "a closed period stays as it is", &[]),
     ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
     ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
-    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2"]),
+    // Of an entry reverted twice, what is held means nothing.
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2", "I-R1"]),
     ("I-B1", "a document is filed once, under a name of its own", &[]),
     ("I-B2", "a bill credits one liability account", &["I-A0", "I-A1", "I-A2", "I-E1"]),
     ("I-B3", "a supplier's number and due date", &[]),
@@ -206,7 +208,6 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-C2", "a payment option has what its kind needs", &[]),
     ("I-C3", "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought", &["I-B2", "I-I5"]),
     ("I-P3", "the accounts that bills and invoices owe on take only bills, invoices and their payments", &["I-A1", "I-B2", "N4", "N16", "I-C3"]),
-    ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
     ("I-S2", "a statement clears postings that are there to clear", &["I-A2"]),
     ("I-S3", "a statement's closing balance is the sum of every posting it and the account's earlier statements clear", &["I-A2"]),
     ("I-T1", "a partner's or an agreement's id is well formed", &[]),
@@ -1142,7 +1143,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     };
     for (key, a) in &vat_keys {
         if let Some((under, cy)) = a.rsplit_once(':').filter(|(_, cy)| m.commodities.contains_key(*cy)) {
-            say!("I-C3", "{key} names {a}, {under}'s account in {cy}: VAT is booked in {}, so name {under}, or an account of its own", c.company.currency);
+            say!("I-C3", "{key} names {a}, {under}'s account in {cy}: VAT is booked in {}, on an account of its own", c.company.currency);
         }
         if c.payment.is_empty() && **a == m.paid_from() {
             say!("I-C3", "{key} names {a}, which payments come from where no payment option names another: VAT is booked on an account of its own");

@@ -398,13 +398,14 @@ fn a_statement_is_recorded_once() {
 }
 
 /// A bill's document is filed in a closed period, since filing adds no
-/// entry; the bill it is the document of is not booked there (N2).
+/// entry; the bill it is the document of is not booked there (N2), but on
+/// the first open day.
 #[test]
 fn no_bill_is_booked_in_a_closed_period() {
     let dir = books("file-closed", &[]);
     let path = file(&dir, "Acme", "2026-06-30");
     close(&dir, "2026-06-30");
-    refused(&dir, &["bill", "--desc", "Acme", "--document", &path, "Expenses:General=5.00", "Liabilities:Payable=-5.00"], "N2");
+    refused(&dir, &["bill", "--desc", "Acme", "--date", "2026-06-30", "--document", &path, "Expenses:General=5.00", "Liabilities:Payable=-5.00"], "N2");
     // Nor is a document filed; one no entry books is taken out (round 29).
     ok(&dir, &["unfile", &path]);
     let late = dir.parent().unwrap().join("late.pdf");
@@ -7089,7 +7090,8 @@ fn an_offer_says_nothing_for_the_person() {
 }
 
 /// A document filed, its period then closed, could be booked nowhere and
-/// taken out by no one: it is no figure's, and is taken out. Closing names it.
+/// taken out by no one: it is no figure's, and is taken out, or booked on an
+/// open day (round 35). Closing names it.
 #[test]
 fn a_document_no_entry_books_leaves_a_closed_period() {
     let dir = books("r29-closed", &["--vat", "none"]);
@@ -7100,7 +7102,7 @@ fn a_document_no_entry_books_leaves_a_closed_period() {
     let path = git_out(&dir, &["ls-files", "bills/2027/"]).lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
     let o = abo(&dir, &["config", "set", "company.closed_through", "2027-01-31"]);
     assert!(o.status.success() && err(&o).contains(&path), "{}", err(&o));
-    refused(&dir, &["bill", "--document", &path, "--desc", "Pens", "Expenses:General 5", "Liabilities:Payable"], "N2");
+    refused(&dir, &["bill", "--document", &path, "--date", "2027-01-20", "--desc", "Pens", "Expenses:General 5", "Liabilities:Payable"], "N2");
     ok(&dir, &["unfile", &path]);
     file("2027-02-01");
     let path = git_out(&dir, &["ls-files", "bills/2027/"]).lines().find(|l| l.ends_with(".pdf")).unwrap().to_string();
@@ -8026,5 +8028,57 @@ fn round_34_commas_statements_and_credit_notes() {
     ok(&dir, &["book-invoice", "--number", "EXT-1", "--date", "2026-05-10", "--desc", "Old", "Assets:Receivable 1000", "Income:Sales -1000"]);
     ok(&dir, &["revert", "1", "--date", "2026-05-14", "--number", "CN-1", "--document", &pdf.to_string_lossy()]);
     refused(&dir, &["revert", "2", "--date", "2026-05-16"], "a credit note stands");
+    clean(&dir);
+}
+
+/// Round 35: an id undo took back was taken for an entry to revert, and the
+/// revert refused for it; a bill whose document's day was closed took that day.
+#[test]
+fn round_35_gaps_and_closed_documents() {
+    let dir = books("r35-gap", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["bill", "--date", "2026-02-01", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "2", "--date", "2026-02-05"]);
+    ok(&dir, &["revert", "3", "--date", "2026-02-06"]);
+    ok(&dir, &["pay", "2", "--date", "2026-02-07"]);
+    ok(&dir, &["post", "--date", "2026-02-08", "--desc", "X", "Expenses:General 1", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-02-10", "--desc", "Z", "Expenses:General 1", "Assets:Cash"]);
+    ok(&dir, &["undo"]);
+    let said = ok(&dir, &["revert", "4", "--date", "2026-02-10"]);
+    assert!(said.contains("entry 5") && !said.contains("entry 6"), "{said}");
+    let doc = file(&dir, "Kiosk", "2026-03-01");
+    close(&dir, "2026-03-31");
+    ok(&dir, &["bill", "--document", &doc, "--desc", "Pens", "Expenses:General 4", "Liabilities:Payable"]);
+    assert!(ok(&dir, &["bills"]).lines().any(|l| l.contains("Pens") && l.contains("2026-04-01")));
+    clean(&dir);
+}
+
+/// Round 35: an entry reverted twice was refused with I-E5 beside I-R1, of
+/// holdings that mean nothing; BTC books had two places; a flag given blank
+/// was refused where it is none.
+#[test]
+fn round_35_rules_places_and_blanks() {
+    let dir = books("r35-twice", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["post", "--desc", "In", "Assets:Wallet 30 USD @@ 27 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--desc", "Out", "Expenses:General 10 USD", "Assets:Wallet"]);
+    ok(&dir, &["revert", "2"]);
+    let said = refused(&dir, &["revert", "2"], "I-R1");
+    assert!(!said.contains("I-E5"), "{said}");
+    let id = entry(&dir, &["bill", "--desc", "Rent", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", &id, "--amount", ""]);
+    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|W", "--like", ""]);
+    // An invoice's line reads a comma as an amount does.
+    assert!(ok(&dir, &["invoice", "--to", "X", "--item", "2|12,50|W"]).contains("25.00"));
+    refused(&dir, &["invoice", "--to", "X", "--item", "1|1,234|W"], "not a number");
+    let base = std::env::temp_dir().join(format!("abo-reg-r35-btc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    ok(&base, &["init", "Sats Ltd", "--currency", "BTC", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"]);
+    let btc = base.join("sats-ltd");
+    let books = if btc.join("abo.toml").exists() { btc } else { base.clone() };
+    ok(&books, &["invoice", "--to", "X", "--item", "1|0.001|W"]);
+    assert!(ok(&books, &["invoices"]).contains("0.00100000 BTC"), "{}", ok(&books, &["invoices"]));
     clean(&dir);
 }

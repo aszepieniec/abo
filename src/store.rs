@@ -632,7 +632,7 @@ impl Store {
         if let Some(c) = n.config.company.closed_through.filter(|c| self.books.config.company.closed_through.is_none_or(|b| b < *c)) {
             let waiting = crate::views::waiting_through(&n, c);
             if !waiting.is_empty() {
-                note(format!("filed in the period now closed, and booked by no bill: {}. A bill dated in it is booked no more; a document is taken out still, and filed again on an open day", waiting.join(", ")));
+                note(format!("filed in the period now closed, and booked by no bill: {}. Each is booked on the first open day, or taken out", waiting.join(", ")));
             }
         }
         self.log.before = Some(was);
@@ -1126,10 +1126,11 @@ pub(crate) fn indexed(root: &Path, at: &str, paths: &[String]) -> Result<()> {
 }
 
 /// The books `init` opens: the configuration, the accounts it names and a
-/// few to start with, its currency of 2 places.
+/// few to start with, its currency of 2 places, BTC's of 8 (I-K0).
 pub fn opening(config: model::Config) -> Books {
     let mut b = Books::new(config);
-    b.commodities.insert(b.config.company.currency.clone(), 2);
+    let places = if b.config.company.currency == "BTC" { 8 } else { 2 };
+    b.commodities.insert(b.config.company.currency.clone(), places);
     let start = ["Assets:Bank", "Assets:Cash", "Assets:Receivable", "Expenses:General", "Income:Sales", "Liabilities:Payable", "Equity:Opening"];
     b.accounts.extend(start.iter().map(|a| a.to_string()));
     b.accounts.extend(b.config_accounts());

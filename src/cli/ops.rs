@@ -57,11 +57,12 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
     let some = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
     let given = |d: Option<String>| some(d).map(|d| on(Some(&d))).transpose();
     let link = |partner, agreement| model::Link { partner: some(partner), agreement: some(agreement) };
-    let filed = |d: Option<String>| d.map(|d| input::filed(m, &d)).transpose();
+    let filed = |d: Option<String>| some(d).map(|d| input::filed(m, &d)).transpose();
     // Dated as its document, unless said; the model refuses an earlier date,
     // and a document not filed.
     let dated = |d: Option<&str>, document: &Option<String>| match (d.filter(|d| !d.trim().is_empty()), document.as_ref().and_then(|h| m.documents.get(h))) {
-        (None, Some(doc)) => Ok(doc.date),
+        // Its day, or the first open one where that is closed (N2).
+        (None, Some(doc)) => Ok(m.config.company.closed_through.filter(|c| doc.date <= *c).and_then(|c| c.tomorrow().ok()).unwrap_or(doc.date)),
         (d, _) => on(d),
     };
     let one = |op: Op| Ok(Asked { ops: vec![op], words: None });
@@ -127,7 +128,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, mut pay_to, note, mut customer_tax_id, income, vat_reason, preview: _ } => {
             let date = on(date.as_deref())?;
             // Like another: what it says, to whom it was, unless given.
-            let like = match &like {
+            let like = match &some(like) {
                 Some(n) => {
                     let id = input::debt(m, n)?;
                     let Some(model::Kind::Debt(model::Debt::Issued { content: c, .. })) = m.entry(id).map(|e| &e.kind) else { bail!("--like {n}: {n} is not an invoice") };
@@ -203,7 +204,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         Cmd::Credit { date, note, number } => one(Op::Credit { invoice: input::debt(m, &number)?, date: on(date.as_deref())?, note, pdf: paper.pdf()? }),
         Cmd::Pay { debt, number, amount, from, cost, date } => {
             let id = input::debt_or_number(m, debt.as_deref(), number.as_deref())?;
-            let amount = debt_amount(m, id, amount.as_deref(), true)?.unwrap_or_else(|| m.to_pay(id));
+            let amount = debt_amount(m, id, some(amount).as_deref(), true)?.unwrap_or_else(|| m.to_pay(id));
             let cost = some(cost).map(|c| input::amount(m, &c)).transpose()?;
             // In what is paid: the debt's commodity, or the cost's.
             // Not named: the option's account, which the payment books in
@@ -221,7 +222,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         Cmd::WriteOff { debt, number, amount, credit, to, date, document } => {
             let id = input::debt_or_number(m, debt.as_deref(), number.as_deref())?;
-            let amount = debt_amount(m, id, amount.as_deref(), false)?;
+            let amount = debt_amount(m, id, some(amount).as_deref(), false)?;
             let document = filed(document)?;
             one(Op::WriteOff { debt: id, date: dated(date.as_deref(), &document)?, to, amount, credit, document })
         }
