@@ -3331,3 +3331,152 @@ fn commands_read_back_as_written(#[strategy(plan())] plan: Vec<Step>) {
         Ok(())
     })?;
 }
+
+// ---- the books by day, and an account through its moves ----
+
+/// What a bookkeeper does to a few debts and accounts, the same ones again
+/// and again, so that what one does meets what another did.
+#[derive(Clone, Debug, Arbitrary)]
+enum Act {
+    Bill { usd: bool, #[strategy(1i64..4)] q: i64 },
+    Invoice { usd: bool, #[strategy(1i64..4)] q: i64 },
+    External { #[strategy(1i64..4)] q: i64 },
+    #[weight(3)]
+    Pay { debt: Index, half: bool },
+    WriteOff { debt: Index, half: bool, credit: bool },
+    #[weight(3)]
+    Revert(Index),
+    Credit(Index),
+    Post { from: Index, to: Index, usd: bool, #[strategy(1i64..4)] q: i64 },
+    Buy { #[strategy(1i64..4)] q: i64 },
+    #[weight(2)]
+    Move(Index),
+}
+
+/// The accounts an act names.
+const ACTED: [&str; 7] = [BANK, "Expenses:Hosting", "Expenses:Other", "Income:Sales", INPUT, OUTPUT, "Equity:Opening"];
+
+/// The operation of an act on `m`, on `date`: `named` is what an account of
+/// `fresh` is called there, `ids` the entries acts made, in turn. None for a
+/// move, or where it names nothing.
+fn acted(a: &Act, m: &Books, date: Date, named: &dyn Fn(&str) -> Account, ids: &[EntryId]) -> Option<Op> {
+    let c = |usd: bool| if usd { "USD" } else { "EUR" };
+    let debts: Vec<EntryId> = ids.iter().copied().filter(|&i| m.debt(i).is_some()).collect();
+    let post = |a: &str, q: i64, c: &str| Posting::new(&named(a), Decimal::from(q), c);
+    let part = |debt: EntryId, half: bool| {
+        let open = m.open(debt, &m.standing());
+        if half { open / Decimal::TWO } else { open }
+    };
+    Some(match a {
+        Act::Bill { usd, q } => Op::Bill { date, description: "Hosting".into(), postings: vec![post("Expenses:Hosting", 100 * q, c(*usd)), post(INPUT, 10 * q, c(*usd)), post(PAYABLE, -110 * q, c(*usd))], document: None, again: true, more: BillMore::default() },
+        Act::Invoice { usd, q } => Op::Invoice { date, customer: "Acme".into(), commodity: c(*usd).into(), lines: vec![Line { description: "Work".into(), quantity: Decimal::from(*q), unit_price: Decimal::from(100) }], rate: Some(Decimal::TEN), reason: String::new(), reference: String::new(), note: String::new(), pdf: "ab".repeat(32), more: InvoiceMore::default() },
+        Act::External { q } => Op::External { date, description: "Sold".into(), postings: vec![post(RECEIVABLE, 110 * q, "EUR"), post("Income:Sales", -100 * q, "EUR"), post(OUTPUT, -10 * q, "EUR")], more: ExternalMore { number: format!("X-{}", m.entries.len()), due: None, partner: None, agreement: None }, document: None },
+        Act::Pay { debt, half } => {
+            let debt = pick(debt, &debts)?;
+            Op::Pay { debt, date, amount: part(debt, *half), from: named(BANK), cost: None }
+        }
+        Act::WriteOff { debt, half, credit } => {
+            let debt = pick(debt, &debts)?;
+            let to = if m.is_to_pay(debt) == *credit { "Expenses:Hosting" } else if *credit { "Income:Sales" } else if m.is_to_pay(debt) { "Income:Sales" } else { "Expenses:Other" };
+            Op::WriteOff { debt, date, to: named(to), amount: Some(part(debt, *half)), credit: *credit, document: None }
+        }
+        Act::Revert(i) => Op::Revert { entry: pick(i, ids)?, date, number: None, document: None },
+        Act::Credit(i) => Op::Credit { invoice: pick(i, &debts)?, date, note: "Wrong".into(), pdf: "cd".repeat(32) },
+        Act::Post { from, to, usd, q } => {
+            let (from, to) = (pick(from, &ACTED)?, pick(to, &ACTED)?);
+            if from == to {
+                return None;
+            }
+            Op::Post { date, description: "Post".into(), postings: vec![post(to, 10 * q, c(*usd)), post(from, -10 * q, c(*usd))], link: Link::default(), document: None }
+        }
+        Act::Buy { q } => Op::Post { date, description: "Buy".into(), postings: vec![post(BANK, 100 * q, "USD"), Posting { cost: None, ..post("Equity:Opening", -100 * q, "USD") }], link: Link::default(), document: None },
+        Act::Move(_) => return None,
+    })
+}
+
+/// The books at the end of `d`: the entries dated `d` or before, a gap for
+/// each other.
+fn on_day(m: &Books, d: Date) -> Books {
+    let mut n = m.clone();
+    n.documents.clear();
+    n.statements.retain(|k, _| k.2 <= d);
+    for e in n.entries.iter_mut().filter(|e| e.date > d) {
+        *e = Entry::gone().into();
+    }
+    n.hold();
+    n
+}
+
+/// G-H7: the books at the end of any day are books: whatever rule there is of
+/// amounts holds of them, as it does of the books as they are.
+#[proptest(cases = 256)]
+fn the_books_of_every_day_are_books(#[strategy(proptest::collection::vec((any::<Act>(), 0i64..6), 2..12))] acts: Vec<(Act, i64)>) {
+    let (mut m, today) = (fresh(), day("2026-12-31"));
+    let mut ids = vec![];
+    for (a, days) in &acts {
+        let date = day("2026-03-01").checked_add(jiff::Span::new().days(*days)).unwrap();
+        let Some(op) = acted(a, &m, date, &|a| a.to_string(), &ids) else { continue };
+        let Ok(n) = apply(&m, &op, today) else { continue };
+        ids.extend(m.entries.len() + 1..=n.entries.len());
+        m = n;
+        for d in m.entries.iter().map(|e| e.date).collect::<BTreeSet<_>>() {
+            // Numbers are of the whole series (I-I2), not of a day.
+            let broken: Vec<_> = check(&on_day(&m, d)).into_iter().filter(|v| !v.code.starts_with("I-I")).collect();
+            prop_assert!(broken.is_empty(), "on {}, after {:?}: {:?}", d, op, broken);
+        }
+    }
+}
+
+/// G-O21: an account moved is the account it was: each change is taken, or
+/// refused, as it is in books where the account kept its name, and leaves
+/// every account, and what is open on every debt, at what it is there.
+#[proptest(cases = 256)]
+fn a_move_changes_nothing_but_the_name(#[strategy(proptest::collection::vec(any::<Act>(), 2..14))] acts: Vec<Act>) {
+    let (mut moved, mut kept, today) = (fresh(), fresh(), day("2026-12-31"));
+    let (mut in_moved, mut in_kept): (Vec<EntryId>, Vec<EntryId>) = (vec![], vec![]);
+    // What each account of `fresh` is called in `moved`, and whose each name is.
+    let mut names: BTreeMap<Account, Account> = [&ACTED[..], &[RECEIVABLE, PAYABLE]].concat().into_iter().map(|a| (a.to_string(), a.to_string())).collect();
+    let mut whose: BTreeMap<Account, Account> = names.clone();
+    for (i, a) in acts.iter().enumerate() {
+        let date = day("2026-03-01").checked_add(jiff::Span::new().days(i as i64)).unwrap();
+        if let Act::Move(which) = a {
+            let was = pick(which, &names.keys().cloned().collect::<Vec<_>>()).unwrap();
+            let to = format!("{}:Moved{i}", class(&was));
+            if let Ok(n) = apply(&moved, &Op::AccountMove { from: names[&was].clone(), to: to.clone(), date }, today) {
+                moved = n;
+                whose.insert(to.clone(), was.clone());
+                names.insert(was, to);
+            }
+            continue;
+        }
+        let one = acted(a, &moved, date, &|a| names[a].clone(), &in_moved);
+        let two = acted(a, &kept, date, &|a| a.to_string(), &in_kept);
+        let (Some(one), Some(two)) = (one, two) else { continue };
+        match (apply(&moved, &one, today), apply(&kept, &two, today)) {
+            (Ok(x), Ok(y)) => {
+                in_moved.extend(moved.entries.len() + 1..=x.entries.len());
+                in_kept.extend(kept.entries.len() + 1..=y.entries.len());
+                (moved, kept) = (x, y);
+            }
+            (Err(_), Err(_)) => continue,
+            // Which account of a commodity a posting goes to (N12) is told
+            // by what each name holds, and a move takes that elsewhere.
+            (Err(v), Ok(_)) | (Ok(_), Err(v)) if v.iter().all(|v| v.code == "N12") => continue,
+            (x, y) => prop_assert!(false, "{:?}: moved {:?}, kept {:?}", one, x.err(), y.err()),
+        }
+        let sums = |m: &Books| {
+            let mut s: BTreeMap<(Account, Commodity), (Decimal, Decimal)> = BTreeMap::new();
+            for (.., p) in m.all_postings() {
+                let base = m.base_of(&p.account).to_string();
+                let of = whose.get(&base).cloned().unwrap_or(base);
+                let e = s.entry((of, p.amount.commodity.clone())).or_default();
+                *e = (e.0 + p.amount.quantity, e.1 + p.worth());
+            }
+            s.retain(|_, v| !v.0.is_zero() || !v.1.is_zero());
+            s
+        };
+        prop_assert_eq!(sums(&moved), sums(&kept), "after {:?}", one);
+        let open = |m: &Books, ids: &[EntryId]| ids.iter().map(|&i| m.open(i, &m.standing())).collect::<Vec<_>>();
+        prop_assert_eq!(open(&moved, &in_moved), open(&kept, &in_kept), "after {:?}", one);
+    }
+}

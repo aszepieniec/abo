@@ -1062,6 +1062,7 @@ not in the books.
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
 | G-H5 | The balance sheet comes out nil, on any day, and the parts of a period sum to it: each entry's worths sum to nought; an entry reverted at once leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back`, `hledger_sums_the_same_worths` |
 | G-H6 | What is held or owed is worth what it cost until it is given out, by `company.cost_method` as it is set then: the earliest taken in first, or the same share of each lot; what it fetches more or less is booked in its entry, as an exchange gain or loss | I-E2, I-E5 | `exchanges_realise_by_the_cost_method`, `a_coin_spent_is_worth_its_price_and_costs_its_lot` |
+| G-H7 | The books at the end of any day are books: every rule of amounts, of debts and of reversals holds of the entries dated that day or before | I-E5, I-P2, I-R1, I-R3, I-E3 | `the_books_of_every_day_are_books` |
 
 ### The files
 
@@ -1187,6 +1188,7 @@ does, and that the books do not depend on the tree.
 | G-O16 | Every command abo offers is complete, with no blank, and none is git's; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone; a command refused still, for what the first refusal did not name, is shown with that refusal. None says for a person what is theirs to say. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `a_name_is_swapped_in_no_text`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command`; an_offer_says_nothing_for_the_person, in the regression tests |
 | G-O18 | A setup abo refuses is said as what it is, and names no command: setting git up is git's; every command in the list of mends, abo's own, run where it is named, does what it is named for; no command of git's is typed in a sentence | §8 | `a_setup_refused_names_no_command`, `every_mend_mends`, `no_command_of_gits_is_typed_in_a_sentence` |
 | G-O20 | Books move by a change, an opening, commits taken in or being brought forward, and in no other way: one function moves them, and one sends them | §5.8 | `the_books_move_in_one_place` |
+| G-O21 | An account moved is the account it was: each change is taken or refused as in books where it kept its name, but for N12, and leaves every account and every debt at what it is there | N15, N3 | `a_move_changes_nothing_but_the_name` |
 | G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after, and Ctrl-C ends nothing until it has but a wait for the home, of which abo then says that the home cannot be read now | §5 | `a_change_made_is_never_said_to_have_failed`, `a_program_that_ends_early_does_not_end_abo`; ctrl_c_is_not_heard_before_the_answer, in the regression tests; killed at each git command, in the regression tests |
 | G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but on a debt's own account, by what follows that debt; a reversal posts where the account went; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
@@ -1378,7 +1380,11 @@ about one now kept.
   payment stands and its debt does not, the later of the two, the payment or
   the debt's reversal, is at fault: the payment by this rule, the reversal by
   I-R3.
-- **I-P2** `paid(d) ≤ owed(d)`, at every debt that stands.
+- **I-P2** `paid(d) ≤ owed(d)`, at every debt that stands, and at the end of
+  every day: the postings on a debt to its account, of the entries dated
+  that day or before, never sum to less than nought owed. A payment reverted
+  is owed again from the reversal's day on, so what pays it again is dated
+  then or later.
 - **I-P3** An account a debt is on — `account(d)` of any debt `d` that
   stands; one whose debts are all reverted takes plain entries again — and,
   before any debt is, the configured receivable and payable and their
@@ -1398,7 +1404,9 @@ about one now kept.
 
 ### 4.6 Reversals
 
-- **I-R1** An entry is reversed by at most one standing entry. An invoice abo
+- **I-R1** An entry is reversed by at most one standing entry, at the end of
+  every day: a reversal reverted stands until the day it is reverted on, so
+  what reverses its entry again is dated then or later. An invoice abo
   issued is reversed by a credit note alone, and an external invoice, as a
   bill, by a reversal alone — it is corrected by a credit note, DESIGN
   M3 — and a credit note by nothing.

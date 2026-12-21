@@ -971,9 +971,8 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, date: Date) -> Result<Vec
         return Ok(vec![]);
     }
     // On a VAT account, or on its account in a commodity (I-A3).
-    let vat = m.vat_accounts();
-    let is_vat = |a: &str| vat.iter().any(|v| v.as_str() == m.base_of(a));
-    let of_vat = |id: EntryId| m.postings(id).into_iter().filter(|p| is_vat(&p.account)).collect::<Vec<_>>();
+    // moved since or not: each as it is called now.
+    let of_vat = |id: EntryId| m.postings(id).into_iter().filter(|p| m.is_vat(&p.account)).map(|p| Posting { account: m.now(&p.account), ..p }).collect::<Vec<_>>();
     let mut on: BTreeMap<(String, Commodity), Decimal> = BTreeMap::new();
     for p in of_vat(debt) {
         *on.entry((m.base_of(&p.account).to_string(), p.amount.commodity)).or_default() += p.amount.quantity;

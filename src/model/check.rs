@@ -129,6 +129,10 @@ pub enum Fault {
     TakesNothing(EntryId, EntryId),
     PaysNone(EntryId, EntryId),
     Overpaid(EntryId),
+    /// These reverse it, and stand, at the end of that day.
+    ReversedTwiceOn(EntryId, Date, Vec<EntryId>),
+    /// More was taken off it by the end of that day than it owed, by that much.
+    OverpaidOn(EntryId, Date, Decimal),
     /// Posts to these accounts debts are on.
     OnDebts(EntryId, Vec<Account>),
     /// Reverts an invoice abo issued, or a credit note.
@@ -922,11 +926,25 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
             _ => no!("I-P1", Fault::PaysNone(id, of)),
         }
     }
-    for id in 1..=m.entries.len() {
-        if let Some(d) = m.debt(id).filter(|_| standing[id]) {
-            if m.paid(id, &standing) > d.owed.quantity {
-                no!("I-P2", Fault::Overpaid(id));
-            }
+    // What is owed on each debt at the end of each day: never less than
+    // nought. What a reversal gives back is owed again from its day on.
+    let mut owed: BTreeMap<EntryId, BTreeMap<Date, Decimal>> = BTreeMap::new();
+    for (i, e) in m.entries.iter().enumerate() {
+        let Some(of) = m.debt_of(i + 1) else { continue };
+        let Some(d) = m.debt(of) else { continue };
+        for p in m.postings(i + 1).iter().filter(|p| p.account == d.account && p.amount.commodity == d.owed.commodity) {
+            *owed.entry(of).or_default().entry(e.date).or_default() += p.amount.quantity * d.sign;
+        }
+    }
+    for (id, days) in owed {
+        let mut left = Decimal::ZERO;
+        let short = days.into_iter().find_map(|(on, q)| {
+            left += q;
+            (left < Decimal::ZERO).then_some((on, left))
+        });
+        if let Some((on, left)) = short {
+            let over = standing[id] && m.debt(id).is_some_and(|d| m.paid(id, &standing) > d.owed.quantity);
+            no!("I-P2", if over { Fault::Overpaid(id) } else { Fault::OverpaidOn(id, on, -left) });
         }
     }
 
@@ -976,8 +994,29 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
             reversers.entry(of).or_default().push(id);
         }
     }
+    let mut twice: BTreeSet<EntryId> = BTreeSet::new();
     for (of, by) in reversers.into_iter().filter(|(_, by)| by.len() > 1) {
+        twice.insert(of);
         no!("I-R1", Fault::ReversedTwice(of, by));
+    }
+    // Nor twice at the end of any day: a reversal reverted stands until the
+    // day it is reverted on. Only what was reversed more than once can be.
+    let mut ever: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
+    for (i, e) in m.entries.iter().enumerate() {
+        if let Some(of) = e.kind.reverses() {
+            ever.entry(of).or_default().push(i + 1);
+        }
+    }
+    for (of, by) in ever.into_iter().filter(|(of, by)| by.len() > 1 && !twice.contains(of)) {
+        let days: BTreeSet<Date> = by.iter().map(|r| m.entries[r - 1].date).collect();
+        let first = days.into_iter().find_map(|day| {
+            let on = m.standing_on(day);
+            let by: Vec<EntryId> = by.iter().copied().filter(|&r| on[r]).collect();
+            (by.len() > 1).then_some((day, by))
+        });
+        if let Some((day, by)) = first {
+            no!("I-R1", Fault::ReversedTwiceOn(of, day, by));
+        }
     }
     let mut named: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
     for (i, e) in m.entries.iter().enumerate() {

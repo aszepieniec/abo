@@ -1530,6 +1530,18 @@ impl Books {
         v
     }
 
+    /// Whether `a` is a VAT account the configuration names, under whatever
+    /// name it had when it was posted to; or its account in a commodity.
+    pub fn is_vat(&self, a: &str) -> bool {
+        let now = self.now(a);
+        self.vat_accounts().iter().any(|v| v.as_str() == self.base_of(&now))
+    }
+
+    /// What the account `a` is called now, moved since or not.
+    pub fn now(&self, a: &str) -> Account {
+        self.moved_to(a).unwrap_or_else(|| a.to_string())
+    }
+
     /// The VAT accounts the configuration names.
     pub fn vat_accounts(&self) -> Vec<&Account> {
         match &self.config.vat {
@@ -1656,8 +1668,18 @@ impl Books {
     /// reverser has a greater id (I-E3), so from the last down each is known
     /// before what it reverses.
     pub fn standing(&self) -> Vec<bool> {
+        self.standing_on(Date::MAX)
+    }
+
+    /// The same of the books at the end of `day`: of the entries dated then
+    /// or before. A later one stands not yet.
+    pub fn standing_on(&self, day: Date) -> Vec<bool> {
         let mut s = vec![true; self.entries.len() + 1];
         for id in (1..=self.entries.len()).rev() {
+            if self.entries[id - 1].date > day {
+                s[id] = false;
+                continue;
+            }
             if let Some(of) = self.entries[id - 1].kind.reverses().filter(|of| *of < id) {
                 if s[id] {
                     s[of] = false;

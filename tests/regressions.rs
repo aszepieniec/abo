@@ -8523,3 +8523,47 @@ fn undo_takes_back_the_homes_last_change() {
     ok(&b, &["post", "--desc", "Of B", "Expenses:General 2", "Assets:Bank"]);
     assert!(ok(&a, &["undo"]).contains("Took back: Book Of B"));
 }
+
+/// A payment reverted on 1 May could be paid again on 3 March, and the bank
+/// held the invoice twice in April: what a reversal gives back is there from
+/// its day on (I-P2, I-R1).
+#[test]
+fn nothing_is_paid_or_reverted_before_the_reversal_it_waits_for() {
+    let dir = books("days-debt", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "1", "--date", "2027-03-02"]);
+    ok(&dir, &["revert", "2", "--date", "2027-05-01"]);
+    let said = refused(&dir, &["pay", "1", "--date", "2027-03-03"], "I-P2");
+    assert!(said.contains("on 2027-03-03 ") && said.contains("entry 3 gives back what was paid only on 2027-05-01"), "{said}");
+    ok(&dir, &["pay", "1", "--date", "2027-05-01"]);
+
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Tea", "Expenses:General 5", "Assets:Bank"]);
+    ok(&dir, &["revert", "5", "--date", "2027-03-02"]);
+    ok(&dir, &["revert", "6", "--date", "2027-05-01"]);
+    let said = refused(&dir, &["revert", "5", "--date", "2027-03-03"], "I-R1");
+    assert!(said.contains("entry 6, which reverts it, is itself reverted only on 2027-05-01"), "{said}");
+    ok(&dir, &["revert", "5", "--date", "2027-05-01"]);
+    ok(&dir, &["check"]);
+}
+
+/// A credit took back no VAT of a bill whose VAT account had moved since; it
+/// goes where the account went (N3, N15).
+#[test]
+fn a_credit_takes_back_vat_through_a_move() {
+    let dir = books("move-vat", &[]);
+    let vat = |dir: &Path, k: &str| read(dir, "abo.toml").lines().find_map(|l| l.strip_prefix(k).map(|v| v.trim_matches([' ', '=', '"']).to_string())).unwrap();
+    let input = vat(&dir, "input");
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Rent", "Expenses:General 100", &format!("{input} 10"), "Liabilities:Payable"]);
+    // A credit before the move, and one after: the two take back all of it.
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--amount", "55", "--date", "2027-03-02"]);
+    ok(&dir, &["account", "move", "--date", "2027-03-05", &input, "Assets:Tax:Input"]);
+    assert_eq!(vat(&dir, "input"), "Assets:Tax:Input");
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--amount", "22", "--date", "2027-03-06"]);
+    assert!(ok(&dir, &["balance", "Assets:Tax:Input"]).contains("3.00"));
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-07"]);
+    for a in ["Assets:Tax:Input", "Expenses:General"] {
+        let left = ok(&dir, &["balance", a]);
+        assert!(!left.chars().any(|c| ('1'..='9').contains(&c)), "{a}: {left}");
+    }
+    ok(&dir, &["check"]);
+}

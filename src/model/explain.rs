@@ -507,6 +507,14 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
                 Subject::Entry(*debt),
             )
         }
+        Fault::OverpaidOn(debt, on, over) => {
+            let Some(d) = n.debt(*debt) else { return vec![] };
+            let over = amount(n, *over, &d.owed.commodity);
+            // What gave it back, owed again only from a later day on.
+            let back = n.entries.iter().enumerate().filter(|(i, e)| e.date > *on && e.kind.reverses().is_some() && n.debt_of(i + 1) == Some(*debt)).min_by_key(|(_, e)| e.date);
+            let why = back.map(|(i, e)| format!(": entry {} gives back what was paid only on {}", i + 1, e.date)).unwrap_or_default();
+            one(format!("on {on} {} {} {over} more than it owes{why}", name(n, *debt), if op.is_some() { "would be paid" } else { "is paid" }), Subject::Entry(*debt))
+        }
         Fault::OnDebts(id, accounts) => {
             let own = n.debt(*id).map(|d| d.account);
             accounts
@@ -531,6 +539,11 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
             let credit = Subject::Do(vec![words(&["credit", &n.number_text(*to).unwrap_or_default()])]);
             let what = if issued { "an invoice is cancelled by a credit note" } else { "a credit note stands" };
             one(of(*id, format!("{} cannot be reverted: {what}", name(n, *to))), if issued && is_new(*id) { credit } else { Subject::None })
+        }
+        Fault::ReversedTwiceOn(to, on, by) => {
+            let until = by.iter().find_map(|&r| n.reversed_by(r, &n.standing()).map(|b| (r, n.entries[b - 1].date)));
+            let why = until.map(|(r, d)| format!(": entry {r}, which reverts it, is itself reverted only on {d}")).unwrap_or_default();
+            one(format!("on {on} {} {} reverted twice{why}", name(n, *to), if op.is_some() { "would be" } else { "is" }), Subject::Entry(*to))
         }
         Fault::ReversedTwice(to, by) => {
             let verb = if n.entries[*to - 1].kind.issued().is_some() { "cancelled" } else { "reverted" };
