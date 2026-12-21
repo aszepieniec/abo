@@ -84,6 +84,8 @@ pub enum Came {
     Judged,
     /// Made, whatever fails after it, which is said here.
     Made(String),
+    /// Not known to be in the books: it waits, as said here (MODEL.md §5.6).
+    Waits(String),
     /// Refused, as the books changed after its page was shown: why.
     Differs(String),
     /// Made before, by the same form: as the log's last change, or not.
@@ -518,20 +520,39 @@ pub(crate) fn signals() -> usize {
 
 /// `cmd` run to its end, its output kept; or, where a signal is heard after
 /// `since` (`signals`), stopped, and none.
-pub(crate) fn waited(cmd: &mut Command, since: usize) -> Option<std::process::Output> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    loop {
+pub(crate) fn waited(cmd: &mut Command, since: usize) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::Read;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Read as it is written: a pipe left full would stop it for good.
+    let read = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut all = vec![];
+            p.map_or(Ok(0), |mut p| p.read_to_end(&mut all)).map(|_| all)
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
         if signals() != since {
             let _ = child.kill(); // ended already, it has nothing to kill
             let _ = child.wait(); // reaped only: what it said is not wanted
-            return None;
+            return Ok(None);
         }
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => return None,
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => std::thread::sleep(std::time::Duration::from_millis(5)),
         }
-    }
+    };
+    let whole = |t: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| t.join().unwrap_or_else(|_| Ok(vec![]));
+    Ok(Some(std::process::Output { status, stdout: whole(out)?, stderr: whole(err)? }))
+}
+
+/// `cmd` run to its end, its output kept. A signal that comes meanwhile
+/// stops it too, and then does to abo what it would have done: no program
+/// runs on that abo began.
+pub(crate) fn ended_with(cmd: &mut Command) -> std::io::Result<Option<std::process::Output>> {
+    let _held = Unstopped::new();
+    waited(cmd, signals())
 }
 
 impl Unstopped {

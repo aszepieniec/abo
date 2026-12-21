@@ -296,6 +296,9 @@ impl Store {
         if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
             came(Came::Differs(d.to_string()));
         }
+        if let Some(home::NotTaken::Waits(p)) = r.as_ref().err().and_then(|e| e.downcast_ref()) {
+            came(Came::Waits(p.to_string()));
+        }
         let r = r.map_err(|e| match e.downcast::<store::Refused>() {
             Ok(r) => self.with_ways(r, &c.work).into(),
             Err(e) => e,
@@ -486,12 +489,18 @@ pub(crate) fn behind(root: &Path, head: &str) {
     // Ignored: the refusal stands, and says why.
     let told = current(root).unwrap_or_default();
     told.into_iter().for_each(|t| store::note(t.said));
+    brought(root, head).into_iter().for_each(store::note);
+}
+
+/// What brought the books at `root` on from the commit `head`, said; none
+/// where they are at it still.
+pub(crate) fn brought(root: &Path, head: &str) -> Option<String> {
     let now = crate::files::at(root);
-    if now != head {
+    (now != head).then(|| {
         let n = repo::git_in(root, &["rev-list", "--count", &format!("{head}..{now}")]).unwrap_or_default();
         let n = n.trim();
-        store::note(format!("these books were behind their home by {n} change{}, the last {}, and hold them now: the command was read on the books as they were before", if n == "1" { "" } else { "s" }, home::what(root, &now)));
-    }
+        format!("these books were behind their home by {n} change{}, the last {}, and hold {} now", if n == "1" { "" } else { "s" }, home::what(root, &now), if n == "1" { "it" } else { "them" })
+    })
 }
 
 /// The books brought forward to their home before a page reads them, a

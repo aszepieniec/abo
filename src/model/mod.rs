@@ -852,6 +852,8 @@ pub enum Status {
     Settled,
     /// Nothing open, and some of it written off rather than paid.
     WrittenOff,
+    /// Nothing open, and nothing paid: all of it credited.
+    Credited,
     Cancelled,
 }
 
@@ -863,6 +865,7 @@ impl Status {
             Status::PartPaid => "part paid",
             Status::Settled => "settled",
             Status::WrittenOff => "written off",
+            Status::Credited => "credited",
             Status::Cancelled => "cancelled",
         }
     }
@@ -1564,11 +1567,11 @@ impl Books {
 
     /// The accounts sales are booked to: the configured income, and every
     /// account an invoice was booked to.
-    pub fn sales_accounts(&self) -> BTreeSet<&str> {
-        let mut v: BTreeSet<&str> = BTreeSet::from([self.config.invoice.income.as_str()]);
+    pub fn sales_accounts(&self) -> BTreeSet<Account> {
+        let mut v = BTreeSet::from([self.config.invoice.income.clone()]);
         for e in &self.entries {
             if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
-                v.insert(content.accounts.income.as_str());
+                v.insert(self.now(&content.accounts.income));
             }
         }
         v
@@ -1601,15 +1604,44 @@ impl Books {
         }
     }
 
-    /// Whether money moves through `a`, so that a payment may come from it
-    /// or go into it (N4): an asset, and not where debts or input VAT are,
-    /// input VAT's account in a commodity (I-A3) included.
+    /// The invoice template of an agreement's version, the account it names
+    /// by its name now; empty for none.
+    pub fn template(&self, v: &Version) -> BTreeMap<String, String> {
+        let mut t = v.template.clone().unwrap_or_default();
+        if let Some(a) = t.get_mut("income") {
+            *a = self.now(a);
+        }
+        t
+    }
+
+    /// The accounts bills and invoices booked VAT to, by their names now,
+    /// whichever the configuration names since.
+    pub fn vat_booked(&self) -> BTreeSet<Account> {
+        let ids = (1..=self.entries.len()).filter(|&id| !self.entries[id - 1].vat.is_empty() && self.entries[id - 1].kind.debt().is_some());
+        ids.flat_map(|id| self.vat_of(id)).map(|p| self.base_of(&p.account).to_string()).collect()
+    }
+
+    /// Whether money moves through `a`: `money`, asked of one account.
     pub fn moves_money(&self, a: &str) -> bool {
-        let input = matches!(&self.config.vat, Vat::Effective { input, .. } if input == self.base_of(a));
+        self.money()(a)
+    }
+
+    /// Whether money moves through an account, so that a payment may come
+    /// from it or go into it (N4): an asset, and not where debts or input
+    /// VAT are, or were before the configuration named another account for
+    /// them, those accounts' own in a commodity (I-A3) included.
+    pub fn money(&self) -> impl Fn(&str) -> bool + '_ {
+        let mut not = self.vat_booked();
+        not.extend(self.vat_accounts().into_iter().cloned());
+        not.extend((1..=self.entries.len()).filter_map(|id| self.debt(id)).map(|d| self.base_of(&d.account).to_string()));
+        move |a| self.is_money(a, &not)
+    }
+
+    fn is_money(&self, a: &str, not: &BTreeSet<Account>) -> bool {
         // The receivable, and those for a commodity under it,
         // `Assets:Receivable:USD`, or beside it, `Assets:ReceivableUSD`.
         let receivable = a.strip_prefix(self.config.invoice.receivable.as_str()).is_some_and(|c| c.is_empty() || check::commodity_ok(c.strip_prefix(':').unwrap_or(c)));
-        class(a) == "Assets" && !receivable && !input
+        class(a) == "Assets" && !receivable && !not.contains(self.base_of(a))
     }
 
     /// The classes of account debt `d` may be written off to (N4): what a
@@ -1674,6 +1706,12 @@ impl Books {
         self.postings(p).iter().any(|x| matches!(class(&x.account), "Income" | "Expenses") && !ops::exchange(self, &x.account))
     }
 
+    /// Whether entry `p` is a credit: what its debt owes is less, and nothing
+    /// is lost.
+    pub fn credits(&self, p: EntryId) -> bool {
+        matches!(self.entry(p).map(|e| &e.kind), Some(Kind::Payment { credit: true, .. }))
+    }
+
     /// Whether day `d` is in a closed period (N2).
     pub fn closed(&self, d: Date) -> bool {
         self.config.company.closed_through.is_some_and(|c| d <= c)
@@ -1696,7 +1734,8 @@ impl Books {
         let classes = self.written_off_to(d).unwrap_or_default();
         let bill = self.is_to_pay(d);
         (self.accounts.iter())
-            .filter(|a| classes.contains(&class(a)) && self.postable(a))
+            // Its accounts in commodities are its own (I-A3): it is named.
+            .filter(|a| classes.contains(&class(a)) && self.postable(a) && self.base_of(a) == a.as_str())
             .filter(|a| !bill || class(a) != "Expenses" || self.takes_back(d, a))
             .collect()
     }
@@ -1707,8 +1746,16 @@ impl Books {
         let open = self.open(d, standing);
         Some(match () {
             _ if !standing[d] => Status::Cancelled,
-            _ if open.is_zero() && self.payments(d, standing).iter().any(|&p| self.writes_off(p)) => Status::WrittenOff,
-            _ if open.is_zero() => Status::Settled,
+            // A credit takes down what was owed: what it leaves is paid in
+            // full, or lost.
+            _ if open.is_zero() => {
+                let by = self.payments(d, standing);
+                match () {
+                    _ if by.iter().any(|&p| self.writes_off(p) && !self.credits(p)) => Status::WrittenOff,
+                    _ if !by.is_empty() && by.iter().all(|&p| self.credits(p)) => Status::Credited,
+                    _ => Status::Settled,
+                }
+            }
             _ if open < owed => Status::PartPaid,
             _ => Status::Open,
         })
@@ -1785,7 +1832,8 @@ impl Books {
         let ps = &ps[..];
         let credit = |p: &Posting| p.amount.quantity < Decimal::ZERO;
         // Of accounts declared only: one mistyped is left to I-A1.
-        let money = |p: &Posting| self.moves_money(&p.account) && self.postable(&p.account);
+        let moves = self.money();
+        let money = |p: &Posting| moves(&p.account) && self.postable(&p.account);
         let liability = |p: &Posting| class(&p.account) == "Liabilities";
         // The payable, or its account in a commodity: no other liability is
         // read as what a bill paid when it came is owed on.

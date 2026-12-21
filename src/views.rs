@@ -259,11 +259,14 @@ pub fn entries(b: &Books, words: &[String]) -> anyhow::Result<Vec<EntryRow>> {
         .iter()
         .map(|w| regex::RegexBuilder::new(w).case_insensitive(true).build().map_err(|e| crate::input::Unreadable(format!("{w} is not a pattern: {}", e.to_string().lines().last().unwrap_or_default().trim_start_matches("error: ")))))
         .collect::<Result<Vec<_>, _>>()?;
+    let former = b.former();
     Ok((1..=b.entries.len())
         .filter_map(|id| {
             let e = b.entry(id)?;
             let ps = b.postings(id);
-            let texts = std::iter::once(e.description.as_str()).chain(ps.iter().map(|p| p.account.as_str()));
+            // Each account by its name now, and by those it had before.
+            let before = former.iter().filter(|(_, now)| ps.iter().any(|p| b.base_of(&p.account) == b.base_of(now))).map(|(a, _)| *a);
+            let texts = std::iter::once(e.description.as_str()).chain(ps.iter().map(|p| p.account.as_str())).chain(before);
             if !words.iter().all(|w| texts.clone().any(|t| w.is_match(t))) {
                 return None;
             }
@@ -478,7 +481,7 @@ pub fn agreement(b: &Books, id: &str, today: model::Date) -> Option<AgreementVie
             n: i + 1,
             from: v.from.to_string(),
             until: v.until.map(|d| d.to_string()),
-            template: v.template.clone().unwrap_or_default(),
+            template: b.template(v),
             stays: stays(b, id, i + 1),
             documents: b.documents.iter().filter(|(_, d)| d.version() == Some((id, i + 1))).map(|(h, d)| d.path(h)).collect(),
         })
@@ -500,7 +503,8 @@ pub fn agreement(b: &Books, id: &str, today: model::Date) -> Option<AgreementVie
         ended: a.last_day().is_some_and(|l| l < today),
         subsumed_by,
         last_day: a.last_day().map(|d| d.to_string()),
-        in_force: a.in_force(today),
+        // None once it has ended.
+        in_force: a.in_force(today).filter(|_| a.last_day().is_none_or(|d| d >= today)),
         invoiced: a.versions.iter().any(|v| v.template.is_some()) || !invoices.is_empty(),
         entries: (1..=b.entries.len()).rev().filter(|&e| matches!(b.entries[e - 1].kind, model::Kind::Plain(..)) && b.agreement_of(e).is_some_and(|x| x == id)).map(|e| entry_row(b, e)).collect(),
         versions,

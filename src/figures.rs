@@ -112,7 +112,8 @@ pub fn valued(b: &Model, from: Option<Date>, to: Option<Date>) -> (Vec<Valued>, 
 /// An asset no payment goes through, equipment say, is among them: a
 /// company that holds one chooses its cards.
 pub fn money_accounts(b: &Model, accounts: &[(String, Bag)]) -> Vec<String> {
-    accounts.iter().map(|(a, _)| a).filter(|a| b.moves_money(b.base_of(a))).cloned().collect()
+    let money = b.money();
+    accounts.iter().map(|(a, _)| a).filter(|a| money(b.base_of(a))).cloned().collect()
 }
 
 /// What `a` holds, with every account under it, as its page adds them up:
@@ -167,7 +168,7 @@ pub fn vat_due(b: &Model, accounts: &[(String, Bag)]) -> Option<Bag> {
         model::Vat::Effective { input, output } => [input, output].map(|a| a.to_string()).into(),
         _ => BTreeSet::new(),
     };
-    vat.extend((1..=b.entries.len()).filter(|&id| b.debt(id).is_some()).flat_map(|id| b.vat_of(id)).map(|p| b.base_of(&p.account).to_string()));
+    vat.extend(b.vat_booked());
     if vat.is_empty() {
         return None;
     }

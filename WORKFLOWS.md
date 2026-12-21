@@ -28,8 +28,7 @@ are now, and tried on the build of f7eb1d7.
 1. Mended: what an entry was when booked was guessed from its postings and
    the settings as they are now. An entry keeps which of its postings are VAT,
    and a payment whether it is a credit; a log that says neither is read by
-   the settings of each entry's own line. A bill credited whole is still
-   listed as "written off".
+   the settings of each entry's own line.
 2. Mended: a move was an entry of its own amounts. It is a change of name,
    and books nothing.
 3. Left, as decided: which account of a commodity a posting goes to (N12) is
@@ -37,6 +36,39 @@ are now, and tried on the build of f7eb1d7.
    changes it.
 4. Mended: abo-web kept the words of its notices in memory, and showed others
    after a restart. abo works them out from the log.
+
+## The rough points mended, and faults looked for in the code, 2026-12-21
+
+**The lists of rounds 23 to 31 gone through:** each rough point still there on
+the build of 3eb4a2a is mended, among them:
+- a signal to abo stops the typst or the fetch it runs, and leaves no part of
+  a file;
+- what a clone brings in from its home is said by its changes, after a refusal
+  and by `abo restore`;
+- a bill credited whole is listed as credited, and the credit answered so;
+- an invoice under an agreement alone is told which `--partner` it wants;
+- a form of abo-web shown again has its fields in words; a change that waits
+  is shown with no form;
+- a file put in `bills/` or `invoices/` by hand is noted by `abo check`;
+- the receivable is no account in a commodity; a VAT method is refused with
+  how one is set; an agreement ended has no version in force; the reconcile
+  of an account names the other commodities it holds; a description may be as
+  long as one likes.
+
+**Then, for each fact the model works out, every place that read it otherwise
+than through the one function that gives it:**
+1. An account's name before it moved was known whole in a report, and nowhere
+   else: not part of one in a query, not in `abo entries`, `abo reconcile`,
+   the hand journal, abo-web's Reconcile page or its cards; nor did the
+   Accounts page know that a name dropped on was another account's.
+2. Which accounts money moves through was told by the configuration as it is
+   now. With another receivable or input VAT account set, the one before was
+   counted as money, and offered to pay from.
+3. An account that only an agreement's template named lost its old name when
+   it moved, and the template named an account not declared.
+4. A name left twice was refused twice, by two days.
+Held: closed periods, statements across moves, documents over the life of
+their bill, partners, agreements replaced and ended, payment options renamed.
 
 ## A. Setting up
 
@@ -987,7 +1019,7 @@ what a later one took.
 9. A payment reverted after its money account moved left the old account off
    nought. A reversal posts where the account went; a debt stays on its own.
 
-**Rough, and not mended:** SIGTERM to abo alone while typst writes a named PDF
+**Rough, mended since:** SIGTERM to abo alone while typst writes a named PDF
 leaves `.FILE.abo-part~` beside it, and while it fetches, its `git fetch` runs
 on. After a refusal in a clone that was behind, "the command was read on the
 books as they were before" is not so. `abo restore` says nothing is to be

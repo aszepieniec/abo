@@ -37,6 +37,9 @@ pub enum Subject {
     Statement(Account, Date),
     /// What the operation was given that is missing or wrong, by its name.
     Field(&'static str),
+    /// Whom an invoice under an agreement is to, not said: one of these, its
+    /// parties.
+    Party(Vec<Id>),
     /// An account named and not declared: `meant`, the one it is likely a
     /// slip of, or the account of which it is the account in a commodity;
     /// `under`, the one to declare before it; and whether an account can be
@@ -604,14 +607,15 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     // I-A4: a name an account had before is that account's: it is called by
     // another now, which is declared, and none is declared at the old name
     // or under it but its accounts in commodities.
-    for r in &m.renamed {
+    for (n, r) in m.renamed.iter().enumerate() {
         let (a, now) = (&r.from, m.now(&r.from));
         let under = format!("{a}:");
         let why = match () {
             _ if class(&r.to) != class(a) => Some(format!("{a} is called {} since {}, in another class; an account keeps its class", r.to, r.on)),
-            _ if now == *a => None,
+            // Said once of a name, by the day it was left last.
+            _ if now == *a || m.renamed[n + 1..].iter().any(|x| x.from == *a) => None,
             _ if !m.accounts.contains(&now) => Some(format!("{a} is called {now}, which is not declared")),
-            _ => m.accounts.iter().find(|x| *x == a || x.starts_with(&under)).map(|x| format!("{x} cannot be declared: {a} is what {now} was called until {}, and entries name it so; declare it under another name", r.on)),
+            _ => m.accounts.iter().find(|x| *x == a || x.starts_with(&under)).map(|x| format!("{x} cannot be declared: {a} is what {now} was called until {}, and the books name it so; declare it under another name", r.on)),
         };
         if let Some(why) = why {
             no!("I-A4", Fault::Moved(a.clone(), now, why));
@@ -831,7 +835,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
                     _ if class(&c.accounts.income) != "Income" => Some((format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income), Subject::None)),
                     _ if class(&c.accounts.receivable) != "Assets" || !c.accounts.output.as_ref().is_none_or(|o| class(o) == "Liabilities" && charged) => Some(("what is owed is booked to an asset, and the VAT charged to a liability".into(), Subject::None)),
                     _ if !hash_ok(pdf) => Some(("the PDF's hash is not a SHA-256".into(), Subject::None)),
-                    _ if customer.is_empty() => Some(("a customer is needed".into(), Subject::Field("customer"))),
+                    _ if customer.is_empty() => Some(("a customer is needed".into(), m.under(id).and_then(|a| m.agreements.get(a)).map_or(Subject::Field("customer"), |a| Subject::Party(a.parties.clone())))),
                     _ if !lines_ok(&c.customer) => Some(("the customer's name or address holds a hidden character".into(), Subject::None)),
                     _ if !text_ok(&c.customer_tax_id) || !lines_ok(&c.note) || !texts.into_iter().all(text_ok) => Some(("a line, the reference, the note or the customer's tax number holds a hidden character".into(), Subject::None)),
                     _ => None,
@@ -1117,6 +1121,11 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         let name = m.now(under);
         say!("I-C3", "bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {name}");
     }
+    // The receivable is owed on in an account for each commodity, too.
+    if let Some((under, cy)) = c.invoice.receivable.rsplit_once(':').filter(|(_, cy)| m.commodities.contains_key(*cy)) {
+        let name = m.now(under);
+        say!("I-C3", "invoice.receivable names {under}:{cy}, its account in {cy}: what customers owe is in an account for each commodity under it, so name {name}");
+    }
     match &c.vat {
         Vat::None => {}
         Vat::Flat { account, rate } => {
@@ -1264,6 +1273,9 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} holds a hidden character");
                 } else if let Some(k) = t.keys().find(|k| !INVOICE_FIELDS.contains(&k.as_str())) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has {}, which is not a field of the invoice form: {}", super::explain::shown(k), INVOICE_FIELDS.join(", "));
+                } else if let Some((k, val)) = [("due_days", t.get("due_days").filter(|d| d.trim().parse::<u32>().is_err())), ("vat_rate", t.get("vat_rate").filter(|r| Decimal::from_str_exact(r.trim()).is_err()))].into_iter().find_map(|(k, v)| Some((k, v?))) {
+                    let what = if k == "due_days" { "a whole number of days, as 30" } else { "a rate, as 8.1" };
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} has {k} {}, which is not {what}", super::explain::shown(val));
                 } else if let Some(l) = t.get("items").into_iter().flat_map(|i| i.lines()).filter(|l| !l.trim().is_empty()).find(|l| {
                     let p: Vec<&str> = l.splitn(3, '|').collect();
                     p.len() < 3 || Decimal::from_str_exact(p[0].trim()).is_err() || Decimal::from_str_exact(p[1].trim()).is_err()

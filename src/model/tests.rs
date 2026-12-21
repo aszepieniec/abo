@@ -2053,8 +2053,9 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
 }
 
 /// N4: a payment moves money through a money account — an asset, not the
-/// receivable, not input VAT — and is refused naming N4 exactly when it does
-/// not.
+/// receivable, not input VAT, nor one a bill or an invoice booked either to
+/// under another configuration — and is refused naming N4 exactly when it
+/// does not.
 #[proptest]
 fn payments_move_through_money_accounts(#[strategy(plan())] plan: Vec<Step>, debt: Index, from: Index) {
     let (m, last_day) = end(&plan);
@@ -2068,7 +2069,10 @@ fn payments_move_through_money_accounts(#[strategy(plan())] plan: Vec<Step>, deb
     let pay = Op::Pay { debt: d, date: today, amount: m.open(d, &standing), from: from.into(), cost };
     let now = m.now(from);
     let input = matches!(&m.config.vat, Vat::Effective { input, .. } if *input == now);
-    let money = class(from) == "Assets" && now != m.config.invoice.receivable && !input;
+    // What a bill or an invoice booked there: what is owed, or its VAT, as it
+    // was VAT when booked: under a flat rate, no posting to INPUT is.
+    let booked = (1..=m.entries.len()).any(|id| m.debt(id).is_some_and(|d| m.base_of(&d.account) == now || m.vat_of(id).iter().any(|p| m.base_of(&p.account) == now)));
+    let money = class(from) == "Assets" && now != m.config.invoice.receivable && !input && !booked;
     let refused = apply(&m, &pay, today).is_err_and(|v| v.iter().any(|v| v.code == "N4"));
     prop_assert_eq!(refused, !money, "paying {} from {}", d, from);
 }

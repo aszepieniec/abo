@@ -371,7 +371,7 @@ fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) ->
 /// commodity, as given, or the one the account is named after or holds,
 /// else the company's.
 pub(crate) fn statement_account(b: &Books, account: String, commodity: Option<String>, cmd: &str) -> Result<(String, String)> {
-    let mut account = account;
+    let mut account = b.now(&account);
     if b.accounts.contains(&account) && !b.postable(&account) {
         let per: Vec<&String> = b.accounts.iter().filter(|a| a.len() > account.len() && a.starts_with(&account) && b.base_of(a) == account).collect();
         match (&commodity, &per[..]) {

@@ -8657,3 +8657,216 @@ fn books_that_do_not_say_what_is_vat_are_read() {
     ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-03"]);
     assert!(ok(&dir, &["balance", &input, "Expenses:General"]).trim_end().ends_with(" 0.00 EUR"));
 }
+
+/// abo with `script` as `tool`, first on PATH, which writes its process id
+/// to `pid` and hangs; abo is then stopped by SIGTERM. The hanging program's
+/// id, and what abo said.
+#[cfg(unix)]
+fn stopped_while(dir: &Path, tool: &str, script: &str, args: &[&str]) -> (String, Output) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (bin, pid) = (dir.with_extension("hang"), dir.with_extension("pid"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join(tool), format!("#!/bin/bash\nPATH=\"${{PATH#*:}}\"\nhang() {{ echo $$ > '{0}~'; mv '{0}~' '{0}'; exec sleep 60; }}\n{script}\nexec {tool} \"$@\"\n", pid.display())).unwrap();
+    std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let c = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(dir).env("ABO_TODAY", TODAY).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let began = std::time::Instant::now();
+    while !pid.exists() {
+        assert!(began.elapsed().as_secs() < 30, "{tool} never ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(c.id().to_string()).status().unwrap().success());
+    let o = c.wait_with_output().unwrap();
+    assert!(began.elapsed().as_secs() < 45, "abo waited for {tool}");
+    (std::fs::read_to_string(pid).unwrap().trim().to_string(), o)
+}
+
+/// Whether a process of this id runs.
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+/// abo stopped while typst wrote a PDF left typst running, and its half-
+/// written file beside the one asked for (abo's swarm round 31).
+#[cfg(unix)]
+#[test]
+fn stopped_abo_leaves_no_typst_and_no_part_of_a_file() {
+    let dir = books("r31-typst", &[]);
+    let out = dir.with_extension("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let script = r#"if [ "$1" = compile ]; then echo half > "${@: -1}"; hang; fi"#;
+    let pdf = out.join("p.pdf");
+    let (pid, o) = stopped_while(&dir, "typst", script, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01", "--preview", pdf.to_str().unwrap()]);
+    assert!(!o.status.success() && !runs(&pid), "{}", err(&o));
+    let left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+    ok(&dir, &["check"]);
+}
+
+/// abo stopped while it fetched from the home left the fetch running.
+#[cfg(unix)]
+#[test]
+fn stopped_abo_leaves_no_fetch() {
+    let h = bare_home(&books("r31-fetch", &["--vat", "none"]));
+    let c = clone_of(&h, "c", false);
+    let (pid, o) = stopped_while(&c, "git", r#"for a in "$@"; do [ "$a" = fetch ] && hang; done"#, &RENT);
+    assert!(!o.status.success() && !runs(&pid), "{}", err(&o));
+    assert_eq!(rents(&h), 0);
+    ok(&c, &RENT);
+    assert_eq!(rents(&h), 1);
+}
+
+/// A refusal in a clone behind its home says the books changed under it, and
+/// so does a restore that brought commits in.
+#[cfg(unix)]
+#[test]
+fn what_the_home_brought_is_said() {
+    let h = bare_home(&books("r31-behind", &["--vat", "none"]));
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    post(&a, "Ink");
+    let said = refused(&b, &["pay", "7", "--from", "Assets:Bank"], "behind their home by 1 change");
+    assert!(said.contains("Book Ink"), "{said}");
+    post(&a, "Pens");
+    let o = abo(&b, &["restore"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &err(&o);
+    assert!(o.status.success() && said.contains("behind their home by 1 change") && said.contains("Book Pens"), "{said}");
+}
+
+/// What rounds 25 to 31 left rough: each is refused, or said, in its words.
+#[test]
+fn what_was_left_rough_is_said() {
+    let dir = books("r31-rough", &[]);
+    refused(&dir, &["config", "set", "vat", "none"], "method = \"none\"");
+    refused(&dir, &["config", "set", "vat.method", "flat"], "is set with all it needs");
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "0.9 EUR"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Dollars", "Assets:Bank 5 USD", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Euros", "Assets:Bank 5 EUR", "Equity:Opening"]);
+    let said = ok(&dir, &["reconcile", "Assets:Bank"]);
+    assert!(said.contains("The account holds USD too"), "{said}");
+    ok(&dir, &["partner", "add", "nord", "--name", "Nord AG"]);
+    refused(&dir, &["agreement", "add", "host", "--partner", "nord", "--from", "2027-01-01", "--template", "due_days=soon"], "not a whole number of days");
+    ok(&dir, &["agreement", "add", "host", "--partner", "nord", "--from", "2027-01-01", "--template", "due_days=30"]);
+    let o = abo(&dir, &["invoice", "--agreement", "host", "--item", "1|100|Work", "--date", "2027-03-01"]);
+    assert!(o.status.success() || err(&o).contains("--partner nord"), "{}", err(&o));
+    // Ended, no version of it is in force.
+    ok(&dir, &["agreement", "terminate", "host", "--until", "2027-05-31"]);
+    let said = ok(&dir, &["agreement", "show", "host"]);
+    assert!(said.contains("terminated") && !said.contains("in force"), "{said}");
+    // One of a kind of document, put there by hand.
+    std::fs::create_dir_all(dir.join("bills")).unwrap();
+    std::fs::write(dir.join("bills/stray.pdf"), "%PDF-1.4").unwrap();
+    let said = checked(&dir);
+    assert!(said.contains("bills/stray.pdf: not in the books"), "{said}");
+    // The commit's message is given to git by its input, not as an argument,
+    // which a system bounds.
+    let long = "a".repeat(120_000);
+    ok(&dir, &["post", "--date", "2027-03-02", "--desc", &long, "Expenses:General 1", "Assets:Bank"]);
+    assert!(ok(&dir, &["log"]).contains("aaaa"));
+}
+
+/// The receivable is an account over its commodities, not one of them.
+#[test]
+fn an_account_in_one_commodity_is_not_the_receivable() {
+    let dir = books("r31-one", &["--vat", "none"]);
+    invoice(&dir, "2026-0001", "2026-03-01", "100");
+    refused(&dir, &["config", "set", "invoice.receivable", "Assets:Receivable:EUR"], "name Assets:Receivable");
+}
+
+/// A debt settled by credits alone is credited, not written off, and the
+/// credit is answered as one.
+#[test]
+fn a_bill_credited_whole_is_credited() {
+    let dir = books("r31-credited", &["--vat", "none"]);
+    let bill = |d: &str, of: &str| entry(&dir, &["bill", "--date", "2027-03-01", "--desc", d, of, "Liabilities:Payable"]);
+    let (a, b) = (bill("Rent", "Expenses:General 100"), bill("Host", "Expenses:General 90"));
+    let said = ok(&dir, &["write-off", &a, "--credit", "--to", "Expenses:General", "--date", "2027-03-02"]);
+    assert!(said.contains("Credited") && !said.contains("Wrote off"), "{said}");
+    ok(&dir, &["account", "add", "Income:Forgiven"]);
+    let said = ok(&dir, &["write-off", &b, "--to", "Income:Forgiven", "--date", "2027-03-02"]);
+    assert!(said.contains("Wrote off"), "{said}");
+    let said = ok(&dir, &["bills"]);
+    let of = |d: &str| said.lines().find(|l| l.contains(d)).unwrap().to_string();
+    assert!(of("Rent").contains("credited") && of("Host").contains("written off"), "{said}");
+    refused(&dir, &["write-off", &a, "--to", "Income:Forgiven"], "credited already");
+}
+
+/// An account goes by a name it had before wherever one is typed: in a
+/// query, a part of one too; in the hand journal; at a statement.
+#[test]
+fn an_old_name_is_known_wherever_one_is_typed() {
+    let dir = books("old-names", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Tea", "Expenses:General 7", "Assets:Bank"]);
+    ok(&dir, &["account", "move", "--date", "2027-04-01", "Expenses:General", "Expenses:Office", "Assets:Bank", "Assets:Giro"]);
+    for q in ["General", "Expenses:Gen", "acct:general", "Expenses:General"] {
+        let said = ok(&dir, &["balance", q]);
+        assert!(said.contains("7.00 EUR  Expenses:Office") && !said.contains("Giro"), "{q}: {said}");
+        assert!(ok(&dir, &["register", q]).contains("Tea"), "{q}");
+    }
+    let said = ok(&dir, &["balance", "not:General"]);
+    assert!(said.contains("Assets:Giro") && !said.contains("Expenses:Office"), "{said}");
+    // The value of a flag, and a term of something else, are no account's.
+    assert!(ok(&dir, &["balance", "desc:General"]).trim().starts_with("----"));
+    assert!(ok(&dir, &["entries", "general"]).contains("Tea"));
+    assert!(ok(&dir, &["reconcile", "Assets:Bank"]).contains("Assets:Giro at"));
+    refused(&dir, &["account", "remove", "Expenses:General"], "is what Expenses:Office was called before");
+    std::fs::write(dir.join("journal/hand.journal"), "2027-03-01 Tea\n    Expenses:General  7 EUR\n    Assets:Bank\n").unwrap();
+    let said = checked(&dir);
+    assert!(said.contains("hold it already, as entry 1"), "{said}");
+}
+
+/// An account that debts or input VAT were booked to stays one no money
+/// moves through once the configuration names another for them: what
+/// customers owe was counted as money, and offered to pay from.
+#[test]
+fn where_debts_and_vat_were_is_no_money_after_the_settings_change() {
+    let dir = books("was-receivable", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2027-03-01"]);
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Host", "Expenses:General 50", "Assets:VAT:Input 5", "Liabilities:Payable"]);
+    for a in ["Assets:Debtors", "Assets:VAT2", "Liabilities:VAT2"] {
+        ok(&dir, &["account", "add", a]);
+    }
+    ok(&dir, &["config", "set", "invoice.receivable", "Assets:Debtors"]);
+    ok(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:VAT2\", output = \"Liabilities:VAT2\" }"]);
+    for a in ["Assets:Receivable", "Assets:VAT:Input"] {
+        let said = refused(&dir, &["pay", "2", "--from", a, "--date", "2027-03-02"], a);
+        assert!(said.contains("N4"), "{said}");
+    }
+    let b = abo::store::Store::open(&dir).unwrap().books;
+    let money = b.money();
+    assert!(money("Assets:Bank") && !["Assets:Receivable", "Assets:Receivable:EUR", "Assets:VAT:Input", "Assets:VAT2", "Assets:Debtors"].iter().any(|a| money(a)));
+}
+
+/// An account moved there and back, or an agreement's template naming one
+/// moved: each is said once, by the account's name now.
+#[test]
+fn a_name_left_twice_is_said_once() {
+    let dir = books("left-twice", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "nord", "--name", "Nord AG"]);
+    ok(&dir, &["agreement", "add", "host", "--partner", "nord", "--from", "2027-01-01", "--template", "income=Income:Sales"]);
+    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Tea", "Expenses:General 7", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "-7", "1.1"]);
+    for (day, from, to) in [("2027-02-01", "Assets:Bank", "Assets:Giro"), ("2027-02-02", "Assets:Giro", "Assets:Bank"), ("2027-02-03", "Assets:Bank", "Assets:Konto"), ("2027-02-03", "Income:Sales", "Income:Work")] {
+        ok(&dir, &["account", "move", "--date", day, from, to]);
+    }
+    let said = refused(&dir, &["account", "add", "Assets:Bank"], "until 2027-02-03");
+    assert_eq!(said.matches("I-A4").count(), 1, "{said}");
+    assert!(ok(&dir, &["agreement", "show", "host"]).contains("income: Income:Work"));
+    assert!(ok(&dir, &["unrecord", "--account", "Assets:Bank"]).contains("statement of Assets:Konto"));
+}
+
+/// Something of another kind where the books keep a template was said in the
+/// system's words, without its path.
+#[test]
+fn a_template_that_is_no_file_is_named() {
+    let dir = books("template-kind", &["--vat", "none"]);
+    let one = ["invoice", "--to", "C", "--item", "1|100|x", "--date", "2027-03-01"];
+    std::fs::write(dir.join("templates"), "x").unwrap();
+    refused(&dir, &one, "templates is a file");
+    std::fs::remove_file(dir.join("templates")).unwrap();
+    std::fs::create_dir_all(dir.join("templates/invoice.typ")).unwrap();
+    refused(&dir, &one, "templates/invoice.typ is a directory");
+    std::fs::remove_dir(dir.join("templates/invoice.typ")).unwrap();
+    invoice(&dir, "2027-0001", "2027-03-01", "100");
+}

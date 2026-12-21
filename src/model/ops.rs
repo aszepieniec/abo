@@ -487,7 +487,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // In the company's currency, what the debt's own lots are worth:
             // it realises nothing (N3).
             let amount = amount.unwrap_or(open);
-            let mut e = payment(m, debt, date, amount, &to, None, "Write off")?;
+            let mut e = payment(m, debt, date, amount, &to, None, if credit { "Credit" } else { "Write off" })?;
             let home = &m.config.company.currency;
             let mut ps = vec![e.kind.postings()[0].clone(), Posting::new(&suffixed_on(m, &to, home, Some(date)), Decimal::ZERO, home)];
             if credit {
@@ -596,6 +596,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if !under.is_empty() {
                 return Err(No::from(format!("{a} has accounts under it, {}: take those out first", under.join(", "))));
             }
+            if !m.accounts.contains(&a) && m.now(&a) != a {
+                return Err(No::from(format!("{a} is what {} was called before: there is no account to remove by that name", m.now(&a))));
+            }
             if !n.accounts.remove(&a) {
                 return Err(No::from(format!("{} is not declared", shown(&a))));
             }
@@ -652,7 +655,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
             n.accounts.retain(|a| !moved.contains(a));
             n.accounts.extend(moved.iter().map(|a| new(a)));
-            n.renamed.extend(moved.iter().filter(|a| used.contains(*a) && m.base_of(a) == *a).map(|a| Renamed { on: date, from: a.clone(), to: new(a) }));
+            // And what an agreement's invoice template names, by its name then.
+            let in_template: BTreeSet<Account> = m.agreements.values().flat_map(|a| &a.versions).filter_map(|v| m.template(v).remove("income")).collect();
+            n.renamed.extend(moved.iter().filter(|a| (used.contains(*a) || in_template.contains(*a)) && m.base_of(a) == *a).map(|a| Renamed { on: date, from: a.clone(), to: new(a) }));
             for a in n.config_accounts_mut().into_iter().filter(|a| under(a, &from)) {
                 *a = new(a);
             }
@@ -1173,6 +1178,17 @@ pub fn key_known(c: &Config, key: &str) -> bool {
 /// lacks, or a value not of its key's kind.
 fn config_problem(root: &toml::Value, key: &str, value: Option<&str>) -> Option<String> {
     let (key, value) = (shown(key), shown(value.unwrap_or_default()));
+    // The VAT method and what it needs are one setting, given whole.
+    const METHODS: &str = "a VAT method is set with all it needs, as one: vat to { method = \"none\" }; to { method = \"flat\", rate = \"6.2\", account = \"Liabilities:VAT\" }; or to { method = \"effective\", input = \"Assets:VAT:Input\", output = \"Liabilities:VAT:Output\" }";
+    if key == "vat" && !root.get("vat").is_some_and(toml::Value::is_table) {
+        return Some(METHODS.into());
+    }
+    if let Some(known) = keys(root, &["vat"]).filter(|_| key == "vat.method") {
+        let vat = root.get("vat").and_then(toml::Value::as_table)?;
+        if known.iter().any(|(n, _, needed)| *needed && !vat.contains_key(*n)) || vat.keys().any(|k| !known.iter().any(|(n, ..)| n == k)) {
+            return Some(METHODS.into());
+        }
+    }
     fn walk(root: &toml::Value, at: &toml::Value, path: &mut Vec<String>, key: &str, value: &str) -> Option<String> {
         let table = at.as_table()?;
         let here: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -1257,7 +1273,7 @@ fn config_edited(c: &Config, key: &str, value: Option<&str>) -> Result<Config, S
         None => drop(t.remove(*last).ok_or(format!("{shown_key} is not set"))?),
         Some(value) => {
             let v = match shape(key) {
-                Shape::Table => toml::from_str::<toml::Table>(&format!("v = {value}")).ok().and_then(|t| t.get("v").cloned()).filter(toml::Value::is_table).ok_or(format!("{shown_key} takes keys, such as {{ name = value, ... }}"))?,
+                Shape::Table => toml::from_str::<toml::Table>(&format!("v = {value}")).ok().and_then(|t| t.get("v").cloned()).filter(toml::Value::is_table).unwrap_or_else(|| toml::Value::String(value.into())),
                 Shape::WholeNumber => toml::Value::Integer(value.parse().map_err(|_| format!("{shown_key} takes a whole number"))?),
                 // An account named empty: said as such, not as one not declared.
                 Shape::Text if value.trim().is_empty() && HOLD_ACCOUNTS.contains(last) => {

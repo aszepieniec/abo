@@ -494,8 +494,9 @@ impl Store {
     /// the books' branch where abo left it. It makes no commit, and changes
     /// nothing the books say. What it wrote, and what there is to say.
     pub fn restore(&mut self) -> Result<Vec<String>> {
+        let was = self.at();
         let base = self.home()?;
-        let mut said = vec![];
+        let mut said: Vec<String> = crate::making::brought(&self.root, &was).into_iter().collect();
         if base.own {
             said.extend(crate::files::moved(&self.root, &base, &base.at, "abo: the branch put back")?);
         }

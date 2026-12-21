@@ -352,13 +352,13 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
             let c = m.debt(*d).map(|x| x.owed.commodity).unwrap_or_default();
             format!("Pay {} {c} of {}", model::grouped(*amount, m.places(&c), &c, " "), name(m, *d))
         }
-        Op::WriteOff { debt: d, .. } => format!("Write off {}", name(m, *d)),
+        Op::WriteOff { debt: d, credit, .. } => format!("{} {}", if *credit { "Credit" } else { "Write off" }, name(m, *d)),
         Op::Revert { entry, .. } => format!("Revert {}", name(m, *entry)),
         Op::Record { account, commodity, date, .. } => format!("Record the statement of {} on {date}", in_commodity(m, account, commodity)),
         Op::Unrecord { account, commodity } => {
             let base = m.base_of(account);
             match m.statements.keys().filter(|k| &k.1 == commodity && m.same(&k.0, base)).max_by_key(|k| k.2) {
-                Some(k) => format!("Take out the statement of {} on {}", m.statement_of(&k.0, &k.1), k.2),
+                Some(k) => format!("Take out the statement of {} on {}", m.statement_of(&m.now(&k.0), &k.1), k.2),
                 None => format!("Take out the latest statement of {}", in_commodity(m, account, commodity)),
             }
         }
@@ -603,7 +603,8 @@ fn a_command_is_shown_as_a_shell_takes_it() {
 /// verb in the past, and what it was done to. `Book Rent, October` is
 /// (`Booked`, `Rent, October`).
 pub fn done(what: &str) -> (String, String) {
-    const VERBS: [(&str, &str); 22] = [
+    const VERBS: [(&str, &str); 24] = [
+        ("Credit note ", "Credit note"), ("Credit ", "Credited"),
         ("Declare ", "Declared"), ("Take out ", "Took out"), ("Record ", "Recorded"), ("Change ", "Changed"), ("Set ", "Set"),
         ("Unset ", "Unset"), ("File ", "Filed"), ("Book the bill ", "Booked the bill"), ("Book ", "Booked"), ("Pay ", "Paid"), ("Write off ", "Wrote off"),
         ("Revert ", "Reverted"), ("Add ", "Added"), ("Remove ", "Removed"), ("Undo ", "Undid"), ("Close ", "Closed"),

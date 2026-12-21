@@ -48,17 +48,23 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
         true => crate::store::part_of(out),
         false => out.to_path_buf(),
     };
-    let result = typst.arg(template).arg(&part).output();
-    let result = match result {
+    // Stopped, it leaves nothing beside it.
+    let clear = || file.then(|| std::fs::remove_file(&part));
+    let _held = crate::repo::Unstopped::new();
+    let result = match crate::repo::waited(typst.arg(template).arg(&part), crate::repo::signals()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("typst is not installed; see https://github.com/typst/typst#installation")
         }
-        other => other.context("running typst")?,
+        other => match other.context("running typst")? {
+            Some(o) => o,
+            None => {
+                let _ = clear(); // not there yet, there is nothing to take out
+                bail!("stopped while typst made the PDF")
+            }
+        },
     };
     if !result.status.success() {
-        if file {
-            let _ = std::fs::remove_file(&part);
-        }
+        let _ = clear(); // typst may have written none
         bail!("typst: {}", String::from_utf8_lossy(&result.stderr).trim());
     }
     if file {

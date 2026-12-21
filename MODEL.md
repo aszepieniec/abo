@@ -1437,7 +1437,8 @@ about one now kept.
   liability, and not an account in a commodity, since it owes in one for
   each under it; neither the receivable nor the payable is a VAT account,
   nor under or above one, as plain entries post to those (I-P3), and no
-  VAT account is an account a standing debt is owed on, nor beside one.
+  VAT account is an account a standing debt is owed on, nor beside one. The
+  receivable too is no account in a commodity.
   A flat rate is above nought; terms and the VAT rate are
   not below it.
 
@@ -1480,7 +1481,9 @@ each the new state holds no more. An agreement's document has none for N2.
   An invoice books output VAT as the method in force says, which `invoice`
   does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
-  receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
+  receivable, not input VAT, nor its account in a commodity, nor an account
+  a debt is owed on or a bill's VAT was booked to when the configuration
+  named that one. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
   expense account the bill posts to, taking back the cost it was booked to.
   A credit, `write_off` with `credit`, on an invoice or an external invoice
@@ -1575,7 +1578,8 @@ undo, while nothing has happened since.
   before it, and its `until`, if it has one, on or after its `from`. An
   ended agreement's day is on or after the day before its first version's
   `from`. A version's invoice template holds nothing I-C1 refuses in a
-  text, and no field but the invoice form's.
+  text, and no field but the invoice form's; its days of payment are a whole
+  number, its VAT rate a number.
 - **I-T4** An invoice under an agreement is to one of its parties, on any
   day: the agreement's period limits no invoice, as one may come before its
   first version's `from` or after its last day. A plain entry linked to
@@ -1695,6 +1699,8 @@ terminal or a shutdown sends stop neither abo nor the git that moves the books.
 One that comes while abo waits there for the books' home ends that wait: the
 home is then one that cannot be read now (§5.6), and abo says so, and ends.
 abo-web sent one while it makes a change stops once that change is answered.
+Outside that stretch a signal that ends abo ends first the program it runs,
+typst or a fetch, and what that had written of a file goes.
  The tests kill abo at each git
 command of a change, before it and after it, and look at what the next abo
 finds (each `…_is_killed_whole`, in `tests/regressions.rs`); a command of git that

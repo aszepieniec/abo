@@ -72,8 +72,7 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
             crate::statement::checked_period(v)?;
         }
     }
-    // An account typed by a name it had before is asked for by its name now.
-    args.iter_mut().for_each(|a| *a = s.books.now(a));
+    let args = with_names(&s.books, args)?;
     let args = &args[..];
     // Each account in its own commodity, unless told how to value it; a
     // balance laid out as one column, with what each not in the company's
@@ -84,6 +83,31 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
     }
     a.extend(args.iter().map(String::as_str));
     s.hledger(&a)
+}
+
+/// `args`, where a pattern of accounts matches a name one had before, with
+/// that account by its name now: hledger knows it by that alone.
+fn with_names(b: &crate::model::Books, args: Vec<String>) -> Result<Vec<String>> {
+    let former = b.former();
+    let mut out: Vec<String> = vec![];
+    for a in args {
+        let (not, term) = a.strip_prefix("not:").map_or(("", a.as_str()), |t| ("not:", t));
+        let pattern = term.strip_prefix("acct:").unwrap_or(term);
+        // A flag, a term of something else than an account, or a flag's value.
+        let of_account = !term.starts_with('-') && (pattern != term || !["date:", "desc:", "amt:", "cur:", "code:", "depth:", "note:", "payee:", "real:", "status:", "tag:", "type:", "expr:", "any:", "all:", "date2:"].iter().any(|k| term.starts_with(k)));
+        let value = out.last().is_some_and(|f| takes_value(f));
+        let named = regex::RegexBuilder::new(pattern).case_insensitive(true).build().ok().filter(|_| of_account && !value && !pattern.is_empty());
+        let now: std::collections::BTreeSet<&String> = named.iter().flat_map(|r| former.iter().filter(|(was, _)| r.is_match(was)).map(|(_, now)| now)).collect();
+        let more: Vec<String> = now.into_iter().map(|n| format!("{not}acct:^{}(:|$)", regex::escape(n))).collect();
+        out.push(a.clone());
+        out.extend(more);
+    }
+    Ok(out)
+}
+
+/// Whether `flag` is one of hledger's whose value is the word after it.
+fn takes_value(flag: &str) -> bool {
+    flag.starts_with('-') && !flag.contains('=') && !["-E", "--empty", "-H", "--historical", "-R", "--real", "-U", "--unmarked", "-P", "--pending", "-C", "--cleared", "-N", "--no-total", "--flat"].contains(&flag)
 }
 
 /// `hledger balance` with `flags`, as account -> bag.
@@ -127,7 +151,7 @@ fn two_figures(s: &Store, args: &[String]) -> Result<String> {
     let mut query = vec![];
     let mut flags: Vec<&str> = vec![];
     for (i, x) in args.iter().enumerate() {
-        let value_of_flag = i > 0 && args[i - 1].starts_with('-') && !args[i - 1].contains('=') && !["-E", "--empty", "-H", "--historical", "-R", "--real", "-U", "--unmarked", "-P", "--pending", "-C", "--cleared", "-N", "--no-total", "--flat"].contains(&args[i - 1].as_str());
+        let value_of_flag = i > 0 && takes_value(&args[i - 1]);
         if x.starts_with('-') || value_of_flag {
             flags.push(x);
         } else {

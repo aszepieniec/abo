@@ -303,7 +303,12 @@ fn fetched(root: &Path) -> Result<std::result::Result<(Home, String, String), St
     };
     let was = rev(root, &h.tracking).unwrap_or_default();
     let spec = format!("+{}:{}", h.branch, h.tracking);
-    repo::git_in(root, &["fetch", "-q", "--no-tags", "--", &h.remote, &spec]).map_err(|e| Problem::new(unreached(root, &h, e)).unread())?;
+    let got = repo::ended_with(repo::git().current_dir(root).args(["fetch", "-q", "--no-tags", "--", &h.remote, &spec])).map_err(anyhow::Error::from).and_then(|got| match got {
+        Some(o) if o.status.success() => Ok(()),
+        Some(o) => Err(anyhow::anyhow!("git fetch: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        None => Err(anyhow::anyhow!("stopped while waiting for it")),
+    });
+    got.map_err(|e| Problem::new(unreached(root, &h, e)).unread())?;
     // Fetched just now.
     let tip = rev(root, &h.tracking).with_context(|| format!("{} was fetched, and is not there", h.tracking))?;
     Ok(Ok((h, was, tip)))
@@ -405,7 +410,7 @@ pub enum Pulled {
 /// the home said, for whoever runs them to read. Nothing turns on it.
 /// None where a signal came while git ran: the wait is ended.
 fn push(root: &Path, h: &Home, c: &str, since: usize) -> Option<String> {
-    let out = repo::waited(repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &format!("{c}:{}", h.branch)]), since)?;
+    let out = repo::waited(repo::git().current_dir(root).args(["push", "--porcelain", "--", &h.remote, &format!("{c}:{}", h.branch)]), since).ok()??;
     // The home's words are on stderr; git's reason, which `--porcelain`
     // writes on stdout, on the line of the ref refused: `!\t<ref>\t<reason>`.
     let (err, said) = (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
@@ -466,7 +471,7 @@ pub(crate) fn send(root: &Path, c: &str) -> Result<Option<String>> {
         };
         let words = |git: String| if git.is_empty() { git } else { format!("git: {git}") };
         // Whatever git said of it.
-        let Some(got) = repo::waited(repo::git().current_dir(root).args(["fetch", "-q", "--no-tags", "--", &h.remote, &spec]), since) else {
+        let Some(got) = repo::waited(repo::git().current_dir(root).args(["fetch", "-q", "--no-tags", "--", &h.remote, &spec]), since).ok().flatten() else {
             return Err(NotTaken::Waits(stopped(root)).into());
         };
         let tip = match got.status.success() {

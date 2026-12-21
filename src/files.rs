@@ -201,7 +201,7 @@ pub(crate) fn commit(root: &Path, base: &Base, held: &Tree, stamp: &Stamp, m: &M
         // As `git commit` commits: its hook before, which may refuse it.
         repo::git_env(root, &["hook", "run", "--ignore-missing", "pre-commit"], &env)?;
         let msg = tidy(m.msg);
-        repo::git_env(root, &["commit-tree", tree.trim(), "-p", &base.at, "-m", &msg], &stamp.env()).map(|c| c.trim().to_string())
+        repo::git_input(root, &["commit-tree", tree.trim(), "-p", &base.at, "-F", "-"], &stamp.env(), msg.as_bytes()).map(|c| c.trim().to_string())
     })();
     store::cleared(&index);
     let c = r?;
@@ -455,6 +455,13 @@ pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
     // those: how it stands to its home is said apart.
     if !base.own && !below(root, head, &base.at) {
         return said;
+    }
+    // A file put among the books' documents by hand, which abo knows nothing
+    // of: not in a commit, and named by nothing.
+    let among: Vec<&str> = ["bills", "invoices"].into_iter().filter(|d| root.join(d).is_dir()).collect();
+    if !among.is_empty() {
+        let stray = repo::git_in(root, &[&["ls-files", "--others", "--exclude-standard", "-z", "--"][..], &among].concat()).unwrap_or_default();
+        said.extend(stray.split('\0').filter(|p| !p.is_empty() && !held.contains_key(*p)).map(|p| Problem::new(format!("{p}: not in the books, though it is among their documents: `abo file --help` says how one is filed"))));
     }
     let abos: Vec<&String> = held.keys().filter(|p| ours(p) && *p != HAND).collect();
     let Ok(disk) = on_disk(root, abos.iter().copied()) else { return said };

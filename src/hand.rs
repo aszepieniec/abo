@@ -345,7 +345,7 @@ fn postings(m: &Books, t: &serde_json::Value) -> Result<(model::Date, Vec<Postin
                 }
                 None => None,
             };
-            out.push(Posting { account: account.into(), amount, cost });
+            out.push(Posting { account: m.now(account), amount, cost });
         }
         if amounts.is_empty() {
             return Err(format!("{account} leaves its amount out, and the other postings balance without it: take it out, or write its amount"));

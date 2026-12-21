@@ -287,6 +287,13 @@ mod tests {
 /// `at` holds them, so that what the PDF is made from is in the books, and the
 /// log makes the same PDF (G-O8): what is issued cannot be taken back.
 fn template_ok(root: &Path, at: &str, rel: &str) -> Result<()> {
+    // Said here by name: the system's words for it name no path.
+    if std::fs::symlink_metadata(root.join("templates")).is_ok_and(|m| !m.is_dir()) {
+        anyhow::bail!("templates is a file, where the books keep their templates in a directory of that name: move it out of the books");
+    }
+    if root.join(rel).is_dir() {
+        anyhow::bail!("{rel} is a directory, where the books keep the template itself, a file: move it out of the books");
+    }
     let held = crate::files::tree(root, at)?;
     let loose = crate::repo::git_in(root, &["ls-files", "--others", "-z", "--", "templates"]).unwrap_or_default();
     let mut all: std::collections::BTreeSet<String> = held.keys().filter(|p| p.starts_with("templates/")).cloned().collect();

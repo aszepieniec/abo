@@ -273,6 +273,10 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                 if let (Some(st), Some(d)) = (&r.statement, &r.difference) {
                     out += &format!("  per the statement     {:>14}\n  to clear              {:>14}\n", st.text(" "), d.text(" "));
                 }
+                let held: Vec<String> = s.books.held_on(&account, Some(date)).into_keys().filter(|c| *c != commodity).collect();
+                if !held.is_empty() {
+                    out += &format!("\nThe account holds {} too: --commodity says which is meant.\n", held.join(" and "));
+                }
                 let rows = &r.outstanding;
                 if rows.is_empty() {
                     out += "\nNothing outstanding.";
@@ -359,7 +363,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let said = Store::open(&here)?.restore()?;
             emit(cli.json, &serde_json::json!({ "restored": said }), || match said.is_empty() {
                 true => "The files on disk are as the books hold them: there is nothing to write again.".to_string(),
-                false => format!("Wrote the files on disk again, as the books hold them:\n  {}", said.join("\n  ")),
+                false => said.join("\n"),
             })
         }
         Cmd::Company { name: None, address, country: None, tax_id: None } if address.is_empty() => {
