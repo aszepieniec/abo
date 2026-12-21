@@ -111,6 +111,36 @@ pub fn books(v: &Value) -> Result<Books, String> {
     Ok(m)
 }
 
+/// The entries `d` put onto `v` that an abo before entries said which of
+/// their postings are VAT, and which payments are credits, wrote: that said
+/// of each, from the settings then, those of `v`. `credit`: whether the
+/// command was a write-off's as one, of entry `id`.
+pub fn filled(v: &mut Value, d: &Value, credit: impl Fn(&str) -> bool) {
+    let vat: Vec<String> = ["input", "output", "account"].iter().filter_map(|k| v.pointer(&format!("/config/vat/{k}"))?.as_str().map(String::from)).collect();
+    // In the order of their ids: a reversal reads what it reverses.
+    let mut ids: Vec<(usize, &String)> = d.get("entries").and_then(Value::as_object).into_iter().flatten().filter(|(_, e)| !e.is_null()).filter_map(|(k, _)| Some((k.parse().ok()?, k))).collect();
+    ids.sort();
+    for (_, id) in ids {
+        let Some(e) = v.pointer(&format!("/entries/{id}")).filter(|e| e.get("vat").is_none()) else { continue };
+        let Some((kind, what)) = e.get("kind").and_then(Value::as_object).and_then(|k| k.iter().next()) else { continue };
+        let postings = ["/postings", "/received/postings", "/issued/made/postings", "/0"].iter().find_map(|p| what.pointer(p)?.as_array());
+        let is_vat = |p: &Value| {
+            let (Some(a), Some(c)) = (p["account"].as_str(), p["amount"].as_str().and_then(|a| a.split_once(' '))) else { return false };
+            vat.iter().any(|v| v == a || a.strip_prefix(v.as_str()).and_then(|r| r.strip_prefix(':')) == Some(c.1))
+        };
+        let places = match what.get("of").and_then(Value::as_u64).filter(|_| kind == "reversal") {
+            Some(of) => v.pointer(&format!("/entries/{of}/vat")).cloned().unwrap_or_else(|| Value::Array(vec![])),
+            None => postings.into_iter().flatten().enumerate().filter(|(_, p)| is_vat(p)).map(|(n, _)| Value::from(n)).collect(),
+        };
+        let credit = (kind == "payment").then(|| credit(id) || places.as_array().is_some_and(|p| !p.is_empty()));
+        let e = &mut v["entries"][id.as_str()];
+        if let Some(c) = credit {
+            e["kind"]["payment"]["credit"] = c.into();
+        }
+        e["vat"] = places;
+    }
+}
+
 /// `diff(a, b)`, of two objects: the names `a` has and `b` has not, null;
 /// those `b` has otherwise, as `b` has them, or, of two objects, their
 /// difference.

@@ -8567,3 +8567,82 @@ fn a_credit_takes_back_vat_through_a_move() {
     }
     ok(&dir, &["check"]);
 }
+
+/// What a bill booked as VAT was told by the settings of the day it was
+/// credited: under another method, or with another input account named, the
+/// credit took none back (§2.3, N3).
+#[test]
+fn a_credit_takes_back_vat_whatever_the_settings_are_now() {
+    let settings: [&[&str]; 2] = [&["config", "set", "vat", r#"{ method = "flat", rate = "6.5", account = "Liabilities:VAT:Flat" }"#], &["config", "set", "vat.input", "Assets:VAT2:Input"]];
+    for (i, set) in settings.into_iter().enumerate() {
+        let dir = books(&format!("then-vat-{i}"), &[]);
+        let input = read(&dir, "abo.toml").lines().find_map(|l| l.strip_prefix("input = ").map(|v| v.trim_matches('"').to_string())).unwrap();
+        ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Rent", "Expenses:General 100", &format!("{input} 10"), "Liabilities:Payable"]);
+        ok(&dir, &["account", "add", "Liabilities:VAT:Flat"]);
+        ok(&dir, &["account", "add", "Assets:VAT2:Input"]);
+        ok(&dir, set);
+        let c = entry(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--amount", "55", "--date", "2027-03-06"]);
+        assert!(ok(&dir, &["balance", &input]).contains(" 5.00 EUR"), "{set:?}");
+        // A credit reverted, the VAT is there again; and made again, gone.
+        ok(&dir, &["revert", &c, "--date", "2027-03-07"]);
+        assert!(ok(&dir, &["balance", &input]).contains(" 10.00 EUR"), "{set:?}");
+        ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-08"]);
+        assert!(ok(&dir, &["balance", &input, "Expenses:General"]).trim_end().ends_with(" 0.00 EUR"), "{set:?}");
+        ok(&dir, &["check"]);
+    }
+}
+
+/// Credits too small to take back a cent of VAT were not counted as credits:
+/// those of the whole left 0.01 of it (N3).
+#[test]
+fn small_credits_add_up_to_all_the_vat() {
+    let dir = books("small-credits", &[]);
+    let input = read(&dir, "abo.toml").lines().find_map(|l| l.strip_prefix("input = ").map(|v| v.trim_matches('"').to_string())).unwrap();
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Rent", "Expenses:General 100", &format!("{input} 10"), "Liabilities:Payable"]);
+    for _ in 0..3 {
+        ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--amount", "0.04", "--date", "2027-03-02"]);
+    }
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-03"]);
+    for a in [input.as_str(), "Expenses:General"] {
+        let left = ok(&dir, &["balance", a]);
+        assert!(!left.chars().any(|c| ('1'..='9').contains(&c)), "{a}: {left}");
+    }
+}
+
+/// Books an abo wrote before entries said which of their postings are VAT:
+/// the log says neither, and `.abo/` keeps a state without them. Both are
+/// read, from the settings of each entry's own line (§5.4).
+#[test]
+fn books_that_do_not_say_what_is_vat_are_read() {
+    let dir = books("older-vat", &[]);
+    let input = read(&dir, "abo.toml").lines().find_map(|l| l.strip_prefix("input = ").map(|v| v.trim_matches('"').to_string())).unwrap();
+    ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Rent", "Expenses:General 100", &format!("{input} 10"), "Liabilities:Payable"]);
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--amount", "0.04", "--date", "2027-03-02"]);
+    ok(&dir, &["account", "add", "Assets:VAT2:Input"]);
+    ok(&dir, &["config", "set", "vat.input", "Assets:VAT2:Input"]);
+    // The state as it is, and the one read of the log with neither said.
+    let log = read(&dir, "abo.log");
+    let bare = log.replace(r#","vat":[1]"#, "").replace(r#","vat":[]"#, "").replace(r#""credit":true,"#, "");
+    assert!(bare != log && !bare.contains(r#""vat":["#) && !bare.contains(r#""credit":"#), "{bare}");
+    // Each line holds the hash of the one above, as that abo wrote it.
+    let mut above: Option<String> = None;
+    let bare: String = bare
+        .lines()
+        .map(|l| {
+            let mut f: Vec<String> = l.split('\t').map(String::from).collect();
+            f[4] = above.as_ref().map_or("-".into(), |a| abo::log::hash(a));
+            let l = f.join("\t");
+            above = Some(l.clone());
+            l + "\n"
+        })
+        .collect();
+    let (now, before) = (abo::log::Replayed::of(&log).unwrap(), abo::log::Replayed::of(&bare).unwrap());
+    assert_eq!(now.now, before.now);
+    // The state kept without them.
+    let state = dir.join(".abo/state.json");
+    let kept = std::fs::read_to_string(&state).unwrap();
+    std::fs::write(&state, kept.replace(r#","vat":[1]"#, "").replace(r#","vat":[]"#, "").replace(r#""credit":true,"#, "")).unwrap();
+    ok(&dir, &["check"]);
+    ok(&dir, &["write-off", "1", "--credit", "--to", "Expenses:General", "--date", "2027-03-03"]);
+    assert!(ok(&dir, &["balance", &input, "Expenses:General"]).trim_end().ends_with(" 0.00 EUR"));
+}

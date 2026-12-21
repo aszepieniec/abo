@@ -162,8 +162,16 @@ pub fn open_debts(b: &Model, bills: bool) -> (Bag, Bag) {
 /// VAT owed, output less input, those in a commodity under each too; none
 /// where VAT is not booked as charged and paid.
 pub fn vat_due(b: &Model, accounts: &[(String, Bag)]) -> Option<Bag> {
-    let model::Vat::Effective { input, output } = &b.config.vat else { return None };
-    let held = total(accounts.iter().filter(|(a, _)| b.base_of(a) == input || b.base_of(a) == output).map(|(_, bag)| bag));
+    // Those named now, and those bills and invoices booked VAT to before.
+    let mut vat: BTreeSet<String> = match &b.config.vat {
+        model::Vat::Effective { input, output } => [input, output].map(|a| a.to_string()).into(),
+        _ => BTreeSet::new(),
+    };
+    vat.extend((1..=b.entries.len()).filter(|&id| b.debt(id).is_some()).flat_map(|id| b.vat_of(id)).map(|p| b.base_of(&p.account).to_string()));
+    if vat.is_empty() {
+        return None;
+    }
+    let held = total(accounts.iter().filter(|(a, _)| vat.contains(b.base_of(a))).map(|(_, bag)| bag));
     Some(held.into_iter().map(|(c, q)| (c, -q)).collect())
 }
 

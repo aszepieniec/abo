@@ -269,6 +269,7 @@ struct Entry {
     description: Text,   // not empty; every character one hledger reads as written
     kind:        Kind,
     lots:        Map<Place, Lots>,  // of postings to holdings, by their places
+    vat:         Set<Place>,        // which of its postings are VAT, by their places
 }
 
 struct Posting {
@@ -387,6 +388,11 @@ posting is worth the opposite of what it was. Where those lots have been used
 since, rule 2 takes others, and the difference is an exchange posting of the
 reversal, on its own day.
 
+**VAT.** An entry keeps which of its postings are VAT, settled as it is added:
+of a reversal, those of what it reverses; of a credit, those that take VAT
+back (N3); of any other, those to a VAT account the configuration names then,
+or to its account in a commodity. Nothing set or moved later changes it.
+
 An entry keeps the lots each of its postings to a holding took and put, but of
 a posting that took none and put in all of itself on its own day. 0.01 BTC
 bought for 800.00 EUR, 0.01 for 1000.00, then 0.01 spent at a price of
@@ -424,7 +430,7 @@ settled (§2.3).
 enum Kind {
     Plain(Vec<Posting>, Link),                 // booked by hand: anything that balances
     Debt(Debt),
-    Payment { of: EntryId, postings: Vec<Posting> },   // taken off debt `of`
+    Payment { of: EntryId, postings: Vec<Posting>, credit: bool },   // taken off debt `of`; `credit`: its price reduced (N3)
     Reversal { of: EntryId, postings: Vec<Posting>, paper: Option<Paper> },
     Gone,                                      // a gap (§2.3)
 }
@@ -1925,6 +1931,12 @@ they say what would be and not what is booked: the number the next invoice
 takes, and the version of an agreement in force on a day.
 
 The invariants are checked once, on the state replay ends with (§8).
+
+A line written before entries said which of their postings are VAT, and which
+payments are credits, says neither. Replay says both, as it puts the line
+onto the state: `vat` by its definition (§2.3), from the settings of the state
+that line leaves; `credit`, where the line's command is `write-off` with
+`--credit`, or a posting is VAT.
 
 **The command is written resolved**: every value the operation took that
 the CLI or a form read from the books or the day — a date, a default, a

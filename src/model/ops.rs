@@ -292,7 +292,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
     let mut n = m.clone();
     let next = m.entries.len() + 1;
     let about = |id: EntryId| m.entry(id).map(|e| e.description.clone()).ok_or(format!("no entry has the id {id}"));
-    let entry = |date: Date, description: String, kind| Entry { date, description, kind, lots: BTreeMap::new() };
+    let entry = |date: Date, description: String, kind| Entry { date, description, kind, lots: BTreeMap::new(), vat: BTreeSet::new() };
     // The posting that takes what the others leave, where one does.
     let mut rest = None;
     match op.clone().filled(m) {
@@ -472,7 +472,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if credit {
                 ps.extend(credited(m, debt, amount, date)?);
             }
-            e.kind = Kind::Payment { of: debt, postings: ps };
+            e.kind = Kind::Payment { of: debt, postings: ps, credit };
             rest = Some(1);
             n.entries.push(e.into());
             match document {
@@ -817,6 +817,8 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
     // What each posting is worth, on the books before the entry (§2.3).
     for id in m.entries.len() + 1..=n.entries.len() {
         n.settle(id, rest);
+        let vat = n.vat_places(id);
+        std::sync::Arc::make_mut(&mut n.entries[id - 1]).vat = vat;
     }
     // An account in a commodity, `Assets:Bank:CHF`, is declared with the
     // entry or the statement that first uses it (N12).
@@ -970,19 +972,16 @@ fn credited(m: &Books, debt: EntryId, amount: Decimal, date: Date) -> Result<Vec
     if amount > m.open(debt, &standing) {
         return Ok(vec![]);
     }
-    // On a VAT account, or on its account in a commodity (I-A3).
-    // moved since or not: each as it is called now.
-    let of_vat = |id: EntryId| m.postings(id).into_iter().filter(|p| m.is_vat(&p.account)).map(|p| Posting { account: m.now(&p.account), ..p }).collect::<Vec<_>>();
     let mut on: BTreeMap<(String, Commodity), Decimal> = BTreeMap::new();
-    for p in of_vat(debt) {
+    for p in m.vat_of(debt) {
         *on.entry((m.base_of(&p.account).to_string(), p.amount.commodity)).or_default() += p.amount.quantity;
     }
-    // Its earlier credits: what writes it off and takes back VAT.
-    let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, .. } if *of == debt) && !of_vat(i).is_empty()).collect();
+    // Its earlier credits, those whose VAT came to nought too.
+    let before: Vec<EntryId> = (1..=m.entries.len()).filter(|&i| standing[i] && matches!(&m.entries[i - 1].kind, Kind::Payment { of, credit: true, .. } if *of == debt)).collect();
     let credited: Decimal = before.iter().flat_map(|&i| m.postings(i)).filter(|q| q.account == d.account).map(|q| q.amount.quantity.abs()).sum::<Decimal>() + amount;
     let mut out = vec![];
     for ((vat, c), booked) in on {
-        let already: Decimal = before.iter().flat_map(|&i| of_vat(i)).filter(|q| m.base_of(&q.account) == vat && q.amount.commodity == c).map(|q| q.amount.quantity).sum();
+        let already: Decimal = before.iter().flat_map(|&i| m.vat_of(i)).filter(|q| m.base_of(&q.account) == vat && q.amount.commodity == c).map(|q| q.amount.quantity).sum();
         let share = -round(booked * credited / d.owed.quantity.abs(), m.places(&c)) - already;
         if !share.is_zero() {
             out.push(Posting::new(&suffixed_on(m, &vat, &c, Some(date)), share, &c));
@@ -1010,7 +1009,7 @@ fn payment(m: &Books, debt: EntryId, date: Date, amount: Decimal, from: &str, co
         None => vec![off, Posting::new(&suffixed_on(m, from, &d.owed.commodity, Some(date)), -q, &d.owed.commodity)],
     };
     let what = &m.entry(debt).unwrap().description;
-    Ok(Entry { date, description: format!("{verb} {what}"), kind: Kind::Payment { of: debt, postings }, lots: BTreeMap::new() })
+    Ok(Entry { date, description: format!("{verb} {what}"), kind: Kind::Payment { of: debt, postings, credit: false }, lots: BTreeMap::new(), vat: BTreeSet::new() })
 }
 
 /// The account a debt in `commodity` is owed on, of those that `account`

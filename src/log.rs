@@ -4,6 +4,7 @@
 
 use crate::model::{self, object, Books, Violation};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use sha2::{Digest as _, Sha256};
 
 /// Where the log is, from the books' root.
@@ -235,12 +236,17 @@ impl Replayed {
     /// `whats`.
     pub fn on(lines: &[Line], mut now: Value, from: usize, mut before: Option<Value>, mut whats: Vec<String>) -> Result<Replayed, String> {
         let results: Option<Vec<Value>> = lines.iter().skip(from).map(|l| serde_json::from_str(&l.result).ok().filter(Value::is_object)).collect();
+        // The ids of what a write-off as a credit booked: made again by an
+        // undo of an undo, it is one still.
+        let credits = credits(lines);
+        let fill = |now: &mut Value, d: &Value| object::filled(now, d, |id| credits.contains(id));
         let mut amiss = None;
         for (i, (l, d)) in lines.iter().skip(from).zip(results.iter().flatten()).enumerate() {
             if from + i + 1 == lines.len() && from + i > 0 {
                 before = Some(now.clone());
             }
             object::patch(&mut now, d);
+            fill(&mut now, d);
             whats.push(l.what.clone());
         }
         if results.is_some() {
@@ -257,6 +263,7 @@ impl Replayed {
             let books = match serde_json::from_str::<Value>(&l.result).ok().filter(Value::is_object) {
                 Some(d) => {
                     object::patch(&mut now, &d);
+                    fill(&mut now, &d);
                     object::books(&now)
                 }
                 None => Err("its result is no object of JSON".into()),
@@ -272,8 +279,18 @@ impl Replayed {
                 }
             }
         }
-        Err(amiss.unwrap_or_default())
+        // Every line read: it was the state given that is none of this abo's,
+        // kept in `.abo/` by one before it.
+        last.ok_or_else(|| amiss.unwrap_or_default())
     }
+}
+
+/// The ids of the entries `lines` booked as credits against a debt, as their
+/// commands say.
+fn credits(lines: &[Line]) -> BTreeSet<String> {
+    let of = |l: &Line| l.argv().is_some_and(|a| a.first().is_some_and(|c| c == "write-off") && a.iter().take_while(|w| *w != "--").any(|w| w == "--credit"));
+    let booked = |l: &Line| serde_json::from_str::<Value>(&l.result).ok()?.get("entries")?.as_object().map(|e| e.keys().cloned().collect::<Vec<_>>());
+    lines.iter().filter(|l| of(l)).filter_map(booked).flatten().collect()
 }
 
 /// What an undo of a line that did `last` does: takes it back, or, of an

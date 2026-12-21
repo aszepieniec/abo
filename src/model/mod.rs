@@ -242,6 +242,9 @@ pub struct Entry {
     /// of itself on its day, and took none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lots: BTreeMap<usize, worth::Settled>,
+    /// The places of its postings of VAT: to a VAT account of the settings
+    /// it was booked under, or taking back such a posting (§2.3).
+    pub vat: BTreeSet<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -295,7 +298,8 @@ pub enum Kind {
     /// What is owed: a bill, or an invoice, whoever wrote it.
     Debt(Debt),
     /// Takes something off debt `of`.
-    Payment { of: EntryId, postings: Vec<Posting> },
+    /// `credit`: a price reduced, its VAT taken back with it (N3).
+    Payment { of: EntryId, postings: Vec<Posting>, credit: bool },
     /// The opposite of `of`; with its paper, where it is a credit note.
     Reversal { of: EntryId, postings: Vec<Posting>, paper: Option<Paper> },
     /// An id given and taken back by undo: no entry, and no other entry
@@ -994,7 +998,7 @@ impl Posting {
 impl Entry {
     /// A gap: an id given and taken back.
     pub fn gone() -> Entry {
-        Entry { date: jiff::civil::date(1, 1, 1), description: String::new(), kind: Kind::Gone, lots: BTreeMap::new() }
+        Entry { date: jiff::civil::date(1, 1, 1), description: String::new(), kind: Kind::Gone, lots: BTreeMap::new(), vat: BTreeSet::new() }
     }
 }
 
@@ -1530,11 +1534,22 @@ impl Books {
         v
     }
 
-    /// Whether `a` is a VAT account the configuration names, under whatever
-    /// name it had when it was posted to; or its account in a commodity.
-    pub fn is_vat(&self, a: &str) -> bool {
-        let now = self.now(a);
-        self.vat_accounts().iter().any(|v| v.as_str() == self.base_of(&now))
+    /// The places of entry `id`'s postings of VAT, as it is booked: those of
+    /// what it reverses, or takes back as a credit; else those to a VAT
+    /// account the configuration names, or its account in a commodity.
+    pub(crate) fn vat_places(&self, id: EntryId) -> BTreeSet<usize> {
+        let vat = self.vat_accounts();
+        match self.entries[id - 1].kind {
+            Kind::Reversal { of, .. } => self.entries[of - 1].vat.clone(),
+            // What takes it off its debt, what it goes to, then the VAT.
+            Kind::Payment { credit: true, .. } => (2..self.postings(id).len()).collect(),
+            _ => self.postings(id).iter().enumerate().filter(|(_, p)| vat.iter().any(|v| v.as_str() == self.base_of(&p.account))).map(|(n, _)| n).collect(),
+        }
+    }
+
+    /// Entry `id`'s postings of VAT, each to its account as it is called now.
+    pub fn vat_of(&self, id: EntryId) -> Vec<Posting> {
+        self.entries[id - 1].vat.iter().filter_map(|&n| self.postings(id).get(n).cloned()).map(|p| Posting { account: self.now(&p.account), ..p }).collect()
     }
 
     /// What the account `a` is called now, moved since or not.

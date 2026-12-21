@@ -959,7 +959,7 @@ mod test {
     fn the_entry_being_added_is_this_one() {
         let m = tests::fresh();
         let mut n = m.clone();
-        n.entries.push(Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind: Kind::Plain(vec![], Default::default()), lots: BTreeMap::new() }.into());
+        n.entries.push(Entry { date: tests::day("2027-01-01"), description: "Hosting".into(), kind: Kind::Plain(vec![], Default::default()), lots: BTreeMap::new(), vat: Default::default() }.into());
         let op = Op::CommodityAdd("ABC".into(), 2);
         let b = Broken { code: "I-T2", fault: Fault::NamesNone(1, "partner", "ann".into()) };
         assert_eq!(said(&n, Some((&m, &op)), &b)[0].what, "this entry names partner ann, and there is none");
