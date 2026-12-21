@@ -7907,3 +7907,31 @@ fn what_abo_says_and_offers_is_of_use() {
     assert!(ok(&dir, &["balance", "Assets:Giro"]).contains("-5.00 EUR"));
 }
 
+
+/// What people new to the books ran into: a machine paid by card was no bill
+/// paid when it came, `50,00` no amount, and a setting was answered by its key.
+#[test]
+fn a_bill_for_a_machine_and_a_decimal_comma() {
+    let dir = books("machine", &[]);
+    ok(&dir, &["account", "add", "Assets:Machines"]);
+    ok(&dir, &["bill", "--date", "2026-02-03", "--desc", "Oven", "Assets:Machines 50,00", "Assets:VAT:Input 4,50", "Assets:Bank"]);
+    assert!(ok(&dir, &["bills"]).contains("settled"));
+    let b = ok(&dir, &["balance"]);
+    assert!(b.contains("50.00 EUR") && b.contains("-54.50 EUR"), "{b}");
+    assert!(ok(&dir, &["config", "set", "company.closed_through", "2026-03-31"]).contains("Closed the books through 2026-03-31"));
+}
+
+/// A bill reverted on a day in a closed period took unrelated later entries
+/// back with it, as the last of them moved the day past the closing.
+#[test]
+fn a_closed_day_takes_nothing_else_back() {
+    let dir = books("closed-day", &[]);
+    ok(&dir, &["bill", "--date", "2026-08-01", "--desc", "Rent", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "1", "--date", "2026-08-14"]);
+    ok(&dir, &["config", "set", "company.closed_through", "2026-09-30"]);
+    ok(&dir, &["bill", "--date", "2026-10-02", "--desc", "Phone", "Expenses:General 9", "Liabilities:Payable"]);
+    let said = refused(&dir, &["revert", "1", "--date", "2026-08-14"], "2026-09-30");
+    assert!(!said.contains("Phone"), "{said}");
+    ok(&dir, &["revert", "1", "--date", "2026-10-05"]);
+    assert!(ok(&dir, &["bills"]).lines().any(|l| l.contains("Phone") && l.contains("open")));
+}

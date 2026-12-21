@@ -2296,6 +2296,8 @@ sought so:
 3. While it is refused, the latest of the others that post to an account of
    theirs are added: one, two, four, and so on.
 4. Those without which it is taken too are left out, in halves, down to one.
+5. Where those added in 3 only move `d'`, and what 2 gave is taken on `d'` by
+   itself, it is `d` that is refused, closed say, and it is refused for that.
 
 An entry reversed since comes to nought with its reversal, and neither is in
 `W`. An invoice abo issued and a credit note are in no `W`, as the customer has

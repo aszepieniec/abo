@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 
 /// The entries reverted for `of` to be, the last first and `of` last, and the
 /// day they are reverted on: `date`, or the latest of theirs. Those only
-/// without which it is refused; or why it is, whatever is reverted with it.
+/// without which it is refused; or why it is, whatever is reverted with it, or
+/// for its day alone.
 pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec<EntryId>, Date), Vec<Violation>> {
     let day = |ids: &BTreeSet<EntryId>| ids.iter().filter(|&&id| id != of).filter_map(|&id| Some(m.entry(id)?.date)).fold(date, Date::max);
-    let tried = |ids: &BTreeSet<EntryId>| {
-        let on = day(ids);
+    let tried_on = |ids: &BTreeSet<EntryId>, on: Date| {
         ids.iter().rev().try_fold(m.clone(), |n, &entry| apply(&n, &Op::Revert { entry, date: on, number: None, document: None }, today))
     };
+    let tried = |ids: &BTreeSet<EntryId>| tried_on(ids, day(ids));
     let mut with = BTreeSet::from([of]);
     let Err(why) = tried(&with) else { return Ok((vec![of], date)) };
     let standing = m.standing();
@@ -31,6 +32,7 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
             with.insert(id);
         }
     }
+    let rests = with.clone();
     // Else as many of the latest that move an account of theirs, or are on a
     // debt of theirs, as it takes: twice as many each time.
     let accounts: BTreeSet<_> = with.iter().flat_map(|&id| m.postings(id)).map(|p| p.account).collect();
@@ -58,6 +60,11 @@ pub fn reverting(m: &Books, of: EntryId, date: Date, today: Date) -> Result<(Vec
         size /= 2;
     }
     let on = day(&with);
+    // Taken without them on their day: it is the day that is refused, closed
+    // say, and nothing else need go back.
+    if with != rests && on > day(&rests) && tried_on(&rests, on).is_ok() {
+        return Err(tried(&rests).err().unwrap_or(why));
+    }
     Ok((with.into_iter().rev().collect(), on))
 }
 

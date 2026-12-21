@@ -118,9 +118,14 @@ pub fn amount_in(default: Option<&str>, text: &str) -> Result<model::Amount> {
     if q.is_empty() || !q.chars().all(number_char) || c.chars().any(|c| c.is_whitespace() || number_char(c) || c == '-' || c == '+' || c == '"') {
         return Err(bad());
     }
+    // `12,50` typed is 12.50: no grouping has one digit or two after its
+    // mark. In a journal hledger reads it as 1250, so there it is refused.
+    let q = match q.split_once(',') {
+        Some((w, p)) if default.is_some() && !w.is_empty() && !w.contains('.') && (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) => format!("{w}.{p}"),
+        _ => q,
+    };
     // One mark groups the digits before the point, by three or by four, the
-    // same throughout; none is needed. `12,50` is no amount: a decimal comma
-    // would be read as hledger reads it, as 1250.
+    // same throughout; none is needed.
     let (whole, places) = q.split_once('.').unwrap_or((&q, ""));
     let marks: Vec<char> = MARKS.into_iter().filter(|m| whole.contains(*m)).collect();
     if places.contains(MARKS) || marks.len() > 1 {
@@ -266,7 +271,7 @@ fn postings_with<S: AsRef<str>>(default: Option<&str>, places: impl Fn(&str) -> 
     let left_out: Vec<&str> = read.iter().filter(|p| p.1.is_none()).map(|p| p.0.as_str()).collect();
     // `Expenses:General 12.50` typed unquoted is two words, each read alone.
     if left_out.len() > 1 && left_out.iter().any(|a| !a.contains(':')) {
-        return Err(unreadable(format!("{} were given as words of their own: put each posting, its account and its amount together, in quotes, as 'Expenses:General 12.50' 'Assets:Bank'", left_out.join(", "))));
+        return Err(unreadable(format!("{} have no amount, and only one posting may leave it out: write each account and its amount together, as Expenses:General 12.50; on a command line, in quotes", left_out.join(", "))));
     }
     if left_out.len() > 1 {
         return Err(unreadable(format!("{} have no amount: only one posting may leave its amount out, for abo to work it out from the others; give an amount to all but one", left_out.join(" and "))));
@@ -505,7 +510,12 @@ fn postings_as_hledger_writes_them() {
     ] {
         assert_eq!(one(typed).unwrap(), is, "{typed}");
     }
-    for typed in ["Expenses:General 12,50", "Expenses:General 12.50 EUR x", "Expenses:General 12 50", "Expenses:General 1 000,000", "Expenses:General 1,000,0000", "Expenses:General 12345,6789", "Expenses:General 1'000.000'0", "(Expenses:General) 5", "Assets:Bank  = 100", "Assets:Bank  100 = 500", "Assets:Bank = 100", "* Assets:Bank  100", "Assets:Bank  100 ; note"] {
+    let half = Decimal::new(1250, 2);
+    for (typed, is) in [("12,50", half), ("12,5 EUR", half), ("-1 000,50", Decimal::new(-100050, 2)), ("1,000", Decimal::new(1000, 0))] {
+        assert_eq!(amount_in(Some("EUR"), typed).unwrap().quantity, is, "{typed}");
+    }
+    assert!(amount_in(None, "12,50 EUR").is_err());
+    for typed in ["Expenses:General 1,50,00", "Expenses:General 12.50 EUR x", "Expenses:General 12 50", "Expenses:General 1 000,000", "Expenses:General 1,000,0000", "Expenses:General 12345,6789", "Expenses:General 1'000.000'0", "(Expenses:General) 5", "Assets:Bank  = 100", "Assets:Bank  100 = 500", "Assets:Bank = 100", "* Assets:Bank  100", "Assets:Bank  100 ; note"] {
         assert!(read(&[typed]).is_err(), "{typed}");
     }
     assert_eq!(one("Assets:Hi;There  5").unwrap(), "Assets:Hi;There|5 EUR|None");
@@ -515,7 +525,7 @@ fn postings_as_hledger_writes_them() {
     // In a journal one space is no end of the account: hledger reads the line as its name.
     assert!(postings_in(None, ["Expenses:General 4.50 CHF", "Assets:Cash  -4.50 CHF"]).unwrap_err().to_string().contains("reads the account Expenses:General 4.50 CHF, with no amount"));
     assert!(postings_in(None, ["Expenses:General  1 EUR", "Assets:Bank  -1 EUR", "Assets:Cash"]).unwrap_err().to_string().contains("Assets:Cash leaves its amount out"));
-    assert!(read(&["Expenses:General", "12.50", "Assets:Bank"]).unwrap_err().to_string().contains("were given as words of their own"));
+    assert!(read(&["Expenses:General", "12.50", "Assets:Bank"]).unwrap_err().to_string().contains("only one posting may leave it out"));
     for typed in [] as [&str; 0] {
         assert!(read(&[typed]).is_err(), "{typed}");
     }

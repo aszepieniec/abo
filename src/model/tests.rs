@@ -3030,8 +3030,11 @@ fn a_bill_paid_when_it_came() {
     let id = n.entries.len();
     let n = apply(&n, &Op::Pay { debt: id, date, amount: r.amount, from: r.from, cost: r.cost }, today).unwrap();
     assert_eq!(n.open(id, &n.standing()), Decimal::new(1000, 2));
-    // Not such a bill: cash drawn besides, VAT the bill charges itself.
-    assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p("Assets:Cash", 3000), p(BANK, -4000)]), Ok(None));
+    // An asset debited is what was bought: a machine paid by card.
+    let r = m.paid_at_once(&[p("Assets:Cash", 3000), p(BANK, -3000)]).unwrap().unwrap();
+    assert_eq!((r.from.as_str(), &r.postings[..]), (BANK, &[p("Assets:Cash", 3000), p(PAYABLE, -3000)][..]));
+    // Not such a bill: what paid it debited too, VAT the bill charges itself.
+    assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p(BANK, 3000), p(BANK, -4000)]), Ok(None));
     assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p(INPUT, 81), p(OUTPUT, -81), p(BANK, -1000)]), Ok(None));
     // Such a bill, paid from two accounts: why not, and what to do.
     let split = [p("Expenses:Hosting", 1000), p("Assets:Cash", -300), p(BANK, -700)];

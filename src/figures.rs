@@ -109,11 +109,24 @@ pub fn valued(b: &Model, from: Option<Date>, to: Option<Date>) -> (Vec<Valued>, 
 
 /// The money accounts, as the model has them (N4): every asset, bar the
 /// receivable and input VAT, each with its accounts in a commodity (N12).
-/// An asset no payment goes through, equipment say, is among them: a
-/// company that holds one chooses its cards.
+/// An asset no payment goes through, equipment say, is among them.
 pub fn money_accounts(b: &Model, accounts: &[(String, Bag)]) -> Vec<String> {
     let money = b.money();
     accounts.iter().map(|(a, _)| a).filter(|a| money(b.base_of(a))).cloned().collect()
+}
+
+/// Of the money accounts, those money goes through: a payment option's, the
+/// one bills are paid from, one a payment names or a statement is of. Not a
+/// machine, which no payment goes through. Where none does yet, all of them.
+pub fn in_hand(b: &Model, accounts: &[(String, Bag)]) -> Vec<String> {
+    let mut used: BTreeSet<String> = b.config.payment.values().map(|o| o.account.clone()).chain([b.paid_from()]).collect();
+    used.extend(b.statements.keys().map(|k| b.base_of(&b.now(&k.0)).to_string()));
+    for (id, _) in b.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, model::Kind::Payment { .. })) {
+        used.extend(b.postings(id + 1).iter().map(|p| b.base_of(&p.account).to_string()));
+    }
+    let all = money_accounts(b, accounts);
+    let some: Vec<String> = all.iter().filter(|a| used.contains(b.base_of(a))).cloned().collect();
+    if some.is_empty() { all } else { some }
 }
 
 /// What `a` holds, with every account under it, as its page adds them up:

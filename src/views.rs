@@ -133,6 +133,15 @@ pub struct Outstanding {
     pub description: String,
 }
 
+impl Reconciled {
+    /// What the statement has that neither what was cleared before nor what is
+    /// `ticked`, by `ENTRY.N`, explains; none where no balance was given.
+    pub fn unexplained(&self, ticked: &[String]) -> Option<Decimal> {
+        let explained: Decimal = self.outstanding.iter().filter(|o| ticked.contains(&o.posting)).map(|o| o.amount.quantity).sum();
+        Some(self.difference.as_ref()?.quantity - explained)
+    }
+}
+
 pub fn reconciled(b: &Books, named: &str, commodity: &str, date: model::Date, balance: Option<Decimal>) -> Reconciled {
     // `Assets:Bank` in CHF: its postings and `Assets:Bank:CHF`'s alike.
     let account = named;

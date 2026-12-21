@@ -1832,7 +1832,8 @@ impl Books {
     }
 
     /// Bill postings `ps` read as a bill paid when it came, in part or in
-    /// full: one money account credited, debited nowhere; every other credit
+    /// full: one money account credited, debited nowhere; any other asset
+    /// debited is what was bought, a machine say; every other credit
     /// to an expense (a discount, say) or to one liability, debited nowhere.
     /// They are a bill crediting that liability with what the money account
     /// paid too, and a payment from the money account. The liability, when
@@ -1849,17 +1850,18 @@ impl Books {
         let credit = |p: &Posting| p.amount.quantity < Decimal::ZERO;
         // Of accounts declared only: one mistyped is left to I-A1.
         let moves = self.money();
-        let money = |p: &Posting| moves(&p.account) && self.postable(&p.account);
+        // An asset debited is bought: only one credited has paid.
+        let money = |p: &Posting| credit(p) && moves(&p.account) && self.postable(&p.account);
         let liability = |p: &Posting| class(&p.account) == "Liabilities";
         // The payable, or its account in a commodity: no other liability is
         // read as what a bill paid when it came is owed on.
         let payable = self.payable();
         let owed_on = |a: &str| payable.as_deref().is_some_and(|p| p == a || self.base_of(a) == p);
-        // Money moved in (cash drawn, say), a liability debited (an old bill
+        // What paid is debited too, a liability debited (an old bill
         // paid), or a credit to what is neither: not a bill paid when it came.
         // An exchange gain or loss is the payment's (N16), said below.
         let exchange = |p: &Posting| ops::exchange(self, &p.account);
-        if ps.iter().any(|p| ((money(p) || liability(p)) && !credit(p)) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses" && !exchange(p))) {
+        if ps.iter().any(|p| (!credit(p) && (liability(p) || ps.iter().any(|q| money(q) && q.account == p.account))) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses" && !exchange(p))) {
             return Ok(None);
         }
         let mut froms: Vec<&str> = ps.iter().filter(|p| money(p)).map(|p| p.account.as_str()).collect();

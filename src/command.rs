@@ -370,6 +370,9 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
                 None => format!("Take out the latest statement of {}", in_commodity(m, account, commodity)),
             }
         }
+        // What is asked most, in words; any other by its key.
+        Op::ConfigSet { key, value, .. } if key == "company.closed_through" => format!("Close the books through {value}"),
+        Op::ConfigSet { key, value, .. } if key == "invoice.terms_days" => format!("Set the days a customer has to pay to {value}"),
         Op::ConfigSet { key, value, .. } => format!("Set {key} to {value}"),
         Op::ConfigUnset { key } => format!("Unset {key}"),
         Op::Company { .. } => "Change the company's details".into(),

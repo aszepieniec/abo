@@ -303,7 +303,18 @@ fn the_cli_is_the_model(#[strategy(vec(any::<Step>(), 1..30))] plan: Vec<Step>) 
             }
             _ => op,
         });
-        let expected = model_op.as_ref().map(|op| model::apply(&m, op, today));
+        // What rests on an entry goes back with it, in the one change (§5.9).
+        let first = match model_op.as_ref() {
+            Some(Op::Revert { entry, date, .. }) => model::reverting(&m, *entry, *date, today).ok(),
+            _ => None,
+        };
+        let expected = model_op.map(|op| match (first, op) {
+            (Some((all, on)), Op::Revert { entry, number, document, .. }) => {
+                let with = all.into_iter().filter(|&e| e != entry).map(|entry| Op::Revert { entry, date: on, number: None, document: None });
+                with.chain([Op::Revert { entry, date: on, number, document }]).try_fold(m.clone(), |n, op| model::apply(&n, &op, today))
+            }
+            (_, op) => model::apply(&m, &op, today),
+        });
         match (o.ok, expected) {
             (true, Some(Ok(mut n))) => {
                 let s = store::Store::open(&books).unwrap();

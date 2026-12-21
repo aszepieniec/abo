@@ -987,11 +987,49 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Round 33's findings mended, and two people new to abo-web, 2026-12-21
+
+**Reverting.** A reversal is the exact opposite of its entry, posting by posting
+and lot by lot (MODEL.md §2.3); where other entries rest on it, they go back
+with it, as few as will do (§5.9). This answers 1 and 14. Of 60,000 random
+books, every entry could be taken back but where a customer holds the paper. A
+day that is refused, closed say, takes nothing else back.
+
+**The rest, in abo.** Each rule names the rules it needs, and I-E5's three
+faults are told apart (2 to 6); what a template or an old invoice brings along
+is fitted to the settings as they are (7, 8); a filed PDF knows what books it
+(15); the exchange accounts are guarded on every side (16).
+
+**The rest, in abo-web.** A page goes on from its own change (9, 10); a
+document kept for a form is kept a day (11); a button is shown where abo would
+take it (12); the home is the remote the branch follows (13). A form refused
+keeps what was typed, the small ones too.
+
+**Two simulated users**, a café owner on a phone and a bookkeeper on a laptop,
+each did a list of jobs in a browser. What hindered them, and what became of it:
+
+| Found | Now |
+|---|---|
+| A bill was its lines in hledger's writing | Its total, the VAT in it, what it is for, paid or not; lines for the rest |
+| `50,00` was no amount, a machine paid by card no bill | Both are taken, by abo |
+| An account declared from a form: "book it now", and a countdown; two thought it was booked | "Not booked yet", with the button |
+| A misspelt account: one button, which declared the misspelling | The account meant, first |
+| A bill paid was reverted, dated today, and typed again | Reverted on its own day where that is open, and opened again as it was |
+| The bank check lost ticks, date and balance to a missing fee | "Still to explain", and the fee booked from there and ticked |
+| Eleven icons without words on a phone | A menu with words |
+| An invoice's lines as `1\|100\|Work` | A box for each part |
+| VAT "Not registered" unless looked at, as books are opened | Asked, with no answer offered |
+| No bill found by its supplier; no account renamed; no amounts on a partner's page; no month in reports; a PDF of another period than shown | Each is there |
+| Nothing for the accountant | One zip of a year, under Backups |
+
+**Left as it is.** The bookkeeper missed a VAT report. abo makes no tax return
+(DESIGN.md §12); a VAT account's page gives a quarter by one press.
+
 ## Swarm round 33, on abo's commands and abo-web (bccb133): found 2026-12-21
 
 abo-web at 0cefe1b. 13 wrong, 3 stuck, 9 doubtful; each of the 16 made again
-from fresh books by the tester's script. None is mended, and nothing is
-decided. "New" marks what the mends since round 32 brought, told by running the
+from fresh books by the tester's script. All are mended; how is in the section
+above this one. "New" marks what the mends since round 32 brought, told by running the
 same scripts on that round's build. One finding, 1, books a wrong figure.
 
 **What an entry gives back is taken in the wrong order.**
