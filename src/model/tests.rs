@@ -1938,6 +1938,10 @@ fn declaring_under_a_posted_account_is_refused(#[strategy(plan())] plan: Vec<Ste
     let (m, today) = end(&plan);
     let a = pick(&account, &in_use(&m).into_iter().collect::<Vec<_>>()).unwrap();
     let under = apply(&m, &Op::AccountAdd(format!("{a}:Sub")), today);
+    if super::exchange(&m, &a) {
+        prop_assert!(under.is_err());
+        return Ok(());
+    }
     // Under an account in a commodity, which takes none: said by I-A3;
     // under one moved to, which takes the postings moved: by I-A4.
     prop_assert!(under.as_ref().is_err_and(|v| v.iter().any(|v| ["I-A2", "I-A3", "I-A4"].contains(&v.code))), "{}: {:?}", a, under.map(|_| ()));
@@ -1972,9 +1976,7 @@ fn payments_are_reverted_first(#[strategy(plan())] plan: Vec<Step>, debt: Index)
     let today = last_day.max(m.config.company.closed_through.unwrap_or(last_day)).tomorrow().unwrap();
     let standing = m.standing();
     let pays = |d: EntryId| -> Vec<EntryId> { (1..=m.entries.len()).filter(|&p| standing[p] && matches!(m.entries[p - 1].kind, Kind::Payment { of, .. } if of == d)).collect() };
-    // What a statement shows is not reverted (N9): those are left out.
-    let cleared = |id: EntryId| m.statements.values().any(|s| s.clears.iter().any(|r| r.entry == id));
-    let paid: Vec<EntryId> = (1..=m.entries.len()).filter(|&d| standing[d] && m.debt(d).is_some() && !pays(d).is_empty() && !cleared(d) && !pays(d).into_iter().any(cleared)).collect();
+    let paid: Vec<EntryId> = (1..=m.entries.len()).filter(|&d| standing[d] && m.debt(d).is_some() && !pays(d).is_empty()).collect();
     let Some(d) = pick(&debt, &paid) else { return Ok(()) };
     let cancel = match m.entries[d - 1].kind {
         Kind::Debt(Debt::Issued { .. }) => Op::Credit { invoice: d, date: today, note: "Wrong".into(), pdf: "0".repeat(64) },
@@ -2768,16 +2770,39 @@ fn issued_invoices_are_not_undone(#[strategy(plan())] plan: Vec<Step>) {
     })?;
 }
 
-/// N9: an entry a statement clears a posting of is not reverted; one it
-/// clears none of, N9 lets be.
+/// G-O22: any standing entry but an invoice abo issued and a credit note can be
+/// taken back on a day that is open, with later ones where they rest on it;
+/// what is left is the books as though none of those had been booked.
 #[proptest]
-fn cleared_entries_are_not_reverted(#[strategy(plan())] plan: Vec<Step>, entry: Index) {
-    let (m, today) = end(&plan);
-    let ids: Vec<EntryId> = (1..=m.entries.len()).filter(|&id| m.entry(id).is_some()).collect();
+fn any_entry_can_be_taken_back(#[strategy(plan())] plan: Vec<Step>, entry: Index) {
+    let (m, last) = end(&plan);
+    let today = last.max(m.config.company.closed_through.unwrap_or(last)).tomorrow().unwrap();
+    let standing = m.standing();
+    let ids: Vec<EntryId> = (1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].kind.issued().is_none() && m.entries[id - 1].kind.credits().is_none() && !matches!(m.entries[id - 1].kind, Kind::Gone)).collect();
     let Some(id) = pick(&entry, &ids) else { return Ok(()) };
-    let cleared = m.statements.values().any(|s| s.clears.iter().any(|r| r.entry == id));
-    let r = apply(&m, &Op::Revert { entry: id, date: today, number: None, document: None }, today);
-    prop_assert_eq!(r.as_ref().is_err_and(|v| v.iter().any(|v| v.code == "N9")), cleared);
+    let (all, on) = match super::reverting(&m, id, today, today) {
+        Ok(r) => r,
+        // What stands on paper with a customer stays (I-R1).
+        Err(v) => {
+            prop_assert!(m.entries[id..].iter().any(|e| e.kind.issued().is_some() || e.kind.credits().is_some()), "{:?}", v);
+            return Ok(());
+        }
+    };
+    prop_assert_eq!((all.last(), on), (Some(&id), today));
+    let mut n = m.clone();
+    for &entry in &all {
+        n = apply(&n, &Op::Revert { entry, date: on, number: None, document: None }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
+    }
+    let mut left: BTreeMap<(Account, Commodity), Decimal> = BTreeMap::new();
+    let mut add = |b: &Books, ids: &mut dyn Iterator<Item = EntryId>, sign: Decimal| {
+        for p in ids.flat_map(|id| b.postings(id)) {
+            *left.entry((p.account.clone(), p.amount.commodity.clone())).or_default() += sign * p.amount.quantity;
+        }
+    };
+    add(&n, &mut (1..=n.entries.len()), Decimal::ONE);
+    add(&m, &mut (1..=m.entries.len()).filter(|id| !all.contains(id)), -Decimal::ONE);
+    left.retain(|(a, _), q| !q.is_zero() && !super::exchange(&n, a));
+    prop_assert!(left.is_empty(), "{:?}", left);
 }
 
 /// Whether `text` holds a date jiff reads that is not written yyyy-mm-dd:

@@ -61,13 +61,8 @@ pub enum Wanted {
     Owed,
     /// Paid without a cost, in the debt's own commodity.
     NoCost,
-    /// The opposite booked as an entry of its own.
-    Opposite,
     /// The supplier's number a standing bill has.
     OtherNumber(model::EntryId),
-    /// An entry a statement shows: booked on by entries of its own; and
-    /// whether it is a payment.
-    Correct { paid: bool },
 }
 
 /// How many trials a refusal is worth, and how many offers are read.
@@ -166,7 +161,7 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
         ("I-A1", Subject::Commodity(c)) => [input::sign_code(c).map(String::from), Some(c.to_uppercase())].into_iter().flatten().filter(|to| to != c).filter_map(|to| instead(c, &to)).collect(),
         ("I-A3" | "N12", Subject::Instead(of, to)) => instead(of, to).into_iter().collect(),
         // Its latest statement goes: that one, and each after it, in turn.
-        ("N7", Subject::In(account, commodity)) | ("N9", Subject::Shown { account, commodity, .. }) => {
+        ("N7", Subject::In(account, commodity)) => {
             vec![first(Op::Unrecord { account: account.clone(), commodity: commodity.clone() })]
         }
         // The VAT account meant: the one set now, else one declared of its
@@ -280,12 +275,10 @@ pub fn wanted(v: &[Violation]) -> Vec<Wanted> {
             ("I-P3", _) => Wanted::AsADebt,
             (_, Subject::Owing) | ("I-B2", _) => Wanted::Owed,
             ("N12", Subject::Field("cost")) => Wanted::NoCost,
-            ("N12", Subject::Account(_)) => Wanted::Opposite,
             // Under one number of the supplier's it is that bill: no flag
             // makes it another.
             ("N8", Subject::None) => Wanted::Another,
             ("N8", Subject::Entry(id)) => Wanted::OtherNumber(*id),
-            ("N9", Subject::Shown { paid, .. }) => Wanted::Correct { paid: *paid },
             _ => continue,
         };
         if !all.contains(&w) {
@@ -315,10 +308,7 @@ impl std::fmt::Display for Wanted {
             Wanted::AsADebt => write!(f, "what it is, a debt or its payment: `abo bill --help`, `abo invoice --help`, `abo pay --help`"),
             Wanted::Owed => write!(f, "what is owed, credited to the account for it, or, paid already, the one money account it was paid from: `abo bill --help`"),
             Wanted::NoCost => write!(f, "what was paid in the debt's own commodity, without --cost; or the money that came in, booked first: `abo post --help`"),
-            Wanted::Opposite => write!(f, "the opposite, booked as an entry of its own, to the account for its commodity: `abo post --help`"),
             Wanted::OtherNumber(id) => write!(f, "the number it prints, if it is another bill than {id}: `abo bill --help`"),
-            Wanted::Correct { paid: true } => write!(f, "where what it paid belongs, if that was booked wrong: from there to the account it was booked to, as an entry of its own, `abo post --help`"),
-            Wanted::Correct { paid: false } => write!(f, "the day it belongs to, if that is what is wrong: two entries through an account between, one on each day, `abo post --help`"),
         }
     }
 }

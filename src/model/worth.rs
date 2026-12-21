@@ -25,12 +25,22 @@ pub type LotId = (EntryId, usize, usize);
 /// An asset's or a liability's account in one commodity; or one debt's on it.
 pub type Key = (Account, Commodity, Option<EntryId>);
 
+/// How a holding is not as it should be at the end of a day (I-E5).
+pub(super) enum Amiss {
+    /// It holds this much, on the other side of nought.
+    Below(Decimal),
+    /// A lot an entry of the day took is not there for it.
+    Taken,
+    /// Nothing is held, and it is worth something.
+    Nought,
+}
+
 /// The lots each holding has, the earliest day first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Holdings(BTreeMap<Key, Vec<(LotId, Lot)>>);
 
 /// Some of a posting's quantity, with its worth where that is known: as its
-/// cost was typed, or as a reversal has it.
+/// cost was typed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub day: Date,
@@ -48,8 +58,8 @@ pub struct Given {
     pub parts: Vec<Part>,
 }
 
-/// A posting's worth; the lots it took, as much of each as it took; and
-/// those that are new in it.
+/// A posting's worth; the lots it took, as much of each as it took, or, of a
+/// reversal, gave back, which is below what it took; and those that are new.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settled {
@@ -63,10 +73,6 @@ pub struct Settled {
 pub struct On<'a> {
     pub id: EntryId,
     pub day: Date,
-    /// The entry this one takes back, or takes back a part of.
-    pub undoes: Option<EntryId>,
-    /// Whether it takes that one back.
-    pub back: bool,
     pub method: CostMethod,
     pub home: &'a str,
     /// The places of the company's currency.
@@ -99,7 +105,7 @@ impl Lot {
 
 /// `want`, of the lots' sign, taken out of `lots`: what was taken, and what
 /// of `want` is left once they are used up.
-fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, day: Date, on: &On) -> (Vec<(LotId, Lot)>, Decimal) {
+fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, on: &On) -> (Vec<(LotId, Lot)>, Decimal) {
     let (mut took, mut left) = (vec![], want);
     let mut some = |l: &mut (LotId, Lot), q: Decimal| {
         let q = upto(upto(left, q), l.1.quantity);
@@ -107,30 +113,11 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, day: Date, on: &On) -> (Vec
             left -= q;
             took.push((l.0, l.1.part(q, on.places)));
         }
-        left
     };
-    // Those the entry taken back put in go first, then those this one gives
-    // back in its stead; of each, those of the part's day first: a reversal
-    // takes out the very lots its entry put in (MODEL.md §2.3).
-    let mut after = want;
-    let (undone, own) = (on.undoes, on.undoes.map(|_| on.id));
-    for of in [undone, own].into_iter().flatten() {
-        for that_day in [true, false] {
-            for l in lots.iter_mut().filter(|l| l.0 .0 == of && (l.1.day == day) == that_day) {
-                after = some(l, want);
-            }
-        }
-    }
-    // Moved since with their account, they are of the move, on their day.
-    if on.back {
-        for l in lots.iter_mut().filter(|l| l.1.day == day) {
-            after = some(l, want);
-        }
-    }
     let all: Decimal = lots.iter().map(|l| l.1.quantity).sum();
-    if on.method == CostMethod::Average && after.abs() < all.abs() {
+    if on.method == CostMethod::Average && want.abs() < all.abs() {
         for l in lots.iter_mut() {
-            some(l, round(after * l.1.quantity / all, 8));
+            some(l, round(want * l.1.quantity / all, 8));
         }
         // What the rounding of the shares left.
         for l in lots.iter_mut().rev() {
@@ -144,6 +131,18 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, day: Date, on: &On) -> (Vec
     (took, left)
 }
 
+/// `t` of lot `of` taken from `lots`; where it is not there, it stands as held
+/// on the other side.
+fn less(lots: &mut Vec<(LotId, Lot)>, of: LotId, t: &Lot) {
+    match lots.iter_mut().find(|(i, _)| *i == of) {
+        Some((_, l)) => {
+            l.quantity -= t.quantity;
+            l.worth -= t.worth;
+        }
+        None => lots.push((of, Lot { day: t.day, quantity: -t.quantity, worth: -t.worth })),
+    }
+}
+
 impl Holdings {
     /// What posting `n` of an entry settled before put in this holding.
     fn put(&mut self, key: Key, id: EntryId, n: usize, s: &Settled) {
@@ -152,16 +151,15 @@ impl Holdings {
         lots.sort_by_key(|(id, l)| (l.day, *id));
     }
 
-    /// And what it took, of what the entry itself put there too.
+    /// And what it took, of what the entry itself put there too; or gave back:
+    /// a lot all gone is there again, as it was.
     fn took(&mut self, key: Key, s: &Settled) {
         let lots = self.0.entry(key.clone()).or_default();
         for (of, t) in &s.took {
-            if let Some((_, l)) = lots.iter_mut().find(|(i, _)| i == of) {
-                l.quantity -= t.quantity;
-                l.worth -= t.worth;
-            }
+            less(lots, *of, t);
         }
         lots.retain(|l| !l.1.quantity.is_zero());
+        lots.sort_by_key(|(id, l)| (l.day, *id));
         if lots.is_empty() {
             self.0.remove(&key);
         }
@@ -237,7 +235,7 @@ impl Settling<'_> {
             let mut left = p.quantity;
             if let Some((k, lots)) = g.holding.as_ref().and_then(|k| Some((k, self.held.get_mut(k)?))) {
                 if lots.first().is_some_and(|l| l.1.quantity.is_sign_negative() != left.is_sign_negative()) {
-                    let (took, l) = take(lots, -left, p.day, on);
+                    let (took, l) = take(lots, -left, on);
                     left = -l;
                     s.worth -= took.iter().map(|t| t.1.worth).sum::<Decimal>();
                     if p.worth.is_none() {
@@ -355,14 +353,13 @@ impl Books {
         self.holdings = self.held_after(1..=self.entries.len()).into();
     }
 
-    /// Each holding off its side of nought at the end of a day, with that
-    /// day and what it held then; or that took a lot not there on its day
+    /// Each holding that is not as it should be, on the first day it is not
     /// (I-E5). The entries are taken by day, and of one day as booked.
-    pub(super) fn amiss(&self) -> Vec<(Key, Date, Decimal)> {
+    pub(super) fn amiss(&self) -> Vec<(Key, Date, Amiss)> {
         let mut ids: Vec<EntryId> = (1..=self.entries.len()).filter(|&id| self.postings(id).iter().any(|p| self.holding(id, p).is_some())).collect();
         ids.sort_by_key(|&id| (self.entries[id - 1].date, id));
         let mut held: BTreeMap<Key, Vec<(LotId, Lot)>> = BTreeMap::new();
-        let mut found: BTreeMap<Key, (Date, Decimal)> = BTreeMap::new();
+        let mut found: BTreeMap<Key, (Date, Amiss)> = BTreeMap::new();
         for (i, &id) in ids.iter().enumerate() {
             let day = self.entries[id - 1].date;
             let moved = self.moved(id);
@@ -370,7 +367,7 @@ impl Books {
                 held.entry(k.clone()).or_default().extend(s.put.iter().enumerate().map(|(j, l)| ((id, *n, j), *l)));
                 // A lot of nought worth something.
                 if s.put.iter().any(|l| l.quantity.is_zero()) {
-                    found.entry(k.clone()).or_insert((day, Decimal::ZERO));
+                    found.entry(k.clone()).or_insert((day, Amiss::Nought));
                 }
             }
             // What a lot not there, or not all there, gives is wanting: it
@@ -378,25 +375,23 @@ impl Books {
             for (k, _, s) in &moved {
                 let lots = held.entry(k.clone()).or_default();
                 for (of, t) in &s.took {
-                    match lots.iter_mut().find(|(i, _)| i == of) {
-                        Some((_, l)) => {
-                            l.quantity -= t.quantity;
-                            l.worth -= t.worth;
-                        }
-                        None => lots.push((*of, Lot { day: t.day, quantity: -t.quantity, worth: -t.worth })),
-                    }
+                    less(lots, *of, t);
                 }
                 lots.retain(|l| !l.1.quantity.is_zero());
             }
             if ids.get(i + 1).is_none_or(|&next| self.entries[next - 1].date != day) {
                 for (k, lots) in &held {
-                    if lots.iter().any(|x| above(x.1.quantity) != side(k)) {
-                        found.entry(k.clone()).or_insert((day, lots.iter().map(|x| x.1.quantity).sum()));
-                    }
+                    let sum: Decimal = lots.iter().map(|x| x.1.quantity).sum();
+                    let wrong = match () {
+                        _ if !sum.is_zero() && above(sum) != side(k) => Amiss::Below(sum),
+                        _ if lots.iter().any(|x| above(x.1.quantity) != side(k)) => Amiss::Taken,
+                        _ => continue,
+                    };
+                    found.entry(k.clone()).or_insert((day, wrong));
                 }
             }
         }
-        found.into_iter().map(|(k, (d, q))| (k, d, q)).collect()
+        found.into_iter().map(|(k, (d, w))| (k, d, w)).collect()
     }
 
     /// Whether `ps` balance as typed (N17): for each commodity, the amounts
@@ -416,6 +411,52 @@ impl Books {
         right && ps.len() > 1 && sums.values().all(Decimal::is_zero)
     }
 
+    /// Entry `id`, the last, which reverses `of`: each posting the opposite of
+    /// what that one's was settled as (MODEL.md §2.3).
+    fn settle_back(&mut self, id: EntryId, of: EntryId) {
+        let was = self.postings(of);
+        let mut ps = self.postings(id);
+        let mut lots = BTreeMap::new();
+        for (n, (p, w)) in ps.iter_mut().zip(&was).enumerate() {
+            p.cost = w.cost.as_ref().map(|k| Amount { quantity: -k.quantity, commodity: k.commodity.clone() });
+            if let Some(key) = self.holding(id, p) {
+                let mut s = opposite(of, n, &self.settled(of, n, w));
+                // Of a lot that parts were taken of since, no more than the
+                // worth that is left, and all of it with the last of it.
+                for (lot, t) in s.took.iter_mut().filter(|(_, t)| above(t.quantity) == side(&key)) {
+                    let Some((_, l)) = self.holdings.0.get(&key).and_then(|lots| lots.iter().find(|(i, _)| i == lot)) else { continue };
+                    if t.quantity.abs() <= l.quantity.abs() {
+                        let worth = if t.quantity == l.quantity { l.worth } else { upto(t.worth, l.worth) };
+                        s.worth += t.worth - worth;
+                        t.worth = worth;
+                    }
+                }
+                if let Some(k) = &mut p.cost {
+                    k.quantity = s.worth;
+                }
+                Arc::make_mut(&mut self.holdings).took(key, &s);
+                lots.insert(n, s);
+            }
+        }
+        let home = self.config.company.currency.clone();
+        let short = -ps.iter().map(Posting::worth).sum::<Decimal>();
+        if !short.is_zero() {
+            self.exchanged(&mut ps, short, &home, self.entries[id - 1].date);
+        }
+        let e = Arc::make_mut(&mut self.entries[id - 1]);
+        e.lots = lots;
+        if let Some(own) = e.kind.postings_mut() {
+            *own = ps;
+        }
+    }
+
+    /// The exchange posting of an entry, added to its others.
+    fn exchanged(&mut self, ps: &mut Vec<Posting>, exchange: Decimal, home: &str, day: Date) {
+        let to = ops::suffixed_on(self, if exchange > Decimal::ZERO { ops::EXCHANGE_LOSSES } else { ops::EXCHANGE_GAINS }, home, Some(day));
+        self.accounts.insert(to.clone());
+        ps.push(Posting::new(&to, exchange, home));
+    }
+
     /// Entry `id`, the last, as typed: each posting's worth settled, and its
     /// exchange posting added, or, `rest`, added to that posting. Left as
     /// typed where it does not balance so (N17) or a price is wanted (N14),
@@ -424,9 +465,12 @@ impl Books {
         let Some(e) = self.entry(id) else { return };
         let (day, home) = (e.date, self.config.company.currency.clone());
         let back = e.kind.reverses().filter(|of| *of < id);
-        let on = On { id, day, undoes: e.kind.names(), back: back.is_some(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
+        if let Some(of) = back {
+            return self.settle_back(id, of);
+        }
+        let on = On { id, day, method: self.config.company.cost_method, home: &home, places: self.places(&home) };
         let mut ps = self.postings(id);
-        if back.is_none() && rest.is_none() && !Books::balances_typed(&ps) {
+        if rest.is_none() && !Books::balances_typed(&ps) {
             return;
         }
         // Of each commodity on one side of a cost typed, how much, and what
@@ -436,7 +480,7 @@ impl Books {
             let s = to.entry(a.commodity.clone()).or_default();
             *s = (s.0 + a.quantity.abs(), s.1 + w.abs());
         };
-        let typed: Vec<(Amount, Amount)> = ps.iter().filter(|_| back.is_none()).filter_map(|p| Some((p.amount.clone(), p.cost.clone()?))).collect();
+        let typed: Vec<(Amount, Amount)> = ps.iter().filter_map(|p| Some((p.amount.clone(), p.cost.clone()?))).collect();
         // The first price (§2.2): of one exchanged against the company's
         // currency, what one cost.
         let mut first = Sums::new();
@@ -466,14 +510,8 @@ impl Books {
         }
         let given: Vec<Given> = ps
             .iter()
-            .enumerate()
-            .map(|(n, p)| {
-                let parts = match back {
-                    Some(of) if p.amount.commodity != home => opposite(&self.settled(of, n, &p.negated())),
-                    _ => {
-                        vec![Part { day, quantity: p.amount.quantity, worth: p.cost.as_ref().and_then(|k| value(&p.amount, k)) }]
-                    }
-                };
+            .map(|p| {
+                let parts = vec![Part { day, quantity: p.amount.quantity, worth: p.cost.as_ref().and_then(|k| value(&p.amount, k)) }];
                 Given { account: p.account.clone(), commodity: p.amount.commodity.clone(), holding: self.holding(id, p), parts }
             })
             .collect();
@@ -510,11 +548,7 @@ impl Books {
         match rest {
             Some(n) => ps[n].amount.quantity += exchange,
             None if exchange.is_zero() => {}
-            None => {
-                let to = ops::suffixed_on(self, if exchange > Decimal::ZERO { ops::EXCHANGE_LOSSES } else { ops::EXCHANGE_GAINS }, &home, Some(day));
-                self.accounts.insert(to.clone());
-                ps.push(Posting::new(&to, exchange, &home));
-            }
+            None => self.exchanged(&mut ps, exchange, &home, day),
         }
         let e = Arc::make_mut(&mut self.entries[id - 1]);
         e.lots = lots;
@@ -524,12 +558,14 @@ impl Books {
     }
 }
 
-/// The parts of the opposite of a posting of `quantity`, settled as `was`:
-/// what it put in taken out, and the lots it took given back as they were.
-pub fn opposite(was: &Settled) -> Vec<Part> {
-    let put = was.put.iter().map(|l| Part { day: l.day, quantity: -l.quantity, worth: Some(-l.worth) });
-    let took = was.took.iter().map(|(_, l)| Part { day: l.day, quantity: l.quantity, worth: Some(l.worth) });
-    put.chain(took).collect()
+/// The opposite of what posting `n` of entry `id` was settled as: the lots it
+/// put in taken out, and as much of each it took as it took given back to it.
+pub fn opposite(id: EntryId, n: usize, was: &Settled) -> Settled {
+    let mut took: Vec<(LotId, Lot)> = was.put.iter().enumerate().map(|(i, l)| ((id, n, i), *l)).collect();
+    // One it took of its own is that much less to take out.
+    was.took.iter().for_each(|(of, l)| less(&mut took, *of, l));
+    took.retain(|(_, l)| !l.quantity.is_zero() || !l.worth.is_zero());
+    Settled { worth: -was.worth, took, put: vec![] }
 }
 
 #[cfg(test)]
@@ -572,7 +608,7 @@ mod tests {
     impl Ledger {
         /// `(account, commodity, parts)`, with what is in the company's
         /// currency apart. An entry on a debt names it, or is it.
-        fn book(&mut self, day: Date, postings: Vec<(String, &str, Vec<Part>)>, home: Vec<(String, Decimal)>, undoes: Option<EntryId>, debt: Option<(EntryId, String)>) {
+        fn book(&mut self, day: Date, postings: Vec<(String, &str, Vec<Part>)>, home: Vec<(String, Decimal)>, debt: Option<(EntryId, String)>) {
             let id = self.entries.len();
             let given: Vec<(String, Given)> = postings
                 .into_iter()
@@ -585,20 +621,30 @@ mod tests {
                 .collect();
             let mut all: Vec<Given> = given.iter().map(|g| g.1.clone()).collect();
             all.extend(home.iter().map(|(a, q)| Given { account: a.clone(), commodity: HOME.into(), holding: None, parts: vec![Part { day, quantity: *q, worth: None }] }));
-            let on = On { id, day, undoes, back: undoes.is_some(), method: self.method, home: HOME, places: 2 };
+            let on = On { id, day, method: self.method, home: HOME, places: 2 };
             let (settled, exchange) = self.held.settle(&all, &on, |c| Some(price(c, day))).unwrap();
             assert!((settled.iter().map(|s| s.worth).sum::<Decimal>() + exchange).is_zero());
             self.entries.push(Booked { day, given, settled, exchange, home, debt, reverted: false });
         }
 
+        /// Whether entry `i` can be taken back: what it put in is there still.
+        fn may(&self, i: EntryId) -> bool {
+            let mut held = self.held.clone();
+            self.entries[i].given.iter().zip(&self.entries[i].settled).enumerate().filter_map(|(n, ((_, g), s))| Some((g.holding.clone()?, opposite(i, n, s)))).for_each(|(k, s)| held.took(k, &s));
+            held.0.values().all(|lots| lots.iter().all(|l| above(l.1.quantity) == above(lots[0].1.quantity) && (l.1.worth.is_zero() || above(l.1.worth) == above(l.1.quantity))))
+        }
+
         fn revert(&mut self, i: EntryId, day: Date) {
             self.entries[i].reverted = true;
             let e = &self.entries[i];
-            let ps = e.given.iter().zip(&e.settled).map(|((a, g), s)| (a.clone(), if g.commodity == "BTC" { "BTC" } else { "USD" }, opposite(s))).collect();
-            let mut home: Vec<_> = e.home.iter().map(|(a, q)| (a.clone(), -*q)).collect();
-            home.push((GAIN.into(), -e.exchange));
-            let debt = e.debt.clone();
-            self.book(day, ps, home, Some(i), debt);
+            let given: Vec<(String, Given)> = e.given.iter().map(|(a, g)| (a.clone(), Given { parts: g.parts.iter().map(|p| Part { day, quantity: -p.quantity, worth: None }).collect(), ..g.clone() })).collect();
+            let mut settled: Vec<Settled> = e.settled.iter().enumerate().map(|(n, s)| opposite(i, n, s)).collect();
+            settled.truncate(given.len());
+            for ((_, g), s) in given.iter().zip(&settled) {
+                g.holding.iter().for_each(|k| self.held.took(k.clone(), s));
+            }
+            let b = Booked { day, given, settled, exchange: -e.exchange, home: e.home.iter().map(|(a, q)| (a.clone(), -*q)).collect(), debt: e.debt.clone(), reverted: false };
+            self.entries.push(b);
         }
 
         /// The quantity and worth of each account in each commodity.
@@ -657,11 +703,11 @@ mod tests {
             let was: Vec<Vec<Settled>> = l.entries.iter().map(|e| e.settled.clone()).collect();
             let now = l.sums();
             match what {
-                0 => l.book(day, vec![(a(w), c, at(q, Some(cents(*v))))], vec![(a("Assets:Bank"), -cents(*v))], None, None),
-                1 => l.book(day, vec![(a(w), c, at(-q, Some(-cents(*v))))], vec![(a("Assets:Bank"), cents(*v))], None, None),
-                2 => l.book(day, vec![(a("Expenses:X"), c, at(q, None)), (a(w), c, at(-q, None))], vec![], None, None),
+                0 => l.book(day, vec![(a(w), c, at(q, Some(cents(*v))))], vec![(a("Assets:Bank"), -cents(*v))], None),
+                1 => l.book(day, vec![(a(w), c, at(-q, Some(-cents(*v))))], vec![(a("Assets:Bank"), cents(*v))], None),
+                2 => l.book(day, vec![(a("Expenses:X"), c, at(q, None)), (a(w), c, at(-q, None))], vec![], None),
                 3 => {
-                    l.book(day, vec![(a(w), c, at(q, None)), (a(o), c, at(-q, None))], vec![], None, None);
+                    l.book(day, vec![(a(w), c, at(q, None)), (a(o), c, at(-q, None))], vec![], None);
                     // All of it held, and none of it owed where it goes: the lots go across as they are.
                     let e = &l.entries[n];
                     if e.settled[0].took.is_empty() && e.settled[1].put.is_empty() {
@@ -669,12 +715,12 @@ mod tests {
                         assert_eq!(e.settled[0].put, e.settled[1].took.iter().map(|t| t.1).collect::<Vec<_>>());
                     }
                 }
-                4 => l.book(day, vec![(a(w), c, at(q, None)), (a("Liabilities:Loan"), c, at(-q, None))], vec![], None, None),
+                4 => l.book(day, vec![(a(w), c, at(q, None)), (a("Liabilities:Loan"), c, at(-q, None))], vec![], None),
                 5 => {
                     let (x, y) = (round(q / Decimal::from(3), 2), round(q / Decimal::from(7), 2));
                     let lines = [q, x, y].into_iter().filter(|q| !q.is_zero()).enumerate().map(|(i, q)| (format!("Expenses:Line{i}"), c, at(q, None)));
                     let owed = (a("Liabilities:Payable"), c, at(-(q + x + y), None));
-                    l.book(day, lines.chain([owed]).collect(), vec![], None, Some((n, a("Liabilities:Payable"))));
+                    l.book(day, lines.chain([owed]).collect(), vec![], Some((n, a("Liabilities:Payable"))));
                     assert!(l.entries[n].exchange.is_zero(), "a bill books an exchange difference");
                 }
                 6 => {
@@ -686,13 +732,13 @@ mod tests {
                         continue;
                     }
                     let c = if c == "BTC" { "BTC" } else { "USD" };
-                    l.book(day, vec![(a("Liabilities:Payable"), c, at(x, None)), (a(w), c, at(-x, None))], vec![], None, Some((id, a("Liabilities:Payable"))));
+                    l.book(day, vec![(a("Liabilities:Payable"), c, at(x, None)), (a(w), c, at(-x, None))], vec![], Some((id, a("Liabilities:Payable"))));
                 }
                 7 => l.method = if *btc { CostMethod::Average } else { CostMethod::Fifo },
                 _ => {
                     // A bill is not reverted while paid, nor a payment made
                     // again over what is open: abo refuses both.
-                    let may: Vec<_> = (0..n).filter(|&i| !l.entries[i].reverted && l.entries[i].debt.is_none()).collect();
+                    let may: Vec<_> = (0..n).filter(|&i| !l.entries[i].reverted && l.entries[i].debt.is_none() && l.may(i)).collect();
                     if may.is_empty() {
                         continue;
                     }
@@ -768,7 +814,7 @@ mod tests {
                     ps.reverse();
                 }
                 ps.push(("Expenses:X".into(), "USD", at(d(2), less - add)));
-                l.book(d(2), ps, vec![], None, None);
+                l.book(d(2), ps, vec![], None);
             };
             // Nothing held: what goes out is of what came in, and no gain.
             let mut l = Ledger::default();
@@ -779,7 +825,7 @@ mod tests {
             assert!(l.sums().is_empty(), "{:?}", l.sums());
             // 100 held at 50.00: the 40 that go out are of those, at 20.00.
             let mut l = Ledger::default();
-            l.book(d(1), vec![("Assets:W".into(), "USD", vec![Part { day: d(1), quantity: Decimal::from(100), worth: Some(Decimal::from(50)) }])], vec![("Assets:Bank".into(), Decimal::from(-50))], None, None);
+            l.book(d(1), vec![("Assets:W".into(), "USD", vec![Part { day: d(1), quantity: Decimal::from(100), worth: Some(Decimal::from(50)) }])], vec![("Assets:Bank".into(), Decimal::from(-50))], None);
             both(&mut l, 100, 40);
             let k = price("USD", d(2));
             assert_eq!(l.entries[1].exchange, -(round(Decimal::from(40) * k, 2) - Decimal::from(20)), "{:?}", l.entries[1].settled);
@@ -797,7 +843,7 @@ mod tests {
             holding: held.then(|| (a.to_string(), "BTC".to_string(), None)),
             parts: vec![Part { day, quantity, worth: worth.map(Decimal::from) }],
         };
-        let on = |id, day| On { id, day, undoes: None, back: false, method: CostMethod::Fifo, home: HOME, places: 2 };
+        let on = |id, day| On { id, day, method: CostMethod::Fifo, home: HOME, places: 2 };
         let mut h = Holdings::default();
         for (id, cost) in [(1, 800), (2, 1000)] {
             let bank = Given { account: "Assets:Bank".into(), commodity: HOME.into(), holding: None, parts: vec![Part { day: d(id), quantity: Decimal::from(-cost), worth: None }] };

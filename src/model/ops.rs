@@ -335,6 +335,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 let booked = match &d.of {
                     Some(Of::Entry(b)) if m.standing()[*b] => format!(", the document of {}", super::explain::name(m, *b)),
                     Some(Of::Version(a, v)) => format!(", the document of version {v} of agreement {a}"),
+                    Some(Of::External(e) | Of::Reversal(e)) if m.standing()[*e] => format!(", the PDF of {}", super::explain::name(m, *e)),
                     _ => ", and nothing that stands books it: book it by that path, as its document".into(),
                 };
                 return Err(No::from(format!("this document is filed already, as {}{booked}", d.path(&sha256))));
@@ -593,6 +594,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if let Some(why) = held_itself(m, &a) {
                 return Err(No::from(why));
             }
+            if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| a.strip_prefix(*x).and_then(|r| r.strip_prefix(':')).is_some_and(|c| !m.commodities.contains_key(c))) {
+                return Err(No::from(format!("{x} is where abo books exchange differences itself, by that name: it takes no accounts under it")));
+            }
             if !n.accounts.insert(a.clone()) {
                 return Err(No::from(format!("{a} is declared already")));
             }
@@ -638,6 +642,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(x, &from) && m.accounts.contains(*x)) {
                 return Err(No::from(format!("{x} is where abo books exchange differences itself, by that name: it is not moved")));
             }
+            if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(&to, x)) {
+                return Err(No::from(format!("{x} is where abo books exchange differences itself, by that name: nothing else is moved there")));
+            }
             let moved: Vec<Account> = m.accounts.iter().filter(|a| under(a, &from)).cloned().collect();
             if moved.is_empty() {
                 return Err(No::from(format!("no account is declared at or under {}", shown(&from))));
@@ -664,7 +671,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             n.accounts.extend(moved.iter().map(|a| new(a)));
             // And what an agreement's invoice template names, by its name then.
             let in_template: BTreeSet<Account> = m.agreements.values().flat_map(|a| &a.versions).filter_map(|v| m.template(v).remove("income")).collect();
-            n.renamed.extend(moved.iter().filter(|a| (used.contains(*a) || in_template.contains(*a)) && m.base_of(a) == *a).map(|a| Renamed { on: date, from: a.clone(), to: new(a) }));
+            // And the bank a payment is taken from where no option names one.
+            let bank = |a: &str| a == "Assets:Bank" && m.config.payment.is_empty();
+            n.renamed.extend(moved.iter().filter(|a| (used.contains(*a) || in_template.contains(*a) || bank(a)) && m.base_of(a) == *a).map(|a| Renamed { on: date, from: a.clone(), to: new(a) }));
             for a in n.config_accounts_mut().into_iter().filter(|a| under(a, &from)) {
                 *a = new(a);
             }
@@ -854,6 +863,9 @@ fn drafted(mut v: Version, vat: &Vat) -> Result<Version, No> {
     let charges = |t: &BTreeMap<String, String>| t.contains_key("vat_reason") || t.get("vat_rate").is_some_and(|r| r.trim().parse::<Decimal>().is_ok_and(|r| !r.is_zero()));
     if matches!(vat, Vat::None) && v.template.as_ref().is_some_and(charges) {
         return Err(No::from("the template gives a VAT rate, or a reason for charging none, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave it out"));
+    }
+    if v.template.as_ref().is_some_and(|t| t.contains_key("vat_reason") && t.get("vat_rate").is_some_and(|r| r.trim().parse::<Decimal>().is_ok_and(|r| !r.is_zero()))) {
+        return Err(No::from("the template gives a VAT rate, and a reason for charging none: it is one or the other"));
     }
     Ok(v)
 }
@@ -1495,15 +1507,16 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         }
     }
     // The account for a posting's commodity, which takes it where its own
-    // does not; a reversal moves what its entry moved, where it did.
-    let apart = |p: &Posting| match op {
-        Op::Revert { .. } => Subject::Account(p.account.clone()),
+    // does not.
+    let apart = |p: &Posting| match () {
         _ if m.base_of(&p.account) != p.account => Subject::Account(p.account.clone()),
         _ => Subject::Instead(p.account.clone(), format!("{}:{}", p.account, p.amount.commodity)),
     };
     // An account holds one commodity at a time, that of its latest
-    // posting: emptied, it may take another.
-    if added.is_some() {
+    // posting: emptied, it may take another. A reversal moves what its entry
+    // moved, where it did, whatever that holds since.
+    let new = added.filter(|_| !matches!(op, Op::Revert { .. }));
+    if new.is_some() {
         for p in n.postings(n.entries.len()) {
             let mut held: BTreeMap<Commodity, Decimal> = BTreeMap::new();
             // Of the entries on or before its day: what it held then.
@@ -1522,10 +1535,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                         "{} holds {}, and this moves {q} {c} through it; an account holds one commodity at a time: {}",
                         p.account,
                         super::explain::and(&balance),
-                        match op {
-                            Op::Revert { .. } => "a reversal moves what its entry moved, where it did: book the opposite as an entry of its own instead, which goes to the account for its commodity".to_string(),
-                            _ => format!("post {c} to an account of its own, or to this one once its balance is nought"),
-                        }
+                        format_args!("post {c} to an account of its own, or to this one once its balance is nought"),
                     ),
                     of: apart(&p),
                 });
@@ -1535,7 +1545,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     }
     // Dated back, an entry may leave an account holding two commodities on
     // a later day: refused, on the first such day it brings about.
-    if let Some(e) = added {
+    if let Some(e) = new {
         let mut seen: Vec<String> = vec![];
         for p in n.postings(n.entries.len()) {
             // One named after a commodity holds it alone: N12 and I-A3 say so.
@@ -1546,12 +1556,7 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             let before: BTreeSet<Date> = m.holdings(&p.account).into_iter().filter(|(_, h)| h.len() > 1).map(|(d, _)| d).collect();
             if let Some((d, h)) = n.holdings(&p.account).into_iter().find(|(d, h)| h.len() > 1 && *d > e.date && !before.contains(d)) {
                 let h: Vec<String> = h.into_iter().collect();
-                // A reversal moves what its entry moved, where it did: no
-                // date mends that while the account holds another since.
-                let mend = match op {
-                    Op::Revert { .. } => "a reversal moves what its entry moved, where it did: book the opposite as an entry of its own instead, which goes to the account for its commodity".to_string(),
-                    _ => format!("date it on or after {d}, or post it to an account of its own"),
-                };
+                let mend = format!("date it on or after {d}, or post it to an account of its own");
                 v.push(Violation {
                     code: "N12",
                     what: format!("{} would hold {} from {d}, as this is dated {}, before then; an account holds one commodity at a time: {mend}", p.account, super::explain::and(&h), e.date),
@@ -1580,20 +1585,6 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
                     of: Subject::Field("cost"),
                 });
             }
-        }
-    }
-    // What a statement shows moved as booked: reversing it would book a
-    // movement no bank made. The other side is corrected instead.
-    if let Op::Revert { entry, .. } = op {
-        if let Some(((a, c, d), _)) = m.statements.iter().find(|(_, s)| s.clears.iter().any(|r| r.entry == *entry)) {
-            v.push(Violation {
-                code: "N9",
-                what: format!("{} moved money the statement of {} in {c} on {d} shows, as it was booked: reverting it, on any day, would book a movement that never was; {} was booked to, if that was wrong, is put right by an entry of its own", name(m, *entry), m.base_of(a), match &m.entries[*entry - 1].kind {
-                    Kind::Payment { of, .. } => format!("what {}, which it paid,", name(m, *of)),
-                    _ => "what its other side".to_string(),
-                }),
-                of: Subject::Shown { account: m.base_of(a).to_string(), commodity: c.clone(), paid: matches!(m.entries[*entry - 1].kind, Kind::Payment { .. }) },
-            });
         }
     }
     // The same bill twice. Under the same number of the supplier's, owing

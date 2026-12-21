@@ -633,7 +633,7 @@ pub(crate) enum Cmd {
         #[arg(long, conflicts_with = "document", requires = "issuer")]
         scan: Option<PathBuf>,
         /// Who issued the --scan, to name the file after.
-        #[arg(long, requires = "scan")]
+        #[arg(long, requires = "scan", conflicts_with = "document")]
         issuer: Option<String>,
         /// Book it though a bill owing the same is booked already within a
         /// week of it: it is another just like it. Not under the same number
@@ -970,18 +970,23 @@ pub(crate) enum Cmd {
     Entries {
         patterns: Vec<String>,
     },
-    /// Book the opposite of an entry, by its id. Not an invoice, which a
-    /// credit note cancels; and not an entry a recorded statement shows, a
-    /// payment from the bank say: that money moved as booked, and reverting
-    /// it would book a movement the bank never made. Correct the other side
-    /// with `abo post` instead, moving an expense to the right period, say; or
-    /// take the statement out first, if it was wrong.
+    /// Take an entry back: book its exact opposite. Later entries that rest
+    /// on it go with it, the latest first: those that pay it, or that spent
+    /// what it brought in. abo says which; `abo undo` takes all of it back at
+    /// once. Of an entry a statement shows, the opposite and what is booked
+    /// in its stead are on the account's next statement, where they come to
+    /// what the bank moved. An invoice abo issued is cancelled by a credit
+    /// note instead.
     Revert {
         /// Defaults to today.
         #[arg(long)]
         date: Option<String>,
         /// The entry's id, as `abo entries` shows it.
         entry: String,
+        /// Another to take back with it, by its id: repeatable. Defaults to
+        /// those that rest on it.
+        #[arg(long)]
+        with: Vec<String>,
         /// Of an invoice written elsewhere: the number its credit note prints.
         #[arg(long)]
         number: Option<String>,

@@ -239,6 +239,9 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let account = account.or(at);
             let s = Store::open(&here)?;
             let (account, commodity) = super::ops::statement_account(&s.books, account.unwrap_or_else(|| s.books.paid_from()), commodity, "reconcile")?;
+            // Its account in a commodity, not declared, is it itself, as `abo
+            // record` takes it.
+            let account = if s.books.accounts.contains(&account) { account } else { s.books.base_of(&account).to_string() };
             if !s.books.accounts.contains(&account) {
                 bail!("{account} is not declared; `abo account` lists those that are");
             }
@@ -723,6 +726,16 @@ pub(crate) fn answer(was: &model::Books, b: &model::Books, ops: &[Op], what: &st
     let before = was.entries.len();
     Some(if let [Op::Invoice { .. } | Op::Credit { .. }] = ops {
         format!("{}.", issued(b, &ops[0]))
+    } else if let [with @ .., Op::Revert { entry, date, .. }] = ops {
+        let id = b.entries.len();
+        // The last of them is the one asked for; those before it, the latest
+        // entry first, rest on it.
+        let others: Vec<String> = with.iter().enumerate().filter_map(|(i, op)| match op {
+            Op::Revert { entry, .. } => Some(format!("\n  {}, by entry {}", model::name(was, *entry), was.entries.len() + 1 + i)),
+            _ => None,
+        }).collect();
+        let more = if others.is_empty() { String::new() } else { format!("\nTaken back with it, dated {date}, as they rest on it:{}", others.concat()) };
+        format!("Reverted {}: entry {id}.{}{more}", model::name(was, *entry), exchanged(b, id))
     } else if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
         let (mut at, mut did) = (was.clone(), vec![]);
         for op in ops {
@@ -737,7 +750,7 @@ pub(crate) fn answer(was: &model::Books, b: &model::Books, ops: &[Op], what: &st
             [] => return None,
         _ if id <= before => format!("{what}."),
         // What moves money is said with its amount, as the log says it.
-        [Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }] => format!("{what}: entry {id}.{}{}", exchanged(b, id), filled(b, ops, before)),
+        [Op::Pay { .. } | Op::WriteOff { .. }] => format!("{what}: entry {id}.{}{}", exchanged(b, id), filled(b, ops, before)),
         _ => format!("Booked entry {id}: {}.{}{}", b.entries[id - 1].description, exchanged(b, id), filled(b, ops, before)),
         }
     })
@@ -940,7 +953,10 @@ pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Vi
         for c in first {
             run(c)?.ok()?;
         }
+        let before = store::tries();
         match run(last)? {
+            // What the books say already is no way out.
+            Ok(()) if store::tries() == before && super::parsed(last).is_ok_and(|c| matches!(c.cmd, Cmd::Config { .. })) => None,
             Ok(()) => Some(vec![]),
             Err(e) => e.downcast::<store::Refused>().ok().map(|r| r.0),
         }

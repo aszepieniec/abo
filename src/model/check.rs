@@ -49,9 +49,6 @@ pub enum Subject {
     Instead(Account, Account),
     /// An account, in this commodity.
     In(Account, Commodity),
-    /// An account whose statement in this commodity shows the entry; and
-    /// whether the entry is a debt's payment.
-    Shown { account: Account, commodity: Commodity, paid: bool },
     /// A VAT account of the settings, where a debt is owed.
     Vat(Account),
     /// Postings as they are to be written: each in place of the one to its
@@ -190,10 +187,13 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N4", "money moves through a money account; a write-off through income or expenses", &[]),
     ("I-P1", "a payment pays one debt that stands", &["N4"]),
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
+    ("I-R3", "nothing is reversed while an entry names it", &[]),
+    ("I-P2", "no debt is paid more than it owes", &["I-I1", "I-R3"]),
     ("N2", "a closed period stays as it is", &[]),
-    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2"]),
     ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
+    ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2"]),
     ("I-B1", "a document is filed once, under a name of its own", &[]),
     ("I-B2", "a bill credits one liability account", &["I-A0", "I-A1", "I-A2", "I-E1"]),
     ("I-B3", "a supplier's number and due date", &[]),
@@ -202,13 +202,11 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-I5", "an external invoice debits the receivable alone", &["N16"]),
     ("I-I6", "an external invoice's number is one of its own, as written", &[]),
     ("I-I7", "no number of a year is taken twice", &[]),
-    ("I-P2", "no debt is paid more than it owes", &["I-I1"]),
     ("I-C1", "the company's configuration is well formed", &[]),
     ("I-C2", "a payment option has what its kind needs", &[]),
-    ("I-C3", "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought", &[]),
+    ("I-C3", "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought", &["I-B2", "I-I5"]),
     ("I-P3", "the accounts that bills and invoices owe on take only bills, invoices and their payments", &["I-A1", "I-B2", "N4", "N16", "I-C3"]),
     ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
-    ("I-R3", "nothing is reversed while an entry names it", &[]),
     ("I-S2", "a statement clears postings that are there to clear", &["I-A2"]),
     ("I-S3", "a statement's closing balance is the sum of every posting it and the account's earlier statements clear", &["I-A2"]),
     ("I-T1", "a partner's or an agreement's id is well formed", &[]),
@@ -219,12 +217,10 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N1", "nothing is dated after today", &[]),
     ("N3", "VAT is posted only as the VAT method allows", &[]),
     ("N6", "a closed period stays closed", &[]),
-    ("N9", "nothing a statement shows is reverted", &[]),
-    ("N7", "nothing is booked on or before an account's statement", &["N9"]),
+    ("N7", "nothing is booked on or before an account's statement", &[]),
     ("N8", "a bill is booked once", &[]),
     ("N11", "an agreement not active stays as it is", &[]),
     ("N12", "an account holds one commodity at a time", &["I-A1", "I-A3", "I-E4"]),
-    ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
 ];
 
 /// The place of `code` in `RULES`, before `end`; `end` where it is not there.
@@ -730,15 +726,21 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         }
     }
 
-    for ((a, c, _), day, q) in m.amiss() {
-        // What it held in all is on its side: it is a part of it, given out
-        // by the entry of that day, that an entry dated before it now takes.
-        if !q.is_zero() && (q > Decimal::ZERO) == (class(&a) == "Assets") {
-            say!(@of Subject::Account(a.clone()), "I-E5", "the entry on {a} of {day} took {c} that an entry dated before it would now take first, and it stays as it was booked: date the new one {day} or after");
-            continue;
-        }
-        let (kind, side) = if class(&a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
-        say!(@of Subject::Account(a.clone()), "I-E5", "{a} holds {} {c} on {day}, and {kind} holds nothing {side} nought of another commodity than the company's, on any day", super::grouped(q, m.places(&c), &c, " "));
+    for ((a, c, of), day, wrong) in m.amiss() {
+        // One debt's part of its account, said as that debt's.
+        let whose = of.map_or(a.clone(), |d| format!("{} on {a}", name(m, d)));
+        use super::worth::Amiss;
+        let what = match wrong {
+            Amiss::Below(q) => {
+                let (kind, side) = if class(&a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
+                format!("{whose} holds {} {c} on {day}, and {kind} holds nothing {side} nought of another commodity than the company's, on any day", super::grouped(q, m.places(&c), &c, " "))
+            }
+            // What it held in all is on its side: it is a part of it, given
+            // out by an entry of that day, that one dated before it now takes.
+            Amiss::Taken => format!("the entry on {whose} of {day} took {c} that an entry dated before it would now take first, and it stays as it was booked: date the new one {day} or after"),
+            Amiss::Nought => format!("{whose} would hold no {c} on {day}, and something it is worth: what is nought is worth nothing"),
+        };
+        say!(@of Subject::Account(a.clone()), "I-E5", "{what}");
     }
 
     // 3.3 Bills.
@@ -1165,6 +1167,10 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     // is booked to, now or before, which no money moves through (N4).
     let money = m.money();
     for (id, o) in c.payment.iter().filter(|(_, o)| class(&o.account) == "Assets" && !money(&o.account)) {
+        if matches!(&c.vat, Vat::Effective { input, .. } if *input == o.account) {
+            say!("I-C3", "vat.input names {}, which payment.{id}.account names too: money moves through one, and VAT is booked on an account of its own", o.account);
+            continue;
+        }
         say!("I-C3", "payment.{id}.account names {}, where debts are owed or VAT is booked, which no money moves through: name the account money paid so arrives in", o.account);
     }
     for (key, a, _, k) in kinds.into_iter().filter(|(_, a, of, _)| class(a) != *of) {
@@ -1172,6 +1178,12 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     }
     if c.invoice.terms_days < 0 {
         say!("I-C3", "the terms are {} days, below nought", c.invoice.terms_days);
+    }
+    if c.invoice.terms_days > 3650 {
+        say!("I-C3", "the terms are {} days, more than ten years", c.invoice.terms_days);
+    }
+    if super::exchange(m, &c.invoice.income) {
+        say!("I-C3", "invoice.income names {}, where abo books exchange differences itself: name the account sales are booked to", c.invoice.income);
     }
     v
 }

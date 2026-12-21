@@ -784,6 +784,7 @@ fn not_declared(m: &Books, op: &Op, a: &str) -> String {
     ),
     // Typed with hledger's two spaces after a word of the name.
     (None, None) if a.contains(' ') => format!("{} has a space in it, and an account's name has none: write it as one word, {}", shown(a), super::check::canonical_account(a)),
+    (None, None) if a.is_empty() => "an account is needed, and none is named".into(),
     (None, None) => format!("{} is not declared", shown(a)),
 }
 }

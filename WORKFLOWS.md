@@ -678,14 +678,10 @@ For a booking that stands and turns out wrong, the bookkeeping way: open its
 page and **Revert**. CLI: `abo revert <id>`, dated today unless `--date` says
 otherwise.
 **Done when** a new entry carries the opposite amounts and names the one it
-reverses, which stays. Refused: one already reversed, one a standing payment
-pays (revert that first), an invoice (corrected by a credit note, F5), a
-credit note, and one a recorded statement shows (N9): a salary paid from
-the bank and on its statement moved as booked, and its opposite would be a
-payment the bank never made. Booked in the wrong period, it is corrected
-on the other side with `abo post` — the expense moved from one period to
-the other — or, if the statement was wrong, the statement is taken out
-first.
+reverses, which stays. What rests on it goes with it, in the same change: the
+payments of a bill, what was spent of an amount bought (MODEL.md §5.9). abo
+says each. Refused: one already reversed, an invoice (corrected by a credit
+note, F5), and a credit note.
 
 ### F5. Correct an issued invoice — Supported (browser, CLI)
 An issued invoice is a document the customer has; it is corrected by a credit

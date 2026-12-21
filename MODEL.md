@@ -350,11 +350,7 @@ an entry on day `d`. Its worth is:
 1. Where `c` is the company's currency, `q`.
 2. Where `p` takes from its holding, it takes lots out until `q` is used up,
    and is worth the opposite of what they were worth. Where the holding holds
-   less than `q` on `d`, the entry is refused (I-E5). Where the entry names an
-   earlier one (a reversal, a credit note, a payment or a credit), the lots
-   that one put in go first, then those this entry gives back in its stead; a
-   reversal takes first, of each, those of the day of the lot it takes out,
-   and after them any other of that day, moved since with its account. Then, by
+   less than `q` on `d`, the entry is refused (I-E5). The lots go by
    `company.cost_method` as it is set at that moment: `fifo`, the earliest day
    first; `average`, the same share of each lot. Part of a lot is worth its
    share of the lot, rounded to the currency's places and no more than is left
@@ -383,11 +379,16 @@ write-off has none: the posting to the account it is written off to takes
 `−s` instead.
 
 **A reversal** has each posting of the entry it names, its exchange posting
-too, with its quantity negated, on the same account. A posting to a holding gives back the lots it
-took, with their days and worths, and takes out the lots it put in. Each other
-posting is worth the opposite of what it was. Where those lots have been used
-since, rule 2 takes others, and the difference is an exchange posting of the
-reversal, on its own day.
+too, on the same account, with its quantity and its worth negated. Of a
+posting to a holding, the lots it put in are taken out, those very lots, and
+what it took of each lot is put back in that lot, which is there again where it
+was all gone. So a reversal is settled by no cost method and no price, and its
+effect is known before it is made: with its entry it comes to nought, in every
+account, every lot and every worth. Where a lot it takes out is no longer all
+there, it is refused (I-E5), and §5.9 says what is reversed with it. The one
+part that is rounded is a debt's: of a debt whose parts were paid since, a
+reversal takes no more worth than is left, and all of it with the last of the
+quantity, and the cents between go to the exchange posting.
 
 **VAT.** An entry keeps which of its postings are VAT, settled as it is added:
 of a reversal, those of what it reverses; of a credit, those that take VAT
@@ -414,7 +415,7 @@ What follows, with no rule of its own:
 | A booked figure never changes | no later entry, price or setting is an argument |
 | The balance sheet comes out nil, on any day | sums of entries, each summing to nought |
 | Months add up to their quarter, lines to their total | the same sums, taken in parts |
-| An entry reverted leaves nothing, where its lots were not used since | it takes out what it put in, and gives back what it took |
+| An entry reverted leaves nothing | its reversal is its opposite, posting by posting and lot by lot |
 | A bill in another commodity books no exchange difference | its lines and its debt sum to nought, and so do their worths |
 | A transfer between own accounts realises nothing | the lots go across as they are |
 | A debt paid in parts holds no worth once paid | the last part takes all that is left |
@@ -1066,7 +1067,7 @@ not in the books.
 | G-H2 | hledger reads every entry, account, commodity and price exactly as abo holds it: date, description, tags, account, amount, cost | I-A0, I-K0, I-K3, I-D1, I-E0, §7 | `hledger_reads_entries_as_written`, `hledger_reads_declarations`, `hledger_reads_these_characters`, `any_text_the_rules_allow_survives`, `extremes_survive_hledger`, `prices_are_worked_out_as_hledger_does` |
 | G-H3 | hledger's balance of every account, in every commodity, through any date, at any depth and at cost, is the model's | I-A2, I-E1, I-E2, I-E5 | `hledger_agrees`, `hledger_agrees_through_any_date`, `hledger_rolls_parents_up`, `at_cost_everything_sums_to_nought` |
 | G-H4 | hledger checks every whole statement, every entry's balance and every account's declaration on its own, so that a fault in `check` shows as a disagreement | I-S3, §7.3 | `hledger_catches_what_check_catches` |
-| G-H5 | The balance sheet comes out nil, on any day, and the parts of a period sum to it: each entry's worths sum to nought; an entry reverted at once leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back`, `hledger_sums_the_same_worths` |
+| G-H5 | The balance sheet comes out nil, on any day, and the parts of a period sum to it: each entry's worths sum to nought; an entry reverted leaves nothing | I-E1, I-E2 | `the_balance_sheet_comes_out_nil`, `a_reversal_is_worth_what_it_takes_back`, `hledger_sums_the_same_worths` |
 | G-H6 | What is held or owed is worth what it cost until it is given out, by `company.cost_method` as it is set then: the earliest taken in first, or the same share of each lot; what it fetches more or less is booked in its entry, as an exchange gain or loss | I-E2, I-E5 | `exchanges_realise_by_the_cost_method`, `a_coin_spent_is_worth_its_price_and_costs_its_lot` |
 | G-H7 | The books at the end of any day are books: every rule of amounts, of debts and of reversals holds of the entries dated that day or before | I-E5, I-P2, I-R1, I-R3, I-E3 | `the_books_of_every_day_are_books` |
 
@@ -1109,7 +1110,6 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 |---|---|---|---|
 | G-S1 | A posting is cleared by one statement at most; a statement's balance is what it and the account's earlier ones clear, and a whole one is the account's balance | I-S2, I-S3 | `whole_statements_are_the_balance`, `clearing_everything_makes_a_statement_whole`, `unrecording_and_recording_again_restores` |
 | G-S2 | A statement once recorded is not undermined: nothing is added before it that it would have shown, so a whole one stays whole | N7 | `statements_stay_whole` |
-| G-S3 | What a statement shows is not reversed: an entry whose posting it clears is not reverted, so the books hold no movement the bank never made | N9 | `cleared_entries_are_not_reverted` |
 
 ### The reports, and periods closed
 
@@ -1177,6 +1177,7 @@ does, and that the books do not depend on the tree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-O1 | An operation changes what it names, and nothing else; an entry once added never changes; the opposite of an operation gives back the books as they were | §5 | `each_operation_changes_only_its_part`, `balances_move_by_the_new_entry`, `entries_never_change`, `inverses_restore`, `setting_twice_is_setting_once`, `reverting_twice_restores` |
+| G-O22 | Any standing entry but an invoice abo issued and a credit note can be reverted on a day that is open: alone, or with the later ones that rest on it, unless one of those is such an invoice or note. What is left is the books as though none of them had been booked | §5.9 | `any_entry_can_be_taken_back` |
 | G-O2 | Balances depend on the entries alone: not on the order they are booked in, nor on the names of the accounts — roles come from the configuration | I-C3, I-A0 | `the_order_of_entries_does_not_change_balances`, `names_mean_nothing` |
 | G-O3 | A declaration is removed exactly when nothing uses it, an account's when it has no account under it too, and nothing is declared under an account posted to but its accounts in commodities | I-A1, I-A2 | `an_account_is_removable_iff_unused`, `a_commodity_is_removable_iff_unused`, `declaring_under_a_posted_account_is_refused` |
 | G-O4 | A configuration key reads back as set; a key that names nothing is refused | I-C1, I-C2, I-C3, §5.2 | `a_key_set_reads_back`, `unknown_keys_are_refused` |
@@ -1326,7 +1327,8 @@ about one now kept.
 - **I-E5** On every day, a holding's lots are all on its side of nought, and
   one whose quantity is nought has no worth (§2.3): no asset holds less than
   nought of another commodity than the company's, and no liability or debt
-  more; and no entry takes a lot that is not there on its day.
+  more; and no entry takes a lot that is not there on its day. The refusal
+  says which of the three it is.
 
 ### 4.3 Bills
 
@@ -1416,7 +1418,8 @@ about one now kept.
   M3 — and a credit note by nothing.
 - **I-R3** An entry is not reversed while another standing entry, other than
   its reversal, names it. So a bill's booking is not reverted, nor an invoice
-  credited, while a payment of it stands: the payment is reverted first.
+  credited, while a payment of it stands: the payment is reverted with it
+  (§5.9), or, before a credit note, first.
 
 ### 4.7 Statements
 
@@ -1443,8 +1446,9 @@ about one now kept.
   nor under or above one, as plain entries post to those (I-P3), and no
   VAT account is an account a standing debt is owed on, nor beside one. The
   receivable too is no account in a commodity.
-  A flat rate is above nought; terms and the VAT rate are
-  not below it.
+  `invoice.income` is no account abo books exchange differences to. A flat
+  rate is above nought; terms and the VAT rate are not below it, and terms are
+  3650 days at most.
 
 ### 4.9 Conditions on a change
 
@@ -1501,11 +1505,6 @@ each the new state holds no more. An agreement's document has none for N2.
   dated on or before a statement of that account in that commodity. What a
   statement shows stays shown: a whole statement stays whole, and its
   assertion stays written.
-- **N9** An entry is not reverted while a statement clears a posting of it:
-  the statement shows that the money moved as booked, so the opposite would
-  book a movement that never was. What was wrong is corrected on the other
-  side, by an entry of its own — an expense moved to the right period — or
-  the statement is taken out first, if it was wrong.
 - **N8** A bill is not added that owes what a standing bill owes — the same
   amount, in the same commodity, on the same account — dated within 7 days
   of it either side, unless the operation says it is another (`again`). How
@@ -1533,7 +1532,8 @@ each the new state holds no more. An agreement's document has none for N2.
   account in a commodity is of the account that holds it. One named after a
   commodity, under another, `Assets:Wise:USD`, holds that one alone, empty
   or not (I-A3). No entry, dated back, leaves an account holding two
-  commodities on a later day where it held one. A payment
+  commodities on a later day where it held one. A reversal goes where its
+  entry went, whatever the account holds since. A payment
   at a cost from an account holding the debt's own commodity, and none of
   the cost's, itself or in its account for it, is refused: the cost is what
   is amiss. A debt is owed on an
@@ -1637,7 +1637,7 @@ where it is asked.
 | `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF; refused if `invoice` is no invoice abo issued |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
-| `revert(entry, date, number?, document?)` | a `Reversal` entry; of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
+| `revert(entry, date, number?, document?)` | a `Reversal` entry, the opposite of `entry` (§2.3), and before it one of each entry that rests on it (§5.9); of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
 | `external(date, description, number, postings, more, document?)` | an external invoice, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
 | `unrecord(account, commodity)` | removes the latest statement of the account in the commodity; an earlier one cannot go, since later ones count what it cleared (I-S3) |
@@ -2175,17 +2175,19 @@ nothing is computed; the others that need any are:
 | I-A2 | I-A1, I-A3 |
 | I-S2, I-S3 | I-A2 |
 | I-I1 | I-T2 |
-| I-E0, I-E1, I-P2 | I-I1 |
+| I-E0, I-E1 | I-I1 |
+| I-P2 | I-I1, I-R3 |
 | I-P1 | N4 |
 | I-E2 | I-I1, I-P1 |
 | I-B2 | I-A0, I-A1, I-A2, I-E1 |
 | I-I5 | N16 |
 | I-P3 | I-A1, I-B2, I-C3, N4, N16 |
-| I-E3, I-E5 | N2 |
+| I-E3 | N2 |
+| I-E5 | N2, N14, I-E1, I-E2, I-P2 |
+| I-C3 | I-B2, I-I5 |
 | I-I2 | N2, I-E3 |
 | N12 | I-A1, I-A3, I-E4 |
 | N14 | I-E4 |
-| N7 | N9 |
 
 An operation that is not defined on `m` (§5) has no state `op(m)` to judge, and
 is refused as that alone, by `OP`. Books as they are read are not a change:
@@ -2245,7 +2247,6 @@ candidate.
 |---|---|
 | a posting to `Expenses:Genral` | the command with `Expenses:General` |
 | a posting in USD to an account holding EUR | `abo account add Assets:Bank:USD`, first |
-| `abo revert` of an entry a statement shows | `abo unrecord …`, first, where the statement is not in a closed period; else nothing |
 | a posting in a commodity not declared | nothing to run: its number of places is known to the person alone |
 
 Where something is **wanted** that only the person knows, the refusal says
@@ -2273,6 +2274,37 @@ each at one instant.
    pulled, or one made by hand (§8).
 
 The first three are followed by writing the working files out (§8).
+
+
+### 5.9 What is reverted with an entry
+
+`reverting(m, e, d)` is a set of entries `W`, with `e` its earliest, and a day
+`d'`, such that reverting those of `W` on `d'`, the latest first, is taken by
+every rule, and reverting `W` without any one of them but `e` is not. `d'` is
+`d`, or the latest date of an entry of `W` other than `e`, if that is later.
+`abo revert e` makes those reversals as one change, one line of the log, which
+one undo takes back; the line names each of them (`--with`), so that it is
+read back as it was made. Where `e` can be reverted alone, `W` is `e`.
+
+An entry rests on `e` where it pays it, where it took of a lot `e` put in,
+where it stands in the place of one that `e` reversed, or, of a debt or an
+account in another commodity, where that is off its side without `e`. `W` is
+sought so:
+
+1. `W` is `e`. If that is refused by a rule that no later entry could lift —
+   a closed period, a statement, an entry reversed already — it is refused.
+2. The later entries that name one of `W`, or took of its lots, are added.
+3. While it is refused, the latest of the others that post to an account of
+   theirs are added: one, two, four, and so on.
+4. Those without which it is taken too are left out, in halves, down to one.
+
+An invoice abo issued and a credit note are in no `W`, as the customer has
+them (I-R1): where `e` can be reverted only with one, it is refused.
+
+An entry a statement shows is reverted as any other. Its reversal is on the
+account's next statement, with the entry booked in its place, and the two come
+to nought there: that is how an entry booked wrongly is put right once the
+bank has shown it.
 
 ---
 

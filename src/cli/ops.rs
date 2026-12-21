@@ -124,7 +124,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             }
             Ok(Asked { ops, words })
         }
-        Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, pay_to, note, mut customer_tax_id, income, vat_reason, preview: _ } => {
+        Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, mut pay_to, note, mut customer_tax_id, income, vat_reason, preview: _ } => {
             let date = on(date.as_deref())?;
             // Like another: what it says, to whom it was, unless given.
             let like = match &like {
@@ -145,6 +145,10 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                             }
                         }
                     }
+                    // How it is paid, but by an option there is no more.
+                    if pay_to.is_empty() {
+                        pay_to = views::paid_by(m, id);
+                    }
                     views::fields_of(m, id)
                 }
                 None => None,
@@ -156,15 +160,14 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             // of the version in force on the day it is for: its period's first.
             let day = period.as_ref().map_or(date, |p| p.from);
             let template = agreement.as_ref().and_then(|a| m.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
-            let draft = like.or(template).unwrap_or_default();
+            let draft = views::brought(m, like.or(template).unwrap_or_default(), vat_rate.as_deref());
             let why_none = vat_reason.clone().filter(|r| !r.trim().is_empty());
             let from = |given: Option<String>, k: &str| given.or_else(|| draft.get(k).cloned()).unwrap_or_default();
             let (reference, note, vat_reason) = (from(reference, "reference"), from(note, "note"), from(vat_reason, "vat_reason"));
             let currency = some(currency.or_else(|| draft.get("currency").cloned()));
             let income = some(income.or_else(|| draft.get("income").cloned()));
-            // A draft's rate is of no use to a company not registered since.
             let registered = !matches!(m.config.vat, model::Vat::None);
-            let vat_rate = some(vat_rate.or_else(|| draft.get("vat_rate").filter(|_| registered).cloned()))
+            let vat_rate = some(vat_rate.or_else(|| draft.get("vat_rate").cloned()))
                 .map(|r| Decimal::from_str_exact(r.trim().trim_end_matches('%').trim()).map_err(|_| input::Unreadable(format!("the VAT rate {r:?} is not a number, such as 21 or 5.5"))))
                 .transpose()?;
             let due_days = some(due_days.or_else(|| draft.get("due_days").cloned()))
@@ -220,9 +223,25 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let document = filed(document)?;
             one(Op::WriteOff { debt: id, date: dated(date.as_deref(), &document)?, to, amount, credit, document })
         }
-        Cmd::Revert { date, entry, number, document } => {
+        Cmd::Revert { date, entry, with, number, document } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;
-            one(Op::Revert { entry: input::debt(m, &entry)?, date: on(date.as_deref())?, number, document })
+            let (entry, mut date) = (input::debt(m, &entry)?, on(date.as_deref())?);
+            // What goes with it is worked out as it is typed, and named in
+            // the log, where it is that and no other.
+            let mut ids = with.iter().map(|e| input::debt(m, e)).collect::<Result<Vec<_>>>()?;
+            ids.retain(|id| *id != entry);
+            if let (true, Paper::Given(_)) = (ids.is_empty(), paper) {
+                if let Ok((all, day)) = model::reverting(m, entry, date, day) {
+                    ids = all.into_iter().filter(|id| *id != entry).collect();
+                    date = day;
+                }
+            }
+            ids.sort_by(|a, b| b.cmp(a));
+            ids.dedup();
+            let last = Op::Revert { entry, date, number, document };
+            let words = (!ids.is_empty()).then(|| crate::command::revert_with(&last, &ids, m));
+            let ops = ids.into_iter().map(|entry| Op::Revert { entry, date, number: None, document: None }).chain([last]).collect();
+            Ok(Asked { ops, words })
         }
         Cmd::BookInvoice { number, description, date, due, partner, agreement, document, postings } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;
@@ -441,7 +460,7 @@ impl VersionFlags {
             }
             return Ok(model::Version { from, until, template: None });
         }
-        let mut template = match &self.template_from {
+        let template = match &self.template_from {
             Some(e) => {
                 let id = input::debt(b, e)?;
                 if !b.entry(id).is_some_and(|x| x.kind.issued().is_some()) {
@@ -451,12 +470,8 @@ impl VersionFlags {
             }
             None => base.and_then(|v| v.template.clone()).unwrap_or_default(),
         };
-        // What was charged while registered is not brought along: only what is
-        // given is judged against the VAT method.
-        if matches!(b.config.vat, model::Vat::None) {
-            template.remove("vat_rate");
-            template.remove("vat_reason");
-        }
+        let rate = self.template.iter().rev().find_map(|f| f.strip_prefix("vat_rate="));
+        let mut template = views::brought(b, template, rate);
         // The first of a name replaces it; each after, a line more.
         let mut given: Vec<&str> = vec![];
         for f in &self.template {

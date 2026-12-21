@@ -61,6 +61,11 @@ pub(crate) fn trying() -> bool {
     TRIED.with(|t| t.borrow().is_some())
 }
 
+/// How many changes the books on trial have had.
+pub(crate) fn tries() -> usize {
+    TRIED.with(|t| t.borrow().as_ref().map_or(0, |s| s.log.whats.len()))
+}
+
 /// `f` on books `s`, in memory: what it changes is gone when it is done.
 pub(crate) fn on_trial<T>(s: Store, f: impl FnOnce() -> T) -> T {
     struct Done;
@@ -727,7 +732,10 @@ impl Store {
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
         if last.id != name {
             let what = self.log.whats.last().cloned().unwrap_or_default();
-            return Err(refused_for(format!("the change to take back is not the last one, which is now \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone", last.name, last.email), instead(&["undo"])));
+            let gone = if self.holds(name) { "is not the last one, which is now" } else { "is none the log holds; the last one is" };
+            let why = format!("the change to take back {gone} \"{what}\", by {} <{}>: an undo takes back the last change alone, and nothing is undone", last.name, last.email);
+            // A name of no change was mistyped: another's is no way out.
+            return Err(if self.holds(name) { refused_for(why, instead(&["undo"])) } else { refused(why) });
         }
         // An invoice issued is cancelled, whatever else holds the undo up.
         let issued = self.books.number_text(self.books.entries.len()).filter(|_| self.books.entries.last().is_some_and(|e| e.kind.issued().is_some()));

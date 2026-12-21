@@ -516,6 +516,33 @@ pub fn agreements(b: &Books, today: model::Date) -> Vec<AgreementView> {
     b.agreements.keys().filter_map(|id| agreement(b, id, today)).collect()
 }
 
+/// `draft`, what an invoice made before or an agreement's template says, as it
+/// goes for an invoice made now, charged at `rate` where one is given: the VAT
+/// of a company registered then is none's now, and a rate charged has no
+/// reason for charging none.
+pub fn brought(b: &Books, mut draft: std::collections::BTreeMap<String, String>, rate: Option<&str>) -> std::collections::BTreeMap<String, String> {
+    if matches!(b.config.vat, model::Vat::None) {
+        draft.remove("vat_rate");
+    }
+    let rate = match rate.or(draft.get("vat_rate").map(String::as_str)).map(|r| r.trim().trim_end_matches('%').trim()) {
+        // Left blank, it is the default.
+        Some("") => Some(b.config.invoice.vat_rate),
+        r => r.and_then(|r| r.parse().ok()),
+    };
+    if matches!(b.config.vat, model::Vat::None) || rate.is_some_and(|r| !r.is_zero()) {
+        draft.remove("vat_reason");
+    }
+    draft
+}
+
+/// The payment options invoice `id` was asked to print, by their ids: none
+/// where it printed them all.
+pub fn paid_by(b: &Books, id: usize) -> Vec<String> {
+    let Some(c) = b.entry(id).and_then(|e| e.kind.issued()) else { return vec![] };
+    let ids: Vec<String> = b.config.payment.iter().filter(|(_, o)| c.pay_to.contains(&o.printed())).map(|(id, _)| id.clone()).collect();
+    if ids.len() == b.config.payment.len() { vec![] } else { ids }
+}
+
 /// An invoice's or a plain entry's form, filled from it: what it says, by
 /// the form's names, those it leaves as the form would left out. Issue
 /// again, and a template taken from an invoice, start from it.
