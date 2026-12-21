@@ -35,8 +35,6 @@ pub struct Store {
     pub behind: bool,
     told: Option<crate::home::Told>,
     did: Vec<String>,
-    /// What the last change made here is answered with.
-    pub(crate) answer: Option<String>,
     /// What to warn of in the PDF the last change made.
     pub(crate) warned: Vec<String>,
 }
@@ -428,7 +426,7 @@ impl Store {
             broken.get_or_insert(p);
         }
         let log = Log { text, whats: r.whats, before: r.before, broken };
-        Ok(Store { root, books, problems, log, apart: base.apart, at: base.at, held, behind: false, told: None, did: vec![], answer: None, warned: vec![] })
+        Ok(Store { root, books, problems, log, apart: base.apart, at: base.at, held, behind: false, told: None, did: vec![], warned: vec![] })
     }
 
     /// The books as their home was found before they were read
@@ -545,10 +543,30 @@ impl Store {
         &self.did
     }
 
-    /// What the last change made here is answered with, on the command line
-    /// and as a page's notice alike (G-W7).
-    pub fn answer(&self) -> Option<&str> {
-        self.answer.as_deref()
+    /// What the change of the log's line `n` (from 1) is answered with, on the
+    /// command line and as a page's notice alike (G-W7): worked out from the
+    /// log alone, so it is the same whenever it is asked. A line that asks for
+    /// no operation this abo reads is said as its subject says it.
+    pub fn answered(&self, n: usize) -> Option<String> {
+        let what = self.log.whats.get(n.checked_sub(1)?)?;
+        if let Some(undone) = crate::command::undid(what) {
+            return Some(format!("{undone}."));
+        }
+        let of = || {
+            let (lines, _) = crate::log::read(&self.log.text);
+            let l = lines.get(n - 1)?;
+            let (was, now) = match n == self.log.whats.len() {
+                true => (model::object::books(self.log.before.as_ref()?).ok()?, self.books.clone()),
+                // ponytail: the log read twice from its start, for a notice of a change that is not the last.
+                false => {
+                    let to = |k: usize| crate::log::Replayed::on(&lines[..k], serde_json::json!({}), 0, None, vec![]).ok().filter(|r| r.read == k).map(|r| r.books);
+                    (to(n - 1)?, to(n)?)
+                }
+            };
+            let ops = crate::command::ops(&l.argv()?, &was, Some(l.file.as_str()).filter(|f| !f.is_empty())).ok()?;
+            crate::cli::run::answer(&was, &now, &ops, what)
+        };
+        Some(of().unwrap_or_else(|| format!("{}.", crate::command::made(what))))
     }
 
     pub fn warned(&self) -> &[String] {
@@ -767,9 +785,6 @@ impl Store {
     pub fn undo_of(&mut self, name: &str) -> Result<String> {
         self.fresh()?;
         let commit = self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")?;
-        // As the log says it now: its last line's.
-        let said = self.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
-        self.answer = Some(format!("{said}."));
         Ok(commit)
     }
 

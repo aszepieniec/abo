@@ -338,12 +338,22 @@ pub(crate) fn checked_period(period: &str) -> Result<()> {
     Ok(())
 }
 
+/// Each account by its name at the end of `day`, the report's last: a report
+/// made again, once an account has another name, is the one made before.
+fn called_then(s: &Store, all: &mut [Valued], day: Option<crate::model::Date>) {
+    if let Some(d) = day {
+        all.iter_mut().for_each(|l| l.account = s.books.name_on(&l.account, d));
+        all.sort_by(|a, b| a.account.cmp(&b.account));
+    }
+}
+
 pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
     let hp = hledger_period(period)?;
     checked_period(&hp)?;
     let (from, to) = days(&hp)?;
     let day = |d: &Option<String>| d.as_deref().and_then(crate::model::ymd);
-    let (all, _) = crate::figures::valued(&s.books, day(&from), day(&to));
+    let (mut all, _) = crate::figures::valued(&s.books, day(&from), day(&to));
+    called_then(s, &mut all, day(&to));
     let (income, income_total) = section(s, &all, "Income", true);
     let (expenses, expense_total) = section(s, &all, "Expenses", false);
 
@@ -377,7 +387,8 @@ pub const NET_INCOME: &str = "Net income";
 
 pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     let day = crate::model::ymd(date).ok_or_else(|| anyhow::anyhow!(crate::input::not_a_date(date)))?;
-    let (all, open) = crate::figures::valued(&s.books, None, Some(day));
+    let (mut all, open) = crate::figures::valued(&s.books, None, Some(day));
+    called_then(s, &mut all, Some(day));
     let (assets, asset_total) = section(s, &all, "Assets", false);
     let (liabilities, liability_total) = section(s, &all, "Liabilities", true);
     let (mut equity, mut equity_total) = section(s, &all, "Equity", true);

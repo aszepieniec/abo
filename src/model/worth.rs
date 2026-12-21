@@ -490,12 +490,11 @@ impl Books {
         };
         if let (true, Ok((out, _))) = (backdated, &settled) {
             let h = Arc::make_mut(&mut held);
-            for (n, s) in out.iter().enumerate() {
-                if let Some(k) = &given[n].holding {
-                    h.put(k.clone(), id, n, s);
-                    h.took(k.clone(), s);
-                }
-            }
+            // All it puts first, as `held_after`: a posting may take what a
+            // later one of its entry puts.
+            let of = || out.iter().enumerate().filter_map(|(n, s)| Some((given[n].holding.as_ref()?, n, s)));
+            of().for_each(|(k, n, s)| h.put(k.clone(), id, n, s));
+            of().for_each(|(k, _, s)| h.took(k.clone(), s));
         }
         self.holdings = held;
         let Ok((settled, exchange)) = settled else { return };

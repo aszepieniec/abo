@@ -72,6 +72,8 @@ pub fn run(s: &Store, cmd: &str, args: &[String], json: bool) -> Result<String> 
             crate::statement::checked_period(v)?;
         }
     }
+    // An account typed by a name it had before is asked for by its name now.
+    args.iter_mut().for_each(|a| *a = s.books.now(a));
     let args = &args[..];
     // Each account in its own commodity, unless told how to value it; a
     // balance laid out as one column, with what each not in the company's

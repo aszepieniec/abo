@@ -77,7 +77,7 @@ pub(super) fn uses_account(m: &Books, a: &str) -> Vec<String> {
     if m.all_postings().iter().any(|(_, _, p)| p.account == a) {
         v.push("entries post to it".to_string());
     }
-    if m.statements.keys().any(|k| k.0 == a) {
+    if m.statements.keys().any(|k| m.now(&k.0) == a) {
         v.push("a statement is recorded for it".to_string());
     }
     let c = &m.config;
@@ -221,29 +221,6 @@ fn payable_set(m: &Books) -> Subject {
     let declare = a.is_none().then(|| words(&["account", "add", &m.payable_to_declare()]));
     let set = words(&["config", "set", "bill.payable", &a.unwrap_or_else(|| m.payable_to_declare().into())]);
     Subject::First(declare.into_iter().chain([set]).collect())
-}
-
-/// The commands that do what `op` was meant to, or let it be done, where it
-/// cannot be made as asked: each is tried before it is offered.
-pub(super) fn meant(m: &Books, op: &Op) -> Subject {
-    let Op::AccountMove { from, to, date } = op else { return Subject::None };
-    let step = |from: &str, to: &str| crate::command::argv(&Op::AccountMove { from: from.into(), to: to.into(), date: *date }, m);
-    // Moved before, and holding a balance again: there it goes.
-    if let Some(went) = m.moved_to(from) {
-        return Subject::Do(vec![step(from, &went)]);
-    }
-    let under = |a: &str| a.strip_prefix(from.as_str()).is_some_and(|r| r.starts_with(':'));
-    let again = m.balances().into_iter().filter(|((a, _), q)| !q.is_zero() && under(a)).map(|((a, _), _)| m.base_of(&a).to_string()).find_map(|a| m.moved_to(&a).map(|w| (a, w)));
-    if let Some((a, went)) = again {
-        return Subject::First(vec![step(&a, &went)]);
-    }
-    // Each account next under it, by itself.
-    let next: std::collections::BTreeSet<&str> = m.accounts.iter().filter(|a| under(a) && !m.moved.contains_key(*a)).map(|a| a[from.len() + 1..].split(':').next().unwrap_or_default()).collect();
-    if next.is_empty() {
-        return Subject::None;
-    }
-    let declare = (!m.accounts.contains(to)).then(|| words(&["account", "add", to]));
-    Subject::Do(declare.into_iter().chain(next.iter().map(|x| step(&format!("{from}:{x}"), &format!("{to}:{x}")))).collect())
 }
 
 /// The faults `op` would bring to the books `m`, which it would make `n`,
@@ -398,15 +375,7 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
                 Subject::Entry(*entry),
             )
         }
-        // Said of the account taken out, or declared under, that a mark names.
-        Fault::Moved(x, to, why) => one(
-            match op {
-                Some(Op::AccountRemove(a)) if a == to => format!("{a} cannot be removed: {x} was moved to it, and says so"),
-                Some(Op::AccountAdd(a)) if a.strip_prefix(to.as_str()).is_some_and(|r| r.starts_with(':')) => format!("{a} cannot be declared under {to}: {x} was moved to {to}, which takes its postings"),
-                _ => why.clone(),
-            },
-            Subject::Mark(x.clone()),
-        ),
+        Fault::Moved(x, _, why) => one(why.clone(), Subject::Mark(x.clone())),
         Fault::Places(r, a, cost) => {
             let what = match op {
                 _ if *cost => "the cost ",
@@ -724,8 +693,7 @@ pub fn near(m: &Books, a: &str) -> Option<String> {
     let last = |b: &str| b.rsplit(':').next().unwrap_or(b).to_lowercase();
     let off = |b: &str| distance(&lower, &b.to_lowercase());
     // What may be posted to, or owed on per commodity, its own named after it.
-    // Not one moved, which takes nothing new (N15).
-    let postable: Vec<&String> = m.accounts.iter().filter(|b| (m.postable(b) || m.owes_per_commodity(b)) && m.moved_to(b).is_none()).collect();
+    let postable: Vec<&String> = m.accounts.iter().filter(|b| m.postable(b) || m.owes_per_commodity(b)).collect();
     postable.iter().find(|b| b.to_lowercase() == lower)
         .or_else(|| postable.iter().find(|b| !a.contains(':') && last(b) == lower))
         .or_else(|| postable.iter().filter(|b| off(b) <= 2).min_by_key(|b| off(b)))

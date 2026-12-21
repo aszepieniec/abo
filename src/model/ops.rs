@@ -48,8 +48,7 @@ pub enum Op {
     AccountAdd(Account),
     AccountRemove(Account),
     /// `from` and every account under it, under `to` in their stead: each
-    /// declared there, its balance moved by one entry dated `date`, the
-    /// configuration naming the new; the old taken out where nothing names it.
+    /// called so from `date` on, the configuration naming the new.
     AccountMove { from: Account, to: Account, date: Date },
     CommodityAdd(Commodity, u32),
     CommodityRemove(Commodity),
@@ -90,6 +89,7 @@ impl Op {
     /// one place its defaults are. What it makes and the command the log
     /// holds are both of it, so that neither takes another default.
     pub fn filled(mut self, m: &Books) -> Op {
+        self = self.called_now(m);
         match &mut self {
             Op::Invoice { customer, rate, more, .. } => {
                 // The partner's name and address, and tax number, each where
@@ -115,6 +115,27 @@ impl Op {
             _ => {}
         }
         self
+    }
+
+    /// The operation with each account typed by a name it had before by its
+    /// name now: it is that account (§5.1).
+    fn called_now(mut self, m: &Books) -> Op {
+        if !m.renamed.is_empty() {
+            self.accounts_mut().into_iter().for_each(|a| *a = m.now(a));
+        }
+        self
+    }
+
+    /// The accounts it names, but those it declares or takes out.
+    fn accounts_mut(&mut self) -> Vec<&mut Account> {
+        match self {
+            Op::Post { postings, .. } | Op::Bill { postings, .. } | Op::External { postings, .. } => postings.iter_mut().map(|p| &mut p.account).collect(),
+            Op::Invoice { more, .. } => more.income.as_mut().into_iter().collect(),
+            Op::Pay { from: a, .. } | Op::WriteOff { to: a, .. } | Op::Record { account: a, .. } | Op::Unrecord { account: a, .. } | Op::AccountMove { from: a, .. } => vec![a],
+            Op::OptionAdd { option, .. } => vec![&mut option.account],
+            Op::OptionEdit { change, .. } => change.account.as_mut().into_iter().collect(),
+            _ => vec![],
+        }
     }
 
     /// What a person typed as text, and each id and hash: all it is given but
@@ -213,9 +234,9 @@ impl From<&str> for No {
 }
 
 pub fn apply(m: &Books, op: &Op, today: Date) -> Result<Books, Vec<Violation>> {
+    let op = &op.clone().called_now(m);
     let n = build(m, op).map_err(|no| {
-        let of = if no.of == Subject::None { explain::meant(m, op) } else { no.of };
-        vec![Violation { of, ..Violation::new("OP", no.what) }]
+        vec![Violation { of: no.of, ..Violation::new("OP", no.what) }]
     })?;
     // What the books held before is not the change's to answer for: a change
     // that mends one problem of several goes ahead (MODEL.md §8).
@@ -424,7 +445,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
             // Each posting where the credit note books it (§2.4): an
             // account's account in a commodity, declared with it.
-            let postings: Vec<Posting> = undone(m, invoice, date).into_iter().map(|p| Posting { account: credited_to(m, &p, date), ..p }).collect();
+            let postings: Vec<Posting> = m.postings(invoice).iter().map(Posting::negated).map(|p| Posting { account: credited_to(m, &p, date), ..p }).collect();
             for p in &postings {
                 if !n.accounts.contains(&p.account) && m.accounts.contains(p.account.rsplit_once(':').map_or("", |(x, _)| x)) {
                     n.accounts.insert(p.account.clone());
@@ -483,15 +504,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
         }
         Op::Revert { entry: id, date, number, document } => {
             let what = about(id)?;
-            let postings = undone(m, id, date);
-            // A move's: where it went is where it is, so nothing would move.
-            let mut sums: BTreeMap<(&str, &str), Decimal> = BTreeMap::new();
-            for p in &postings {
-                *sums.entry((&p.account, &p.amount.commodity)).or_default() += p.amount.quantity;
-            }
-            if postings.iter().zip(m.postings(id)).any(|(p, was)| p.account != was.account) && sums.values().all(Decimal::is_zero) {
-                return Err(No::from(format!("{} took what its accounts held to where they were moved, and a reversal posts there too, so nothing would change: moved back, it is by another move", name(m, id))));
-            }
+            let postings = m.postings(id).iter().map(Posting::negated).collect();
             n.entries.push(entry(date, format!("Revert {what}"), Kind::Reversal { of: id, paper: number.map(|t| Paper::Received(t.trim().to_string())), postings }).into());
             filed_with(m, &mut n, document, date, Of::Reversal(next))?;
         }
@@ -513,7 +526,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // The latest in it, of the account itself or of its account in it:
             // where it was recorded, whatever holds the commodity now.
             let base = m.base_of(&account).to_string();
-            let key = m.statements.keys().filter(|k| k.1 == commodity && (k.0 == base || m.base_of(&k.0) == base)).max_by_key(|k| k.2).cloned();
+            let key = m.statements.keys().filter(|k| k.1 == commodity && m.same(&k.0, &base)).max_by_key(|k| k.2).cloned();
             let key = key.ok_or(format!("there is no statement of {base} in {commodity}"))?;
             n.statements.remove(&key);
         }
@@ -550,7 +563,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let now = n.config.payment.remove(&id).ok_or(format!("there is no payment option {}", shown(&id)))?;
             // Another kind, on the old kind's default account or where that
             // was moved: the new kind's default, or where that was moved.
-            let default = |k: PayKind| m.moved_to(k.account()).unwrap_or(k.account().to_string());
+            let default = |k: PayKind| m.now(k.account());
             // The old kind's default as named, or where it was moved.
             let on_default = now.account == default(now.kind) || now.account == now.kind.account();
             if let Some(kind) = change.kind.filter(|k| *k != now.kind && change.account.is_none() && on_default) {
@@ -593,7 +606,6 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 return Err(No { what: format!("{a} cannot be removed: {}", explain::and(&by)), of: if posted { Subject::InUse(a) } else { Subject::None } });
             }
             // Gone, it is moved nowhere; one moved to it keeps it (I-A4).
-            n.moved.remove(&a);
         }
         Op::AccountMove { from, to, date } => {
             let under = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(':'));
@@ -601,29 +613,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 return Err(No::from(format!("{from} is its own name already: there is nothing to move")));
             }
             // Declared by hand or not: the mark naming it would end at the comma.
-            if to.contains(',') {
-                return Err(No::from(format!("{to} holds a comma, where the mark that names where {from} went would end (I-A0): move it to a name without one")));
-            }
             if let Some(why) = held_itself(m, &to) {
                 return Err(No::from(why));
             }
-            // A payment takes off the debt's own account: one moved would
-            // be posted to again.
-            let standing = m.standing();
-            if let Some(d) = (1..=m.entries.len()).find(|d| m.debt(*d).is_some_and(|x| under(&x.account, &from)) && m.open(*d, &standing) > Decimal::ZERO) {
-                return Err(No::from(format!("{} is owed on {}; pay or write it off first", name(m, d), m.debt(d).unwrap().account)));
-            }
-            // Retired already: it went where its mark says, and stays; but
-            // what it holds again, a reversal's say, follows it there.
-            let went = m.moved_to(&from);
-            if let Some(went) = &went {
-                let holds = m.balances().iter().any(|((a, _), q)| under(a, &from) && !q.is_zero());
-                if !holds {
-                    return Err(No::from(format!("{from} was moved to {went} already: move {went}, if it is to move on")));
-                }
-                if to != *went {
-                    return Err(No::from(format!("{from} was moved to {went}, and what it holds again goes there too")));
-                }
+            if from == to {
+                return Err(No::from(format!("{to} is what it is called: there is nothing to move")));
             }
             // An account in a commodity is its account's: it moves with it.
             if m.base_of(&from) != from {
@@ -634,22 +628,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if let Some(x) = [EXCHANGE_GAINS, EXCHANGE_LOSSES].into_iter().find(|x| under(x, &from) && m.accounts.contains(*x)) {
                 return Err(No::from(format!("{x} is where abo books exchange differences itself, by that name: it is not moved")));
             }
-            // Those moved before stay where they are, but for the one moved
-            // again to where it went, with its accounts in commodities.
-            let moved: Vec<Account> = m.accounts.iter().filter(|a| under(a, &from) && (went.is_some() || !m.moved.contains_key(*a))).cloned().collect();
-            // One under it moved before and holding a balance again goes
-            // where it went first: it is not carried along to another name.
-            let stranded = m.balances().into_iter().filter(|((a, _), q)| !q.is_zero() && under(a, &from) && !moved.contains(a)).find_map(|((a, _), _)| m.moved_to(&a).map(|w| (a, w)));
-            if let Some((a, w)) = stranded {
-                let a = m.base_of(&a).to_string();
-                let w = m.moved_to(&a).unwrap_or(w);
-                return Err(No::from(format!("{a} under it was moved to {w}, and holds a balance again: it is moved there first")));
-            }
+            let moved: Vec<Account> = m.accounts.iter().filter(|a| under(a, &from)).cloned().collect();
             if moved.is_empty() {
-                return Err(No::from(match m.accounts.iter().any(|a| under(a, &from)) {
-                    true => format!("every account under {from} was moved already, and stays where it is, its declaration saying where it went"),
-                    false => format!("no account is declared at or under {}", shown(&from)),
-                }));
+                return Err(No::from(format!("no account is declared at or under {}", shown(&from))));
             }
             if class(&from) == from {
                 return Err(No::from(format!("{from} is a class; it moves under nothing")));
@@ -661,83 +642,24 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 return Err(No::from(format!("{to} is under {from}: an account is not moved under itself; move it beside, or move what is under it")));
             }
             let new = |a: &str| format!("{to}{}", &a[from.len()..]);
-            // Onto one that holds nothing, as the old name a move left: back
-            // where it was, say. Onto one that holds something, never.
-            let balances = m.balances();
-            if let Some(a) = moved.iter().map(|a| new(a)).find(|a| went.is_none() && balances.keys().any(|(b, _)| b == a)) {
-                return Err(No::from(format!("{a} is declared already, and holds a balance: move it to a name not in use")));
+            // What entries or statements name: called so there still.
+            let used: BTreeSet<Account> = m.all_postings().into_iter().map(|(_, _, p)| p.account).chain(m.statements.keys().map(|k| m.now(&k.0))).flat_map(|a| [m.base_of(&a).to_string(), a]).collect();
+            if let Some(a) = moved.iter().map(|a| new(a)).find(|a| used.contains(a)) {
+                return Err(No::from(format!("{a} is declared already, and entries name it: the two would be one; move it to a name not in use")));
             }
-            // It carries the balance on its day: none of what it carries is
-            // dated after it, so that the old account is at nought from then.
-            if let Some((last, at)) = m.all_postings().iter().filter(|(_, d, p)| moved.contains(&p.account) && *d > date).map(|(_, d, p)| (*d, p.account.clone())).max() {
-                return Err(No::from(format!("{at} has a posting dated {last}, after {date}: a move carries the balance on its day, so it is dated {last} or later")));
+            if let Some(r) = m.renamed.iter().filter(|r| r.on > date && moved.contains(&r.to)).max_by_key(|r| r.on) {
+                return Err(No::from(format!("{} is called so since {}: another name is given it then or later", r.to, r.on)));
             }
+            n.accounts.retain(|a| !moved.contains(a));
             n.accounts.extend(moved.iter().map(|a| new(a)));
-            // Income, expenses and equity in another commodity move at what
-            // they were booked at: what each year made is as it was. In one
-            // posting, or, where what that comes to has not the sign of its
-            // amount (I-E2), what was debited and credited apart.
-            let home = &m.config.company.currency;
-            let mut sums: BTreeMap<(Account, Commodity), [(Decimal, Decimal); 2]> = BTreeMap::new();
-            for (_, _, p) in m.all_postings().into_iter().filter(|(_, _, p)| moved.contains(&p.account)) {
-                let (below, w) = (p.amount.quantity.is_sign_negative(), p.worth());
-                let s = &mut sums.entry((p.account, p.amount.commodity)).or_default()[usize::from(below)];
-                *s = (s.0 + p.amount.quantity, s.1 + w);
-            }
-            let mut postings = vec![];
-            for ((a, c), [over, below]) in sums {
-                let flows = c != *home && !["Assets", "Liabilities"].contains(&class(&a));
-                let (q, w) = (over.0 + below.0, over.1 + below.1);
-                let whole = !flows || w.is_zero() || (!q.is_zero() && w.is_sign_negative() == q.is_sign_negative());
-                for (q, w) in if whole { vec![(q, w)] } else { vec![over, below] }.into_iter().filter(|x| !x.0.is_zero()) {
-                    for (account, sign) in [(new(&a), Decimal::ONE), (a.clone(), Decimal::NEGATIVE_ONE)] {
-                        postings.push(Posting { cost: flows.then(|| Amount { quantity: w * sign, commodity: home.clone() }), ..Posting::new(&account, q * sign, &c) });
-                    }
-                }
-            }
-            if !postings.is_empty() {
-                n.entries.push(entry(date, format!("Move {from} to {to}"), Kind::Plain(postings, Link::default())).into());
-            }
-            let c = &mut n.config;
-            let mut named: Vec<&mut Account> = vec![&mut c.invoice.receivable, &mut c.invoice.income];
-            named.extend(c.bill.payable.as_mut());
-            match &mut c.vat {
-                Vat::None => {}
-                Vat::Flat { account, .. } => named.push(account),
-                Vat::Effective { input, output } => named.extend([input, output]),
-            }
-            named.extend(c.payment.values_mut().map(|o| &mut o.account));
-            for a in named.into_iter().filter(|a| under(a, &from)) {
+            n.renamed.extend(moved.iter().filter(|a| used.contains(*a) && m.base_of(a) == *a).map(|a| Renamed { on: date, from: a.clone(), to: new(a) }));
+            for a in n.config_accounts_mut().into_iter().filter(|a| under(a, &from)) {
                 *a = new(a);
             }
             // ponytail: an hledger query of a VAT box is left as written;
             // one naming a moved account is the bookkeeper's to set again.
-            let posted: BTreeSet<Account> = n.all_postings().into_iter().map(|(_, _, p)| p.account).chain(n.statements.keys().map(|k| k.0.clone())).collect();
-            // An old one stays where an entry names it, and so does the one
-            // above an account in a commodity that stays (I-A3).
-            let in_commodity = |a: &str| posted.iter().any(|p| p.strip_prefix(a).and_then(|r| r.strip_prefix(':')).is_some_and(|c| n.commodities.contains_key(c)));
-            for a in moved.iter().filter(|a| !posted.contains(*a) && !in_commodity(a)) {
-                n.accounts.remove(a);
-            }
-            // One that stays names where it went, which takes postings (I-A4):
-            // not so a group above both its account in a commodity and others.
-            if let Some(a) = moved.iter().find(|a| n.accounts.contains(*a) && !posted.contains(*a) && !n.postable(&new(a))) {
-                return Err(No::from(format!("{a} has an account in a commodity under it that stays, beside other accounts, and an account that takes no postings is not where one moves: move each account under it by itself")));
-            }
-            // A mark on one retired before follows where it went (I-A4).
-            for went in n.moved.values_mut().filter(|w| moved.contains(*w)) {
-                *went = new(went);
-            }
-            // Those that stay are retired, each to its new name (N15); a
-            // name moved back to is in use again.
-            for a in &moved {
-                n.moved.remove(&new(a));
-                if n.accounts.contains(a) {
-                    n.moved.insert(a.clone(), new(a));
-                } else {
-                    n.moved.remove(a);
-                }
-            }
+            // Each holding by its account's name.
+            n.hold();
         }
         Op::CommodityAdd(c, p) => {
             if n.commodities.insert(c.clone(), p).is_some() {
@@ -813,6 +735,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             n.comments.insert(id, Comment { of, text, by: None });
         }
         Op::Uncomment { id } => drop(n.comments.remove(&id).ok_or(format!("there is no comment {id}"))?),
+    }
+    // The settings name each account as it is called now.
+    if !n.renamed.is_empty() && matches!(op, Op::ConfigSet { .. }) {
+        let named: Vec<Account> = n.config_accounts().iter().map(|a| n.now(a)).collect();
+        n.config_accounts_mut().into_iter().zip(named).for_each(|(a, now)| *a = now);
     }
     // What each posting is worth, on the books before the entry (§2.3).
     for id in m.entries.len() + 1..=n.entries.len() {
@@ -934,16 +861,6 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
         n.entries.resize_with(after.entries.len(), || Entry::gone().into());
     }
     Ok(n)
-}
-
-/// The postings of entry `id`, each the other way, on `date`: where the
-/// entry posted, or, of an account moved since, where that went, so that the
-/// old one stays at nought (N15); but on its debt's own account, on which
-/// alone the debt is owed (I-P3).
-fn undone(m: &Books, id: EntryId, date: Date) -> Vec<Posting> {
-    let own = m.debt_of(id).and_then(|d| m.debt(d)).map(|d| d.account);
-    let went = |p: &Posting| m.moved_to(&p.account).filter(|_| own.as_ref() != Some(&p.account)).map(|to| suffixed_on(m, &to, &p.amount.commodity, Some(date)));
-    m.postings(id).iter().map(Posting::negated).map(|p| Posting { account: went(&p).unwrap_or_else(|| p.account.clone()), ..p }).collect()
 }
 
 /// Where a credit note dated `date` books `p`, its invoice's posting
@@ -1380,7 +1297,7 @@ fn days(m: &Books, n: &Books) -> (BTreeSet<Date>, BTreeSet<Date>) {
     }
     // What has no day of its own: a comment's is its line's, an agreement's
     // days are terms agreed on, and any day may be one.
-    let Books { prices, entries, statements, documents, config: _, accounts: _, commodities: _, partners: _, agreements: _, comments: _, moved: _, holdings: _ } = n;
+    let Books { prices, entries, statements, documents, config: _, accounts: _, commodities: _, partners: _, agreements: _, comments: _, renamed: _, holdings: _ } = n;
     let (mut dated, mut touched) = (BTreeSet::new(), BTreeSet::new());
     for (i, e) in entries.iter().enumerate().filter(|(i, e)| !m.entries.get(*i).is_some_and(|x| std::sync::Arc::ptr_eq(x, e) || x == *e)) {
         dated.insert(e.date);
@@ -1414,48 +1331,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let closed_through = m.config.company.closed_through;
     let closed = |d: Date| m.closed(d);
     let added = n.entries.get(m.entries.len());
-    // N15: nothing new is booked to an account moved, but to a debt's own,
-    // by its payment, a reversal or a credit note, which follow it; and not
-    // before the old account's last posting, the move's. What a reversal
-    // takes back elsewhere goes where the account went (`undone`), and is
-    // dated no earlier than the move that took it there.
-    if let Some(e) = added.filter(|_| !matches!(op, Op::AccountMove { .. })) {
-        let id = n.entries.len();
-        let own = match &e.kind {
-            Kind::Reversal { .. } | Kind::Payment { .. } => n.debt_of(id).and_then(|d| n.debt(d)).map(|d| d.account),
-            _ => None,
-        };
-        let mut ps = n.postings(id);
-        let back = e.kind.reverses().map(|of| m.postings(of)).unwrap_or_default();
-        ps.extend(back.into_iter().filter(|p| !n.postings(id).iter().any(|q| q.account == p.account)));
-        for p in ps {
-            let Some(to) = m.moved_to(&p.account) else { continue };
-            let last = m.all_postings().iter().filter(|(_, _, q)| q.account == p.account).map(|(_, d, _)| *d).max();
-            if own.as_ref() != Some(&p.account) && e.kind.reverses().is_none() {
-                v.push(Violation { code: "N15", what: format!("{} was moved to {to}: what is booked now goes to {to}", p.account), of: Subject::Instead(p.account.clone(), to.to_string()) });
-            } else if let Some(last) = last.filter(|l| e.date < *l) {
-                v.push(Violation { code: "N15", what: format!("{} was moved to {to}, its last posting dated {last}: what follows an entry made before the move is dated {last} or later", p.account), of: Subject::Field("date") });
-            }
-        }
-    }
-    // Nor do the settings name one: they follow a move, and are not set back.
-    if matches!(op, Op::ConfigSet { .. } | Op::ConfigUnset { .. } | Op::OptionAdd { .. } | Op::OptionEdit { .. }) {
-        let before = m.config_accounts();
-        for a in n.config_accounts().iter().filter(|a| !before.contains(a)) {
-            if let Some(to) = m.moved_to(a) {
-                // Of an account in a commodity, the account it is of, as
-                // the settings name that one.
-                // The payable names no account in a commodity (I-C3).
-                let to = match m.base_of(a) {
-                    base if base != a && n.config.bill.payable.as_deref() == Some(a.as_str()) => m.moved_to(base).unwrap_or(to),
-                    _ => to,
-                };
-                v.push(Violation { code: "N15", what: format!("{a} was moved to {to}: the settings name {to}"), of: Subject::Instead(a.clone(), to.to_string()) });
-            }
-        }
-    }
     let (mut dated, touched) = days(m, n);
-    // A move at nought books no entry, and is dated all the same.
+    // A move books no entry, and is dated all the same.
     if let Op::AccountMove { date, .. } = op {
         dated.insert(*date);
     }

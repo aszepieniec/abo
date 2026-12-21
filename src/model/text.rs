@@ -108,11 +108,7 @@ pub fn render(m: &Books) -> Files {
     f.insert("abo.toml".into(), format!("{LOG_MARK}{}", toml::to_string(&m.config).expect("a config renders")));
 
     let mut sections = vec![];
-    // A moved one says where to: hledger reads it as the account's tag.
-    sections.push(m.accounts.iter().map(|a| match m.moved.get(a) {
-        Some(to) => format!("account {a}  ; moved: {to}\n"),
-        None => format!("account {a}\n"),
-    }).collect::<String>());
+    sections.push(m.accounts.iter().map(|a| format!("account {a}\n")).collect::<String>());
     // hledger wants the point even with no places after it: `1000. JPY`.
     sections.push(m.commodities.iter().map(|(c, p)| format!("commodity 1000.{} {c}\n", "0".repeat(*p as usize))).collect());
     sections.push(m.prices.iter().map(|((c, d), p)| format!("P {d} {c} {}\n", amount(m, p))).collect());
@@ -136,6 +132,8 @@ pub fn render(m: &Books) -> Files {
         years.entry(d.year()).or_default().push_str(&(text + "\n"));
     }
     let mut main = "include accounts.journal\n".to_string();
+    // The names before, each read as the one now, in the entries after.
+    main.extend(m.former().iter().map(|(a, now)| format!("alias {a} = {now}\n")));
     for (y, text) in years {
         main += &format!("include {y:04}.journal\n");
         f.insert(format!("journal/{y:04}.journal"), text);
@@ -230,7 +228,7 @@ fn entry(m: &Books, id: EntryId, e: &Entry, f: &mut Files) -> String {
             s += &if l.is_empty() { "    ;\n".to_string() } else { format!("    ;   {}\n", l.replace(':', &COLON.to_string())) };
         }
     }
-    for (i, p) in m.postings(id).iter().enumerate() {
+    for (i, p) in e.kind.postings().iter().enumerate() {
         // hledger takes a total cost's sign from the amount: written unsigned.
         let mut cost = p.cost.as_ref().map(|c| format!(" @@ {}", amount(m, &Amount { quantity: c.quantity.abs(), commodity: c.commodity.clone() }))).unwrap_or_default();
         if let Some(s) = e.lots.get(&i) {
@@ -259,7 +257,7 @@ fn statement(m: &Books, key: &(Account, Commodity, Date), s: &Statement) -> Stri
     }
     // Of its account in the commodity too, where it has one: `=*`, with
     // what is under it, as the statement is of both (§2.6).
-    let both = m.accounts.contains(&format!("{}:{}", key.0, key.1));
+    let both = m.accounts.contains(&format!("{}:{}", m.now(&key.0), key.1));
     let assertion = match (m.whole(key), both) {
         (true, true) => format!(" =* {balance}"),
         (true, false) => format!(" = {balance}"),

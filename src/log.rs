@@ -239,14 +239,14 @@ impl Replayed {
         // The ids of what a write-off as a credit booked: made again by an
         // undo of an undo, it is one still.
         let credits = credits(lines);
-        let fill = |now: &mut Value, d: &Value| object::filled(now, d, |id| credits.contains(id));
+        let fill = |now: &mut Value, d: &Value, l: &Line| object::filled(now, d, l.date.get(..10).unwrap_or_default(), |id| credits.contains(id));
         let mut amiss = None;
         for (i, (l, d)) in lines.iter().skip(from).zip(results.iter().flatten()).enumerate() {
             if from + i + 1 == lines.len() && from + i > 0 {
                 before = Some(now.clone());
             }
             object::patch(&mut now, d);
-            fill(&mut now, d);
+            fill(&mut now, d, l);
             whats.push(l.what.clone());
         }
         if results.is_some() {
@@ -263,7 +263,7 @@ impl Replayed {
             let books = match serde_json::from_str::<Value>(&l.result).ok().filter(Value::is_object) {
                 Some(d) => {
                     object::patch(&mut now, &d);
-                    fill(&mut now, &d);
+                    fill(&mut now, &d, l);
                     object::books(&now)
                 }
                 None => Err("its result is no object of JSON".into()),

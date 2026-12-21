@@ -458,8 +458,8 @@ pub(crate) enum AccountCmd {
     /// Take out an account nothing uses.
     Remove { account: String },
     /// Rename an account and those under it, as Expenses:Office:Rent to
-    /// Expenses:Rent: each is declared anew and its balance moved there by
-    /// one entry; the old stays where entries post to it. Within its class.
+    /// Expenses:Rent, from a day on: nothing is booked, and a report that
+    /// ends before that day has the old name. Within its class.
     Move {
         /// Defaults to today.
         #[arg(long)]

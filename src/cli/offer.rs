@@ -162,7 +162,7 @@ fn candidates(m: &Books, offer: &Offer, x: &Violation) -> Vec<Offer> {
         }
         // A sign, as hledger reads it, is a commodity of its own.
         ("I-A1", Subject::Commodity(c)) => [input::sign_code(c).map(String::from), Some(c.to_uppercase())].into_iter().flatten().filter(|to| to != c).filter_map(|to| instead(c, &to)).collect(),
-        ("I-A3" | "N12" | "N15", Subject::Instead(of, to)) => instead(of, to).into_iter().collect(),
+        ("I-A3" | "N12", Subject::Instead(of, to)) => instead(of, to).into_iter().collect(),
         // Its latest statement goes: that one, and each after it, in turn.
         ("N7", Subject::In(account, commodity)) | ("N9", Subject::Shown { account, commodity, .. }) => {
             vec![first(Op::Unrecord { account: account.clone(), commodity: commodity.clone() })]

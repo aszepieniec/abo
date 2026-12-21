@@ -30,16 +30,13 @@ are now, and tried on the build of f7eb1d7.
    and a payment whether it is a credit; a log that says neither is read by
    the settings of each entry's own line. A bill credited whole is still
    listed as "written off".
-2. A move is an entry of its own amounts. The profit and loss of the month of
-   the move shows the old account at -100 and the new at 100; an entry dated
-   before the move is taken under the new name, so also on or before a
-   statement of the old one (N7); and a move is known only by its postings, so
-   an entry from an account to itself is taken for one and not reverted.
-3. Which account of a commodity a posting goes to (N12) is told by what the
-   account holds that day, so the same reversal is taken or refused by what
-   the account was called.
-4. abo-web keeps the words of its notices in memory: another is shown after a
-   restart.
+2. Mended: a move was an entry of its own amounts. It is a change of name,
+   and books nothing.
+3. Left, as decided: which account of a commodity a posting goes to (N12) is
+   told by what the account holds that day. What an account is called no longer
+   changes it.
+4. Mended: abo-web kept the words of its notices in memory, and showed others
+   after a restart. abo works them out from the log.
 
 ## A. Setting up
 
@@ -102,16 +99,15 @@ commodities and the prices, each with Add and Remove. CLI: `abo account add
 Refused (MODEL.md §5.1): an account whose first segment names no class, one
 under an account posted to, a commodity not of three or more capital letters
 or of more than 8 places, a removal of one in use, and a price on or before
-the closing date. There is no edit, and no rename in place: `abo account
-move [--date <date>] <from> <to>` declares `from` and what is under it
-anew under `to` and moves their balances there by one entry, the
-configuration following; the old names stay where entries name them
-(MODEL.md §5.1). Refused: a move of a class, into another class, under
-itself or onto its own name, onto an account holding a balance, of one a
-debt still open is owed on, dated before a posting to it, of an account
-in a commodity alone (it moves with its account), of one moved already,
-or of the accounts abo books exchange differences to. A name moved from
-takes nothing new (N15): its declaration says where it went.
+the closing date. `abo account move [--date <date>] <from> <to>` gives `from`,
+and what is under it, another name from that day on: nothing is booked, the
+entries keep the name they were booked by, and every page, report and command
+takes the two as one account; a report that ends before that day has the old
+name (MODEL.md §5.1). Refused: a move of a class, into another class, under
+itself or onto its own name, onto an account entries name, to a name another
+account had, dated in a period closed or before it got the name it has, of an
+account in a commodity alone (it moves with its account), or of the accounts
+abo books exchange differences to.
 
 ### A3. Start the web interface — Supported
 `abo-web serve [--dir x]` serves one company: the one whose books `x` (default:

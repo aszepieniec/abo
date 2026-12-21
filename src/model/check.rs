@@ -105,7 +105,7 @@ pub enum Fault {
     InUseAbove(Account),
     /// `entry` posts `posted` to `account`, named after `named`.
     NamedAfter { entry: EntryId, account: Account, named: Commodity, posted: Commodity },
-    /// The first moved to the second, and why that is no place to go.
+    /// The first a name the second had before, and what is amiss.
     Moved(Account, Account, String),
     /// A posting's amount, or its cost, past 8 places.
     Places(PostingRef, Amount, bool),
@@ -176,7 +176,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-A0", "an account's name is well formed", &["I-A1"]),
     ("I-A3", "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone", &[]),
     ("I-A2", "postings go only to accounts with none under them but their accounts in commodities", &["I-A1", "I-A3"]),
-    ("I-A4", "an account moved names where it went: another account of its class, declared, taking postings, not moved itself", &[]),
+    ("I-A4", "a name an account had before is that account's, and no other's", &[]),
     ("I-K0", "a commodity's name and places", &[]),
     ("I-K1", "no more than 8 places after the point", &["I-A1"]),
     ("I-K2", "a price is above nought, in another commodity", &[]),
@@ -222,7 +222,6 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N11", "an agreement not active stays as it is", &[]),
     ("N12", "an account holds one commodity at a time", &["I-A1", "I-A3", "I-E4"]),
     ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
-    ("N15", "nothing new is booked to an account moved", &[]),
 ];
 
 /// The place of `code` in `RULES`, before `end`; `end` where it is not there.
@@ -569,7 +568,8 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         }
     }
     let mut posted: BTreeSet<&str> = postings.iter().map(|(_, _, p)| p.account.as_str()).collect();
-    posted.extend(m.statements.keys().map(|k| k.0.as_str()));
+    let stated: Vec<Account> = m.statements.keys().map(|k| m.now(&k.0)).collect();
+    posted.extend(stated.iter().map(String::as_str));
     // The receivable is named, and debts are owed under it, one account
     // per commodity: it is declared, and may have those under it.
     let configured: Vec<Account> = m.config_accounts().into_iter().filter(|a| (*a != m.config.invoice.receivable && Some(a) != m.config.bill.payable.as_ref()) || !m.owes_per_commodity(a)).collect();
@@ -601,20 +601,20 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
             }
         }
     }
-    // I-A4: an account moved names where it went: another account,
-    // declared, and not moved itself, so that its successor takes postings.
-    for (a, to) in &m.moved {
+    // I-A4: a name an account had before is that account's: it is called by
+    // another now, which is declared, and none is declared at the old name
+    // or under it but its accounts in commodities.
+    for r in &m.renamed {
+        let (a, now) = (&r.from, m.now(&r.from));
+        let under = format!("{a}:");
         let why = match () {
-            _ if !m.accounts.contains(a) => Some(format!("{a} is marked moved, and is not declared")),
-            _ if to == a => Some(format!("{a} is marked moved to itself")),
-            _ if !m.accounts.contains(to) => Some(format!("{a} is marked moved to {to}, which is not declared")),
-            _ if m.moved.contains_key(to) => Some(format!("{a} is marked moved to {to}, which is moved itself, to {}", m.moved[to])),
-            _ if class(to) != class(a) => Some(format!("{a} is marked moved to {to}, in another class; an account keeps its class")),
-            _ if !m.postable(to) => Some(format!("{a} is marked moved to {to}, which has accounts under it and takes no postings")),
-            _ => None,
+            _ if class(&r.to) != class(a) => Some(format!("{a} is called {} since {}, in another class; an account keeps its class", r.to, r.on)),
+            _ if now == *a => None,
+            _ if !m.accounts.contains(&now) => Some(format!("{a} is called {now}, which is not declared")),
+            _ => m.accounts.iter().find(|x| *x == a || x.starts_with(&under)).map(|x| format!("{x} cannot be declared: {a} is what {now} was called until {}, and entries name it so; declare it under another name", r.on)),
         };
         if let Some(why) = why {
-            no!("I-A4", Fault::Moved(a.clone(), to.clone(), why));
+            no!("I-A4", Fault::Moved(a.clone(), now, why));
         }
     }
     // Named after a commodity, under an account declared: whether or not
@@ -1114,7 +1114,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     kinds.extend(c.bill.payable.iter().map(|a| ("bill.payable".into(), a, "Liabilities", "a liability")));
     // The payable owes per commodity under it: it is not one of those.
     if let Some((under, cy)) = c.bill.payable.as_deref().and_then(|a| a.rsplit_once(':')).filter(|(_, cy)| m.commodities.contains_key(*cy)) {
-        let name = m.moved_to(under).unwrap_or(under.to_string());
+        let name = m.now(under);
         say!("I-C3", "bill.payable names {under}:{cy}, its account in {cy}: the payable owes in an account for each commodity under it, so name {name}");
     }
     match &c.vat {
@@ -1145,12 +1145,6 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     let standing = m.standing();
     if let Some((v, a)) = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).find_map(|d| vats.iter().find(|v| near(&d.account, v)).map(|v| (v.clone(), d.account))) {
         say!(@of Subject::Vat(v.clone()), "I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
-    }
-    // No account moved: the settings follow a move (N15).
-    for a in m.config_accounts() {
-        if let Some(to) = m.moved_to(&a) {
-            say!("I-C3", "the settings name {a}, which was moved to {to}: name {to}");
-        }
     }
     // Money arrives in an option's account: not the receivable, nor input
     // VAT, which no money moves through (N4).

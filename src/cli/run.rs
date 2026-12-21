@@ -342,7 +342,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                 Some(name) => s.undo_of(name)?,
                 None => s.undo()?,
             };
-            let said = s.answer().unwrap_or_default();
+            let said = s.answered(s.whats().len()).unwrap_or_default();
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said.trim_end_matches('.') }), || format!("{said} Committed {commit}."))
         }
         Cmd::Receive { .. } => crate::home::receive(),
@@ -727,7 +727,7 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
     let warnings: Vec<String> = vec![];
-    let answer = s.answer().unwrap_or_default().to_string();
+    let answer = commit.as_ref().and_then(|_| s.answered(s.whats().len())).unwrap_or_default();
     // One that may make more than one entry says each: the first as `entry`,
     // as a change of one says it.
     if asked.ops.len() > 1 || matches!(asked.ops[..], [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
@@ -753,24 +753,30 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
     Ok(asked)
 }
 
-/// What `ops`, just made in books that had `before` entries, are answered
-/// with: here, and as the notice of a page (`Store::answer`, G-W7).
-pub(crate) fn answer(s: &Store, ops: &[Op], before: usize) -> String {
-    let b = &s.books;
-    if let [Op::Invoice { .. } | Op::Credit { .. }] = ops {
-        return format!("{}.", issued(b, &ops[0]));
-    }
-    if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
-        return format!("{}.{}", s.did().iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(b, ops, before));
-    }
-    let what = past(s.whats().last().map(String::as_str).unwrap_or_default());
-    let id = b.entries.len();
-    match ops {
+/// What `ops`, which made `b` of the books `was`, and whose subject is
+/// `what`, are answered with (`Store::answered`, G-W7). None for none.
+pub(crate) fn answer(was: &model::Books, b: &model::Books, ops: &[Op], what: &str) -> Option<String> {
+    let before = was.entries.len();
+    Some(if let [Op::Invoice { .. } | Op::Credit { .. }] = ops {
+        format!("{}.", issued(b, &ops[0]))
+    } else if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
+        let (mut at, mut did) = (was.clone(), vec![]);
+        for op in ops {
+            let from = at.clone();
+            model::apply_in_place(&mut at, op).ok()?;
+            did.push(past(&crate::command::subject(op, &from, &at)));
+        }
+        format!("{}.{}", did.join(".\n"), filled(b, ops, before))
+    } else {
+        let (what, id) = (past(what), b.entries.len());
+        match ops {
+            [] => return None,
         _ if id <= before => format!("{what}."),
         // What moves money is said with its amount, as the log says it.
         [Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }] => format!("{what}: entry {id}.{}{}", exchanged(b, id), filled(b, ops, before)),
         _ => format!("Booked entry {id}: {}.{}{}", b.entries[id - 1].description, exchanged(b, id), filled(b, ops, before)),
-    }
+        }
+    })
 }
 
 /// The invoice or credit note `op` issued, the last entry: its number, what

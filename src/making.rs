@@ -251,7 +251,6 @@ impl Store {
         };
         let files = file.into_iter().map(|b| (String::new(), b)).collect();
         let commit = self.make_change(Change::new(work, files)?)?;
-        self.answer = commit.is_some().then(|| crate::cli::run::answer(self, &ops, self.entries_before()));
         Ok(Made { commit, ops })
     }
 

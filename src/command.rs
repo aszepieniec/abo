@@ -357,7 +357,7 @@ pub fn subject(op: &Op, m: &Books, n: &Books) -> String {
         Op::Record { account, commodity, date, .. } => format!("Record the statement of {} on {date}", in_commodity(m, account, commodity)),
         Op::Unrecord { account, commodity } => {
             let base = m.base_of(account);
-            match m.statements.keys().filter(|k| &k.1 == commodity && (k.0 == base || m.base_of(&k.0) == base)).max_by_key(|k| k.2) {
+            match m.statements.keys().filter(|k| &k.1 == commodity && m.same(&k.0, base)).max_by_key(|k| k.2) {
                 Some(k) => format!("Take out the statement of {} on {}", m.statement_of(&k.0, &k.1), k.2),
                 None => format!("Take out the latest statement of {}", in_commodity(m, account, commodity)),
             }
@@ -614,6 +614,12 @@ pub fn done(what: &str) -> (String, String) {
         .iter()
         .find_map(|(now, then)| what.strip_prefix(now).map(|rest| (then.to_string(), rest.to_string()))) // shown
         .unwrap_or_else(|| (what.to_string(), String::new()))
+}
+
+/// An undo as done, from `what`, its line's subject; none of another change.
+pub(crate) fn undid(what: &str) -> Option<String> {
+    let of = |a: &str, b: &str| what.strip_prefix(a).map(|w| format!("{b}{w}")); // shown
+    of("Take back: ", "Took back: ").or_else(|| of("Make again: ", "Made again: "))
 }
 
 /// A change as it is said once made, from `what`, as a commit names it:

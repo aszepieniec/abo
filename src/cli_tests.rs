@@ -2280,6 +2280,22 @@ fn old_logs_replay_as_made() {
     newer.clear();
 }
 
+/// A log of an abo that booked a move as an entry reads as the changes of
+/// name they were, there and back, and one undone; an account given a name
+/// that entries know another by stays one of its own (MODEL.md §5.1).
+#[test]
+fn old_moves_replay_as_names() {
+    let (m, violations) = crate::log::replay(include_str!("model/format/moved.log")).unwrap();
+    assert_eq!(violations, vec![]);
+    let former: Vec<(&str, String)> = m.former().into_iter().collect();
+    let to = |a: &'static str, b: &str| (a, b.to_string());
+    assert_eq!(former, [to("Assets:Bank", "Assets:Post"), to("Expenses:General", "Expenses:Rent"), to("Expenses:Office", "Expenses:Rent")]);
+    let held: Vec<String> = m.balances().iter().map(|((a, _), q)| format!("{a} {q}")).collect();
+    assert_eq!(held, ["Assets:A 3", "Assets:B 5", "Assets:Post -108", "Expenses:Rent 100"]);
+    assert_eq!(m.name_on("Expenses:Rent", "2026-06-05".parse().unwrap()), "Expenses:Office");
+    assert_eq!(m.name_on("Expenses:Rent", "2026-06-06".parse().unwrap()), "Expenses:General");
+}
+
 /// The hand journal's text, typed by hand: a bill paid at once, and an
 /// entry that books as `abo post`.
 const TYPED: &str = "2025-12-01 Pens\n    Expenses:Hosting   12.00 EUR\n    Assets:Bank\n\n2025-12-01 Moved\n    Expenses:Other  3.00 EUR\n    Expenses:Hosting\n";

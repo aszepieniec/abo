@@ -511,11 +511,11 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             Op::External { date, description, postings, more, document: pdf.map(|h| (h, "pdf".into())) }
         }
         Draw::Record { clears: bits, off } => {
-            let key = (BANK.to_string(), "EUR".to_string(), today);
+            let key = (m.now(BANK), "EUR".to_string(), today);
             let cleared: BTreeSet<PostingRef> = m.statements.values().flat_map(|s| s.clears.iter().copied()).collect();
             let mut balance = m.statements.iter().rfind(|(k, _)| k.0 == key.0 && k.1 == key.1).map_or(Decimal::ZERO, |(_, s)| s.balance);
             let mut clears = BTreeSet::new();
-            let open = m.all_postings().into_iter().filter(|(p, d, x)| x.account == BANK && x.amount.commodity == "EUR" && *d <= today && !cleared.contains(p));
+            let open = m.all_postings().into_iter().filter(|(p, d, x)| x.account == key.0 && x.amount.commodity == "EUR" && *d <= today && !cleared.contains(p));
             for (k, (p, _, posting)) in open.enumerate() {
                 if bits >> (k % 64) & 1 == 1 {
                     clears.insert(p);
@@ -711,8 +711,9 @@ fn a_reversal_is_worth_what_it_takes_back(#[strategy(plan())] plan: Vec<Step>, #
     }
     m.config.company.cost_method = if average { CostMethod::Average } else { CostMethod::Fifo };
     m.accounts.extend(["Expenses:Other".to_string(), "Assets:Dollars".to_string()]);
-    // In use, whatever the plan moved: a reversal posts where one moved went.
-    m.moved.retain(|a, _| a != "Expenses:Other" && a != "Assets:Dollars");
+    // Accounts of their own, whatever the plan renamed.
+    m.renamed.retain(|r| r.from != "Expenses:Other" && r.from != "Assets:Dollars");
+    m.hold();
     m.commodities.insert("USD".into(), 2);
     let usd = |a: &str, q: i64| Posting::new(a, Decimal::new(q, 2), "USD");
     let bought = |q: i64, eur: i64| vec![Posting { cost: Some(Amount { quantity: Decimal::new(eur, 2), commodity: "EUR".into() }), ..usd("Assets:Dollars", q) }, Posting::new("Equity:Opening", Decimal::new(-eur, 2), "EUR")];
@@ -792,7 +793,8 @@ fn entries_never_change(#[strategy(plan())] plan: Vec<Step>) {
             prop_assert!(n.entries.len() >= m.entries.len());
             prop_assert_eq!(&n.entries[..m.entries.len()], &m.entries[..]);
             for id in 1..=m.entries.len() {
-                prop_assert_eq!(n.postings(id), m.postings(id), "the postings of {}", id);
+                let ps: Vec<_> = m.postings(id).into_iter().map(|p| Posting { account: n.now(&p.account), ..p }).collect();
+                prop_assert_eq!(n.postings(id), ps, "the postings of {}", id);
                 prop_assert_eq!(n.number(id), m.number(id), "the number of {}", id);
             }
         }
@@ -814,7 +816,8 @@ fn closed_periods_stay_closed(#[strategy(plan())] plan: Vec<Step>) {
             let prices: Vec<_> = b.prices.iter().filter(|(k, _)| k.1 <= c).collect();
             let mut balances: BTreeMap<(Account, Commodity), Decimal> = BTreeMap::new();
             for (_, _, p) in b.all_postings().into_iter().filter(|(_, d, _)| *d <= c) {
-                *balances.entry((p.account, p.amount.commodity)).or_default() += p.amount.quantity;
+                // By its name then, as a report of the period has it.
+                *balances.entry((b.name_on(&p.account, c), p.amount.commodity)).or_default() += p.amount.quantity;
             }
             // Not those a reverted entry left, which may be booked again later.
             let standing = m.standing();
@@ -939,7 +942,7 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
             ("partners", m.partners != n.partners),
             ("agreements", m.agreements != n.agreements),
             ("comments", m.comments != n.comments),
-            ("moved", m.moved != n.moved),
+            ("renamed", m.renamed != n.renamed),
         ]
         .into_iter()
         .filter(|(_, c)| *c)
@@ -979,12 +982,9 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
                 (&["config", "accounts"], 1)
             }
             Op::AccountAdd(_) => (&["accounts"], grows(m.accounts.len(), n.accounts.len())),
-            Op::AccountRemove(_) => (&["accounts", "moved"], -grows(m.accounts.len(), n.accounts.len())),
-            // The new declared, the balances moved by one entry if any, the
-            // old taken out where unnamed: back onto an old name, perhaps none.
-            // Those that stay retired to their new names, one moved back to
-            // in use again (N15).
-            Op::AccountMove { .. } => (&["accounts", "entries", "config", "moved"], 1),
+            Op::AccountRemove(_) => (&["accounts"], -grows(m.accounts.len(), n.accounts.len())),
+            // The names, and nothing booked.
+            Op::AccountMove { .. } => (&["accounts", "config", "renamed"], 1),
             Op::CommodityAdd(..) => (&["commodities"], grows(m.commodities.len(), n.commodities.len())),
             Op::CommodityRemove(_) => (&["commodities"], -grows(m.commodities.len(), n.commodities.len())),
             Op::PriceAdd { .. } => (&["prices"], grows(m.prices.len(), n.prices.len())),
@@ -1022,7 +1022,8 @@ fn balances_move_by_the_new_entry(#[strategy(plan())] plan: Vec<Step>) {
             return Ok(());
         }
         if n.entries.len() == m.entries.len() {
-            prop_assert_eq!(m.balances(), n.balances());
+            let called: BTreeMap<_, _> = m.balances().into_iter().map(|((a, c), q)| ((n.now(&a), c), q)).collect();
+            prop_assert_eq!(called, n.balances());
             return Ok(());
         }
         let mut expected = m.balances();
@@ -1416,7 +1417,7 @@ fn invoice_numbers_run_without_gaps(#[strategy(plan())] plan: Vec<Step>) {
 #[proptest]
 fn invoices_post_what_they_say(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
-        for (i, e) in n.entries.iter().enumerate() {
+        for e in n.entries.iter() {
             let Kind::Debt(Debt::Issued { content: c, made, .. }) = &e.kind else { continue };
             let (net, vat, total) = (made.net, made.vat, made.total);
             prop_assert_eq!(net + vat, total);
@@ -1425,7 +1426,7 @@ fn invoices_post_what_they_say(#[strategy(plan())] plan: Vec<Step>) {
             prop_assert_eq!(net, made.amounts.iter().sum::<Decimal>());
             let rate = if let InvoiceVat::Charged { rate } = c.vat { rate } else { Decimal::ZERO };
             prop_assert_eq!(vat, round(net * rate / Decimal::ONE_HUNDRED, p));
-            let ps = n.postings(i + 1);
+            let ps = e.kind.postings();
             let to = |a: &str| -> Decimal { ps.iter().filter(|p| p.account == a).map(|p| p.amount.quantity).sum() };
             prop_assert_eq!(to(&c.accounts.receivable), total);
             // Income and VAT in the company's currency: at the home price.
@@ -1473,7 +1474,7 @@ fn whole_statements_are_the_balance(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |_, _, n| {
         for (key, s) in &n.statements {
             if n.whole(key) {
-                let b = balances_through(n, key.2).get(&(key.0.clone(), key.1.clone())).copied().unwrap_or_default();
+                let b = balances_through(n, key.2).get(&(n.now(&key.0), key.1.clone())).copied().unwrap_or_default();
                 prop_assert_eq!(b, s.balance, "the statement of {} on {}", key.0, key.2);
             }
         }
@@ -1886,11 +1887,10 @@ fn hledger_catches_what_check_catches(#[strategy(plan())] plan: Vec<Step>, tampe
 }
 
 /// Accounts a removal must leave declared: every one posted to, stated,
-/// moved to (I-A4), or named by the configuration.
+/// or named by the configuration.
 fn in_use(m: &Books) -> BTreeSet<Account> {
     let mut a: BTreeSet<Account> = m.all_postings().into_iter().map(|(_, _, p)| p.account).collect();
-    a.extend(m.statements.keys().map(|k| k.0.clone()));
-    a.extend(m.moved.values().cloned());
+    a.extend(m.statements.keys().map(|k| m.now(&k.0)));
     a.extend(m.config_accounts());
     a
 }
@@ -2015,7 +2015,7 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
     // The day after the plan and after any period it closed.
     let today = last_day.max(m.config.company.closed_through.unwrap_or(last_day)).tomorrow().unwrap();
     for a in [PAYABLE, "Expenses:Hosting"] {
-        if !m.accounts.contains(a) {
+        if !m.accounts.contains(&m.now(a)) {
             m = apply(&m, &Op::AccountAdd(a.into()), today).unwrap();
         }
     }
@@ -2037,9 +2037,8 @@ fn a_document_follows_its_bill(#[strategy(plan())] plan: Vec<Step>, #[strategy("
     let file = Op::File { sha256: h.clone(), date: today, name: "acme-ag".into(), ext: "pdf".into(), of: None };
     let n = apply(&m, &file, today).map_err(fail("filing"))?;
     // A bill in euros waits while one in another commodity is open (N12);
-    // none goes to an account the plan moved (N15).
     let n = match apply(&n, &bill(&h), today) {
-        Err(v) if v.iter().all(|v| ["N12", "I-A3", "N15"].contains(&v.code)) => return Ok(()),
+        Err(v) if v.iter().all(|v| ["N12", "I-A3"].contains(&v.code)) => return Ok(()),
         r => r.map_err(fail("booking"))?,
     };
     let first = n.entries.len();
@@ -2067,8 +2066,9 @@ fn payments_move_through_money_accounts(#[strategy(plan())] plan: Vec<Step>, deb
     let owed = m.debt(d).unwrap().owed;
     let cost = (owed.commodity != "EUR").then(|| eur(Decimal::new(1, 2)));
     let pay = Op::Pay { debt: d, date: today, amount: m.open(d, &standing), from: from.into(), cost };
-    let input = matches!(&m.config.vat, Vat::Effective { input, .. } if input == from);
-    let money = class(from) == "Assets" && from != m.config.invoice.receivable && !input;
+    let now = m.now(from);
+    let input = matches!(&m.config.vat, Vat::Effective { input, .. } if *input == now);
+    let money = class(from) == "Assets" && now != m.config.invoice.receivable && !input;
     let refused = apply(&m, &pay, today).is_err_and(|v| v.iter().any(|v| v.code == "N4"));
     prop_assert_eq!(refused, !money, "paying {} from {}", d, from);
 }
@@ -2171,10 +2171,11 @@ fn clearing_everything_makes_a_statement_whole(#[strategy(plan())] plan: Vec<Ste
     let (m, today) = end(&plan);
     let Some(record) = op(&Draw::Record { clears: u64::MAX, off: false }, &m, today) else { return Ok(()) };
     let Ok(n) = apply(&m, &record, today) else { return Ok(()) };
-    let key = (BANK.to_string(), "EUR".to_string(), today);
+    let bank = n.now(BANK);
+    let key = (bank.clone(), "EUR".to_string(), today);
     prop_assert!(n.whole(&key));
     let year = &render(&n)[&format!("journal/{:04}.journal", today.year())];
-    let header = format!("{today} Statement of {BANK}");
+    let header = format!("{today} Statement of {bank}");
     prop_assert!(year.contains(&header) && year.contains(" = "));
 }
 
@@ -2183,7 +2184,7 @@ fn clearing_everything_makes_a_statement_whole(#[strategy(plan())] plan: Vec<Ste
 #[proptest]
 fn unrecording_and_recording_again_restores(#[strategy(plan())] plan: Vec<Step>) {
     let (m, today) = end(&plan);
-    let Some((key, s)) = m.statements.iter().rfind(|(k, _)| k.0 == BANK && k.1 == "EUR") else { return Ok(()) };
+    let Some((key, s)) = m.statements.iter().rfind(|(k, _)| k.0 == m.now(BANK) && k.1 == "EUR") else { return Ok(()) };
     let Ok(n) = apply(&m, &Op::Unrecord { account: BANK.into(), commodity: "EUR".into() }, today) else { return Ok(()) };
     let again = Op::Record { account: key.0.clone(), commodity: key.1.clone(), date: key.2, balance: s.balance, clears: s.clears.clone() };
     prop_assert_eq!(apply(&n, &again, today), Ok(m.clone()));
@@ -2245,7 +2246,8 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     }
     c.payment.values_mut().for_each(|o| o.account = f(&o.account));
     c.bill.payable = c.bill.payable.as_deref().map(f);
-    n.moved = m.moved.iter().map(|(a, to)| (f(a), f(to))).collect();
+    n.renamed = m.renamed.iter().map(|r| Renamed { on: r.on, from: f(&r.from), to: f(&r.to) }).collect();
+    n.hold();
     n
 }
 
@@ -2320,12 +2322,7 @@ fn names_mean_nothing(
     let (ours, theirs) = (apply(&m, &op, today), apply(&r, &rename_op(&op, &f), today));
     prop_assert_eq!(codes(&ours), codes(&theirs), "{:?}", op);
     if let (Ok(n), Ok(nr)) = (ours, theirs) {
-        let mut renamed = rename(&n, &f);
-        // A move's entry says what it moved, by name.
-        if let (Op::AccountMove { from, to, .. }, Some(e)) = (&op, renamed.entries.get_mut(m.entries.len())) {
-            std::sync::Arc::make_mut(e).description = format!("Move {} to {}", f(from), f(to));
-        }
-        prop_assert_eq!(renamed, nr);
+        prop_assert_eq!(rename(&n, &f), nr);
     }
 }
 
@@ -2813,18 +2810,16 @@ fn a_partner_is_removable_iff_unnamed(#[strategy(plan())] plan: Vec<Step>, which
     }
 }
 
-/// G-O17: an account moved takes nothing new. A post to it is refused
-/// under N15; the same post to where it was moved to is not refused for it.
+/// G-O17: an account's name before is that account: a post typed by it is
+/// the post typed by the name now, and nothing is declared there.
 #[proptest]
-fn moved_accounts_take_nothing_new(#[strategy(plan())] plan: Vec<Step>, which: Index) {
+fn a_name_before_is_the_account(#[strategy(plan())] plan: Vec<Step>, which: Index) {
     let (m, today) = end(&plan);
-    let Some(a) = pick(&which, &m.moved.keys().cloned().collect::<Vec<_>>()) else { return Ok(()) };
-    let to = m.moved[&a].clone();
+    let Some((a, now)) = pick(&which, &m.names_before().into_iter().collect::<Vec<_>>()) else { return Ok(()) };
     let c = m.config.company.currency.clone();
     let post = |x: &str| Op::Post { date: today, description: "After the move".into(), postings: vec![Posting::new(x, Decimal::ONE, &c), Posting::new("Equity:Opening", -Decimal::ONE, &c)], link: Link::default(), document: None };
-    let refused = |op: &Op| apply(&m, op, today).err().unwrap_or_default().iter().any(|v| v.code == "N15");
-    prop_assert!(refused(&post(&a)), "a post to {} was not refused", a);
-    prop_assert!(!refused(&post(&to)), "a post to {} was refused under N15", to);
+    prop_assert_eq!(apply(&m, &post(&a), today), apply(&m, &post(&now), today));
+    prop_assert!(apply(&m, &Op::AccountAdd(a.clone()), today).is_err_and(|v| v.iter().any(|v| v.code == "I-A4")), "{} was declared again", a);
 }
 
 /// G-T1: an agreement is removed exactly when nothing names it.
@@ -3349,6 +3344,8 @@ enum Act {
     Credit(Index),
     Post { from: Index, to: Index, usd: bool, #[strategy(1i64..4)] q: i64 },
     Buy { #[strategy(1i64..4)] q: i64 },
+    State,
+    /// The account, and whether what comes after is dated before it.
     #[weight(2)]
     Move(Index),
 }
@@ -3362,6 +3359,14 @@ const ACTED: [&str; 7] = [BANK, "Expenses:Hosting", "Expenses:Other", "Income:Sa
 fn acted(a: &Act, m: &Books, date: Date, named: &dyn Fn(&str) -> Account, ids: &[EntryId]) -> Option<Op> {
     let c = |usd: bool| if usd { "USD" } else { "EUR" };
     let debts: Vec<EntryId> = ids.iter().copied().filter(|&i| m.debt(i).is_some()).collect();
+    // A statement of all the bank holds: every posting not cleared yet.
+    if let Act::State = a {
+        let bank = named(BANK);
+        let cleared: BTreeSet<PostingRef> = m.statements.values().flat_map(|s| s.clears.iter().copied()).collect();
+        let ps: Vec<_> = m.all_postings().into_iter().filter(|(_, d, p)| m.same(&p.account, &bank) && p.amount.commodity == "EUR" && *d <= date).collect();
+        let balance = ps.iter().map(|(.., p)| p.amount.quantity).sum();
+        return Some(Op::Record { account: bank, commodity: "EUR".into(), date, balance, clears: ps.iter().map(|(r, ..)| *r).filter(|r| !cleared.contains(r)).collect() });
+    }
     let post = |a: &str, q: i64, c: &str| Posting::new(&named(a), Decimal::from(q), c);
     let part = |debt: EntryId, half: bool| {
         let open = m.open(debt, &m.standing());
@@ -3384,13 +3389,10 @@ fn acted(a: &Act, m: &Books, date: Date, named: &dyn Fn(&str) -> Account, ids: &
         Act::Credit(i) => Op::Credit { invoice: pick(i, &debts)?, date, note: "Wrong".into(), pdf: "cd".repeat(32) },
         Act::Post { from, to, usd, q } => {
             let (from, to) = (pick(from, &ACTED)?, pick(to, &ACTED)?);
-            if from == to {
-                return None;
-            }
             Op::Post { date, description: "Post".into(), postings: vec![post(to, 10 * q, c(*usd)), post(from, -10 * q, c(*usd))], link: Link::default(), document: None }
         }
         Act::Buy { q } => Op::Post { date, description: "Buy".into(), postings: vec![post(BANK, 100 * q, "USD"), Posting { cost: None, ..post("Equity:Opening", -100 * q, "USD") }], link: Link::default(), document: None },
-        Act::Move(_) => return None,
+        Act::Move(_) | Act::State => return None,
     })
 }
 
@@ -3419,6 +3421,10 @@ fn the_books_of_every_day_are_books(#[strategy(proptest::collection::vec((any::<
         let Ok(n) = apply(&m, &op, today) else { continue };
         ids.extend(m.entries.len() + 1..=n.entries.len());
         m = n;
+        // What is held is kept change by change as it is worked out afresh.
+        let mut afresh = m.clone();
+        afresh.hold();
+        prop_assert_eq!(&afresh.holdings, &m.holdings, "after {:?}", op);
         for d in m.entries.iter().map(|e| e.date).collect::<BTreeSet<_>>() {
             // Numbers are of the whole series (I-I2), not of a day.
             let broken: Vec<_> = check(&on_day(&m, d)).into_iter().filter(|v| !v.code.starts_with("I-I")).collect();
@@ -3431,14 +3437,15 @@ fn the_books_of_every_day_are_books(#[strategy(proptest::collection::vec((any::<
 /// refused, as it is in books where the account kept its name, and leaves
 /// every account, and what is open on every debt, at what it is there.
 #[proptest(cases = 256)]
-fn a_move_changes_nothing_but_the_name(#[strategy(proptest::collection::vec(any::<Act>(), 2..14))] acts: Vec<Act>) {
+fn a_move_changes_nothing_but_the_name(#[strategy(proptest::collection::vec((any::<Act>(), 0i64..12, any::<Index>()), 2..14))] acts: Vec<(Act, i64, Index)>) {
     let (mut moved, mut kept, today) = (fresh(), fresh(), day("2026-12-31"));
     let (mut in_moved, mut in_kept): (Vec<EntryId>, Vec<EntryId>) = (vec![], vec![]);
     // What each account of `fresh` is called in `moved`, and whose each name is.
     let mut names: BTreeMap<Account, Account> = [&ACTED[..], &[RECEIVABLE, PAYABLE]].concat().into_iter().map(|a| (a.to_string(), a.to_string())).collect();
     let mut whose: BTreeMap<Account, Account> = names.clone();
-    for (i, a) in acts.iter().enumerate() {
-        let date = day("2026-03-01").checked_add(jiff::Span::new().days(i as i64)).unwrap();
+    for (i, (a, days, called)) in acts.iter().enumerate() {
+        // On any day, before a move too.
+        let date = day("2026-03-01").checked_add(jiff::Span::new().days(*days)).unwrap();
         if let Act::Move(which) = a {
             let was = pick(which, &names.keys().cloned().collect::<Vec<_>>()).unwrap();
             let to = format!("{}:Moved{i}", class(&was));
@@ -3449,7 +3456,9 @@ fn a_move_changes_nothing_but_the_name(#[strategy(proptest::collection::vec(any:
             }
             continue;
         }
-        let one = acted(a, &moved, date, &|a| names[a].clone(), &in_moved);
+        // Typed by any name it has had.
+        let typed = |a: &str| pick(called, &whose.iter().filter(|(_, w)| *w == a).map(|(n, _)| n.clone()).filter(|n| moved.now(n) == names[a]).collect::<Vec<_>>()).unwrap();
+        let one = acted(a, &moved, date, &|a| typed(a), &in_moved);
         let two = acted(a, &kept, date, &|a| a.to_string(), &in_kept);
         let (Some(one), Some(two)) = (one, two) else { continue };
         match (apply(&moved, &one, today), apply(&kept, &two, today)) {
@@ -3458,10 +3467,11 @@ fn a_move_changes_nothing_but_the_name(#[strategy(proptest::collection::vec(any:
                 in_kept.extend(kept.entries.len() + 1..=y.entries.len());
                 (moved, kept) = (x, y);
             }
-            (Err(_), Err(_)) => continue,
-            // Which account of a commodity a posting goes to (N12) is told
-            // by what each name holds, and a move takes that elsewhere.
-            (Err(v), Ok(_)) | (Ok(_), Err(v)) if v.iter().all(|v| v.code == "N12") => continue,
+            (Err(x), Err(y)) => {
+                let codes = |v: &[Violation]| v.iter().map(|v| v.code).collect::<BTreeSet<_>>();
+                prop_assert_eq!(codes(&x), codes(&y), "{:?}", one);
+                continue;
+            }
             (x, y) => prop_assert!(false, "{:?}: moved {:?}, kept {:?}", one, x.err(), y.err()),
         }
         let sums = |m: &Books| {

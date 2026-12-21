@@ -39,7 +39,7 @@ pub type EntryId = usize;
 pub type Hash = String;
 /// Segments joined by `:`, the first a class (I-A0).
 pub type Account = String;
-/// Accounts moved, each with where to.
+/// Accounts by a name each had before, and what each is called now.
 pub type Accounts = BTreeMap<Account, Account>;
 /// Three or more capital letters, or a currency's sign alone (I-K0).
 pub type Commodity = String;
@@ -70,9 +70,11 @@ pub struct Books {
     pub agreements: BTreeMap<Id, Agreement>,
     /// What people said of bills and invoices, by the comment's id (§2.10).
     pub comments: BTreeMap<usize, Comment>,
-    /// Accounts moved, still declared where entries name them, each with
-    /// the one it was moved to: nothing new is booked to them (N15).
-    pub moved: BTreeMap<Account, Account>,
+    /// Each account that entries or statements name, called otherwise since:
+    /// the day, the name before and the name after, in the order made
+    /// (§5.1). An entry keeps the name it was booked under; `postings` gives
+    /// it as it is called now.
+    pub renamed: Vec<Renamed>,
     /// The lots of what is held and owed in other commodities than the
     /// company's: what the entries took and put (§2.3).
     pub holdings: std::sync::Arc<worth::Holdings>,
@@ -229,6 +231,15 @@ pub struct Amount {
     #[serde(serialize_with = "short")]
     pub quantity: Decimal,
     pub commodity: Commodity,
+}
+
+/// An account given another name, on a day (§5.1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Renamed {
+    pub on: Date,
+    pub from: Account,
+    pub to: Account,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1217,18 +1228,43 @@ impl Books {
             partners: BTreeMap::new(),
             agreements: BTreeMap::new(),
             comments: BTreeMap::new(),
-            moved: BTreeMap::new(),
+            renamed: vec![],
             holdings: Default::default(),
         }
     }
 
-    /// Where `a` was moved to, if it was: itself, or, an account in a
-    /// commodity, the one it is the account of, in that commodity.
-    pub fn moved_to(&self, a: &str) -> Option<Account> {
-        self.moved.get(a).cloned().or_else(|| {
-            let base = self.base_of(a);
-            (base != a).then(|| self.moved.get(base).map(|t| format!("{t}{}", &a[base.len()..]))).flatten()
-        })
+    /// What the account `a` is called now: the name it was given last, or,
+    /// of an account in a commodity, that of the one it is of. A name never
+    /// changed is itself.
+    pub fn now(&self, a: &str) -> Account {
+        self.called(a, |a| self.renamed.iter().fold(a.to_string(), |x, r| if r.from == x { r.to.clone() } else { x }))
+    }
+
+    /// What the account called `a` now was called at the end of `day`.
+    pub fn name_on(&self, a: &str, day: Date) -> Account {
+        self.called(a, |a| self.renamed.iter().rev().filter(|r| r.on > day).fold(a.to_string(), |x, r| if r.to == x { r.from.clone() } else { x }))
+    }
+
+    fn called(&self, a: &str, name: impl Fn(&str) -> Account) -> Account {
+        if self.renamed.is_empty() {
+            return a.to_string();
+        }
+        let whole = name(a);
+        match a.rsplit_once(':').filter(|(_, c)| whole == a && self.is_commodity(c)) {
+            Some((x, c)) => format!("{}:{c}", name(x)),
+            None => whole,
+        }
+    }
+
+    /// `former`, held: what a question's default of a usual name is.
+    pub fn names_before(&self) -> BTreeMap<Account, Account> {
+        self.former().into_iter().map(|(a, now)| (a.to_string(), now)).collect()
+    }
+
+    /// The names accounts had before and have no more, each with what it is
+    /// called now.
+    pub fn former(&self) -> BTreeMap<&str, Account> {
+        self.renamed.iter().map(|r| (r.from.as_str(), self.now(&r.from))).filter(|(a, now)| a != now).collect()
     }
 
     /// The agreement invoice `id` is issued under.
@@ -1305,9 +1341,13 @@ impl Books {
         self.commodities.get(c).copied().unwrap_or(0)
     }
 
-    /// An entry's postings.
+    /// An entry's postings, each account as it is called now.
     pub fn postings(&self, id: EntryId) -> Vec<Posting> {
-        self.entry(id).map(|e| e.kind.postings().to_vec()).unwrap_or_default()
+        self.entry(id).map(|e| e.kind.postings().iter().map(|p| self.named_now(p)).collect()).unwrap_or_default()
+    }
+
+    fn named_now(&self, p: &Posting) -> Posting {
+        Posting { account: self.now(&p.account), ..p.clone() }
     }
 
     /// The number in its year that entry `id`, an external invoice or its
@@ -1547,14 +1587,9 @@ impl Books {
         }
     }
 
-    /// Entry `id`'s postings of VAT, each to its account as it is called now.
+    /// Entry `id`'s postings of VAT.
     pub fn vat_of(&self, id: EntryId) -> Vec<Posting> {
-        self.entries[id - 1].vat.iter().filter_map(|&n| self.postings(id).get(n).cloned()).map(|p| Posting { account: self.now(&p.account), ..p }).collect()
-    }
-
-    /// What the account `a` is called now, moved since or not.
-    pub fn now(&self, a: &str) -> Account {
-        self.moved_to(a).unwrap_or_else(|| a.to_string())
+        self.entries[id - 1].vat.iter().filter_map(|&n| self.postings(id).get(n).cloned()).collect()
     }
 
     /// The VAT accounts the configuration names.
@@ -1628,7 +1663,7 @@ impl Books {
     /// account, or the bank.
     pub fn paid_from(&self) -> Account {
         // The bank, where no option names one, as it was moved, if it was.
-        self.config.payment.values().next().map_or_else(|| self.moved_to("Assets:Bank").unwrap_or("Assets:Bank".into()), |o| o.account.clone())
+        self.config.payment.values().next().map_or_else(|| self.now("Assets:Bank"), |o| o.account.clone())
     }
 
     /// Whether payment `p` writes off what it takes off its debt, in part or
@@ -1653,15 +1688,15 @@ impl Books {
     /// since moved to: what a write-off against an expense takes back (N4).
     pub fn takes_back(&self, d: EntryId, to: &str) -> bool {
         let is = |a: &str| a == to || self.base_of(a) == to;
-        self.postings(d).iter().any(|p| is(&p.account) || self.moved_to(&p.account).is_some_and(|a| is(&a)))
+        self.postings(d).iter().any(|p| is(&p.account))
     }
 
-    /// The accounts debt `d` may be written off to (N4, N15).
+    /// The accounts debt `d` may be written off to (N4).
     pub fn write_off_accounts(&self, d: EntryId) -> Vec<&Account> {
         let classes = self.written_off_to(d).unwrap_or_default();
         let bill = self.is_to_pay(d);
         (self.accounts.iter())
-            .filter(|a| classes.contains(&class(a)) && self.postable(a) && self.moved_to(a).is_none())
+            .filter(|a| classes.contains(&class(a)) && self.postable(a))
             .filter(|a| !bill || class(a) != "Expenses" || self.takes_back(d, a))
             .collect()
     }
@@ -1713,20 +1748,20 @@ impl Books {
         match &self.entry(d)?.kind {
             Kind::Debt(Debt::Received(Received { side: Side::ToPay, postings: ps, .. })) => match &ps.iter().filter(|p| class(&p.account) == "Liabilities" && p.amount.quantity < Decimal::ZERO).collect::<Vec<_>>()[..] {
                 [p] => Some(Owed {
-                    account: p.account.clone(),
+                    account: self.now(&p.account),
                     owed: Amount { quantity: -p.amount.quantity, commodity: p.amount.commodity.clone() },
                     sign: -Decimal::ONE,
                 }),
                 _ => None,
             },
             Kind::Debt(Debt::Issued { content, made, .. }) => Some(Owed {
-                account: content.accounts.receivable.clone(),
+                account: self.now(&content.accounts.receivable),
                 owed: Amount { quantity: made.total, commodity: content.commodity.clone() },
                 sign: Decimal::ONE,
             }),
             // Its one debit: what the customer owes (I-I5).
             Kind::Debt(Debt::Received(Received { side: Side::ToCollect, postings: ps, .. })) => match &ps.iter().filter(|p| p.amount.quantity > Decimal::ZERO).collect::<Vec<_>>()[..] {
-                [p] => Some(Owed { account: p.account.clone(), owed: p.amount.clone(), sign: Decimal::ONE }),
+                [p] => Some(Owed { account: self.now(&p.account), owed: p.amount.clone(), sign: Decimal::ONE }),
                 _ => None,
             },
             _ => None,
@@ -1745,7 +1780,7 @@ impl Books {
         // Each account read as where it goes, its commodity's under it, where
         // that is; the bill and its payment are given them as typed, and go
         // there as any entry does.
-        let ps: Vec<Posting> = typed.iter().map(|p| Posting { account: ops::suffixed(self, &p.account, &p.amount.commodity), ..p.clone() }).collect();
+        let ps: Vec<Posting> = typed.iter().map(|p| Posting { account: ops::suffixed(self, &self.now(&p.account), &p.amount.commodity), ..p.clone() }).collect();
         let as_typed = |p: &Posting| ps.iter().position(|q| std::ptr::eq(q, p)).map_or_else(|| p.clone(), |i| typed[i].clone());
         let ps = &ps[..];
         let credit = |p: &Posting| p.amount.quantity < Decimal::ZERO;
@@ -1853,7 +1888,7 @@ impl Books {
         let standing = self.standing();
         class(a) == "Liabilities"
             && self.postable(a)
-            && self.moved_to(a).is_none()
+
             && !self.vat_accounts().iter().any(|v| v.as_str() == a)
             && !(1..=self.entries.len()).any(|id| standing[id] && matches!(self.entries[id - 1].kind, Kind::Plain(..)) && self.postings(id).iter().any(|p| self.base_of(&p.account) == a))
     }
@@ -1863,7 +1898,7 @@ impl Books {
     /// not say.
     pub fn payable_usual(&self) -> Option<Account> {
         let usual = "Liabilities:Payable";
-        Some(self.moved_to(usual).unwrap_or(usual.into())).filter(|a| self.payable_free(a))
+        Some(self.now(usual)).filter(|a| self.payable_free(a))
     }
 
     /// A liability to declare and set as the payable, where none declared
@@ -1878,8 +1913,7 @@ impl Books {
     pub fn payable(&self) -> Option<Account> {
         // Named without its commodity: the bill's own supplies it.
         let owes = |a: &str| self.postable(a) || self.owes_per_commodity(a);
-        // Not one moved, which takes nothing new (N15).
-        self.config.bill.payable.clone().or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a) && self.moved_to(a).is_none()).cloned())
+        self.config.bill.payable.clone().or_else(|| self.accounts.iter().find(|a| class(a) == "Liabilities" && a.to_lowercase().contains("payable") && self.base_of(a) == a.as_str() && owes(a)).cloned())
     }
 
     /// What payment `id` takes off its debt: its one posting to the debt's
@@ -1948,7 +1982,7 @@ impl Books {
     /// one the other's account in it, `Assets:Bank` and `Assets:Bank:CHF` in
     /// CHF; what a statement of either is of (§2.6).
     pub fn same(&self, a: &str, b: &str) -> bool {
-        self.base_of(a) == self.base_of(b)
+        self.base_of(&self.now(a)) == self.base_of(&self.now(b))
     }
 
     /// Every posting to the statement's account, in its commodity, dated on
@@ -1962,6 +1996,19 @@ impl Books {
     }
 
     /// Every account a posting goes to because the configuration says so.
+    pub(crate) fn config_accounts_mut(&mut self) -> Vec<&mut Account> {
+        let c = &mut self.config;
+        let mut v = vec![&mut c.invoice.receivable, &mut c.invoice.income];
+        v.extend(c.bill.payable.as_mut());
+        match &mut c.vat {
+            Vat::None => {}
+            Vat::Flat { account, .. } => v.push(account),
+            Vat::Effective { input, output } => v.extend([input, output]),
+        }
+        v.extend(c.payment.values_mut().map(|o| &mut o.account));
+        v
+    }
+
     pub fn config_accounts(&self) -> Vec<Account> {
         let c = &self.config;
         let mut v = vec![c.invoice.receivable.clone(), c.invoice.income.clone()];

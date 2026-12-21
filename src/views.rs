@@ -544,9 +544,9 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
             }
             // Named as given: one booked to its account in the company's
             // currency (N12) names the account it is under; one moved since,
-            // which takes nothing new (N15), the one it was moved to.
-            let income = b.base_of(&c.accounts.income);
-            let income = b.moved_to(income).unwrap_or(income.into());
+            // what it is called now.
+            let income = b.now(&c.accounts.income);
+            let income = b.base_of(&income).to_string();
             if income != b.config.invoice.income {
                 put("income", income);
             }

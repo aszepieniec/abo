@@ -202,8 +202,9 @@ pub struct Register {
 }
 
 pub fn register(b: &Model, name: &str, from: Option<Date>, to: Option<Date>) -> Register {
+    let name = &b.now(name);
     let under = format!("{name}:");
-    let mut ps: Vec<_> = b.all_postings().into_iter().filter(|(_, _, p)| p.account == name || p.account.starts_with(&under)).collect();
+    let mut ps: Vec<_> = b.all_postings().into_iter().filter(|(_, _, p)| p.account == *name || p.account.starts_with(&under)).collect();
     ps.sort_by_key(|(r, d, _)| (*d, r.entry, r.n));
     let (mut balance, mut rows, mut months) = (Bag::new(), vec![], BTreeMap::<String, Bag>::new());
     for (r, date, p) in ps {

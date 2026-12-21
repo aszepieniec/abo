@@ -2947,29 +2947,50 @@ fn undo_keeps_itself_and_each_mode() {
     assert_eq!(std::fs::metadata(&year).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
-/// An account moved whose balance is in its account in a commodity: the old
-/// one stays declared above it, as that stays where entries name it (I-A3),
-/// and the payable the configuration names moves with it.
+/// An account moved with its account in a commodity: each is declared by
+/// its new name alone, and the payable the configuration names moves too.
 #[test]
-fn an_account_in_a_commodity_keeps_the_one_above_it() {
+fn an_account_in_a_commodity_moves_with_the_one_above_it() {
     let dir = books("move-payable", &["--vat", "none"]);
     ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Pens", "Expenses:General=5.00", "Assets:Bank"]);
+    let year = read(&dir, "journal/2026.journal");
     ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Trade"]);
     let accounts = read(&dir, "journal/accounts.journal");
-    assert!(accounts.contains("account Liabilities:Payable  ; moved: Liabilities:Trade\n") && accounts.contains("account Liabilities:Trade:EUR\n"), "{accounts}");
+    assert!(!accounts.contains("Payable") && accounts.contains("account Liabilities:Trade:EUR\n"), "{accounts}");
+    assert!(read(&dir, "journal/main.journal").contains("alias Liabilities:Payable = Liabilities:Trade\n"));
+    assert_eq!(read(&dir, "journal/2026.journal"), year);
     assert!(read(&dir, "abo.toml").contains("payable = \"Liabilities:Trade\""));
     ok(&dir, &["check"]);
 }
 
-/// A move carries the balance on its day: one dated before a posting to the
-/// account is refused, so the old account is never below nought for it.
+/// A move is another name, from a day on, and books nothing: the profit and
+/// loss of its month had the balance out of the old name and into the new,
+/// and an entry could be booked before a statement by the new name. A report
+/// that ends before it has the name of then; hledger reads both as one.
 #[test]
-fn a_move_is_not_dated_before_what_it_carries() {
-    let dir = books("move-backdated", &["--vat", "none"]);
-    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "In", "Assets:Bank=1000.00", "Equity:Opening"]);
-    ok(&dir, &["post", "--date", "2026-03-05", "--desc", "More", "Assets:Bank=500.00", "Equity:Opening"]);
-    refused(&dir, &["account", "move", "--date", "2026-02-01", "Assets:Bank", "Assets:Main"], "2026-03-05");
-    ok(&dir, &["account", "move", "--date", "2026-03-05", "Assets:Bank", "Assets:Main"]);
+fn a_move_is_another_name() {
+    let dir = books("move-name", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Tea", "Expenses:General 100", "Assets:Bank"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2026-01-31", "--balance", "-100", "1.1"]);
+    let before = ok(&dir, &["pl", "--period", "2026-01"]);
+    ok(&dir, &["account", "move", "--date", "2026-06-05", "Expenses:General", "Expenses:Office", "Assets:Bank", "Assets:Giro"]);
+    assert_eq!(ok(&dir, &["pl", "--period", "2026-01"]), before);
+    let june = ok(&dir, &["pl", "--period", "2026-06"]);
+    assert!(!june.contains("100.00") && !june.contains("General"), "{june}");
+    let year = ok(&dir, &["pl", "--period", "2026"]);
+    assert!(year.contains("Expenses:Office") && !year.contains("General"), "{year}");
+    refused(&dir, &["post", "--date", "2026-01-20", "--desc", "Late", "Expenses:Office 5", "Assets:Giro"], "N7");
+    // The old name typed is the account; none other is declared by it.
+    ok(&dir, &["post", "--date", "2026-06-06", "--desc", "Tea", "Expenses:General 1", "Assets:Bank"]);
+    assert!(ok(&dir, &["balance", "Expenses"]).contains("101.00 EUR  Expenses:Office"));
+    assert!(ok(&dir, &["balance", "Expenses:General"]).contains("101.00 EUR  Expenses:Office"));
+    refused(&dir, &["account", "add", "Expenses:General"], "I-A4");
+    refused(&dir, &["account", "add", "Expenses:General:Tea"], "I-A4");
+    // And back.
+    refused(&dir, &["account", "move", "--date", "2026-06-04", "Expenses:Office", "Expenses:General"], "2026-06-05");
+    ok(&dir, &["account", "move", "--date", "2026-06-07", "Expenses:Office", "Expenses:General"]);
+    assert!(ok(&dir, &["balance", "Expenses"]).contains("101.00 EUR  Expenses:General"));
+    ok(&dir, &["check"]);
 }
 
 /// An agreement added by mistake with its signed copy is removed, its copy
@@ -2989,29 +3010,25 @@ fn an_agreement_goes_with_its_signed_copies() {
     assert!(read(&dir, "contracts/index").contains(" p1/1\n"));
 }
 
-/// A reversal of an entry made before a move left the old name off nought
-/// (round 31): it posts where the account went, and no earlier than the
-/// move. A move is not reverted: that would move nothing.
+/// A reversal of an entry made before a move is on the one account the two
+/// names are, and so on nothing; an entry from an account to itself was
+/// taken for a move, and not reverted.
 #[test]
-fn a_reversal_posts_where_its_account_went() {
+fn a_reversal_across_a_move_leaves_nothing() {
     let dir = books("move-again", &["--vat", "none"]);
     ok(&dir, &["account", "add", "Expenses:X"]);
     let first = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "A", "Expenses:X=10.00", "Assets:Bank"]);
+    let itself = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "B", "Expenses:X=10.00", "Expenses:X=-10.00"]);
     ok(&dir, &["account", "move", "--date", "2026-04-01", "Expenses:X", "Expenses:Y"]);
-    refused(&dir, &["revert", "2", "--date", "2026-04-02"], "another move");
-    refused(&dir, &["revert", &first, "--date", "2026-03-20"], "N15");
-    let back = entry(&dir, &["revert", &first, "--date", "2026-04-02"]);
-    let journal = read(&dir, "journal/2026.journal");
-    let last = &journal[journal.find("2026-04-02 Revert").unwrap()..];
-    assert!(last.contains("Expenses:Y") && !last.contains("Expenses:X"), "{last}");
-    ok(&dir, &["revert", &back, "--date", "2026-04-03"]);
-    refused(&dir, &["account", "move", "Expenses:X", "Expenses:Y"], "already");
+    ok(&dir, &["revert", &first, "--date", "2026-03-20"]);
+    ok(&dir, &["revert", &itself, "--date", "2026-04-02"]);
+    assert!(!ok(&dir, &["balance", "Expenses"]).contains("Expenses:"));
     ok(&dir, &["check"]);
 }
 
 /// The payment of a debt settled before both its accounts moved: the money is
-/// taken back where it went; the debt is owed on its own account still, and
-/// moves again from there once settled. A holding bought before the move is
+/// taken back where it went, and the debt is owed on its account as it is
+/// called now. A holding bought before the move is
 /// taken back at what it cost, though another lot is older.
 #[test]
 fn a_payment_reverted_after_its_accounts_moved() {
@@ -3024,7 +3041,7 @@ fn a_payment_reverted_after_its_accounts_moved() {
     let left = |a: &str| ok(&dir, &["balance", "-N", &format!("^{a}$|^{a}:EUR$")]);
     assert_eq!(left("Assets:Bank").trim(), "");
     assert_eq!(left("Assets:Money:Bank").trim(), "");
-    assert!(left("Liabilities:Payable").contains("-100.00"), "{}", left("Liabilities:Payable"));
+assert!(left("Liabilities:Trade").contains("-100.00"), "{}", left("Liabilities:Trade"));
     ok(&dir, &["pay", "1", "--date", "2027-01-06"]);
     // Two lots; the later taken back after the move, at its own cost.
     ok(&dir, &["commodity", "add", "USD", "2"]);
@@ -7692,26 +7709,19 @@ fn a_range_holds_its_last_day_however_it_is_typed() {
     refused(&dir, &["pl", "-p", "2026-03-01-03-31"], "2026-03-01..2026-03-31");
 }
 
-/// A group with an account in a commodity beside another: refused, as it
-/// was, and now with why, and the moves that do it.
+/// A group with an account in a commodity beside another is moved whole.
 #[test]
-fn a_group_not_moved_whole_is_moved_by_its_accounts() {
+fn a_group_is_moved_whole() {
     let dir = books("r27-group", &["--vat", "none"]);
     for a in [&["commodity", "add", "USD", "2"][..], &["account", "add", "Assets:Wise"], &["account", "add", "Assets:Wise:USD"], &["account", "add", "Assets:Wise:Pot"], &["price", "add", "2026-01-01", "USD", "0.9"]] {
         ok(&dir, a);
     }
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "a", "Assets:Wise:USD 5 USD", "Equity:Opening -5 USD"]);
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "b", "Assets:Wise:Pot 5 EUR", "Equity:Opening"]);
-    let said = refused(&dir, &["account", "move", "Assets:Wise", "Assets:Neu"], "move each account under it by itself");
-    assert!(!said.contains("marked moved"), "{said}");
-    let line = said.split("Try:\n").nth(1).unwrap_or_else(|| panic!("{said}")).lines().next().unwrap().to_string();
-    let offered: Vec<String> = line.split('`').skip(1).step_by(2).map(String::from).collect();
-    assert!(offered.len() >= 3, "{said}");
-    for c in offered {
-        ok(&dir, &c.split(' ').skip(1).collect::<Vec<_>>());
-    }
+    ok(&dir, &["account", "move", "Assets:Wise", "Assets:Neu"]);
     let held = ok(&dir, &["balance"]);
     assert!(held.contains("Assets:Neu:USD") && held.contains("Assets:Neu:Pot") && !held.contains("Assets:Wise"), "{held}");
+    ok(&dir, &["check"]);
 }
 
 /// Round 28, 1 to 5 and 18: what an amount was worth was worked out again
@@ -8300,7 +8310,8 @@ fn a_forgiven_bill_goes_back_to_where_its_expense_moved() {
     ok(&dir, &["account", "add", "Expenses:Office"]);
     ok(&dir, &["bill", "--date", "2027-01-01", "--desc", "Pens", "Expenses:Office 100", "Liabilities:Payable"]);
     ok(&dir, &["account", "move", "Expenses:Office", "Expenses:Bureau", "--date", "2027-01-05"]);
-    refused(&dir, &["write-off", "1", "--to", "Expenses:Office", "--amount", "10", "--date", "2027-01-06"], "N15");
+    // By either name.
+    ok(&dir, &["write-off", "1", "--to", "Expenses:Office", "--amount", "10", "--date", "2027-01-06"]);
     refused(&dir, &["write-off", "1", "--to", "Expenses:General", "--amount", "10", "--date", "2027-01-06"], "N4");
     let s = abo::store::Store::open(&dir).unwrap();
     let to = s.books.write_off_accounts(1);

@@ -161,7 +161,7 @@ struct Books {
     partners:    Map<Id, Partner>,                            // whom invoices go to and bills come from (§2.9)
     agreements:  Map<Id, Agreement>,                          // contracts with partners, in versions (§2.9)
     comments:    Map<usize, Comment>,                         // what people said of bills and invoices (§2.10)
-    moved:       Map<Account, Account>,                       // accounts moved, still declared, and where to (§5.1)
+    renamed:     Vec<Renamed>,                                // the names accounts had before, and since when not (§5.1)
 }
 ```
 
@@ -380,9 +380,7 @@ write-off has none: the posting to the account it is written off to takes
 `−s` instead.
 
 **A reversal** has each posting of the entry it names, its exchange posting
-too, with its quantity negated, on the same account or, where that was moved
-since, on the one it was moved to; but a posting on its debt's own account
-stays on it (N15). A posting to a holding gives back the lots it
+too, with its quantity negated, on the same account. A posting to a holding gives back the lots it
 took, with their days and worths, and takes out the lots it put in. Each other
 posting is worth the opposite of what it was. Where those lots have been used
 since, rule 2 takes others, and the difference is an exchange posting of the
@@ -890,8 +888,7 @@ The **invoice template** is the invoice form's fields, by their names —
 starts from the template of the version in force on the day it is for,
 and the person issuing it says what changes. It is a form's fields, not an invoice:
 checked as any text is (I-C1), and for nothing it names, so a template
-naming an account moved since is refused when an invoice is issued from
-it (N15), as the form refuses one typed. It is corrected in a new version.
+naming an account by a name it had before names that account (§5.1).
 
 **Status.** An agreement is active until it is terminated, or subsumed by
 another — a framework contract replacing the separate ones it gathers, a
@@ -1194,9 +1191,9 @@ does, and that the books do not depend on the tree.
 | G-O16 | Every command abo offers is complete, with no blank, and none is git's; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone; a command refused still, for what the first refusal did not name, is shown with that refusal. None says for a person what is theirs to say. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `a_name_is_swapped_in_no_text`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command`; an_offer_says_nothing_for_the_person, in the regression tests |
 | G-O18 | A setup abo refuses is said as what it is, and names no command: setting git up is git's; every command in the list of mends, abo's own, run where it is named, does what it is named for; no command of git's is typed in a sentence | §8 | `a_setup_refused_names_no_command`, `every_mend_mends`, `no_command_of_gits_is_typed_in_a_sentence` |
 | G-O20 | Books move by a change, an opening, commits taken in or being brought forward, and in no other way: one function moves them, and one sends them | §5.8 | `the_books_move_in_one_place` |
-| G-O21 | An account moved is the account it was: each change is taken or refused as in books where it kept its name, but for N12, and leaves every account and every debt at what it is there | N15, N3 | `a_move_changes_nothing_but_the_name` |
+| G-O21 | An account moved is the account it was: each change, on any day and typed by any name it has had, is taken or refused as in books where it kept its name, by the same rules, and leaves every account and every debt at what it is there | §5.1, I-A4 | `a_move_changes_nothing_but_the_name` |
 | G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after, and Ctrl-C ends nothing until it has but a wait for the home, of which abo then says that the home cannot be read now | §5 | `a_change_made_is_never_said_to_have_failed`, `a_program_that_ends_early_does_not_end_abo`; ctrl_c_is_not_heard_before_the_answer, in the regression tests; killed at each git command, in the regression tests |
-| G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but on a debt's own account, by what follows that debt; a reversal posts where the account went; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
+| G-O17 | A name an account had before is that account: what is typed by it is booked as typed by the name now, and no other account is declared by it. A report of a period has each account by its name at the period's end, so it comes out as it did before a move made after | I-A4, §5.1 | `a_name_before_is_the_account`, `old_moves_replay_as_names`; a_move_is_another_name, in the regression tests |
 
 ### Whoever uses the pages
 
@@ -1211,7 +1208,7 @@ operations, each logged as the command that makes the same change.
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
 | G-W5 | A form is a change given on the books its page showed, named by their commit: it is made only where that is the books' commit as it comes; else it is refused, and shown again as filled in, on the books as they are (§5.6). While the books' home cannot be read, no form can be sent, and one that comes is not processed (§8) | §5.6 | `abo-web::every_form_names_the_books_it_shows`, `abo-web::a_form_on_what_has_changed_since_makes_nothing`, `abo-web::pages_read_the_home_and_forms_write_to_it` |
 | G-W6 | Every figure on a page is abo's: a line of a report, or worked out by `figures`, and equal to what hledger gives of the same journal; abo-web adds up nothing | §5 | `the_figures_are_hledgers`, `abo-web::the_web_adds_up_nothing` |
-| G-W7 | A page says of a refusal what abo does, the ways out of it too, each as the page that does it; and it offers a button for a command only where abo would take that command; a notice that a change is made is abo's answer (`Store::answer`), as the command line gives it, but for the commit, and is given only where abo says it is made | §5.7 | `abo-web::a_refusal_says_abos_ways_out`; abo-web's the_bills_page_offers_what_abo_takes, in its regression tests |
+| G-W7 | A page says of a refusal what abo does, the ways out of it too, each as the page that does it; and it offers a button for a command only where abo would take that command; a notice that a change is made is abo's answer (`Store::answered`), as the command line gives it, but for the commit, worked out from the log alone and so the same whenever the page is opened, and is given only where abo says it is made | §5.7 | `abo-web::a_refusal_says_abos_ways_out`; abo-web's the_bills_page_offers_what_abo_takes, in its regression tests |
 
 ### Messages, and checks of this document
 
@@ -1275,11 +1272,9 @@ about one now kept.
   and every statement of it is in `C`. So `Assets:Wallet:BTC` is declared
   with `Assets:Wallet`, `Assets:BTC:Cold` is not declared, and a commodity
   is not declared while an account named after it holds another.
-- **I-A4** An account moved (§5.1) names where it went: another account
-  of its class, declared, with none under it but its accounts in
-  commodities, and not moved itself. So the account it names is not taken
-  out, nor is one declared under it, while the mark stands. So its successor takes postings, and a
-  move of that successor carries the mark on with it.
+- **I-A4** A name that entries or statements know an account by, and which it
+  has no more (§5.1), is that account's: what it is called now is declared,
+  in the same class, and no account is declared by the old name, or under it.
 - **I-K0** A commodity is three or more capital letters, A to Z, or a
   currency's sign alone, such as `$` or `€`, with 0 to 8
   places — BTC's eight. With the 12 digits I-K3 allows before the point, an
@@ -1442,10 +1437,8 @@ about one now kept.
   liability, and not an account in a commodity, since it owes in one for
   each under it; neither the receivable nor the payable is a VAT account,
   nor under or above one, as plain entries post to those (I-P3), and no
-  VAT account is an account a standing debt is owed on, nor beside one;
-  and none
-  is an account moved (§5.1), as the settings
-  follow a move. A flat rate is above nought; terms and the VAT rate are
+  VAT account is an account a standing debt is owed on, nor beside one.
+  A flat rate is above nought; terms and the VAT rate are
   not below it.
 
 ### 4.9 Conditions on a change
@@ -1489,8 +1482,7 @@ each the new state holds no more. An agreement's document has none for N2.
 - **N4** `pay` moves the money through a money account: an asset, not the
   receivable, not input VAT, nor its account in a commodity. `write_off` moves none: it writes an invoice off
   to an expense account, and a bill to an income account, or against an
-  expense account the bill posts to, or the one that account was since moved
-  to (§5.1), taking back the cost it was booked to.
+  expense account the bill posts to, taking back the cost it was booked to.
   A credit, `write_off` with `credit`, on an invoice or an external invoice
   may also go to an income account: a price reduced takes income down. A
   debt never paid, written off without `credit`, goes to an expense.
@@ -1551,19 +1543,6 @@ each the new state holds no more. An agreement's document has none for N2.
   worth nothing says (§2.3): the refusal names the price wanted, `abo price
   add`, by its day. A price is taken out whatever was settled by it: what was
   settled stays.
-
-- **N15** Nothing new is booked to an account moved (§5.1), nor to its
-  accounts in commodities: an entry, a bill, an invoice, a payment from it
-  or a write-off to it is refused, naming the account it was moved to.
-  A reversal and a credit note of an entry made before the move post where
-  the account went, so that the old one stays at nought from the move on.
-  A debt is owed on its own account, whatever was moved since: what pays it,
-  takes a payment of it back or reverses it posts there. None of these is
-  dated before the old account's last posting, the move's. A move is not
-  reverted: both its postings would be to one account. Nor do the
-  settings name one: they follow a move, and are not set back. So the old
-  name, kept where entries name it, takes no new figure by mistake: a
-  template, a habit, a script naming it.
 
 - **N16** A debt — a bill, an invoice, an external invoice — posts
   nothing to an account abo books exchange differences to,
@@ -1758,40 +1737,47 @@ rearrangement is confirmed: a move each, in the order made. What each refuses is
 | `commodity remove` of one in use | I-A1 |
 | `price add` or `price remove` dated on or before `closed_through` | N2 |
 | `account move` of a class, into another class, or under itself | a balance says what its class is |
-| `account move` onto an account that holds a balance | the two would be one; onto one at nought, such as the name it had before, it goes |
-| `account move` of an account a standing debt is owed on | a payment takes off the debt's own account |
-| `account move` dated before a posting to the account or one under it | the move carries the balance on its day, and the old account is at nought from then |
+| `account move` onto an account that entries or a statement name | the two would be one |
+| `account move` to a name another account had, or under one; `account add` of one | entries name that account by it (I-A4) |
+| `account move` dated before the day the account got the name it has | it is called so from then |
 | `account move` of an account in a commodity alone, `Assets:Bank:EUR` | it is its account's, and moves with it |
-| `account move` of an account moved already | it went where its mark says; that one moves on; but what it holds again, a debt's whose payment was taken back, is moved to where it went |
-| `revert` of a move | a reversal posts where the account went, so nothing would move; it is moved back by a move |
 | `account move` of `Income:ExchangeGains` or `Expenses:ExchangeLosses` | abo books exchange differences to them by name |
 | `account move` onto its own name | there is nothing to move |
-| `account move` of an account above both its account in a commodity, which stays, and others | it would stay too, marked moved to one that takes no postings (I-A4); each account under it moves by itself |
 
-There is no edit, and no rename in place. An account's name is in every
-posting to it, and entries never change; a commodity's places are in every
-amount written in it. So an account that holds postings keeps its name, and a
-commodity in use keeps its places; one not yet used is removed and added
-again. `account move from to` is the move by an entry: `from` and every
-account under it are declared under `to` in their stead, one entry dated
-`date` moves each balance there, and the configuration names the new
-accounts; each old one stays where an entry or a statement names it, at
-nought, or above its account in a commodity that stays, and is taken out
-where nothing does. One that stays is retired: `moved` holds where it went,
-its declaration says so, `account Income:Consulting  ; moved:
-Income:Advisory`, which hledger reads as the account's tag, and nothing
-new is booked to it (N15). A mark that names an account moved on follows
-it (I-A4), and an account moved stays where it is when the one above it
-moves. What one holds again — a debt's own account, a payment of it taken
-back and made again — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. An account
-of income, expenses or equity in another commodity moves at what its postings
-are worth, so that what each year made is as it was: in one posting, or,
-where that has not the sign of the amount (I-E2), what was debited and what
-was credited apart. Moves
-made before abo kept `moved` are not in it, and those names are not
-retired. Earlier periods and statements
-keep the old names. A price removed changes no invoice:
-each holds the price it used.
+There is no edit. A commodity's places are in every amount written in it, so
+one in use keeps its places; one not yet used is removed and added again.
+
+**Another name.** `renamed` is a list of `Renamed { on: Date, from: Account,
+to: Account }`, in the order made. What the account `a` is called now is
+
+    now(a) = the last of a₀, a₁, …, aₙ, with a₀ = a,
+    aᵢ = toᵢ where aᵢ₋₁ = fromᵢ, else aᵢ₋₁,
+
+over the `n` of the list, and, of an account in a commodity `x:C`, `now(x):C`.
+An entry and a statement keep the account's name as it was when they were
+booked, and never change; `postings(e)`, and so every balance, holding, debt
+and rule, takes each name `a` as `now(a)`. So a name before and the name now
+are one account, and a change of name moves no figure, on any day. The name at
+the end of day `d` is found from the name now, back along the list to `d`:
+a profit and loss and a balance sheet name each account so on their last day.
+
+`account move from to` gives `from`, and every account under it, the name
+under `to` in its stead: each is declared by the new name and not by the old,
+the configuration names the new, and each that entries or statements name is
+added to the list, dated `date`. No entry is booked. An operation that names
+an account by a name before names that account. A name moved back to is the
+account's again, by the definition. The list is dated by N1 and N2, so the
+names in a period closed stay.
+
+For hledger, `journal/main.journal` gives each name before as `alias
+Expenses:General = Expenses:Office` ahead of the years, whose files stay as
+they were.
+
+An abo before booked a move as an entry of the balance, and kept the old
+account declared, in `moved`. Replay reads such a line as the change of name
+it was, dated as its entry; the entry stays, both its sides on one account,
+and moves nothing. Where the name moved to had been another account's, that
+entry names, the two are left accounts apart, as that abo left them.
 
 ### 5.2 Configuration
 
@@ -2373,7 +2359,7 @@ waiting, and let the home be read, its branch at `t`. One of these holds:
 ```
 abo.log                      # the log (§5.4): the state is its replay
 abo.toml                     # the configuration, written by render
-journal/main.journal         # includes accounts.journal, then each year, in order; then, when the last id given is a gap, `; next id: N`
+journal/main.journal         # includes accounts.journal, then gives the names before as aliases (§5.1), then includes each year, in order; then, when the last id given is a gap, `; next id: N`
 journal/accounts.journal     # declarations, written by render
 journal/2026.journal         # the year's entries and statements
 journal/hand.journal         # the person's own entries, not yet booked; abo never writes it, no report reads it (§2.11)

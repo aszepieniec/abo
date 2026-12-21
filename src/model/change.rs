@@ -111,7 +111,7 @@ pub fn replaced(m: &Books, n: &Books) -> Replaced {
 /// The parts of the books, by name, each with its value. Every field of
 /// `Books` is named: one added to it does not compile until it is here.
 pub fn parts(m: &Books) -> Replaced {
-    let Books { config, accounts, commodities, prices, entries, statements, documents, partners, agreements, comments, moved, holdings: _ } = m;
+    let Books { config, accounts, commodities, prices, entries, statements, documents, partners, agreements, comments, renamed, holdings: _ } = m;
     let mut p = BTreeMap::new();
     let mut put = |k: String, v: Value| {
         p.insert(k, v);
@@ -143,7 +143,7 @@ pub fn parts(m: &Books) -> Replaced {
     }
     agreements.iter().for_each(|(id, a)| put(format!("agreement {id}"), Value::Agreement(a.clone())));
     comments.iter().for_each(|(id, c)| put(format!("comment {id}"), Value::Comment(c.clone())));
-    moved.iter().for_each(|(a, b)| put(format!("moved {a}"), text(b)));
+    renamed.iter().enumerate().for_each(|(i, r)| put(format!("renamed {i}"), Value::Text(format!("{} {} {}", r.on, r.from, r.to))));
     p
 }
 
