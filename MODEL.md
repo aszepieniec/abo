@@ -2962,14 +2962,18 @@ Each property tests a guarantee of §3, whose tables name them; that every
 property there exists, and every property is there, is itself a test,
 `every_guarantee_is_tested`.
 
-Two fuzzers in `tests/fuzz/`, run by `tests/fuzz.rs` against the built
+Three fuzzers in `tests/fuzz/`, run by `tests/fuzz.rs` against the built
 binary, check through the command line what a property cannot reach, git
 and the file system: `corporate.py` runs
 random corporate commands, with names chosen to collide and failures
 injected (a hook refusing, git's index held, a directory not writable, a full
 disk), each against a model of the tree it keeps, then replays the log
 (G-C1, G-C2, G-O8); `history.py` runs long histories of every operation,
-corporate ones among them, undone and redone, then replays the log. Each
+corporate ones among them, undone and redone, then replays the log;
+`clones.py` gives random commands in three clones of one home, over lines
+that lose a push, or its answer, or let it land late, one clone's between
+another's fetch and its push, and several at once, and compares what abo says
+of each change with the home's log, by its id (§5.6). Each
 seed is fixed; `ABO_FUZZ=n` runs n times as many, `ABO_FUZZ_SEED` from
 another. They need python3.
 

@@ -47,3 +47,15 @@ fn long_histories_replay() {
         fuzz("history.py", &[seed.to_string(), "120".into()]);
     }
 }
+
+/// G-O8 and MODEL.md §5.6: three clones of one home, over lines that lose a
+/// push or its answer, or let it land late, and against each other: each
+/// change is in the home's log once where abo says it is made, and never
+/// where abo says it is not.
+#[test]
+fn clones_over_lines_that_fail() {
+    let from = knob("ABO_FUZZ_SEED", 1);
+    for seed in from..from + 2 * knob("ABO_FUZZ", 1) {
+        fuzz("clones.py", &[seed.to_string(), "30".into()]);
+    }
+}

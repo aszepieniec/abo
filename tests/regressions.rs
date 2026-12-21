@@ -8870,3 +8870,20 @@ fn a_template_that_is_no_file_is_named() {
     std::fs::remove_dir(dir.join("templates/invoice.typ")).unwrap();
     invoice(&dir, "2027-0001", "2027-03-01", "100");
 }
+
+/// `abo check` in a clone behind its home named each file its home had
+/// changed as missing, or edited by hand, where nobody had touched one; one
+/// that is edited is named still.
+#[cfg(unix)]
+#[test]
+fn a_clone_behind_has_no_files_changed_by_hand() {
+    let h = bare_home(&books("check-behind", &["--vat", "none"]));
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    post(&a, "Ink");
+    let said = checked(&b);
+    assert!(said.contains("behind their home") && !said.contains("not as the books hold it") && !said.contains("missing on disk"), "{said}");
+    std::fs::write(b.join("journal/accounts.journal"), "mine\n").unwrap();
+    std::fs::remove_file(b.join("journal/main.journal")).unwrap();
+    let said = checked(&b);
+    assert!(said.contains("journal/accounts.journal:1: not as the books hold it") && said.contains("journal/main.journal: missing on disk") && !said.contains("abo.log"), "{said}");
+}

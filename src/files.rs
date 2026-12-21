@@ -465,7 +465,11 @@ pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
     }
     let abos: Vec<&String> = held.keys().filter(|p| ours(p) && *p != HAND).collect();
     let Ok(disk) = on_disk(root, abos.iter().copied()) else { return said };
-    for p in abos.into_iter().filter(|p| disk.get(p.as_str()) != Some(&held[*p].oid)) {
+    // Of a clone behind its home, a file as the clone's commit holds it was
+    // changed by nobody: that the clone is behind is said apart.
+    let was = if !base.own && *head != base.at { tree(root, head).unwrap_or_default() } else { Tree::default() };
+    let behind = |p: &String| *head != base.at && !base.own && disk.get(p.as_str()) == was.get(p.as_str()).map(|b| &b.oid);
+    for p in abos.into_iter().filter(|p| disk.get(p.as_str()) != Some(&held[*p].oid) && !behind(p)) {
         let what = match std::fs::read(root.join(p)) {
             Ok(b) => {
                 let text = |b: Vec<u8>| String::from_utf8(b).ok();

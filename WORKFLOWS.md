@@ -67,6 +67,10 @@ than through the one function that gives it:**
 3. An account that only an agreement's template named lost its old name when
    it moved, and the template named an account not declared.
 4. A name left twice was refused twice, by two days.
+5. `abo check` in a clone behind its home named the files the home had
+   changed as edited by hand or missing. Found by the random test of clones,
+   `tests/fuzz/clones.py`, added after; it finds round 29's double booking in
+   the abo of that round, and nothing else in this one.
 Held: closed periods, statements across moves, documents over the life of
 their bill, partners, agreements replaced and ended, payment options renamed.
 
