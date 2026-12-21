@@ -56,11 +56,6 @@ pub fn drawn() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether the log `text` holds a line of the change `id`.
-pub(crate) fn holds(text: &str, id: &str) -> bool {
-    text.lines().any(|l| Line::read(l).is_some_and(|l| l.id == id))
-}
-
 /// Whether `id` is written as one.
 pub fn is_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

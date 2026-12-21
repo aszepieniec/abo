@@ -3,17 +3,16 @@
 //! that commit and moves it, in git alone. The files on disk are written out
 //! of it, for a person to read, by `print`, and nothing reads them back.
 
-use crate::home::{self, Setup};
 use crate::mend::{Mend, Problem};
 use crate::repo::{self, Stamp};
-use crate::store::{self, ours, HAND, LAST};
+use crate::store::{self, ours, HAND};
 use anyhow::{bail, Context as _, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-/// The commit whose files are written out on disk, in books that are their
-/// own home, where HEAD moves before they are.
+/// The commit whose files are on disk, from the moment HEAD moves until those
+/// of the commit it moves to are written: there, the files are not whole.
 const SHOWN: &str = "refs/abo/shown";
 
 /// The start of the name of the directory new books are made in, within the
@@ -43,22 +42,15 @@ pub(crate) fn tree(root: &Path, at: &str) -> Result<Tree> {
     Ok(out.split('\0').filter_map(read).collect())
 }
 
-/// The books' commit, and how this copy is set up, as git says now. Kept by
-/// nothing: books read hold the commit they were read from alone
-/// (`Store::at`), and what moves the books reads this anew.
+/// The books' commit, as git says now. Kept by nothing: books read hold the
+/// commit they were read from alone (`Store::at`), and what moves the books
+/// reads this anew.
 #[derive(Clone, Debug)]
 pub(crate) struct Base {
-    /// The last commit of the books' home: in books that are their own home,
-    /// the one `refs/abo/last` names, or one after it that its home would
-    /// take; in a clone, the home's branch as last fetched.
+    /// HEAD; or, where commits made by hand on top of abo's last change files
+    /// of abo's, that one, abo's last.
     pub at: String,
-    /// Why abo changes nothing in this copy as it is set up, if so: then it
-    /// is HEAD's, to look at alone.
-    pub apart: Option<Problem>,
-    /// Whether the books are their own home.
-    pub own: bool,
-    /// The ref it was read from, HEAD, and what each held.
-    pub refs: (String, String, String),
+    pub head: String,
 }
 
 fn rev(root: &Path, r: &str) -> Option<String> {
@@ -69,56 +61,39 @@ fn below(root: &Path, a: &str, b: &str) -> bool {
     a == b || repo::git_in(root, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
-/// The books' commit of the copy at `root`.
+/// The books' commit in the repository at `root`.
 pub(crate) fn base(root: &Path) -> Result<Base> {
     let head = repo::head(root);
-    let some = |h: &str| Some(h.to_string()).filter(|h| !h.is_empty());
-    let none = || Problem::new("the books are in no commit: commit their files");
-    Ok(match home::setup(root) {
-        Ok(Setup::Clone(h)) => {
-            let held = rev(root, &h.tracking).unwrap_or_default();
-            let at = some(&held).or_else(|| some(&head)).with_context(none)?;
-            Base { at, apart: None, own: false, refs: (h.tracking, held, head) }
-        }
-        Ok(Setup::Own(_)) => {
-            let last = rev(root, LAST);
-            let at = match (&last, some(&head)) {
-                (Some(l), Some(h)) if *l != h && home::admits(root, Some(l), &h).is_err() => l.clone(),
-                // Kept by no abo before: the last commit of abo's, and what
-                // a home takes after it.
-                (None, Some(h)) => match store::abos_commit(root, &h) {
-                    Some(c) if c != h && home::admits(root, Some(&c), &h).is_err() => c,
-                    _ => h,
-                },
-                (_, Some(h)) => h,
-                (Some(l), None) => l.clone(),
-                (None, None) => return Err(none().into()),
-            };
-            if last.as_deref() != Some(&at) && store::log_at(root, &at).is_some() {
-                if last.is_some() && rev(root, SHOWN) == last {
-                    // The files git put on disk with those commits stand
-                    // there. Ignored: not recorded, the next read finds it.
-                    let _ = repo::git_in(root, &["update-ref", SHOWN, &at]);
-                }
-                // Ignored: not recorded, the next read finds it again.
-                let _ = repo::git_in(root, &["update-ref", LAST, &at]);
-            }
-            Base { refs: (LAST.into(), at.clone(), head), at, apart: None, own: true }
-        }
-        Err(why) => {
-            let at = some(&head).filter(|h| store::log_at(root, h).is_some()).or_else(|| rev(root, LAST)).or_else(|| some(&head)).with_context(none)?;
-            Base { at, apart: Some(why), own: home::is_own(root), refs: (LAST.into(), rev(root, LAST).unwrap_or_default(), head) }
-        }
-    })
+    if head.is_empty() {
+        return Err(Problem::new("the books are in no commit: commit their files").into());
+    }
+    let at = match store::abos_commit(root, &head) {
+        Some(c) if c != head && admits(root, &c, &head).is_err() => c,
+        _ => head.clone(),
+    };
+    Ok(Base { at, head })
 }
 
-/// The same, of a copy abo changes; else refused, for why it does not.
-pub(crate) fn changed_here(root: &Path) -> Result<Base> {
-    let base = base(root)?;
-    match &base.apart {
-        Some(why) => anyhow::bail!("{why}"),
-        None => Ok(base),
-    }
+fn changed(root: &Path, c: &str) -> Vec<String> {
+    repo::git_in(root, &["diff-tree", "--no-commit-id", "--root", "--name-only", "-r", "-z", c]).unwrap_or_default().split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
+}
+
+/// Whether commit `c` changes one of abo's files (MODEL.md §7.1): the hand
+/// journal is the person's.
+fn changes_ours(root: &Path, c: &str) -> bool {
+    changed(root, c).iter().any(|p| p != crate::store::HAND && crate::store::ours(p))
+}
+
+/// Whether the commits made by hand after `old`, abo's last, up to `new` leave
+/// the books as they are: none a merge, and none of abo's files changed.
+fn admits(root: &Path, old: &str, new: &str) -> std::result::Result<(), ()> {
+    let added = repo::git_in(root, &["rev-list", "--parents", &format!("{old}..{new}")]).map_err(|_| ())?;
+    let by_hand = |l: &str| {
+        let mut w = l.split_whitespace();
+        let c = w.next().unwrap_or_default();
+        w.count() < 2 && !changes_ours(root, c)
+    };
+    if added.lines().all(by_hand) { Ok(()) } else { Err(()) }
 }
 
 /// The commit the books of the copy at `root` are read from; blank where
@@ -166,7 +141,7 @@ pub(crate) struct Made<'a> {
 }
 
 /// `m` committed on `base`, whose files are `held`: in git's store alone,
-/// then sent to the home, and the books' commit moved to it, at one instant
+/// then HEAD moved to it, at one instant
 /// (MODEL.md §5.6). Then the files on disk are written out of it, which fails
 /// nothing. Its hash; none where it leaves every file but the log as it is.
 pub(crate) fn commit(root: &Path, base: &Base, held: &Tree, stamp: &Stamp, m: &Made) -> Result<Option<String>> {
@@ -206,23 +181,11 @@ pub(crate) fn commit(root: &Path, base: &Base, held: &Tree, stamp: &Stamp, m: &M
     store::cleared(&index);
     let c = r?;
     let _held = repo::Unstopped::till_answered();
-    home::send(root, &c)?;
     let why = format!("commit: {}", m.msg.lines().next().unwrap_or_default());
-    match moved(root, base, &c, &why) {
-        Ok(said) => said.into_iter().for_each(store::note),
-        Err(e) if base.own => return Err(e),
-        // Made, as the home's log holds it: the next fetch says so here.
-        Err(e) => store::note(format!("the books' home took the change, and it is made; this copy could not note it yet ({e:#}), and the next command that changes the books does")),
-    }
+    moved(root, base, &c, &why)?.into_iter().for_each(store::note);
     // Ignored: the commit is made, and git ignores this hook's answer too.
     let _ = repo::git_in(root, &["hook", "run", "--ignore-missing", "post-commit"]);
-    let p = print(root, &c, &[&base.at, &base.refs.2]);
-    // It waits no more: last, so that abo stopped before it, or the files not
-    // written, leaves it to be said made.
-    if !p.failed {
-        home::drop_sent(root);
-    }
-    p.said.into_iter().for_each(store::note);
+    print(root, &c, &[&base.at, &base.head]).said.into_iter().for_each(store::note);
     Ok(Some(c))
 }
 
@@ -241,51 +204,29 @@ fn tidy(msg: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// The books' commit moved from `base`'s to `to`, at one instant: the one
-/// place it moves (MODEL.md §5.8). In books that are their own home, the
-/// branch goes with it; where that was at neither commit nor before them, it
-/// is kept as another branch, said. In a clone the home holds `to` already.
+/// HEAD moved from `base`'s to `to`, at one instant: the one place abo moves
+/// it (MODEL.md §5.8). Where it was at neither the books' commit nor before
+/// it, what it held is kept as another branch, said.
 pub(crate) fn moved(root: &Path, base: &Base, to: &str, why: &str) -> Result<Vec<String>> {
     let _held = repo::Unstopped::new();
-    let (name, held, head) = &base.refs;
-    let zero = "0".repeat(to.len());
-    let or = |h: &str| if h.is_empty() { zero.clone() } else { h.to_string() };
-    let (mut books, mut branch, mut said) = (String::new(), String::new(), vec![]);
-    if base.own {
-        books = format!("update {name} {to} {}\n", or(held));
-        if head != to {
-            branch += &format!("update HEAD {to} {}\n", or(head));
-        }
-        // Whose files stand on disk until they are written.
-        if !head.is_empty() && rev(root, SHOWN).is_none() {
-            branch += &format!("update {SHOWN} {head}\n");
-        }
-        if !head.is_empty() && !below(root, head, &base.at) && !below(root, head, to) {
-            let aside = format!("aside-{}", &head[..7]);
-            branch += &format!("update refs/heads/{aside} {head}\n");
-            said.push(format!("the books' branch was at commit {}, which abo's history does not hold: that is kept as the branch {aside}, and the books' branch is where abo left it, with what was done since", &head[..7]));
-        }
-    } else if rev(root, name).is_none_or(|t| !below(root, to, &t)) {
-        books = format!("update {name} {to}\n");
-    }
-    if books.is_empty() {
+    let (head, mut said) = (&base.head, vec![]);
+    if head == to {
         return Ok(said);
     }
-    let set = |refs: &str| repo::git_input(root, &["update-ref", "-m", why, "--stdin"], &[], format!("start\n{refs}prepare\ncommit\n").as_bytes());
-    // What git says of it is said, and decides nothing: the books' commit is
-    // read, and the branch after it.
-    let mut tries = 1;
-    while let (git, true) = (set(&format!("{books}{branch}")), rev(root, name).as_deref() != Some(to)) {
-        if tries == 3 || rev(root, name).unwrap_or_default() != *held {
-            return Err(git.err().unwrap_or_else(|| anyhow::anyhow!("git moved nothing")).context("the change is not in the books"));
-        }
-        tries += 1;
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut refs = format!("update HEAD {to} {head}\n");
+    // Whose files stand on disk until they are written.
+    if rev(root, SHOWN).is_none() {
+        refs += &format!("update {SHOWN} {head}\n");
     }
-    if base.own && rev(root, "HEAD").as_deref() != Some(to) {
-        if let Err(e) = set(&branch) {
-            said.push(format!("the books' branch could not be moved to the change ({e:#}): the next command that changes the books, or {}, moves it", Mend::Restore));
-        }
+    if !below(root, head, to) {
+        let aside = format!("aside-{}", &head[..7]);
+        refs += &format!("update refs/heads/{aside} {head}\n");
+        said.push(format!("commit {} changed abo's files by hand: it is kept as the branch {aside}, and the books go on from abo's last change", &head[..7]));
+    }
+    let r = repo::git_input(root, &["update-ref", "-m", why, "--stdin"], &[], format!("start\n{refs}prepare\ncommit\n").as_bytes());
+    // Whether it moved is read, whatever git said as it ended.
+    if repo::head(root) != to {
+        r.context("the change is not in the books")?;
     }
     Ok(said)
 }
@@ -316,23 +257,15 @@ pub(crate) fn print(root: &Path, to: &str, known: &[&str]) -> Printed {
 }
 
 fn write(root: &Path, to: &str, known: &[&str], out: &mut Printed) -> Result<()> {
-    let base = base(root)?;
     let head = repo::head(root);
-    if base.apart.is_some() {
-        return Ok(());
-    }
     if let Some(w) = store::under_way(root) {
         out.said.push(format!("the files on disk are left as they are, as git is in the middle of something there: {w}"));
-        return Ok(());
-    }
-    if !base.own && !head.is_empty() && !below(root, &head, to) {
-        out.said.push("the files on disk are left as they are, as this copy's branch holds commits the books' home does not: `abo check` says what to do with them".into());
         return Ok(());
     }
     let new = tree(root, to)?;
     // The commits whose files may stand there, as abo or git wrote them: none
     // where the books were opened just now.
-    let shown = if base.own { rev(root, SHOWN).unwrap_or_default() } else { head.clone() };
+    let shown = rev(root, SHOWN).unwrap_or(if opening(root).is_empty() { head } else { String::new() });
     let mut of: Vec<&str> = std::iter::once(shown.as_str()).chain(known.iter().copied()).filter(|k| !k.is_empty()).collect();
     of.dedup();
     let mut stood = vec![];
@@ -408,13 +341,8 @@ fn write(root: &Path, to: &str, known: &[&str], out: &mut Printed) -> Result<()>
     staged.extend(theirs.iter().map(|p| p.as_str()));
     let index: BTreeSet<String> = repo::git_in(root, &staged)?.split('\0').filter(|p| !p.is_empty() && *p != HAND || theirs.iter().any(|t| t == p)).map(String::from).chain(todo.into_iter().cloned()).collect();
     store::indexed(root, to, &index.into_iter().collect::<Vec<_>>())?;
-    // The branch of a clone last: until it is there, the files are written
-    // again.
-    if !base.own && head != to {
-        repo::git_in(root, &["update-ref", "-m", "abo: brought forward", "HEAD", to, if head.is_empty() { "" } else { &head }])?;
-    }
-    if base.own && rev(root, SHOWN).as_deref() != Some(to) {
-        repo::git_in(root, &["update-ref", SHOWN, to])?;
+    if rev(root, SHOWN).is_some() {
+        repo::git_in(root, &["update-ref", "-d", SHOWN])?;
     }
     // Last: while it is there, the files of books just opened are not whole.
     for d in opening(root) {
@@ -440,21 +368,12 @@ fn converted(root: &Path, at: &str, p: &str) -> bool {
 /// of it changes what the books say, nor holds a change up.
 pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
     let mut said = vec![];
-    if base.apart.is_some() {
-        return said;
-    }
     if let Some(w) = store::under_way(root) {
         said.push(Problem::new("git is in the middle of something in this copy, and the files on disk are not written until it is done: ").joined("", w));
     }
-    let head = &base.refs.2;
-    if base.own && !head.is_empty() && *head != base.at {
-        let what = if below(root, head, &base.at) { "does not hold the last changes" } else { "holds what abo's history does not" };
-        said.push(Problem::new(format!("the books' branch is at commit {}, which {what}: the books are as abo left them, at {}, and ", &head[..7], &base.at[..7])).with(Mend::Restore, |c| format!("{c}, or the next change, puts the branch back there, and keeps what it would leave behind as the branch aside-{}", &head[..7])));
-    }
-    // A clone whose branch holds commits its home does not has the files of
-    // those: how it stands to its home is said apart.
-    if !base.own && !below(root, head, &base.at) {
-        return said;
+    let head = &base.head;
+    if *head != base.at {
+        said.push(Problem::new(format!("commit {} changes abo's files by hand: the books are as abo left them, at {}, and ", &head[..7], &base.at[..7])).with(Mend::Restore, |c| format!("{c}, or the next change, puts the branch back there, and keeps what it would leave behind as the branch aside-{}", &head[..7])));
     }
     // A file put among the books' documents by hand, which abo knows nothing
     // of: not in a commit, and named by nothing.
@@ -465,11 +384,7 @@ pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
     }
     let abos: Vec<&String> = held.keys().filter(|p| ours(p) && *p != HAND).collect();
     let Ok(disk) = on_disk(root, abos.iter().copied()) else { return said };
-    // Of a clone behind its home, a file as the clone's commit holds it was
-    // changed by nobody: that the clone is behind is said apart.
-    let was = if !base.own && *head != base.at { tree(root, head).unwrap_or_default() } else { Tree::default() };
-    let behind = |p: &String| *head != base.at && !base.own && disk.get(p.as_str()) == was.get(p.as_str()).map(|b| &b.oid);
-    for p in abos.into_iter().filter(|p| disk.get(p.as_str()) != Some(&held[*p].oid) && !behind(p)) {
+    for p in abos.into_iter().filter(|p| disk.get(p.as_str()) != Some(&held[*p].oid)) {
         let what = match std::fs::read(root.join(p)) {
             Ok(b) => {
                 let text = |b: Vec<u8>| String::from_utf8(b).ok();
@@ -515,18 +430,18 @@ pub(crate) fn committed<'a>(root: &Path, held: &Tree, paths: impl Iterator<Item 
 }
 
 /// What an abo stopped half way left: its own files in git's directory taken
-/// out, as one abo at a time holds the books; and, in books that are their own
-/// home, the files on disk of the last change written.
+/// out, as one abo at a time holds the books; and the files on disk of the last
+/// change written.
 pub(crate) fn swept(root: &Path) {
     let git = root.join(".git");
     for n in ["abo-index", "abo-staging"].iter().filter(|n| git.join(n).exists()) {
         store::cleared(&git.join(n));
     }
     let _ = std::fs::remove_dir_all(git.join("abo-put"));
-    let Some(last) = rev(root, LAST).filter(|l| repo::head(root) == *l && home::is_own(root)) else { return };
-    // Moved, or opened, and stopped before every file was written.
-    if !opening(root).is_empty() || rev(root, SHOWN).is_some_and(|s| s != last) {
-        print(root, &last, &[]).said.into_iter().for_each(store::note);
+    // HEAD moved, or the books opened, and abo stopped before every file was
+    // written.
+    if rev(root, SHOWN).is_some() || !opening(root).is_empty() {
+        print(root, &repo::head(root), &[]).said.into_iter().for_each(store::note);
     }
 }
 

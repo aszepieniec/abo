@@ -187,11 +187,11 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-I1", "an invoice has what it needs", &["I-T2"]),
     ("I-E0", "a description, one hledger reads as written", &["I-I1"]),
     ("I-E1", "an entry balances", &["I-I1"]),
-    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &[]),
     ("N4", "money moves through a money account; a write-off through income or expenses", &[]),
     ("I-P1", "a payment pays one debt that stands", &["N4"]),
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
     ("N2", "a closed period stays as it is", &[]),
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2"]),
     ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
     ("I-B1", "a document is filed once, under a name of its own", &[]),
@@ -203,14 +203,14 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-I6", "an external invoice's number is one of its own, as written", &[]),
     ("I-I7", "no number of a year is taken twice", &[]),
     ("I-P2", "no debt is paid more than it owes", &["I-I1"]),
-    ("I-P3", "the accounts that bills and invoices owe on take only bills, invoices and their payments", &["I-A1", "I-B2", "N4", "N16"]),
-    ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
-    ("I-R3", "nothing is reversed while an entry names it", &[]),
-    ("I-S2", "a statement clears postings that are there to clear", &[]),
-    ("I-S3", "a statement's closing balance is the sum of every posting it and the account's earlier statements clear", &[]),
     ("I-C1", "the company's configuration is well formed", &[]),
     ("I-C2", "a payment option has what its kind needs", &[]),
     ("I-C3", "each account the configuration names is of its kind, an asset, a liability or income, and no figure in it is below nought", &[]),
+    ("I-P3", "the accounts that bills and invoices owe on take only bills, invoices and their payments", &["I-A1", "I-B2", "N4", "N16", "I-C3"]),
+    ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
+    ("I-R3", "nothing is reversed while an entry names it", &[]),
+    ("I-S2", "a statement clears postings that are there to clear", &["I-A2"]),
+    ("I-S3", "a statement's closing balance is the sum of every posting it and the account's earlier statements clear", &["I-A2"]),
     ("I-T1", "a partner's or an agreement's id is well formed", &[]),
     ("I-T3", "an agreement has its parties and versions", &[]),
     ("I-T4", "an invoice under an agreement goes to its party", &[]),
@@ -731,6 +731,12 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     }
 
     for ((a, c, _), day, q) in m.amiss() {
+        // What it held in all is on its side: it is a part of it, given out
+        // by the entry of that day, that an entry dated before it now takes.
+        if !q.is_zero() && (q > Decimal::ZERO) == (class(&a) == "Assets") {
+            say!(@of Subject::Account(a.clone()), "I-E5", "the entry on {a} of {day} took {c} that an entry dated before it would now take first, and it stays as it was booked: date the new one {day} or after");
+            continue;
+        }
         let (kind, side) = if class(&a) == "Assets" { ("an asset", "below") } else { ("a liability", "above") };
         say!(@of Subject::Account(a.clone()), "I-E5", "{a} holds {} {c} on {day}, and {kind} holds nothing {side} nought of another commodity than the company's, on any day", super::grouped(q, m.places(&c), &c, " "));
     }
@@ -1155,17 +1161,11 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     if let Some((v, a)) = (1..=m.entries.len()).filter(|&d| standing[d]).filter_map(|d| m.debt(d)).find_map(|d| vats.iter().find(|v| near(&d.account, v)).map(|v| (v.clone(), d.account))) {
         say!(@of Subject::Vat(v.clone()), "I-C3", "the VAT account {v} is, or is beside, {a}, which a debt is owed on: VAT is booked on an account of its own");
     }
-    // Money arrives in an option's account: not the receivable, nor input
-    // VAT, which no money moves through (N4).
-    let input = match &c.vat {
-        Vat::Effective { input, .. } => Some(input),
-        _ => None,
-    };
-    for (id, o) in &c.payment {
-        let at = |a: &str| o.account == a || o.account.strip_prefix(a).is_some_and(|r| r.starts_with(':'));
-        if at(&c.invoice.receivable) || input.is_some_and(|i| at(i)) {
-            say!("I-C3", "payment.{id}.account names {}, the receivable or input VAT, which no money moves through: an account money arrives in", o.account);
-        }
+    // Money arrives in an option's account: not one debts are owed on or VAT
+    // is booked to, now or before, which no money moves through (N4).
+    let money = m.money();
+    for (id, o) in c.payment.iter().filter(|(_, o)| class(&o.account) == "Assets" && !money(&o.account)) {
+        say!("I-C3", "payment.{id}.account names {}, where debts are owed or VAT is booked, which no money moves through: name the account money paid so arrives in", o.account);
     }
     for (key, a, _, k) in kinds.into_iter().filter(|(_, a, of, _)| class(a) != *of) {
         say!("I-C3", "{} names {}, which is not {k}", super::explain::shown(&key), super::explain::shown(a));

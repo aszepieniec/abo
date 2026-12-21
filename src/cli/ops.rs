@@ -157,11 +157,14 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let day = period.as_ref().map_or(date, |p| p.from);
             let template = agreement.as_ref().and_then(|a| m.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
             let draft = like.or(template).unwrap_or_default();
+            let why_none = vat_reason.clone().filter(|r| !r.trim().is_empty());
             let from = |given: Option<String>, k: &str| given.or_else(|| draft.get(k).cloned()).unwrap_or_default();
             let (reference, note, vat_reason) = (from(reference, "reference"), from(note, "note"), from(vat_reason, "vat_reason"));
             let currency = some(currency.or_else(|| draft.get("currency").cloned()));
             let income = some(income.or_else(|| draft.get("income").cloned()));
-            let vat_rate = some(vat_rate.or_else(|| draft.get("vat_rate").cloned()))
+            // A draft's rate is of no use to a company not registered since.
+            let registered = !matches!(m.config.vat, model::Vat::None);
+            let vat_rate = some(vat_rate.or_else(|| draft.get("vat_rate").filter(|_| registered).cloned()))
                 .map(|r| Decimal::from_str_exact(r.trim().trim_end_matches('%').trim()).map_err(|_| input::Unreadable(format!("the VAT rate {r:?} is not a number, such as 21 or 5.5"))))
                 .transpose()?;
             let due_days = some(due_days.or_else(|| draft.get("due_days").cloned()))
@@ -180,6 +183,16 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                 })
                 .collect();
             let more = model::InvoiceMore { customer_tax_id, income, due_days, pay_to, to: partner, agreement, period };
+            let tax_id = more.to.as_ref().and_then(|p| m.partners.get(p)).filter(|_| more.customer_tax_id.trim().is_empty()).map_or(more.customer_tax_id.as_str(), |p| p.tax_id.as_str());
+            if let Some(why) = why_none {
+                let rate = vat_rate.unwrap_or_else(|| m.vat_rate_for(tax_id));
+                if !registered {
+                    bail!("--vat-reason says why no VAT is charged, {why:?}, and vat.method is none: the company is not VAT registered, which is the reason its invoices say. Leave it out");
+                }
+                if !rate.is_zero() {
+                    bail!("--vat-reason says why no VAT is charged, {why:?}, and this invoice charges {}%: leave it out, or give --vat-rate 0", rate.normalize());
+                }
+            }
             one(Op::Invoice { date, customer: to.join("\n"), commodity, lines, rate: vat_rate, reason: vat_reason, reference, note, pdf: paper.pdf()?, more })
         }
         Cmd::Credit { date, note, number } => one(Op::Credit { invoice: input::debt(m, &number)?, date: on(date.as_deref())?, note, pdf: paper.pdf()? }),
@@ -438,6 +451,12 @@ impl VersionFlags {
             }
             None => base.and_then(|v| v.template.clone()).unwrap_or_default(),
         };
+        // What was charged while registered is not brought along: only what is
+        // given is judged against the VAT method.
+        if matches!(b.config.vat, model::Vat::None) {
+            template.remove("vat_rate");
+            template.remove("vat_reason");
+        }
         // The first of a name replaces it; each after, a line more.
         let mut given: Vec<&str> = vec![];
         for f in &self.template {

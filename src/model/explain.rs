@@ -816,6 +816,9 @@ fn in_use_above(m: &Books, op: &Op, p: &str, uses: &[String]) -> String {
     ),
     Op::AccountAdd(a) => format!("{a} cannot be declared under {p}: {}", and(uses)),
     // Onto its own parent: what stays under it, where entries name it.
+    Op::AccountMove { from, to, .. } if uses.is_empty() && !from.starts_with(&format!("{p}:")) => format!(
+        "{to} cannot take {from}'s place: {} is declared under {p}, and {p} would then hold postings with an account under it; move it beside, under another name", under(m, p).unwrap_or_default()
+    ),
     Op::AccountMove { from, to, .. } if uses.is_empty() => format!(
         "{to} cannot take {from}'s place: {from} stays declared under {p}, where entries name it, and {p} would then hold postings with an account under it; move it beside, under another name"
     ),

@@ -406,7 +406,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
     let debts: Vec<EntryId> = (1..=m.entries.len()).filter(|&e| m.debt(e).is_some()).collect();
     let kind = |k: fn(&Kind) -> bool| -> Vec<EntryId> { (1..=m.entries.len()).filter(|&e| k(&m.entries[e - 1].kind)).collect() };
     let usd = |u: bool| if u { "USD" } else { "EUR" };
-    let set = |key: &str, value: String| Op::ConfigSet { key: key.into(), value, after_today: true };
+    let set = |key: &str, value: String| Op::ConfigSet { key: key.into(), value, after_today: key == "company.closed_through" };
     let partners: Vec<Id> = m.partners.keys().cloned().collect();
     let agreements: Vec<Id> = m.agreements.keys().cloned().collect();
     Some(match d.clone() {
@@ -558,7 +558,7 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
             Key::Flat => set("vat", format!(r#"{{ method = "flat", rate = "6.5", account = "{OUTPUT}" }}"#)),
             Key::Effective => set("vat", format!(r#"{{ method = "effective", input = "{INPUT}", output = "{OUTPUT}" }}"#)),
             Key::Unset(key) => Op::ConfigUnset { key },
-            Key::Any(key, value) => Op::ConfigSet { key, value, after_today: true },
+            Key::Any(key, value) => Op::ConfigSet { after_today: key == "company.closed_through", key, value },
         },
         Draw::AccountAdd(a) => Op::AccountAdd(a),
         Draw::AccountRemove(i) => Op::AccountRemove(pick(&i, &m.accounts.iter().cloned().collect::<Vec<_>>()).unwrap_or_default()),
@@ -1612,7 +1612,7 @@ fn inverses_restore(#[strategy(plan())] plan: Vec<Step>, inverse: Inverse) {
             if m.config.payment.get("bank").is_some_and(|o| !o.label.is_empty()) {
                 m = apply(&m, &Op::ConfigUnset { key: "payment.bank.label".into() }, today).unwrap();
             }
-            (Op::ConfigSet { key: "payment.bank.label".into(), value: l, after_today: true }, Op::ConfigUnset { key: "payment.bank.label".into() })
+            (Op::ConfigSet { key: "payment.bank.label".into(), value: l, after_today: false }, Op::ConfigUnset { key: "payment.bank.label".into() })
         }
     };
     let Ok(n) = apply(&m, &there, today) else { return Ok(()) };
@@ -2140,22 +2140,30 @@ fn issuing_follows_the_configuration(#[strategy(plan())] plan: Vec<Step>, usd: b
     prop_assert_eq!(&c.home, &if commodity == cfg.company.currency { None } else { latest });
 }
 
-/// §5.2: a key set reads back as set.
+/// §5.2: a key set reads back as set, an account by the name it has now.
 #[proptest]
 fn a_key_set_reads_back(#[strategy(plan())] plan: Vec<Step>, key: Key) {
     let (m, today) = end(&plan);
     let Some(Op::ConfigSet { key, value, .. }) = op(&Draw::Config(key), &m, today) else { return Ok(()) };
-    let Ok(n) = apply(&m, &Op::ConfigSet { key: key.clone(), value: value.clone(), after_today: true }, today) else { return Ok(()) };
+    let Ok(n) = apply(&m, &Op::ConfigSet { key: key.clone(), value: value.clone(), after_today: key == "company.closed_through" }, today) else { return Ok(()) };
     let mut at = toml::Value::try_from(&n.config).unwrap();
     for part in key.split('.') {
         at = at.get(part).cloned().ok_or_else(|| TestCaseError::fail(format!("{key} is not there")))?;
     }
     match &at {
-        toml::Value::String(s) => prop_assert_eq!(s, &value),
+        toml::Value::String(s) => prop_assert!(*s == value || *s == n.now(&value), "{} set, and {} read", value, s),
         toml::Value::Integer(i) => prop_assert_eq!(i.to_string(), value),
         // A table, read as the table it was given as; text that begins with
         // `{` is text, read back above.
-        _ => prop_assert_eq!(&at, &toml::from_str::<toml::Table>(&format!("v = {value}")).unwrap()["v"]),
+        _ => {
+            let mut given = toml::from_str::<toml::Table>(&format!("v = {value}")).unwrap()["v"].clone();
+            for (_, v) in given.as_table_mut().unwrap() {
+                if let toml::Value::String(s) = v {
+                    *s = n.now(s);
+                }
+            }
+            prop_assert_eq!(&at, &given);
+        }
     }
 }
 
@@ -2164,7 +2172,7 @@ fn a_key_set_reads_back(#[strategy(plan())] plan: Vec<Step>, key: Key) {
 fn unknown_keys_are_refused(#[strategy(plan())] plan: Vec<Step>, #[strategy("(company|vat|invoice|report)?\\.?zz[a-z]{1,6}")] key: String, #[strategy(text())] value: String) {
     let (m, today) = end(&plan);
     let key = key.trim_start_matches('.').to_string();
-    let r = apply(&m, &Op::ConfigSet { key, value, after_today: true }, today);
+    let r = apply(&m, &Op::ConfigSet { key, value, after_today: false }, today);
     prop_assert!(r.is_err(), "{:?}", r.map(|n| n.config));
 }
 
@@ -2496,7 +2504,7 @@ fn any_text_the_rules_allow_survives(
     let post = Op::Post { date: today, description: description.clone(), postings: vec![Posting::new(&account, Decimal::ONE, "EUR"), Posting::new("Assets:Bank", -Decimal::ONE, "EUR")], link: Default::default(), document: None };
     let mut m = apply(&m, &post, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
     if check::lines_ok(&lines) {
-        m = apply(&m, &Op::ConfigSet { key: "company.address".into(), value: lines.clone(), after_today: true }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
+        m = apply(&m, &Op::ConfigSet { key: "company.address".into(), value: lines.clone(), after_today: false }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
         let invoice = Op::Invoice {
             date: today,
             customer: lines.clone(),

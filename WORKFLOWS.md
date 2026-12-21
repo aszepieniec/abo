@@ -41,8 +41,7 @@ are now, and tried on the build of f7eb1d7.
 
 **The lists of rounds 23 to 31 gone through:** each rough point still there on
 the build of 3eb4a2a is mended, among them:
-- a signal to abo stops the typst or the fetch it runs, and leaves no part of
-  a file;
+- a signal to abo stops the typst it runs, and leaves no part of a file;
 - what a clone brings in from its home is said by its changes, after a refusal
   and by `abo restore`;
 - a bill credited whole is listed as credited, and the credit answered so;
@@ -336,8 +335,7 @@ and only plain files, no link or submodule.
   kept elsewhere** clones the file there, with the name and email for its
   commits (the gateway names them itself). Opened, it is the Log, which says the
   history came with them. Refused, the directory is left empty.
-- **On Backups, Bring the books up to date**, admin only, and only where the
-  books are their own home (a clone takes changes from its home alone): a
+- **On Backups, Bring the books up to date**, admin only: a
   newer copy brought in, only forward: when the file holds every change these do and
   more since. The page then names each change brought in. A file of the
   same books says nothing to bring in; an older one, nothing brought in.
@@ -660,10 +658,10 @@ the books as they were, or with the change made; the files on disk may then
 be behind, and the next command that changes the books writes them. Nothing is
 to be done by hand. What it does not cover is in MODEL.md §5.
 
-In a clone, where the line to the home drops as the change is sent, abo says
-whether the change is made, or that it is not known. Then do not give the
-command again: once the home is reached, `abo check`, or any page, says
-whether it is made; `abo check` fails while the clone is behind its home.
+Where the books are a copy of others, abo changes the copy it is run in, and
+git brings the two together (MODEL.md §8). abo-web does so for the copy it
+serves: where a change is made and cannot be pushed, it says so, keeps it,
+pushes it again as each page is opened, and takes no other until it is there.
 **Done when** the books are as the last commit has them, or the change is
 committed whole, and `abo check` says no problem.
 
@@ -750,18 +748,20 @@ Decided with the user on 2026-12-07; what is tested narrowed by the user on
 2026-12-16, from round 23 on.
 
 **A round** is five testers, each playing a careless user of abo's commands
-and of abo-web (typos, wrong flags, wrong order, a command interrupted), on
+and of abo-web (typos, wrong flags, flags against the settings, wrong order), on
 one commit, each with the same budget of turns. Counts are compared only
 between rounds of the same budget and the same scope: rounds 1 to 22 tested
 hand edits and git carelessness too.
 
-**In scope:** books with one canonical home: a bare home and its clones,
-several people changing the books through them at once, and books that are
-their own home, with no clone. Of git, only what setting these up takes.
+**In scope:** books changed by one abo at a time, in a terminal; and books
+served by abo-web to several people at once, alone or as a clone of a bare
+home that others push to. Of git, only what setting these up takes.
 
 **Out of scope:** files in the books edited by hand, the hand journal, and
 git commands that rewrite, merge, branch or commit in the books; a disk that
-is full or read-only, and a git that is killed (the user, 2026-12-18). One tester
+is full or read-only, and a git that is killed (the user, 2026-12-18); a
+command interrupted, a signal, and two people running abo on copies of their
+own at once, whose copies git brings together (the user, 2026-12-21). One tester
 checks one thing of these: an edit by hand of a file abo writes is said by
 `abo check`, changes no report, and is undone by `abo restore`. Anything
 else found there is recorded as rough.
@@ -990,10 +990,45 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Round 32's findings, by cause: decided and mended 2026-12-21
+
+The user's decision: abo makes a change once, on the books in the directory it
+is run in, or refuses it. It does not make one again on other books, does not
+keep one to be made later, and does nothing of git's; keeping changes made at
+once apart is abo-web's, which compares the commit a form was shown on with
+the books' commit as it comes. A change whose push fails is kept, and said.
+
+- **1 to 7, 18 to 20: taken away with their mechanism.** abo no longer fetches,
+  pushes, waits, makes a change again, or judges how a copy is set up; `abo
+  give-up`, `abo receive` and the hook are gone, and so are two decisions made
+  before, that `abo check` and `abo undo` fetch. abo-web pulls before each page
+  and form, and pushes after each change (MODEL.md §8).
+- **8 to 10, a refusal's reasons.** A rule on statements needs the one on
+  accounts, and the one on payables the one on the configuration; an entry
+  dated back is told which later entry it takes from; a move onto an account
+  with others under it names the one that is there.
+- **11, 12, a move.** Its day is judged as any day, by N1 and N2, whatever it
+  moves; an old name is known with its commodity too.
+- **13, 14, 17, a setting against a flag.** With VAT off, no rate is the
+  default, and a rate, a reason for none, or a sales rate set is refused as
+  against `vat.method`; a payment option's account is one that money moves
+  through; a rate left blank is not "as given". Each flag was then tried
+  against each setting that leaves it without meaning: `--vat-reason` with a
+  rate, `--after-today` of a key that is no closing date, a VAT rate in an
+  agreement's template with VAT off, a key of another VAT method, and a number
+  not in quotes were taken or said wrongly, and are not.
+- **15, 16, abo-web's own knowledge.** A form shown again keeps its kind and
+  its id; whether anything is open to pay is asked of abo.
+
+Of the rough: `Expenses:Bad debts` is `Expenses:BadDebts`, and a comment refused
+is there to be mended. **Open:** "File it, to book later" still drops what else
+was typed on the form.
+
 ## Swarm round 32, on abo's commands and abo-web (a38e9dd): found 2026-12-21
 
 abo-web at 93b2f46. 15 wrong or stuck, and 5 doubtful; each made again from
-fresh books by the tester's script. None is mended, and nothing is decided.
+fresh books by the tester's script. What became of each is in the section above
+this one.
 "New" marks what the mends since round 31 brought, told by the builds of
 bfb24f6 and f7eb1d7 and by the code. No amount booked by one command was wrong.
 

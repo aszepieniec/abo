@@ -11,7 +11,6 @@ pub mod input;
 pub mod invoice;
 pub mod links;
 pub mod hand;
-pub mod home;
 pub mod log;
 pub mod making;
 pub mod mend;

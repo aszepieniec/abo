@@ -265,7 +265,7 @@ pub fn entries(b: &Books, words: &[String]) -> anyhow::Result<Vec<EntryRow>> {
             let e = b.entry(id)?;
             let ps = b.postings(id);
             // Each account by its name now, and by those it had before.
-            let before = former.iter().filter(|(_, now)| ps.iter().any(|p| b.base_of(&p.account) == b.base_of(now))).map(|(a, _)| *a);
+            let before = former.iter().filter(|(_, now)| ps.iter().any(|p| p.account == **now || b.base_of(&p.account) == **now)).map(|(a, _)| a.as_str());
             let texts = std::iter::once(e.description.as_str()).chain(ps.iter().map(|p| p.account.as_str())).chain(before);
             if !words.iter().all(|w| texts.clone().any(|t| w.is_match(t))) {
                 return None;
@@ -297,8 +297,7 @@ pub fn vat_given(b: &Books, c: &model::Content) -> bool {
         model::InvoiceVat::Charged { rate } => *rate,
         _ => Decimal::ZERO,
     };
-    let default = if b.untaxed(&c.customer_tax_id).is_some() { Decimal::ZERO } else { b.config.invoice.vat_rate };
-    rate != default
+    rate != b.vat_rate_for(&c.customer_tax_id)
 }
 
 pub fn vat_taken(b: &Books, c: &model::Content, given: bool) -> (String, String, bool) {

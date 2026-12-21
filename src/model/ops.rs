@@ -103,8 +103,7 @@ impl Op {
                     }
                 }
                 let c = &m.config.invoice;
-                // None where the sale is known to be taxed elsewhere.
-                rate.get_or_insert_with(|| if m.untaxed(&more.customer_tax_id).is_some() { Decimal::ZERO } else { c.vat_rate });
+                rate.get_or_insert_with(|| m.vat_rate_for(&more.customer_tax_id));
                 more.due_days.get_or_insert(c.terms_days);
                 more.income.get_or_insert_with(|| c.income.clone());
             }
@@ -384,7 +383,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let c = &m.config;
             let vat = match (&c.vat, rate.unwrap_or_default()) {
                 (Vat::None, r) if r.is_zero() => InvoiceVat::NotRegistered,
-                (Vat::None, _) => return Err(No::from("the company is not VAT registered, so an invoice charges none")),
+                (Vat::None, _) => return Err(No::from("a VAT rate is given, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave the rate out")),
                 (_, r) if r.is_zero() => InvoiceVat::Exempt { reason },
                 (_, rate) => InvoiceVat::Charged { rate },
             };
@@ -530,7 +529,15 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             let key = key.ok_or(format!("there is no statement of {base} in {commodity}"))?;
             n.statements.remove(&key);
         }
-        Op::ConfigSet { key, value, .. } => n.config = config_edit(&m.config, &key, Some(&value))?,
+        Op::ConfigSet { key, value, after_today } => {
+            if after_today && key != "company.closed_through" {
+                return Err(No::from(format!("--after-today says that a closing date after today is meant, and {} is no closing date: leave it out", shown(&key))));
+            }
+            n.config = config_edit(&m.config, &key, Some(&value))?;
+            if key == "invoice.vat_rate" && matches!(m.config.vat, Vat::None) && !n.config.invoice.vat_rate.is_zero() {
+                return Err(No::from(format!("invoice.vat_rate is {} and vat.method none: a company not VAT registered charges none. Set the VAT method first", n.config.invoice.vat_rate.normalize())));
+            }
+        }
         Op::Company { name, address, country, tax_id } => {
             let c = &mut n.config.company;
             let was = c.name.clone();
@@ -717,9 +724,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if m.agreements.contains_key(&id) {
                 return Err(No::from(format!("there is an agreement {} already", shown(&id))));
             }
-            n.agreements.insert(id, Agreement { parties, status: AgreementStatus::Active, versions: vec![drafted(version)] });
+            n.agreements.insert(id, Agreement { parties, status: AgreementStatus::Active, versions: vec![drafted(version, &m.config.vat)?] });
         }
-        Op::Amend { id, version } => n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.versions.push(drafted(version)),
+        Op::Amend { id, version } => n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.versions.push(drafted(version, &m.config.vat)?),
         Op::AgreementEnd { id, status } => {
             if status == AgreementStatus::Active {
                 return Err(No::from("an agreement is ended by terminating it or by its being subsumed by another"));
@@ -838,13 +845,17 @@ fn lines(s: &str) -> String {
 
 /// A version as kept: its template without the fields left blank, and none
 /// if none is left.
-fn drafted(mut v: Version) -> Version {
+fn drafted(mut v: Version, vat: &Vat) -> Result<Version, No> {
     if let Some(t) = &mut v.template {
         t.retain(|_, x| !x.trim().is_empty());
     }
     // A template of nothing is none.
     v.template = v.template.filter(|t| !t.is_empty());
-    v
+    let charges = |t: &BTreeMap<String, String>| t.contains_key("vat_reason") || t.get("vat_rate").is_some_and(|r| r.trim().parse::<Decimal>().is_ok_and(|r| !r.is_zero()));
+    if matches!(vat, Vat::None) && v.template.as_ref().is_some_and(charges) {
+        return Err(No::from("the template gives a VAT rate, or a reason for charging none, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave it out"));
+    }
+    Ok(v)
 }
 
 /// Undo (MODEL.md §5.3): from the books `after` the last operation, and the
@@ -1183,7 +1194,7 @@ fn config_problem(root: &toml::Value, key: &str, value: Option<&str>) -> Option<
     if key == "vat" && !root.get("vat").is_some_and(toml::Value::is_table) {
         return Some(METHODS.into());
     }
-    if let Some(known) = keys(root, &["vat"]).filter(|_| key == "vat.method") {
+    if let Some(known) = keys(root, &["vat"]).filter(|_| ["vat.method", "vat.rate", "vat.account", "vat.input", "vat.output"].contains(&key.as_str())) {
         let vat = root.get("vat").and_then(toml::Value::as_table)?;
         if known.iter().any(|(n, _, needed)| *needed && !vat.contains_key(*n)) || vat.keys().any(|k| !known.iter().any(|(n, ..)| n == k)) {
             return Some(METHODS.into());
@@ -1235,6 +1246,7 @@ fn config_problem(root: &toml::Value, key: &str, value: Option<&str>) -> Option<
                         true => format!("{at} takes a date written yyyy-mm-dd, such as 2026-06-30, and was given none"),
                         false => format!("{at} takes a date written yyyy-mm-dd, such as 2026-06-30; {given} is not one"),
                     },
+                    Holds::Number if text.is_none() => format!("{at} takes a number in quotes, such as \"8.1\": {name} = \"{given}\""),
                     Holds::Number => format!("{at} takes a number, such as 8.1; {given} is not one"),
                     Holds::WholeNumber => format!("{at} takes a whole number; {given} is not one"),
                     Holds::Flag => format!("{at} takes true or false; {given} is not one"),
@@ -1347,10 +1359,12 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let closed_through = m.config.company.closed_through;
     let closed = |d: Date| m.closed(d);
     let added = n.entries.get(m.entries.len());
-    let (mut dated, touched) = days(m, n);
-    // A move books no entry, and is dated all the same.
+    let (mut dated, mut touched) = days(m, n);
+    // A move books no entry, and is dated all the same: the reports of a
+    // period name the account as that period's end has it.
     if let Op::AccountMove { date, .. } = op {
         dated.insert(*date);
+        touched.insert(*date);
     }
     for d in dated {
         if d > today {

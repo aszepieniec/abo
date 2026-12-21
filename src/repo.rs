@@ -69,8 +69,6 @@ tokio::task_local! {
 pub struct Given {
     /// Its id, drawn as the form's page was made.
     pub id: String,
-    /// The books' commit its page showed: it is made on those alone.
-    pub on: Option<String>,
     /// What became of it.
     pub came: std::sync::Mutex<Came>,
 }
@@ -80,14 +78,8 @@ pub enum Came {
     /// Refused as the form was read, before it was a change; or no change.
     #[default]
     Unread,
-    /// Judged by `Store::make`, which said what became of it.
-    Judged,
     /// Made, whatever fails after it, which is said here.
     Made(String),
-    /// Not known to be in the books: it waits, as said here (MODEL.md §5.6).
-    Waits(String),
-    /// Refused, as the books changed after its page was shown: why.
-    Differs(String),
     /// Made before, by the same form: as the log's last change, or not.
     Before { last: bool },
 }
@@ -388,10 +380,9 @@ fn a_slug_is_sixty_characters_at_most() {
 pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
     let dir = dir.canonicalize().with_context(|| format!("{}", dir.display()))?;
     let mut root: Option<PathBuf> = None;
-    // By the disk's files, or HEAD's, or abo's last commit's, where HEAD
-    // holds neither: one missing is a difference `abo
+    // By the disk's files, or HEAD's: one missing is a difference `abo
     // restore` mends (MODEL.md §8).
-    let books = |a: &Path| ["abo.toml", crate::log::PATH].iter().any(|f| a.join(f).is_file()) || (a.join(".git").exists() && ["HEAD", crate::store::LAST].iter().any(|r| ["abo.toml", crate::log::PATH].iter().any(|f| git_in(a, &["cat-file", "-e", &format!("{r}:{f}")]).is_ok())));
+    let books = |a: &Path| ["abo.toml", crate::log::PATH].iter().any(|f| a.join(f).is_file()) || (a.join(".git").exists() && ["abo.toml", crate::log::PATH].iter().any(|f| git_in(a, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok()));
     for a in dir.ancestors().filter(|a| books(a)) {
         if root.as_ref().is_none_or(|r| r.starts_with(a.join(crate::corporate::ROOT))) {
             root = Some(a.to_path_buf());
@@ -498,7 +489,7 @@ pub fn git_identity() -> (String, String) {
 /// While held, Ctrl-C and the signals a terminal or a shutdown sends do not
 /// stop abo, nor reach the git that moves the books (`git_input`): a change is
 /// not stopped between its commit and abo's answer, but by SIGKILL (MODEL.md
-/// §5). Each is counted (`signals`), so that a wait for the home ends on one
+/// §5). Each is counted (`signals`), so that a typst that runs is stopped by one
 /// (`waited`); and the last held, once none is, is raised again, to the
 /// action put back: a server stops once its change is answered.
 pub(crate) struct Unstopped(#[cfg(unix)] Vec<(nix::sys::signal::Signal, nix::sys::signal::SigAction)>);
@@ -545,14 +536,6 @@ pub(crate) fn waited(cmd: &mut Command, since: usize) -> std::io::Result<Option<
     };
     let whole = |t: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| t.join().unwrap_or_else(|_| Ok(vec![]));
     Ok(Some(std::process::Output { status, stdout: whole(out)?, stderr: whole(err)? }))
-}
-
-/// `cmd` run to its end, its output kept. A signal that comes meanwhile
-/// stops it too, and then does to abo what it would have done: no program
-/// runs on that abo began.
-pub(crate) fn ended_with(cmd: &mut Command) -> std::io::Result<Option<std::process::Output>> {
-    let _held = Unstopped::new();
-    waited(cmd, signals())
 }
 
 impl Unstopped {
@@ -613,8 +596,8 @@ mod tests {
                 &["rev-parse", "HEAD"][..],
                 &["rev-parse", "--verify", "-q", "HEAD"],
                 &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
-                &["rev-parse", "--verify", "-q", "refs/abo/last"],
-                &["rev-parse", "--verify", "-q", "refs/abo/last^{commit}"],
+                &["rev-parse", "--verify", "-q", "refs/abo/shown"],
+                &["rev-parse", "--verify", "-q", "refs/abo/shown^{commit}"],
                 &["symbolic-ref", "-q", "HEAD"],
                 &["symbolic-ref", "-q", "--short", "HEAD"],
             ] {
@@ -629,7 +612,7 @@ mod tests {
         git(&["init", "-q", "-b", "some/branch"]).unwrap();
         alike(2);
         git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "One"]).unwrap();
-        git(&["update-ref", "refs/abo/last", "HEAD"]).unwrap();
+        git(&["update-ref", "refs/abo/shown", "HEAD"]).unwrap();
         alike(7);
         git(&["checkout", "-q", "--detach"]).unwrap();
         alike(5);
@@ -638,8 +621,8 @@ mod tests {
         alike(2);
         // A ref whose commit a power cut lost: there, and no commit.
         std::fs::create_dir_all(dir.join(".git/refs/abo")).unwrap();
-        std::fs::write(dir.join(".git/refs/abo/last"), format!("{}\n", "1".repeat(40))).unwrap();
-        assert!(super::read_ref(&dir, &["rev-parse", "--verify", "-q", "refs/abo/last^{commit}"]).is_none());
+        std::fs::write(dir.join(".git/refs/abo/shown"), format!("{}\n", "1".repeat(40))).unwrap();
+        assert!(super::read_ref(&dir, &["rev-parse", "--verify", "-q", "refs/abo/shown^{commit}"]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

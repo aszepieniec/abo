@@ -13,14 +13,6 @@ use std::path::PathBuf;
 /// `words`: what `cli` was read from, the flags of every command left off.
 pub(crate) fn run(cli: Cli, words: Vec<String>) -> Result<()> {
     NI.store(cli.ni, std::sync::atomic::Ordering::Relaxed);
-    // Run by git in the books' home, as a push comes: its git directory,
-    // never the books' lock, which a change sending this push holds.
-    if let Cmd::Receive { install } = cli.cmd {
-        if install {
-            return crate::home::install(&cli.dir.clone().unwrap_or_else(|| ".".into()));
-        }
-        return crate::home::receive();
-    }
     let missing = preflight()?;
     // A missing optional program is said on stderr before the command does
     // anything, by the commands that need it (abo-web's server says it in its
@@ -54,23 +46,7 @@ pub(crate) fn run(cli: Cli, words: Vec<String>) -> Result<()> {
         Cmd::Init { .. } => None,
         _ => repo::books_root(&here).ok().flatten().map(|root| repo::lock(&root, true)).transpose()?,
     };
-    let reads = matches!(cli.cmd, Cmd::Init { .. } | Cmd::Check | Cmd::Log { .. } | Cmd::Balance { .. } | Cmd::Pl { .. } | Cmd::Bs { .. } | Cmd::Invoices { .. } | Cmd::Bills { .. } | Cmd::Entries { .. } | Cmd::Comments { .. } | Cmd::Register { .. });
-    let mut clone = None;
-    if !reads {
-        if let Some(root) = repo::books_root(&here).ok().flatten() {
-            if !crate::home::is_own(&root) {
-                clone = Some((crate::files::at(&root), root));
-            }
-        }
-    }
-
-    let r = act(cli, here, words);
-    if let (Some((head, root)), Err(e)) = (clone, &r) {
-        if !e.is::<crate::home::NotTaken>() {
-            crate::making::behind(&root, &head);
-        }
-    }
-    r
+    act(cli, here, words)
 }
 
 /// The command itself, the books held.
@@ -349,16 +325,6 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let said = s.answered(s.whats().len()).unwrap_or_default();
             emit(cli.json, &serde_json::json!({ "commit": commit, "what": said.trim_end_matches('.') }), || format!("{said} Committed {commit}."))
         }
-        Cmd::Receive { .. } => crate::home::receive(),
-        Cmd::GiveUp => {
-            let root = repo::books_root(&here)?.context("not in a company's books")?;
-            let what = crate::home::given_up(&root)?;
-            emit(cli.json, &serde_json::json!({ "given_up": what.as_ref().map(|w| &w.0), "made": what.as_ref().map(|w| w.1) }), || match &what {
-                None => "No change waits.".to_string(),
-                Some((w, true)) => format!("{w} is made: the books' home holds it."),
-                Some((w, false)) => format!("{w} was not in the books when they were last read. abo no longer tries to make it. If it turns up in them later, it is made: `abo log` shows it."),
-            })
-        }
         Cmd::Restore => {
             let said = Store::open(&here)?.restore()?;
             emit(cli.json, &serde_json::json!({ "restored": said }), || match said.is_empty() {
@@ -541,13 +507,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             })
         }
         Cmd::Check => {
-            // The home fetched, and nothing here changed: books not as it
-            // holds them fail, that the first problem.
-            let why = repo::books_root(&here)?.and_then(|root| crate::home::compared(&root));
-            let s = Store::open(&here)?.found(why);
-            if let Some(said) = s.taken() {
-                eprintln!("Note: {}.", said.said);
-            }
+            let s = Store::open(&here)?;
             // The hand journal's entries, each with its command: no problem.
             let hand: Vec<String> = match s.hand() {
                 Ok(es) => es.into_iter().map(|e| e.said).collect(),
@@ -854,7 +814,7 @@ const RATE_FLAG: &str = "; --vat-rate gives another";
 /// VAT 10%", ", no VAT"; and why. Nothing of a credit note.
 fn vat_of(b: &model::Books, id: usize, op: &Op, flag: &str) -> String {
     let (Op::Invoice { rate, .. }, Some(model::Kind::Debt(model::Debt::Issued { content, .. }))) = (op, b.entry(id).map(|e| &e.kind)) else { return String::new() };
-    let (rate, why, configured) = views::vat_taken(b, content, rate.is_some());
+    let (rate, why, configured) = views::vat_taken(b, content, rate.is_some() && views::vat_given(b, content));
     // A rate abo chose may be another: `flag` says how.
     let tail = if configured { flag } else { "" };
     format!(", {rate} ({why}{tail})")
@@ -917,14 +877,6 @@ fn currency_meant(m: &model::Books) -> Option<Op> {
 
 /// How the problems `abo check` lists are mended, from what each is of.
 fn mending(s: &Store) -> String {
-    // The books' setup, or how they stand to their home: abo changes
-    // nothing until it is mended, as the first problem says.
-    if s.apart().is_some() {
-        return "To mend them, first:\n  the first, as it says: abo makes no change until then".into();
-    }
-    if s.behind && s.problems.len() == 1 {
-        return "To mend them: as it says".into();
-    }
     // Each tried, in memory, on the books the ones before it leave: shown
     // where its problem is gone after it, and none is brought.
     let (mut m, mut how) = (s.books.clone(), vec![]);
@@ -980,7 +932,7 @@ pub(crate) fn tried(s: &Store, commands: &[Vec<String>]) -> Option<Vec<model::Vi
         let run = |words: &Vec<String>| -> Option<Result<()>> {
             let cli = super::parsed(words).ok()?;
             // Those make no change of these books' log.
-            if matches!(cli.cmd, Cmd::Init { .. } | Cmd::Receive { .. }) {
+            if matches!(cli.cmd, Cmd::Init { .. }) {
                 return None;
             }
             Some(act(cli, s.root.clone(), words.clone()))

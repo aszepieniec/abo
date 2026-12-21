@@ -1,10 +1,8 @@
-//! The making of a change (MODEL.md §5.6). Given on the books `Store` was
-//! read with, it is made on those their home holds last, or refused for what
-//! it would replace there; where the home's log is not seen to hold it, it waits,
-//! and the next change or page takes it up here first (`current`).
+//! The making of a change (MODEL.md §5.6): worked out on the books' commit,
+//! and committed on it. One abo at a time changes the books, and what other
+//! copies of them hold is git's, and whoever runs it.
 
-use crate::home::{self, NotTaken, Told};
-use crate::log::{self, Line};
+use crate::log;
 use crate::model::{self, Books, Op};
 use crate::repo::{self, Came, Stamp};
 use crate::cli::ops::Asked;
@@ -49,11 +47,6 @@ pub(crate) struct Change {
     /// The files it brings: a document, found by its hash; under
     /// `corporate/`, each by its name.
     pub files: Vec<(String, Vec<u8>)>,
-    /// None where it is made now, by whoever runs this.
-    pub who: Option<Who>,
-    /// For a form, the books' commit its page showed: it is made only on
-    /// those (MODEL.md §5.6).
-    pub on: Option<String>,
 }
 
 /// What a change comes to on some books, worked out and not yet made.
@@ -69,87 +62,10 @@ pub(crate) struct Plan {
     pub exec: Vec<String>,
 }
 
-/// A form refused, as the books changed after its page was shown (MODEL.md
-/// §5.6): it is shown again, as it was filled in, on the books as they are.
-#[derive(Debug)]
-pub struct Differs;
-
-impl std::fmt::Display for Differs {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "the books changed after this form's page was shown, so it is not made; it is shown again as it was filled in, on the books as they are now. Send it again if it is still what is meant")
-    }
-}
-
-impl std::error::Error for Differs {}
-
-/// Whether `e` is the change's own refusal, final, and not a failure of this
-/// computer's, which another try may get past.
-fn ended(e: &anyhow::Error) -> bool {
-    e.is::<store::Refused>() || e.is::<Differs>() || e.is::<crate::input::NotFound>()
-}
-
 impl Change {
     /// A change given now, by whoever runs this.
     pub fn new(work: Work, files: Vec<(String, Vec<u8>)>) -> Result<Change> {
-        Ok(Change { id: store::change_id()?, work, files, who: None, on: None })
-    }
-
-    /// The change whose commit `c` is, read back with the books it was given
-    /// on; or why it is none abo makes on other books, which ends it (MODEL.md
-    /// §5.6). An error is this computer's, and another try may get past it.
-    fn read(root: &Path, c: &str, now: &Store) -> Result<std::result::Result<(Change, Store), &'static str>> {
-        let log = |rev: &str| store::log_at(root, rev).unwrap_or_default();
-        let (was, text) = (log(&format!("{c}^")), log(c));
-        if text == was {
-            return Ok(Err("it wrote abo's files again and changed nothing the books say; `abo check` says whether any is amiss still"));
-        }
-        if !now.log_text().starts_with(&was) {
-            return Ok(Err("the log it was given on is not the home's"));
-        }
-        let Some(raw) = text.strip_prefix(&was).and_then(|l| l.strip_suffix('\n')).filter(|l| !l.contains('\n')) else { return Ok(Err("it is no one change of the log's")) };
-        const UNREAD: &str = "its line of the log does not read";
-        let Some(Line { id, file, user, command, .. }) = Line::read(raw) else { return Ok(Err(UNREAD)) };
-        let (Some(line), Some(argv)) = (Line::read(raw).and_then(|l| l.writer()), crate::command::unshell(&command)) else { return Ok(Err(UNREAD)) };
-        let parent = now.as_of(&format!("{c}^"))?;
-        let who = Who { stamp: Stamp { name: line.name, email: line.email, time: line.time, tz: line.tz }, user: Some(user).filter(|u| !u.is_empty()) };
-        // Each file its commit brings, as its tree holds it.
-        let brought = repo::git_in(root, &["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--diff-filter=AM", "-r", "-z", c])?;
-        let mut files = vec![];
-        for p in brought.split('\0').filter(|p| ["bills/", "contracts/", "invoices/", "corporate/"].iter().any(|d| p.starts_with(d)) && !p.ends_with("/index")) {
-            files.push((p.to_string(), repo::git_bytes(root, &format!("{c}:{p}"))?));
-        }
-        let work = match argv.first().map(String::as_str) {
-            Some("undo") => Work::Undo(argv.get(1).cloned().unwrap_or_default()),
-            Some("corporate") => {
-                // By its name, as `corporate add` is given each.
-                for (p, _) in &mut files {
-                    *p = p.rsplit('/').next().unwrap_or_default().to_string();
-                }
-                files.retain(|(n, _)| argv.get(1).is_some_and(|w| w == "add") && argv.iter().any(|a| a.rsplit('/').next() == Some(n)));
-                Work::Corporate(argv)
-            }
-            _ => {
-                let file = Some(file).filter(|f| !f.is_empty());
-                let Ok(mut ops) = crate::command::ops(&argv, &parent.books, file.as_deref()) else { return Ok(Err(UNREAD)) };
-                match ops.len() {
-                    1 => Work::Op(ops.remove(0)),
-                    _ => Work::Command(argv, file),
-                }
-            }
-        };
-        // A form's, which is made on the books its page showed alone.
-        let on = repo::git_in(root, &["log", "-1", &format!("--format=%(trailers:key={},valueonly)", store::FORM_ON), c]).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        Ok(Ok((Change { id, work, files, who: Some(who), on }, parent)))
-    }
-
-    /// Written out for books other than those it was given on: each value
-    /// it took from them without naming it, named.
-    fn resolved(&mut self, on: &Store, p: &Plan) {
-        if let Work::Op(op) = &mut self.work {
-            if let Some(named) = crate::command::ops(&p.argv, &on.books, p.file.as_deref()).ok().and_then(|o| o.into_iter().next()) {
-                *op = named;
-            }
-        }
+        Ok(Change { id: store::change_id()?, work, files })
     }
 }
 
@@ -241,8 +157,6 @@ impl Store {
     /// if one: the one way a change of the state is made, so that none has
     /// another reader (MODEL.md §5.6).
     pub fn make(&mut self, words: Vec<String>, file: Option<Vec<u8>>) -> Result<Made> {
-        // ponytail: `make_change` fetches again; one fetch, if clones' commands are ever slow.
-        self.fresh()?;
         let Asked { ops, words: whole } = self.asked(&words, file.as_deref())?;
         let work = match (whole, &ops[..]) {
             (Some(argv), _) => Work::Command(argv, file.as_deref().map(store::sha256)),
@@ -252,15 +166,6 @@ impl Store {
         let files = file.into_iter().map(|b| (String::new(), b)).collect();
         let commit = self.make_change(Change::new(work, files)?)?;
         Ok(Made { commit, ops })
-    }
-
-    /// A command is read on the home's last commit, fetched first; a form
-    /// on the books its page showed (MODEL.md §5.6).
-    pub(crate) fn fresh(&mut self) -> Result<()> {
-        if repo::GIVEN.try_with(|_| ()).is_err() && !store::trying() {
-            self.home()?;
-        }
-        Ok(())
     }
 
     /// What `words` ask for on these books, today; or refused, with the ways
@@ -273,7 +178,7 @@ impl Store {
     }
 
     /// Make `c`, given on these books: the commit that makes it, or none
-    /// where it changes nothing. These books are then the home's, with it.
+    /// where it changes nothing. These books are then those with it.
     pub(crate) fn make_change(&mut self, mut c: Change) -> Result<Option<String>> {
         if let Work::Op(op) = &mut c.work {
             *op = model::change::lean(op.clone(), &self.books, today()?);
@@ -281,24 +186,9 @@ impl Store {
         if store::trying() {
             return Ok(self.plan(&c, false, &mut vec![])?.and_then(|p| self.tried(p)));
         }
-        // By a setup abo does not work in; what the home holds, it is asked.
-        crate::files::changed_here(&self.root)?;
-        // Said once, as how they stand to their home, and asked anew now.
-        if let Some(why) = self.apart.take() {
-            self.problems.retain(|p| *p != why);
-        }
-        before_this(&self.root, &c.id)?;
         let given = repo::given(&c.id);
         let came = |x: Came| given.iter().for_each(|g| *g.came.lock().unwrap_or_else(|e| e.into_inner()) = x.clone());
-        came(Came::Judged);
-        c.on = given.as_ref().and_then(|g| g.on.clone());
-        let r = self.run(&mut c, false);
-        if let Some(d) = r.as_ref().err().and_then(|e| e.downcast_ref::<Differs>()) {
-            came(Came::Differs(d.to_string()));
-        }
-        if let Some(home::NotTaken::Waits(p)) = r.as_ref().err().and_then(|e| e.downcast_ref()) {
-            came(Came::Waits(p.to_string()));
-        }
+        let r = self.run(&c);
         let r = r.map_err(|e| match e.downcast::<store::Refused>() {
             Ok(r) => self.with_ways(r, &c.work).into(),
             Err(e) => e,
@@ -339,66 +229,22 @@ impl Store {
         r
     }
 
-    /// The steps of §5.6, till `c` is made, refused, or waits. `waiting`: it
-    /// may have been sent before, and is not given up for what is wrong on
-    /// this computer.
-    fn run(&mut self, c: &mut Change, waiting: bool) -> Result<Option<String>> {
-        let give_up = |root: &Path, e: anyhow::Error| {
-            if !e.is::<NotTaken>() && (!waiting || ended(&e)) {
-                home::drop_sent(root);
-            }
-            e
-        };
-        // ponytail: a home that moves at each of fifty tries is said so; a
-        // lock on it, if books are ever that busy.
-        for tries in 0..50 {
-            // The home is as it was seen just now, the first time.
-            if tries > 0 {
-                if let Some(seen) = home::look(&self.root)? {
-                    seen.forward(&self.root);
-                }
-            }
-            if self.last()?.is_none() {
-                // Each value it took from the books it was given on, named.
-                if tries == 0 && !waiting {
-                    if let Ok(Some(p)) = self.plan(c, false, &mut vec![]) {
-                        c.resolved(self, &p);
-                    }
-                }
-                *self = Store::open(&self.root)?;
-                if let Some(why) = &self.apart {
-                    bail!("{why}");
-                }
-            }
-            if let Some(k) = self.line_of(&c.id) {
-                home::drop_sent(&self.root);
-                return self.made_before(c, k).map(Some);
-            }
-            // A form, on the books its page showed alone.
-            if c.on.as_ref().is_some_and(|on| *on != self.at()) {
-                return Err(give_up(&self.root, Differs.into()));
-            }
-            let mut warnings = vec![];
-            let r = self.changeable().and_then(|()| self.plan(c, true, &mut warnings));
-            let Some(p) = r.map_err(|e| give_up(&self.root, e))? else {
-                home::drop_sent(&self.root);
-                return Ok(None);
-            };
-            let who = match &c.who {
-                Some(w) => w.clone(),
-                None => Who::now(&self.root)?,
-            };
-            match self.write(p, &c.id, &who) {
-                Err(e) if matches!(e.downcast_ref(), Some(NotTaken::Moved)) => continue,
-                Err(e) => return Err(give_up(&self.root, e)),
-                Ok(commit) => {
-                    self.warned = warnings;
-                    return Ok(commit);
-                }
-            }
+    /// `c` made on the books' commit, or refused; or, where the log holds it
+    /// already, as it is there (MODEL.md §5.6).
+    fn run(&mut self, c: &Change) -> Result<Option<String>> {
+        // Read as they were at another commit, a page's shown say.
+        if self.last()?.is_none() {
+            *self = Store::open(&self.root)?;
         }
-        home::drop_sent(&self.root);
-        bail!("the books' home took another's change each of the fifty times this one was made for it; it is not made")
+        if let Some(k) = self.line_of(&c.id) {
+            return self.made_before(c, k).map(Some);
+        }
+        self.changeable()?;
+        let mut warnings = vec![];
+        let Some(p) = self.plan(c, true, &mut warnings)? else { return Ok(None) };
+        let commit = self.write(p, &c.id, &Who::now(&self.root)?)?;
+        self.warned = warnings;
+        Ok(commit)
     }
 
     /// The log holds `c`, at its line `k` (from 0): made, where that line is
@@ -430,87 +276,4 @@ impl Store {
 /// Whether `c` has a PDF made for it, whose hash is not given.
 fn with_file(c: &Change) -> bool {
     matches!(&c.work, Work::Op(Op::Invoice { .. } | Op::Credit { .. }))
-}
-
-/// `current`, before the change `id` is made: what became of one that waited
-/// is noted. That one waiting still, `id`, another, is said not to be made.
-pub(crate) fn before_this(root: &Path, id: &str) -> Result<()> {
-    match current(root) {
-        Ok(told) => Ok(told.into_iter().for_each(|t| store::note(t.said))),
-        Err(e) if home::waits(root).is_some_and(|w| w != id) => Err(e.context("this command is not made, nor kept: run it again once the change given before it, which waits, is made")),
-        Err(e) => Err(e),
-    }
-}
-
-/// The books at `root` as their home holds them: a change that waits taken
-/// through §5.6 first, then HEAD brought forward. What became of it, said.
-/// Refused where the home is not reached, or the change waits still.
-pub fn current(root: &Path) -> Result<Vec<Told>> {
-    let mut told = vec![];
-    let Some(mut seen) = home::look(root)? else { return Ok(told) };
-    let Some(c) = seen.waits.clone() else {
-        seen.forward(root);
-        return Ok(told);
-    };
-    let what = home::what(root, &c);
-    let made = seen.again(root, &c)?;
-    seen.forward(root);
-    if made {
-        told.push(Told { made, said: format!("{what}, given before, is made: the books' home holds it") });
-        return Ok(told);
-    }
-    // The home moved on without it, and takes that commit no more.
-    let mut s = Store::open(root)?;
-    let (mut change, parent) = match Change::read(root, &c, &s)? {
-        Ok(read) => read,
-        Err(why) => {
-            home::drop_sent(root);
-            told.push(Told { made, said: format!("{what}, given before, is not made: the books' home moved on without it, and {why}") });
-            return Ok(told);
-        }
-    };
-    drop(parent);
-    told.push(match s.run(&mut change, true) {
-        // Named by what was made: a number or an id may be another there.
-        Ok(commit) => {
-            let now = commit.map(|c| home::what(root, &c)).filter(|n| *n != what).map(|n| format!(", as {n}")).unwrap_or_default();
-            Told { made: true, said: format!("{what}, given before, is made now{now}, on the books as their home holds them") }
-        }
-        Err(e) if ended(&e) => Told { made: false, said: format!("{what}, given before, is not made: {e:#}") },
-        Err(e) => return Err(e.context(format!("{what}, given before, waits still"))),
-    });
-    Ok(told)
-}
-
-/// After a command was refused in a clone: the books at `root`, whose HEAD
-/// was `head` as it was read, brought forward to their home, as what it
-/// names may be a change of another's; and that said.
-pub(crate) fn behind(root: &Path, head: &str) {
-    // Ignored: the refusal stands, and says why.
-    let told = current(root).unwrap_or_default();
-    told.into_iter().for_each(|t| store::note(t.said));
-    brought(root, head).into_iter().for_each(store::note);
-}
-
-/// What brought the books at `root` on from the commit `head`, said; none
-/// where they are at it still.
-pub(crate) fn brought(root: &Path, head: &str) -> Option<String> {
-    let now = crate::files::at(root);
-    (now != head).then(|| {
-        let n = repo::git_in(root, &["rev-list", "--count", &format!("{head}..{now}")]).unwrap_or_default();
-        let n = n.trim();
-        format!("these books were behind their home by {n} change{}, the last {}, and hold {} now", if n == "1" { "" } else { "s" }, home::what(root, &now), if n == "1" { "it" } else { "them" })
-    })
-}
-
-/// The books brought forward to their home before a page reads them, a
-/// change that waits made first: what there is to say of it, if anything.
-pub fn pull(root: &Path) -> Option<home::Pulled> {
-    match current(root) {
-        Ok(told) => {
-            let made = told.iter().all(|t| t.made);
-            (!told.is_empty()).then(|| home::Pulled::Settled(Told { made, said: told.into_iter().map(|t| t.said).collect::<Vec<_>>().join(". ") }))
-        }
-        Err(e) => Some(home::Pulled::Apart(e.into())),
-    }
 }

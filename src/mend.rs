@@ -10,8 +10,6 @@ use crate::command::quoted;
 pub enum Mend {
     /// abo's files written again from the log.
     Restore,
-    /// abo no longer tries to make the change that waits.
-    GiveUp,
 }
 
 thread_local! {
@@ -37,7 +35,6 @@ impl Mend {
         let of = THERE.with(|t| t.borrow().clone()).map(|d| format!(" --dir={d}")).unwrap_or_default();
         let word = match self {
             Mend::Restore => "restore",
-            Mend::GiveUp => "give-up",
         };
         format!("abo{of} {word}")
     }
@@ -58,20 +55,11 @@ pub struct Problem {
     mends: Vec<Mend>,
     /// The rule broken, where the state breaks one.
     pub of: Option<crate::model::Violation>,
-    /// The books' home cannot be read now: not how the books are set up, nor
-    /// a change the home did not take.
-    pub unread: bool,
 }
 
 impl Problem {
     pub fn new(said: impl Into<String>) -> Problem {
         Problem { said: said.into(), ..Default::default() }
-    }
-
-    /// Of a home that cannot be read now.
-    pub fn unread(mut self) -> Problem {
-        self.unread = true;
-        self
     }
 
     pub fn of(mut self, rule: &crate::model::Violation) -> Problem {
@@ -112,22 +100,6 @@ impl std::fmt::Display for Problem {
 }
 
 impl std::error::Error for Problem {}
-
-/// `e`, met as the home was asked or a change judged, as a problem: itself
-/// where it is one, with its mends.
-impl From<anyhow::Error> for Problem {
-    fn from(e: anyhow::Error) -> Problem {
-        let waits = match e.downcast_ref::<crate::home::NotTaken>() {
-            Some(crate::home::NotTaken::Waits(p)) => Some(p),
-            _ => None,
-        };
-        match e.downcast_ref::<Problem>().or(waits) {
-            // Said with what was put before it, if anything was.
-            Some(p) => Problem { said: format!("{e:#}"), ..p.clone() },
-            None => Problem::new(format!("{e:#}")),
-        }
-    }
-}
 
 /// `problems`, each on a line of its own, `between` two.
 pub fn listed(problems: &[Problem], between: &str) -> String {

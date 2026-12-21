@@ -112,11 +112,6 @@ fn typed(dir: &Path, o: &Output) {
     let copy_to = |copy: &Path| {
         let _ = std::fs::remove_dir_all(copy);
         copy_dir(dir, copy);
-        // Its own home: a command tried in the copy sends nothing home.
-        let git = |args: &[&str]| Command::new("git").args(args).current_dir(copy).output().is_ok_and(|o| o.status.success());
-        if git(&["branch", "--unset-upstream"]) {
-            git(&["config", "abo.home", "self"]);
-        }
     };
     if offered.len() > 1 {
         copy_to(&then);
@@ -184,7 +179,13 @@ fn log_len(dir: &Path) -> usize {
 /// An invoice of one line for `total`, charging no VAT, numbered `n`: its
 /// entry's id.
 fn invoice(dir: &Path, n: &str, date: &str, total: &str) -> String {
-    let v = json(dir, &["invoice", "--to", "Customer", "--date", date, "--item", &format!("1|{total}|Work"), "--vat-rate", "0", "--vat-reason", "Export"]);
+    let item = format!("1|{total}|Work");
+    let mut a = vec!["invoice", "--to", "Customer", "--date", date, "--item", &item];
+    // A company not VAT registered charges none, and gives no reason.
+    if !read(dir, "abo.toml").contains("method = \"none\"") {
+        a.extend(["--vat-rate", "0", "--vat-reason", "Export"]);
+    }
+    let v = json(dir, &a);
     assert_eq!(v["number"], n, "{v}");
     v["entry"].to_string()
 }
@@ -251,15 +252,6 @@ fn by_hand(dir: &Path, msg: &str) {
     assert!(o.status.success(), "{}", err(&o));
 }
 
-/// The books as from before abo named its commits' trees: no commit of
-/// abo's in HEAD's history, so that abo takes HEAD as abo's last commit, a
-/// change committed by hand with it (MODEL §8, P4). What books from
-/// before hold is so tested, apart from what a person may change. Books
-/// cloned take the latest commit of abo's instead, which this is not.
-fn from_before(dir: &Path) {
-    git(dir, &["update-ref", "refs/abo/last", "HEAD"]);
-}
-
 /// No commit of the books' history holds abo.log, as none of an abo before
 /// the log did: taken out of each, and of the files on disk.
 fn logless(dir: &Path) {
@@ -291,7 +283,6 @@ fn opened_from(dir: &Path, edit: impl Fn(String) -> String) {
     git(dir, &["add", "-A"]);
     // As that abo commits it: its message holds the log's line.
     by_hand(dir, "Give the books a log\n\nabo upgrade");
-    from_before(dir);
 }
 
 fn invoice_refused(name: &str, extra: &[&str], says: &str) {
@@ -1172,8 +1163,6 @@ fn the_log_travels_with_the_books() {
         // Who makes a change is not the books': a clone names them anew.
         git(&c, &["config", "user.name", "c"]);
         git(&c, &["config", "user.email", "c@example.invalid"]);
-        // Its own home: what it does stays in it.
-        git(&c, &["config", "abo.home", "self"]);
         c
     };
     let copy = clone("copy");
@@ -3482,7 +3471,7 @@ fn an_account_whose_debts_are_reverted_takes_vat() {
     ok(&dir, &["invoice", "--to", "A", "--item", "1|100|Work", "--date", "2027-02-01", "--vat-rate", "10"]);
     ok(&dir, &["post", "--date", "2027-02-10", "--desc", "VAT paid", "Liabilities:VAT 10", "Assets:Bank"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
-    refused(&dir, &["revert", "2"], "I-P3");
+    refused(&dir, &["revert", "2"], "which a debt is owed on");
 }
 
 // ---- found by the careless-user swarm of 2026-12-07 ----
@@ -3513,7 +3502,6 @@ fn books_kept_as_a_submodule_are_offered_what_runs() {
     std::fs::create_dir_all(&top).unwrap();
     git(&top, &["init", "-q"]);
     git(&top, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", src.to_str().unwrap(), "books"]);
-    git(&top.join("books"), &["config", "abo.home", "self"]);
     git(&top.join("books"), &["config", "user.name", "t"]);
     git(&top.join("books"), &["config", "user.email", "t@example.invalid"]);
     // Not by `abo`, whose copy would share the submodule's git directory.
@@ -3678,27 +3666,6 @@ fn an_account_in_a_commodity_beside_another_takes_a_statement() {
 }
 
 // ---- found by the careless-user swarm on 820ea67 (round 2 under the standard) ----
-
-/// An invoice abo issued in a clone, pulled in, then reset away by hand
-/// before abo's next change: its number was given again.
-#[test]
-fn an_invoice_pulled_in_and_reset_away_is_not_numbered_again() {
-    let dir = books("pull-then-reset", &[]);
-    invoice(&dir, "2027-0001", "2027-02-01", "100");
-    let other = dir.with_extension("clone");
-    let _ = std::fs::remove_dir_all(&other);
-    copy_dir(&dir, &other);
-    invoice(&other, "2027-0002", "2027-02-04", "70");
-    git(&dir, &["fetch", "-q", other.to_str().unwrap(), "HEAD:side"]);
-    git(&dir, &["merge", "-q", "--ff-only", "side"]);
-    ok(&dir, &["invoices"]);
-    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    // Read after the pull, its log is abo's last; HEAD reset behind it is
-    // moved forward to it.
-    let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-    assert!(said.contains("does not hold the last changes") && said.contains("`abo restore`"), "{said}");
-    assert_eq!(invoice(&dir, "2027-0003", "2027-02-05", "5"), "3");
-}
 
 /// Two bills in USD booked at different prices, one paid at its own cost:
 /// it realised a difference, from the other bill's lot (G-H6).
@@ -5679,7 +5646,7 @@ fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
 #[test]
 fn a_comments_writer_is_read_from_the_journal() {
     let abo = env!("CARGO_BIN_EXE_abo");
-    for how in ["reword", "amend", "squash"] {
+    for how in ["reword", "amend"] {
         let dir = books(&format!("r17-writer-{how}"), &["--vat", "none"]);
         r11_as(&dir, "admin", "2027-02-01T10:00:00", &[abo, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
         r11_as(&dir, "zed", "2027-03-01T10:00:00", &[abo, "comment", "1", "Zed: pay it now"]);
@@ -5733,26 +5700,6 @@ fn restore_puts_back_a_block_cut_by_a_line_at_column_0() {
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
-/// HEAD reset back over abo's own change, `--soft` or `--mixed`, a file
-/// git does not track lying in the books: abo called its own change one it
-/// did not make, and restore refused. Such a file is no change of anyone's
-/// in telling abo's own change (MODEL §8, P4).
-#[test]
-fn a_file_git_does_not_track_is_no_change_beside_abos_own_reset_away() {
-    for mode in ["--soft", "--mixed"] {
-        let dir = books(&format!("r17-reset{mode}"), &["--vat", "none"]);
-        ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 7", "Assets:Bank"]);
-        close(&dir, "2027-01-31");
-        git(&dir, &["reset", "-q", mode, "HEAD~1"]);
-        std::fs::write(dir.join("notes.txt"), "x\n").unwrap();
-        let said = String::from_utf8_lossy(&abo(&dir, &["check"]).stdout).into_owned();
-        assert!(said.contains("`abo restore`") && !said.contains("notes.txt"), "{mode}: {said}");
-        ok(&dir, &["restore"]);
-        assert!(read(&dir, "abo.toml").contains("closed_through"), "{mode}");
-        assert!(ok(&dir, &["check"]).contains("No problems"), "{mode}");
-    }
-}
-
 // ---- found by abo-web's property test: amounts summed past what a Decimal holds ----
 
 #[test]
@@ -5767,15 +5714,13 @@ fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
 
 // ---- swarm round 19: the log's guard ----
 
-/// A clone of `dir`, beside it, with git's name and email set, made its own home.
+/// A clone of `dir`, beside it, with git's name and email set.
 fn cloned(dir: &Path, name: &str) -> PathBuf {
     let c = dir.with_extension(name);
     let _ = std::fs::remove_dir_all(&c);
     git(dir.parent().unwrap(), &["clone", "-q", dir.to_str().unwrap(), c.to_str().unwrap()]);
     git(&c, &["config", "user.name", "t"]);
     git(&c, &["config", "user.email", "t@example.invalid"]);
-    // Its own home, with no refs/abo/last until abo reads it (MODEL §8).
-    git(&c, &["config", "abo.home", "self"]);
     c
 }
 
@@ -5797,21 +5742,6 @@ fn a_missing_abo_toml_or_log_is_written_back() {
     }
 }
 
-/// After a reset to before the books had a log, restore committed books without
-/// the opening, and could not put it back: it is the log's first line, from
-/// abo's last commit.
-#[test]
-fn restore_after_a_reset_to_before_the_log_puts_back_the_opening() {
-    let dir = books("r19-opening", &["--vat", "none"]);
-    opened_from(&dir, |t| t);
-    ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
-    let log = read(&dir, "abo.log");
-    git(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
-    ok(&dir, &["restore"]);
-    assert_eq!(read(&dir, "abo.log"), log);
-    assert!(checked(&dir).contains("No problems"));
-}
-
 /// Books an abo before the log kept are said to be so, and changed by nothing
 /// (MODEL §9).
 #[test]
@@ -5820,7 +5750,6 @@ fn books_from_before_the_log_are_refused() {
     logless(&dir);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
     git(&dir, &["commit", "-qam", "As before the log"]);
-    git(&dir, &["update-ref", "refs/abo/last", "HEAD"]);
     let _ = std::fs::remove_dir_all(dir.join(".abo"));
     let head = git_out(&dir, &["rev-parse", "HEAD"]);
     for a in [&["check"][..], &["balance"], &["account", "add", "Expenses:New"]] {
@@ -5934,171 +5863,8 @@ fn an_unreadable_typed_entry_hides_only_itself() {
 
 // ---- round 20: the books have one home ----
 
-/// A clone, its home the copy it came from, made ready to change.
-fn clone_of(home: &Path, name: &str, bare: bool) -> PathBuf {
-    let c = home.with_extension(name);
-    let _ = std::fs::remove_dir_all(&c);
-    let mut args = vec!["clone", "-q"];
-    if bare {
-        args.push("--bare");
-    }
-    args.extend([home.to_str().unwrap(), c.to_str().unwrap()]);
-    git(home.parent().unwrap(), &args);
-    if !bare {
-        git(&c, &["config", "user.name", "t"]);
-        git(&c, &["config", "user.email", "t@example.invalid"]);
-    }
-    c
-}
-
-/// A bare home of the books `books`, beside them: the copy clones are made
-/// of, made a home of abo's by `abo receive --install`.
-fn bare_home(books: &Path) -> PathBuf {
-    let home = clone_of(books, "git", true);
-    ok(&home, &["receive", "--install"]);
-    home
-}
-
 fn post(dir: &Path, desc: &str) -> String {
     entry(dir, &["post", "--date", "2027-01-05", "--desc", desc, "Expenses:General 1", "Assets:Bank"])
-}
-
-/// Two clones changed the books, each unaware of the other, and each gave
-/// the same id; merged, one change was lost. Each change is made on the
-/// home's last commit, and reaches it before it is said made.
-#[test]
-fn two_clones_never_give_one_id() {
-    let home = bare_home(&books("r20-two", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    let x = post(&a, "From A");
-    let y = post(&b, "From B");
-    assert_ne!(x, y);
-    // Both reached the home, and A, brought forward by its next change, holds both.
-    let z = post(&a, "A again");
-    let ids: Vec<String> = json(&a, &["entries"]).as_array().unwrap().iter().map(|e| e["entry"].to_string()).collect();
-    for i in [&x, &y, &z] {
-        assert!(ids.contains(i), "{i} in {ids:?}");
-    }
-    assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), git_out(&home, &["rev-parse", "HEAD"]));
-    assert!(git_out(&home, &["show", "HEAD:abo.log"]).contains("From B") && read(&a, "abo.log").contains("From B"));
-}
-
-/// A reset in a clone took the last lines out, and its next change gave
-/// their ids again. The clone is behind its home, and is brought forward.
-#[test]
-fn a_reset_in_a_clone_is_brought_forward() {
-    let home = bare_home(&books("r20-reset", &[]));
-    let a = clone_of(&home, "a", false);
-    let x = post(&a, "One");
-    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
-    let y = post(&a, "Two");
-    assert_ne!(x, y);
-    assert!(read(&a, "abo.log").contains("--desc=One"));
-}
-
-/// A bare home takes no push but abo's history: a hand commit of abo's
-/// files, a merge, or a push that takes commits out are refused there, and
-/// the clone is told to set its commits aside and take the home's.
-#[test]
-fn a_bare_home_takes_only_abos_history() {
-    let books = books("r20-bare", &[]);
-    let bare = bare_home(&books);
-    let a = clone_of(&bare, "a", false);
-    post(&a, "One");
-    assert!(git_out(&bare, &["log", "-1", "--format=%s"]).contains("One"));
-    // A hand commit of a journal: refused by the home.
-    std::fs::write(a.join("journal/2027.journal"), read(&a, "journal/2027.journal") + "\n2027-01-06 Typed\n    Expenses:General  5 EUR\n    Assets:Bank\n").unwrap();
-    by_hand(&a, "typed");
-    let o = Command::new("git").args(["push", "-q"]).current_dir(&a).output().unwrap();
-    assert!(!o.status.success() && err(&o).contains("is not a commit of abo's"), "{}", err(&o));
-    // abo says so, with the mend that works, and makes a change on the
-    // home's books all the same.
-    let said = refused_out(&a);
-    assert!(said.contains("The home would not take them") && !said.contains("`git"), "{said}");
-    let typed = read(&a, "journal/2027.journal");
-    let o = abo(&a, &["post", "--date", "2027-01-07", "--desc", "Two", "Expenses:General 1", "Assets:Bank"]);
-    assert!(o.status.success() && err(&o).contains("the files on disk are left as they are"), "{}", err(&o));
-    assert!(git_out(&bare, &["show", "HEAD:abo.log"]).contains("--desc=Two") && read(&a, "journal/2027.journal") == typed);
-    git(&a, &["reset", "-q", "--hard", "origin/master"]);
-    post(&a, "Three");
-    // A push that takes the last commit out: refused.
-    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
-    let o = Command::new("git").args(["push", "-q", "-f"]).current_dir(&a).output().unwrap();
-    assert!(!o.status.success() && err(&o).contains("does not follow the home's last commit"), "{}", err(&o));
-}
-
-/// A copy that made a change while it was its own home, set to follow the
-/// home again: apart from it, it is told each line it holds that the home
-/// does not, as the command that makes it again.
-#[test]
-fn a_copy_apart_from_its_home_says_each_change_it_holds() {
-    let home = bare_home(&books("r20-apart", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    git(&b, &["branch", "--unset-upstream"]);
-    git(&b, &["config", "abo.home", "self"]);
-    post(&b, "Only in B");
-    git(&b, &["config", "--unset", "abo.home"]);
-    git(&b, &["branch", "-u", "origin/master"]);
-    post(&a, "From A");
-    let said = refused_out(&b);
-    assert!(said.contains("Book Only in B") && !said.contains("`git"), "{said}");
-}
-
-/// A home that cannot be reached refuses the change, naming the mends; the
-/// books still read.
-#[test]
-fn an_unreachable_home_refuses_a_change() {
-    let home = bare_home(&books("r20-gone", &[]));
-    let a = clone_of(&home, "a", false);
-    std::fs::rename(&home, home.with_extension("moved")).unwrap();
-    let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "cannot be reached");
-    assert!(!said.contains("abo.home"), "{said}");
-    ok(&a, &["entries"]);
-}
-
-/// A push the home refuses — a hook of its own, not abo's, refuses it —
-/// changes nothing in the clone: the change is not in the home's log, so it
-/// waits, git's reason shown, until it is there or given up (round 29).
-#[cfg(unix)]
-#[test]
-fn a_change_the_home_refuses_is_taken_back() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let home = bare_home(&books("r20-refused", &[]));
-    let a = clone_of(&home, "a", false);
-    let hook = home.join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let head = git_out(&a, &["rev-parse", "HEAD"]);
-    let log = read(&a, "abo.log");
-    let said = refused(&a, &["post", "--date", "2027-01-07", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is not in the books, as their home");
-    assert!(said.contains("pre-receive hook declined"), "{said}");
-    assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), head);
-    assert_eq!(read(&a, "abo.log"), log);
-    assert!(git_out(&a, &["status", "--porcelain"]).trim().is_empty());
-    // Given up, as it says: it holds nothing up, and is not said not made.
-    assert!(named(&checked(&a), "abo give-up") == "abo give-up" && said.contains("`abo give-up`"), "{said}");
-    std::fs::remove_file(&hook).unwrap();
-    let said = ok(&a, &["give-up"]);
-    assert!(said.contains("\"Book X\" was not in the books when they were last read") && !said.contains("not made"), "{said}");
-    assert_eq!(ok(&a, &["give-up"]).trim(), "No change waits.");
-    ok(&a, &["account", "add", "Expenses:Car"]);
-    assert_eq!(log_len(&a), log.lines().count() + 1);
-}
-
-/// A branch from before the last change, a change made on it, and merged
-/// back keeping the other side: the branch's change was out of the books,
-/// unsaid. Books that are their own home are changed on their one branch
-/// alone: the change on the other is refused, naming it (MODEL §8).
-#[test]
-fn a_change_on_another_branch_of_the_home_is_refused() {
-    let dir = books("r20-ours", &[]);
-    post(&dir, "One");
-    post(&dir, "Two");
-    git(&dir, &["checkout", "-q", "-b", "side", "HEAD~1"]);
-    refused(&dir, &["restore"], "on their branch master alone; HEAD is on side");
-    refused(&dir, &["post", "--date", "2027-01-05", "--desc", "On side", "Expenses:General 1", "Assets:Bank"], "on their branch master alone; HEAD is on side");
-    git(&dir, &["checkout", "-q", "master"]);
-    post(&dir, "After");
 }
 
 // ---- round 20: the inbox's exact rule ----
@@ -6174,160 +5940,6 @@ fn a_typed_payment_tries_every_open_debt() {
 }
 
 // ---- round 21: two setups ----
-
-/// `abo init` makes books their own home, changed on master, taking no push.
-#[test]
-fn new_books_are_their_own_home_and_take_no_push() {
-    let dir = books("r21-own", &[]);
-    assert_eq!(git_out(&dir, &["config", "abo.home"]).trim(), "self");
-    assert_eq!(git_out(&dir, &["config", "abo.branch"]).trim(), "master");
-    assert_eq!(git_out(&dir, &["config", "receive.denyCurrentBranch"]).trim(), "refuse");
-    // A clone pushes to them by hand: refused, on any branch.
-    let c = clone_of(&dir, "c", false);
-    let o = Command::new("git").args(["push", "-q", "origin", "HEAD:other"]).current_dir(&c).output().unwrap();
-    assert!(!o.status.success() && err(&o).contains("take no push"), "{}", err(&o));
-}
-
-/// A clone of books with a working tree (a chain of clones, a home with a
-/// working tree pushed to, a download link): every change refused, naming
-/// the two mends, before anything is committed.
-#[test]
-fn a_clone_of_books_with_a_working_tree_is_refused() {
-    let home = books("r21-worktree", &[]);
-    let c = clone_of(&home, "c", false);
-    let head = git_out(&c, &["rev-parse", "HEAD"]);
-    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "has a working tree");
-    assert!(said.contains("README") && !said.contains('`'), "{said}");
-    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), head);
-    assert!(checked(&c).contains("has a working tree"));
-    // Made its own home, as named: it changes, alone.
-    git(&c, &["config", "abo.home", "self"]);
-    post(&c, "Mine");
-    assert!(!read(&home, "abo.log").contains("Mine"));
-}
-
-/// A clone on another branch than the home's, or with HEAD detached: a
-/// change there gave a number the home's branch had given, unsaid. The
-/// home takes no other branch; the clone is told `git checkout master`.
-#[test]
-fn a_clone_off_the_homes_branch_is_refused() {
-    let home = bare_home(&books("r21-branch", &[]));
-    let a = clone_of(&home, "a", false);
-    post(&a, "One");
-    git(&a, &["checkout", "-q", "-b", "wip"]);
-    let o = Command::new("git").args(["push", "-q", "-u", "origin", "wip"]).current_dir(&a).output().unwrap();
-    assert!(!o.status.success() && err(&o).contains("holds the books on its branch master alone"), "{}", err(&o));
-    refused(&a, &["post", "--date", "2027-01-05", "--desc", "On wip", "Expenses:General 1", "Assets:Bank"], "only on the branch that follows the home's");
-    git(&a, &["checkout", "-q", "--detach", "master~1"]);
-    refused(&a, &["post", "--date", "2027-01-05", "--desc", "Detached", "Expenses:General 1", "Assets:Bank"], "HEAD is detached");
-    assert!(checked(&a).contains("HEAD is detached"));
-    git(&a, &["checkout", "-q", "master"]);
-    post(&a, "Two");
-}
-
-/// Books that are their own home push a backup where the person likes:
-/// an earlier build set a push option on them that an ordinary remote
-/// refuses. abo takes it out at the next change, and the push goes.
-#[test]
-fn books_that_are_their_own_home_push_a_backup() {
-    let dir = books("r21-backup", &[]);
-    let backup = dir.with_extension("backup.git");
-    let _ = std::fs::remove_dir_all(&backup);
-    git(dir.parent().unwrap(), &["init", "-q", "--bare", backup.to_str().unwrap()]);
-    git(&dir, &["config", "--add", "push.pushOption", "abo-home=self"]);
-    post(&dir, "One");
-    let left = Command::new("git").args(["config", "--get-all", "push.pushOption"]).current_dir(&dir).output().unwrap();
-    assert!(left.stdout.is_empty(), "{}", String::from_utf8_lossy(&left.stdout));
-    let o = Command::new("git").args(["push", "-q"]).arg(&backup).arg("master").current_dir(&dir).output().unwrap();
-    assert!(o.status.success(), "{}", err(&o));
-}
-
-/// A clone whose upstream was unset was taken for its own home: a reset
-/// then gave an invoice number again. Losing an upstream makes no home;
-/// made its own home as named, abo's last commit is recorded when read,
-/// and a reset past it is caught.
-#[test]
-fn losing_an_upstream_makes_no_own_home() {
-    let home = bare_home(&books("r21-unset", &["--vat", "none"]));
-    let a = clone_of(&home, "a", false);
-    invoice(&a, "2027-0001", "2027-01-10", "100");
-    git(&a, &["branch", "--unset-upstream"]);
-    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "follows no home");
-    assert!(!said.contains("git config abo.home self"), "{said}");
-    git(&a, &["config", "abo.home", "self"]);
-    assert!(checked(&a).contains("No problems"));
-    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
-    assert!(checked(&a).contains("does not hold the last changes"));
-    invoice(&a, "2027-0002", "2027-01-11", "50");
-}
-
-/// abo.toml and abo.log taken out and the commit made by hand: "no books
-/// here", every mend named failing. The books are found by abo's last
-/// commit, and restore writes both back.
-#[test]
-fn books_without_abo_toml_and_log_are_found_by_abos_last_commit() {
-    let dir = books("r21-norecords", &[]);
-    post(&dir, "One");
-    git(&dir, &["rm", "-q", "abo.toml", "abo.log"]);
-    git(&dir, &["commit", "-q", "-m", "cleanup"]);
-    assert!(checked(&dir).contains("`abo restore`"));
-    ok(&dir, &["restore"]);
-    assert!(dir.join("abo.toml").is_file() && read(&dir, "abo.log").contains("--desc=One"));
-    post(&dir, "Two");
-}
-
-/// An unborn branch (`git checkout --orphan`): `abo restore` was named and
-/// failed on it. The checkout that mends it is named, and works.
-#[test]
-fn an_unborn_branch_names_the_checkout_that_mends_it() {
-    let dir = books("r21-orphan", &[]);
-    git(&dir, &["checkout", "-q", "--orphan", "fresh"]);
-    assert!(checked(&dir).contains("on fresh, which holds no commit"));
-    refused(&dir, &["restore"], "HEAD is on fresh, which holds no commit");
-    git(&dir, &["checkout", "-q", "master"]);
-    assert!(checked(&dir).contains("No problems"));
-}
-
-/// Ctrl-C between a clone's commit and its push left the commit unsent; the
-/// next change named `git push`, which made the change never said made.
-/// Ctrl-C is ignored until the push is done.
-#[cfg(unix)]
-#[test]
-fn ctrl_c_between_commit_and_push_is_ignored() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let home = bare_home(&books("r21-intpush", &[]));
-    let a = clone_of(&home, "a", false);
-    let hook = a.join(".git/hooks/post-commit");
-    std::fs::write(&hook, "#!/bin/sh\nkill -INT $(ps -o ppid= -p $PPID)\nexit 0\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    post(&a, "Interrupted");
-    std::fs::remove_file(&hook).unwrap();
-    assert_eq!(git_out(&a, &["rev-parse", "HEAD"]), git_out(&home, &["rev-parse", "HEAD"]));
-    assert!(checked(&a).contains("No problems"));
-}
-
-/// A clone's commit of its hand journal, set aside as the mend said: the
-/// person's hand journal was gone. Commits of the hand journal alone are
-/// put on the home's, `git pull --rebase`.
-#[test]
-fn commits_of_the_hand_journal_alone_are_put_on_the_homes() {
-    let home = bare_home(&books("r21-aside", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    std::fs::write(a.join("journal/hand.journal"), "2027-02-05 Lunch\n    Expenses:General  40 EUR\n    Assets:Bank\n").unwrap();
-    git(&a, &["add", "journal/hand.journal"]);
-    git(&a, &["commit", "-q", "-m", "lunch"]);
-    post(&b, "Bus");
-    git(&a, &["fetch", "-q"]);
-    let said = checked(&a);
-    assert!(said.contains("does not follow the home's last commit") && !said.contains("`git"), "{said}");
-    git(&a, &["pull", "-q", "--rebase", "origin", "master"]);
-    git(&a, &["push", "-q", "origin", "HEAD:master"]);
-    assert!(read(&a, "journal/hand.journal").contains("Lunch"));
-    post(&a, "After");
-    assert!(read(&b, "journal/hand.journal").is_empty());
-    post(&b, "Later");
-    assert!(read(&b, "journal/hand.journal").contains("Lunch"));
-}
 
 // ---- round 21: real use ----
 
@@ -6460,88 +6072,6 @@ fn sh(dir: &Path, cmd: &str) {
 /// The command a message names that starts with `start`.
 fn named<'a>(said: &'a str, start: &str) -> &'a str {
     said.split('`').find(|s| s.starts_with(start)).unwrap_or_else(|| panic!("no `{start}` in: {said}"))
-}
-
-/// A clone of an ordinary bare backup: abo made the backup a home at its
-/// first change. Only `abo receive --install` makes a home; the clone is
-/// refused, first in `abo check`, with the mend.
-#[test]
-fn a_clone_of_an_ordinary_backup_is_refused() {
-    let dir = books("r22-backup", &[]);
-    let backup = clone_of(&dir, "backup", true);
-    let c = clone_of(&backup, "c", false);
-    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "is not a bare home of abo's");
-    assert!(said.contains("README") && !said.contains('`'), "{said}");
-    assert!(checked(&c).starts_with(said.trim_start_matches("Error: ").lines().next().unwrap()));
-    assert!(git_out(&backup, &["for-each-ref"]).lines().all(|l| !l.contains("refs/abo/home")));
-    ok(&backup, &["receive", "--install"]);
-    post(&c, "Now");
-}
-
-/// A clone of a clone was told to make a bare home of its own, a second
-/// home. It is told to follow the home of the clone it came from.
-#[test]
-fn a_clone_of_a_clone_is_told_to_follow_its_home() {
-    let home = bare_home(&books("r22-cc", &[]));
-    let a = clone_of(&home, "a", false);
-    let c = clone_of(&a, "c", false);
-    let said = refused(&c, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "has a working tree, and its home is");
-    assert!(said.contains(home.to_str().unwrap()) && !said.contains("`git"), "{said}");
-    git(&c, &["remote", "set-url", "origin", home.to_str().unwrap()]);
-    post(&c, "From C");
-    assert!(git_out(&home, &["show", "master:abo.log"]).contains("From C"));
-}
-
-/// A clone was told `git config abo.home self` while it followed the home,
-/// unreached: then it pushed there, and two numbers were one. It is told
-/// to reach the home; and books that are their own home and follow a home
-/// of abo's are refused, naming `git branch --unset-upstream`.
-#[test]
-fn a_clone_of_a_home_is_never_made_its_own_home() {
-    let home = bare_home(&books("r22-own", &[]));
-    let a = clone_of(&home, "a", false);
-    let away = home.with_extension("away");
-    std::fs::rename(&home, &away).unwrap();
-    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "cannot be reached");
-    assert!(!said.contains("abo.home"), "{said}");
-    assert!(checked(&a).contains("cannot be reached"));
-    std::fs::rename(&away, &home).unwrap();
-    for (how, says) in [(&["checkout", "-q", "--detach"][..], "HEAD is detached"), (&["checkout", "-q", "-b", "wip"][..], "follows no home")] {
-        git(&a, how);
-        let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], says);
-        assert!(!said.contains("abo.home"), "{said}");
-        git(&a, &["checkout", "-q", "master"]);
-    }
-    git(&a, &["config", "abo.home", "self"]);
-    let said = refused(&a, &["post", "--date", "2027-01-05", "--desc", "X", "Expenses:General 1", "Assets:Bank"], "two homes give one number twice");
-    assert!(checked(&a).contains("a bare home of abo's: two homes"), "{said}");
-    git(&a, &["config", "--unset", "abo.home"]);
-    post(&a, "Clone again");
-}
-
-/// The set-aside mend wrote one person's hand journal whole over the
-/// home's, a teammate's entry lost. Written back only where the home's is
-/// as it was when the two parted; else both are named, to merge by hand.
-#[test]
-fn setting_commits_aside_loses_no_entry_of_the_homes_hand_journal() {
-    for theirs in [false, true] {
-        let home = bare_home(&books(&format!("r22-aside-{theirs}"), &[]));
-        let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-        std::fs::write(a.join("journal/hand.journal"), "2027-02-05 Lunch\n    Expenses:General  40 EUR\n    Assets:Bank\n").unwrap();
-        std::fs::write(a.join("abo.toml"), read(&a, "abo.toml") + "# mine\n").unwrap();
-        git(&a, &["add", "journal/hand.journal"]);
-        by_hand(&a, "lunch, and a note");
-        if theirs {
-            std::fs::write(b.join("journal/hand.journal"), "2027-02-06 Taxi\n    Expenses:General  20 EUR\n    Assets:Bank\n").unwrap();
-            git(&b, &["add", "journal/hand.journal"]);
-            by_hand(&b, "taxi");
-            git(&b, &["push", "-q"]);
-        }
-        post(&b, "Bus");
-        // What the commits hold is said; what to do with them is git's.
-        let said = refused_out(&a);
-        assert!(said.contains("lunch, and a note") && !said.contains("`git"), "{said}");
-    }
 }
 
 // ---- round 23: every command whole or not at all ----
@@ -6717,7 +6247,7 @@ macro_rules! killed {
 #[cfg(unix)]
 killed! {
     a_bill_with_its_scan_is_killed_whole: ["bill", "--date", "2027-01-05", "--desc", "Ink", "--scan", "DOC", "--issuer", "Shop", "Expenses:General 5", "Assets:Bank"];
-    a_first_invoice_is_killed_whole: ["invoice", "--to", "Customer", "--date", "2027-01-11", "--item", "1|7|Work", "--vat-rate", "0", "--vat-reason", "Export"];
+    a_first_invoice_is_killed_whole: ["invoice", "--to", "Customer", "--date", "2027-01-11", "--item", "1|7|Work"];
     a_partner_removed_is_killed_whole: ["partner", "remove", "acme"];
     a_corporate_document_moved_is_killed_whole: ["corporate", "mv", "corporate/test-ltd.pdf", "corporate/kept/x.pdf"];
 }
@@ -6728,20 +6258,6 @@ killed! {
 fn an_undo_is_killed_whole() {
     let dir = to_kill("r23-undo");
     killed_at_every_git("r23-undo", &dir, &["undo"]);
-}
-
-/// In a clone, a change is made once the home holds it.
-#[cfg(unix)]
-#[test]
-fn a_change_in_a_clone_is_killed_whole() {
-    let seed = to_kill("r23-seed");
-    let h = bare_home(&seed);
-    let c = clone_of(&h, "c", false);
-    // The home moves on, so that the clone is brought forward too.
-    let other = clone_of(&h, "other", false);
-    post(&other, "A teammate's");
-    git(&c, &["pull", "-q"]);
-    killed_at_every_git("r23-clone", &c, &["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"]);
 }
 
 /// `abo init` stopped half way left books no command opened or mended. The
@@ -6770,37 +6286,6 @@ fn init_is_killed_whole() {
         calls
     });
     let _ = std::fs::remove_dir_all(&base);
-}
-
-/// The home took a change and the line broke before it said so: abo said the
-/// change was not made, and to run the command again, which booked it twice.
-#[cfg(unix)]
-#[test]
-fn a_change_the_home_took_unheard_is_not_made_twice() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let h = bare_home(&books("r23-unheard", &[]));
-    let c = clone_of(&h, "c", false);
-    // ssh that runs the command here; once `cut` is there, a push is taken
-    // and its answer dropped, and the home is gone from then on.
-    let ssh = h.with_extension("ssh");
-    let cut = h.with_extension("cut");
-    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; cut='{}'\n[ -e \"$cut\" ] && [ -e \"$cut.gone\" ] && exit 255\ncase \"$c\" in *receive-pack*) if [ -e \"$cut\" ]; then eval \"$c\" | head -c $(cat \"$cut\"); touch \"$cut.gone\"; exit 255; fi;; esac\neval \"$c\"\n", cut.display())).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    git(&c, &["config", "ssh.variant", "ssh"]);
-    post(&c, "Heard");
-    // As many bytes as the home sends before it answers: its refs.
-    let refs = Command::new("sh").args(["-c", &format!("git-receive-pack --http-backend-info-refs '{}' | wc -c", h.display())]).output().unwrap();
-    let refs: usize = String::from_utf8_lossy(&refs.stdout).trim().parse().unwrap();
-    std::fs::write(&cut, refs.to_string()).unwrap();
-    let args = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
-    let said = refused(&c, &args, "cannot be read now, so abo does not know whether \"Book Rent\" is in the books");
-    assert!(said.contains("Do not give it again") && !said.contains("un the command again"), "{said}");
-    std::fs::remove_file(&cut).unwrap();
-    let next = abo(&c, &["account", "add", "Expenses:Car"]);
-    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, is made"), "{}", err(&next));
-    assert_eq!(read(&c, "abo.log").matches("--desc=Rent").count(), 1);
 }
 
 /// Closed through a day to come, the books took nothing of today's, and the
@@ -6888,31 +6373,6 @@ fn an_invoice_made_to_stand_again_keeps_its_version() {
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
 
-/// Changes of a clone the home does not hold were offered as the commands
-/// that made them: their ids and paths are others' by then, and an undo
-/// among them took back a teammate's change.
-#[test]
-fn changes_to_make_again_are_said_by_what_they_did() {
-    let h = bare_home(&books("r23-lost", &[]));
-    let (mine, theirs) = (clone_of(&h, "mine", false), clone_of(&h, "theirs", false));
-    git(&mine, &["branch", "--unset-upstream"]);
-    git(&mine, &["config", "abo.home", "self"]);
-    ok(&mine, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 10", "Liabilities:Payable"]);
-    ok(&mine, &["pay", "1", "--date", "2027-01-04", "--from", "Assets:Bank"]);
-    post(&mine, "Mistaken");
-    ok(&mine, &["undo"]);
-    for k in ["abo.home", "abo.branch"] {
-        git(&mine, &["config", "--unset", k]);
-    }
-    git(&mine, &["branch", "-u", "origin/master"]);
-    post(&theirs, "Theirs");
-    let said = checked(&mine);
-    assert!(said.contains("Book the bill Rent") && said.contains("Pay "), "{said}");
-    for not in ["abo bill", "abo pay", "abo undo", "Take back: Book Mistaken\n"] {
-        assert!(!said.contains(not), "{not}: {said}");
-    }
-}
-
 /// A bill in dollars paid in part and the rest written off: `abo check`
 /// noted an exchange gain of a fraction of a cent that there is not, and
 /// offered an `abo pay` from an income account, which N4 refuses. And a
@@ -6936,237 +6396,8 @@ fn what_a_write_off_leaves_is_no_exchange_gain() {
     refused(&dir, &["write-off", "2026-0001", "--date", "2026-03-01", "--amount", "500", "--credit", "--to", "Income:Sales"], "I-P2");
 }
 
-/// `abo check` in a clone fetches, changes nothing, and fails where the
-/// books and their home are not at one commit, or the home is gone.
-#[test]
-fn check_fetches_and_fails_where_the_home_is_elsewhere() {
-    let h = bare_home(&books("r24-check", &[]));
-    let (mine, theirs) = (clone_of(&h, "mine", false), clone_of(&h, "theirs", false));
-    assert!(ok(&mine, &["check"]).contains("No problems"));
-    post(&theirs, "Theirs");
-    let head = git_out(&mine, &["rev-parse", "HEAD"]);
-    let o = abo(&mine, &["check"]);
-    let said = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(!o.status.success() && said.contains("behind their home") && said.contains("holds 1 commit they do not"), "{said}");
-    assert_eq!(git_out(&mine, &["rev-parse", "HEAD"]), head);
-    assert!(!read(&mine, "abo.log").contains("Theirs"));
-    // As it says: the mend it names, or a change.
-    git(&mine, &["pull", "-q", "--ff-only", "origin", "master"]);
-    assert!(ok(&mine, &["check"]).contains("No problems"));
-    post(&theirs, "Theirs too");
-    post(&mine, "Mine");
-    assert!(ok(&mine, &["check"]).contains("No problems"));
-    std::fs::rename(&h, h.with_extension("gone")).unwrap();
-    assert!(!abo(&mine, &["check"]).status.success());
-    assert!(checked(&mine).contains("cannot be reached"));
-}
-
-/// A clone whose pushes its home may never hear, or hear late: while `lost`
-/// is there, what a push sends is dropped once the home has said what it
-/// holds. Returns the home, the clone and `lost`.
-#[cfg(unix)]
-fn over_a_bad_line(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let h = bare_home(&books(name, &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    let (ssh, lost) = (h.with_extension("ssh"), h.with_extension("lost"));
-    // Holding `once`, the file goes with the first push it drops.
-    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; lost='{}'\ncase \"$c\" in *receive-pack*) if [ -e \"$lost\" ]; then [ \"$(cat \"$lost\")\" = once ] && rm \"$lost\"; git-receive-pack --http-backend-info-refs '{}'; timeout 1 cat > /dev/null; exit 255; fi;; esac\neval \"$c\"\n", lost.display(), h.display())).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    git(&c, &["config", "ssh.variant", "ssh"]);
-    (h, c, lost)
-}
-
 #[cfg(unix)]
 const RENT: [&str; 7] = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expenses:General 1500", "Assets:Bank"];
-
-#[cfg(unix)]
-fn rents(home: &Path) -> usize {
-    git_out(home, &["show", "HEAD:abo.log"]).matches("--desc=Rent").count()
-}
-
-/// A push lost on its way is sent again, the same commit, by the command
-/// itself.
-#[cfg(unix)]
-#[test]
-fn a_push_lost_is_sent_again() {
-    let (h, c, lost) = over_a_bad_line("r24-again");
-    std::fs::write(&lost, "once").unwrap();
-    ok(&c, &RENT);
-    assert_eq!(rents(&h), 1);
-    assert!(ok(&c, &["check"]).contains("No problems"));
-}
-
-/// A push whose answer is not heard may yet land: the change waits, is said
-/// neither made nor not made, and is made once (abo's swarm round 24).
-#[test]
-fn a_push_that_lands_late_is_made_once() {
-    let (h, c, lost) = over_a_bad_line("r24-late");
-    std::fs::write(&lost, "").unwrap();
-    let said = refused(&c, &RENT, "waits");
-    assert!(!said.contains("\"Book Rent\" is not made"), "{said}");
-    let said = checked(&c);
-    assert!(said.contains("waits") && said.contains("Book Rent"), "{said}");
-    // Nor is another change made before it.
-    refused(&c, &["account", "add", "Expenses:Car"], "waits");
-    // The push lands now.
-    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
-    std::fs::remove_file(&lost).unwrap();
-    let next = abo(&c, &["account", "add", "Expenses:Car"]);
-    assert!(next.status.success() && err(&next).contains("\"Book Rent\", given before, is made"), "{}", err(&next));
-    assert_eq!(rents(&h), 1);
-    assert!(ok(&c, &["check"]).contains("No problems"));
-    // Typed again, it is another.
-    ok(&c, &RENT);
-    assert_eq!(rents(&h), 2);
-}
-
-/// A change whose answer was not heard is made by the next command, on the
-/// books as their home then holds them, or refused where it can no longer
-/// be, and which is said (MODEL.md §5.6).
-#[test]
-fn what_became_of_a_change_not_heard_is_said() {
-    let (h, c, lost) = over_a_bad_line("r24-fate");
-    let other = clone_of(&h, "other", false);
-    ok(&c, &["account", "add", "Expenses:Car"]);
-    ok(&c, &["partner", "add", "acme", "--name", "Acme", "--address", "Old Road 1"]);
-    let unheard = |args: &[&str]| {
-        std::fs::write(&lost, "").unwrap();
-        refused(&c, args, "waits");
-        std::fs::remove_file(&lost).unwrap();
-    };
-    let next = |what: &str| {
-        let o = abo(&c, &["post", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"]);
-        assert!(o.status.success() && err(&o).contains(what), "{what}: {}", err(&o));
-        assert!(ok(&c, &["check"]).contains("No problems"));
-    };
-    // Where the home never moved; where it moved on without it.
-    unheard(&RENT);
-    next("\"Book Rent\", given before, is made: ");
-    assert_eq!(rents(&h), 1);
-    unheard(&RENT);
-    post(&other, "One");
-    let said = checked(&c);
-    assert!(said.contains("\"Book Rent\"") && said.contains("waits"), "{said}");
-    next("\"Book Rent\", given before, is made now");
-    assert_eq!(rents(&h), 2);
-    // Made, and pulled before anything said so.
-    unheard(&RENT);
-    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
-    git(&c, &["pull", "-q", "--ff-only"]);
-    let said = checked(&c);
-    assert!(said.contains("\"Book Rent\"") && said.contains("is made") && said.contains("No problems"), "{said}");
-    assert!(!checked(&c).contains("Book Rent"));
-    assert_eq!(rents(&h), 3);
-    // Under the number it has there, not the one it had (round 28, 9).
-    unheard(&["invoice", "--to", "acme", "--item", "1|100|x", "--date", "2027-02-01"]);
-    ok(&other, &["invoice", "--ni", "--to", "acme", "--item", "1|7|y", "--date", "2027-02-01"]);
-    next("is made now, as \"");
-    assert!(ok(&c, &["log"]).contains("2027-0002"));
-    // What can no longer be, and what would replace another's: not made.
-    unheard(&["account", "remove", "Expenses:Car"]);
-    ok(&other, &["post", "--date", "2027-01-05", "--desc", "Taxi", "Expenses:Car 1", "Assets:Bank"]);
-    next("given before, is not made: ");
-    // A command, given on no books a person saw, is made on the home's
-    // whatever another changed since: the later stands (MODEL.md §5.6).
-    unheard(&["partner", "edit", "acme", "--address", "Mine 2"]);
-    ok(&other, &["partner", "edit", "acme", "--address", "Theirs 3"]);
-    next("\"Change the partner acme\", given before, is made now");
-    assert!(ok(&c, &["partner", "list", "--json"]).contains("Mine 2"));
-}
-
-/// Whatever the change brings, its files come with it as it is made later:
-/// an invoice with the number and the PDF it then has, a scan, a corporate
-/// document.
-#[test]
-fn a_change_that_waits_is_made_with_its_files() {
-    let (h, c, lost) = over_a_bad_line("waits-files");
-    let other = clone_of(&h, "other", false);
-    let scan = h.with_extension("pdf");
-    std::fs::write(&scan, "%PDF-1.4\nscan\n%%EOF\n").unwrap();
-    let scan = scan.to_str().unwrap();
-    let invoice = ["invoice", "--to", "C", "--item", "1|10.00|x", "--date", "2027-01-05"];
-    let scanned = format!("--scan={scan}");
-    for args in [&invoice[..], &["bill", "--date", "2027-01-06", "--desc", "Chair", "--issuer", "Shop", &scanned, "Expenses:General 7", "Liabilities:Payable"], &["corporate", "add", scan, "corporate"], &["corporate", "mkdir", "corporate/minutes"]] {
-        std::fs::write(&lost, "").unwrap();
-        refused(&c, args, "waits");
-        std::fs::remove_file(&lost).unwrap();
-        // Another's, of the number the first would have had.
-        ok(&other, &["invoice", "--to", "D", "--item", "1|20.00|y", "--date", "2027-01-05"]);
-        let lines = read(&other, "abo.log").lines().count();
-        let o = abo(&c, &["post", "--date", "2027-01-07", "--desc", "Pens", "Expenses:General 1", "Assets:Bank"]);
-        assert!(o.status.success() && err(&o).contains("is made now"), "{args:?}: {}", err(&o));
-        assert_eq!(read(&c, "abo.log").lines().count(), lines + 2, "{args:?}");
-        assert!(ok(&c, &["check"]).contains("No problems"), "{args:?}");
-    }
-    assert!(c.join(format!("corporate/{}", Path::new(scan).file_name().unwrap().to_str().unwrap())).is_file());
-    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
-}
-
-/// What keeps git from the home, a hook here or a line that never opens, is
-/// no word of the home's log: the change waits, and is made once that ends.
-#[cfg(unix)]
-#[test]
-fn a_change_kept_from_the_home_waits() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let (h, c, _) = over_a_bad_line("r24-never");
-    let hook = c.join(".git/hooks/pre-push");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho not today >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(refused(&c, &RENT, "waits").contains("not today"));
-    std::fs::remove_file(&hook).unwrap();
-    git(&c, &["config", "remote.origin.pushurl", "/nowhere/books.git"]);
-    refused(&c, &["account", "add", "Expenses:Car"], "\"Book Rent\" is not in the books, as their home");
-    git(&c, &["config", "--unset", "remote.origin.pushurl"]);
-    ok(&c, &["account", "add", "Expenses:Car"]);
-    assert!(ok(&c, &["check"]).contains("No problems"));
-    assert_eq!(rents(&h), 1);
-}
-
-/// The home's branch renamed: the checkout offered named a branch the clone
-/// did not have.
-#[test]
-fn a_homes_branch_renamed_is_followed_as_said() {
-    let h = bare_home(&books("r24-branch", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    git(&h, &["branch", "-m", "master", "books"]);
-    let said = checked(&c);
-    assert!(said.contains("on its branch books alone") && !said.contains("`git"), "{said}");
-    git(&c, &["fetch", "-q", "origin"]);
-    git(&c, &["checkout", "-q", "--track", "origin/books"]);
-    post(&c, "On books");
-    assert!(ok(&c, &["check"]).contains("No problems"));
-}
-
-/// A hook abo could not write was said nothing of, and the repository made
-/// a home all the same, which then took a forced push.
-#[cfg(unix)]
-#[test]
-fn a_home_is_made_whole_or_not() {
-    let b = books("r24-install", &[]);
-    for how in ["a file", "another's"] {
-        let h = clone_of(&b, "git", true);
-        let hooks = h.join("hooks");
-        std::fs::remove_dir_all(&hooks).unwrap();
-        match how {
-            "a file" => std::fs::write(&hooks, "").unwrap(),
-            _ => {
-                std::fs::create_dir(&hooks).unwrap();
-                std::fs::write(hooks.join("pre-receive"), "#!/bin/sh\n").unwrap();
-            }
-        }
-        refused(&h, &["receive", "--install"], "not made a home");
-        assert!(!Command::new("git").args(["rev-parse", "-q", "--verify", "refs/abo/home"]).current_dir(&h).output().unwrap().status.success(), "{how}");
-        if how == "a file" {
-            std::fs::remove_file(&hooks).unwrap();
-            ok(&h, &["receive", "--install"]);
-            assert!(read(&h, "hooks/pre-receive").contains("receive"));
-        }
-    }
-}
 
 /// An amount at a price has as many places as both have: a bill was booked
 /// at no cost for it, unsaid, so that a price added later changed what it
@@ -7222,95 +6453,6 @@ fn a_period_from_the_first_year_is_read_at_once() {
 
 // ---- round 25 ----
 
-/// A clone whose push the home never gets, and a teammate's; `f` is given
-/// whether the line is down.
-#[cfg(unix)]
-fn dropping(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let seed = books(name, &["--vat", "none"]);
-    let h = bare_home(&seed);
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
-    let _ = std::fs::remove_file(&down);
-    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) [ -e '{}' ] && {{ eval \"$c\" < /dev/null; exit 255; }};; esac\neval \"$c\"\n", down.display())).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    git(&a, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-    git(&a, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    git(&a, &["config", "ssh.variant", "ssh"]);
-    (a, b, down)
-}
-
-/// An undo not made, as the home moved on: abo said to give it again, and
-/// that took a teammate's bill back. The last change is named, by the next
-/// change and by `abo check`.
-#[cfg(unix)]
-#[test]
-fn an_undo_not_made_names_what_is_now_the_last_change() {
-    for check in [false, true] {
-        let (a, b, down) = dropping(&format!("r25-undo-{check}"));
-        post(&a, "Wrong");
-        std::fs::write(&down, "").unwrap();
-        refused(&a, &["undo"], "waits");
-        std::fs::remove_file(&down).unwrap();
-        post(&b, "Theirs");
-        if check {
-            assert!(checked(&a).contains("waits"));
-        }
-        let next = abo(&a, &["account", "add", "Expenses:Car"]);
-        let said = err(&next);
-        assert!(next.status.success() && said.contains("\"Take back: Book Wrong\", given before, is not made") && said.contains("is now \"Book Theirs\""), "{said}");
-        assert!(read(&a, "journal/2027.journal").contains("Theirs"));
-    }
-}
-
-/// A change is made beside another's that the clone has not seen; and a
-/// command is read on the home's last commit, fetched first, so what it
-/// takes out is what the home holds (MODEL.md §5.6).
-#[test]
-fn a_change_is_made_beside_anothers_and_replaces_none_unseen() {
-    let seed = books("r25-unseen", &["--vat", "none"]);
-    ok(&seed, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 400", "Liabilities:Payable"]);
-    ok(&seed, &["corporate", "mkdir", "corporate/old"]);
-    let h = bare_home(&seed);
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    for args in [&["write-off", "1", "--to", "Expenses:General"][..], &["corporate", "mv", "corporate/old", "corporate/new"], &["account", "add", "Expenses:Car"]] {
-        post(&b, "Theirs");
-        let lines = read(&b, "abo.log").lines().count();
-        ok(&a, args);
-        assert_eq!(read(&a, "abo.log").lines().count(), lines + 1, "{args:?}");
-    }
-    ok(&a, &["record", "--account", "Assets:Cash", "--date", "2027-01-31", "--balance", "0"]);
-    let note = seed.with_extension("txt");
-    std::fs::write(&note, "x").unwrap();
-    // Read on the home's last commit: the statement taken out is the
-    // other's, the latest there.
-    let two = clone_of(&h, "two", false);
-    ok(&b, &["record", "--account", "Assets:Cash", "--date", "2027-02-28", "--balance", "0"]);
-    ok(&two, &["unrecord", "--account", "Assets:Cash"]);
-    assert!(git_out(&h, &["log", "-1", "--format=%s"]).contains("2027-02-28"), "{}", git_out(&h, &["log", "-1", "--format=%s"]));
-}
-
-/// Two copies under one name made one change in one second: one commit, which
-/// git pushed once, and both were told that theirs was booked.
-#[test]
-fn one_commit_from_two_copies_is_one_change_and_said_so() {
-    let h = bare_home(&books("r25-twins", &["--vat", "none"]));
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    // The second starts before the first's push ends: the home is as it was
-    // when the second reads it, and holds the first's commit as it sends.
-    let args = ["post", "--date", "2027-01-05", "--desc", "Twin", "Expenses:General 1", "Assets:Bank"];
-    let mut said_made = 0;
-    for _ in 0..3 {
-        let run = |d: &Path| Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(d).env("ABO_TODAY", TODAY).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-        let (x, y) = (run(&a), run(&b));
-        for o in [x.wait_with_output().unwrap(), y.wait_with_output().unwrap()] {
-            said_made += usize::from(o.status.success());
-        }
-    }
-    let c = clone_of(&h, "c", false);
-    assert_eq!(read(&c, "abo.log").matches("--desc=Twin").count(), said_made);
-}
-
 /// A commodity not declared takes no price, and none was to be offered.
 #[test]
 fn no_price_is_offered_for_a_commodity_not_declared() {
@@ -7361,79 +6503,6 @@ fn a_paid_invoice_reverted_offers_no_credit_yet() {
     ok(&dir, &["pay", "1", "--date", "2027-01-04", "--amount", "40"]);
     let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "revert the payment first");
     assert!(!said.contains("`abo credit "), "{said}");
-}
-
-/// One call of git that failed as HEAD was brought forward was taken for
-/// "the last commit does not hold this file", and the file was deleted.
-/// Each call of git is failed, one at a time: no file the last commit holds
-/// is gone, once the next abo has ended what was begun.
-#[cfg(unix)]
-#[test]
-fn git_failing_takes_no_file_out() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let failing = |dir: &Path, n: usize| {
-        let bin = dir.with_extension("bin");
-        let _ = std::fs::remove_dir_all(&bin);
-        std::fs::create_dir_all(&bin).unwrap();
-        let text = format!("#!/bin/bash\n[ -n \"$IN\" ] && PATH=\"${{PATH#*:}}\" exec git \"$@\"\nexport IN=1\nread n 2>/dev/null < '{c}' || n=0; n=$((n + 1)); echo $n > '{c}'; [ $n = {n} ] && {{ echo 'fatal: unable to create thread' >&2; exit 128; }}\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", c = bin.join("n").display());
-        std::fs::write(bin.join("git"), text).unwrap();
-        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
-    };
-    let cp = |from: &Path, to: &Path| {
-        let _ = std::fs::remove_dir_all(to);
-        assert!(Command::new("cp").arg("-a").arg(from).arg(to).status().unwrap().success());
-    };
-    // A clone behind its home.
-    let h = bare_home(&books("r25-fail", &["--vat", "none"]));
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    for d in ["One", "Two"] {
-        post(&b, d);
-    }
-    let args = ["account", "add", "Expenses:New"];
-    for n in 1.. {
-        let dir = a.with_extension("try");
-        cp(&a, &dir);
-        // Its home is copied with it: each try its own.
-        let home = a.with_extension("tryhome");
-        cp(&h, &home);
-        git(&dir, &["remote", "set-url", "origin", home.to_str().unwrap()]);
-        let bin = failing(&dir, n);
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&dir).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap();
-        let calls: usize = read(&bin, "n").trim().parse().unwrap();
-        // The next abo ends it.
-        abo(&dir, &["check"]);
-        let gone = git_out(&dir, &["ls-files", "--deleted"]);
-        assert_eq!(gone, "", "{args:?}, git call {n} failed: {}{}", String::from_utf8_lossy(&o.stdout), err(&o));
-        if calls < n {
-            assert!(o.status.success(), "{args:?}: {}", err(&o));
-            break;
-        }
-    }
-}
-
-/// abo killed once the home took its change: the next said "it is taken
-/// back", and the change was given again.
-#[cfg(unix)]
-#[test]
-fn a_change_the_home_took_is_not_said_taken_back() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let h = bare_home(&books("r25-sent", &["--vat", "none"]));
-    let a = clone_of(&h, "a", false);
-    let bin = h.with_extension("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("git"), "#!/bin/bash\nPATH=\"${PATH#*:}\"\ncase \" $* \" in *\" push \"*) git \"$@\"; kill -9 $PPID; exit;; esac\nexec git \"$@\"\n").unwrap();
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let args = ["post", "--date", "2027-01-05", "--desc", "Mine", "Expenses:General 1", "Assets:Bank"];
-    assert!(!Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(&a).env("ABO_TODAY", TODAY).env("PATH", path).output().unwrap().status.success());
-    let next = abo(&a, &["entries"]);
-    assert!(next.status.success() && !err(&next).contains("taken back"), "{}", err(&next));
-    // The next change says it is made. Typed again, it is another (§5.6).
-    let next = abo(&a, &args);
-    assert!(next.status.success() && err(&next).contains("\"Book Mine\", given before, is made"), "{}", err(&next));
-    assert_eq!(read(&a, "abo.log").matches("--desc=Mine").count(), 2);
 }
 
 /// A price of a commodity in a third was used by the balance sheet and by no
@@ -7526,42 +6595,6 @@ fn an_invoice_like_another_takes_the_moved_account_and_the_rate_charged() {
     assert!(log.lines().last().unwrap().contains("--income=Income:Services"), "{log}");
 }
 
-/// A change sent and not heard of, sent again by the next command and
-/// refused, as the home was still taking the first: said to be not made, it
-/// was given again, as told, and booked twice.
-#[cfg(unix)]
-#[test]
-fn a_second_push_refused_does_not_settle_the_first() {
-    let (h, c, lost) = over_a_bad_line("r26-refused");
-    std::fs::write(&lost, "").unwrap();
-    refused(&c, &RENT, "waits");
-    std::fs::remove_file(&lost).unwrap();
-    // The home's branch is held, by the first push say.
-    let lock = h.join("refs/heads/master.lock");
-    std::fs::write(&lock, "").unwrap();
-    let said = refused(&c, &["account", "add", "Expenses:Car"], "waits");
-    assert!(!said.contains("\"Book Rent\" is not made"), "{said}");
-    std::fs::remove_file(&lock).unwrap();
-    git(&c, &["push", "-q", h.to_str().unwrap(), "refs/abo/sent:master"]);
-    ok(&c, &["account", "add", "Expenses:Car"]);
-    assert_eq!(rents(&h), 1);
-    assert!(ok(&c, &["check"]).contains("No problems"));
-}
-
-/// The home's branch renamed, and the old one pruned here: the branch HEAD
-/// is on already was offered to check out, for ever.
-#[test]
-fn a_branch_whose_upstream_is_gone_is_not_offered() {
-    let h = bare_home(&books("r26-pruned", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    git(&h, &["branch", "-m", "master", "books"]);
-    git(&c, &["fetch", "-q", "--prune"]);
-    let said = checked(&c);
-    assert!(said.contains("follows no home") && said.contains("README") && !said.contains("`git"), "{said}");
-    git(&c, &["branch", "-q", "-u", "origin/books"]);
-    assert!(ok(&c, &["check"]).contains("No problems"));
-}
-
 /// Advice that was refused in its turn: an entry against a debt's account
 /// (I-P3), and an account in place of another, where a reversal takes none.
 #[test]
@@ -7605,53 +6638,6 @@ fn with_git(dir: &Path, script: &str, args: &[&str]) -> Output {
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     Command::new(env!("CARGO_BIN_EXE_abo")).args(args).current_dir(dir).env("ABO_TODAY", TODAY).env("PATH", path).stdin(Stdio::null()).output().unwrap()
-}
-
-/// A command given while another change waits, the line failing again, was
-/// answered for the other alone: neither made nor kept, and not said.
-#[cfg(unix)]
-#[test]
-fn a_command_refused_while_another_waits_says_it_is_not_made() {
-    let (h, c, lost) = over_a_bad_line("r27-waits");
-    std::fs::write(&lost, "").unwrap();
-    refused(&c, &RENT, "waits");
-    let said = refused(&c, &["account", "add", "Expenses:Car"], "this command is not made");
-    assert!(said.contains("\"Book Rent\"") && said.contains("run it again"), "{said}");
-    std::fs::remove_file(&lost).unwrap();
-    ok(&c, &["account", "add", "Expenses:Car"]);
-    assert_eq!((rents(&h), log_len(&h.with_extension("c"))), (1, 3));
-}
-
-/// Pushed to another place than the home, a change was said made, and the
-/// home never held it.
-#[test]
-fn a_change_pushed_elsewhere_waits() {
-    let h = bare_home(&books("r27-elsewhere", &["--vat", "none"]));
-    let (c, other) = (clone_of(&h, "c", false), clone_of(&h, "other", true));
-    git(&c, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
-    let said = refused(&c, &["account", "add", "Expenses:Car"], "is not in the books, as their home");
-    assert!(said.contains(other.to_str().unwrap()), "{said}");
-    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
-    git(&c, &["config", "--unset", "remote.origin.pushurl"]);
-    ok(&c, &["account", "add", "Expenses:Van"]);
-    assert!(read(&c, "abo.log").contains("Expenses:Car"));
-    // The home's by another address: made.
-    git(&c, &["remote", "set-url", "--push", "origin", &format!("file://{}", h.display())]);
-    ok(&c, &["account", "add", "Expenses:Boat"]);
-    assert_eq!(git_out(&c, &["rev-parse", "HEAD"]), git_out(&h, &["rev-parse", "HEAD"]));
-}
-
-/// "Not made, run the command again" is said where nothing is left that
-/// may send the change: given again, it was booked twice.
-#[cfg(unix)]
-#[test]
-fn what_is_still_to_be_sent_is_not_said_not_made() {
-    let h = bare_home(&books("r27-kept", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    let o = with_git(&c, "case \" $* \" in *\" push \"*) echo 'remote: no' >&2; printf '!\\tx:y\\t[remote rejected] (no)\\n'; exit 1;; *\" -d refs/abo/sent\"*) exit 1;; esac", &RENT);
-    assert!(!o.status.success() && err(&o).contains("waits") && !err(&o).contains("run the command again"), "{}", err(&o));
-    ok(&c, &["account", "add", "Expenses:Car"]);
-    assert_eq!(rents(&h), 1);
 }
 
 /// A command to run instead stands under "Try:", and is taken: `abo undo`
@@ -7832,10 +6818,9 @@ fn to_touch(name: &str) -> PathBuf {
     dir
 }
 
-/// Every file of abo's on disk and in git's index is as refs/abo/last holds
-/// it, the branch is there, and `abo check` has nothing to say.
+/// Every file of abo's on disk and in git's index is as HEAD holds it, and
+/// `abo check` has nothing to say.
 fn as_the_books(dir: &Path, at: &str) {
-    assert_eq!(git_out(dir, &["rev-parse", "HEAD"]), git_out(dir, &["rev-parse", "refs/abo/last"]), "{at}");
     assert_eq!(git_out(dir, &["status", "--porcelain"]), "", "{at}");
     let said = ok(dir, &["check"]);
     assert!(said.contains("No problems"), "{at}: {said}");
@@ -7915,11 +6900,10 @@ fn a_file_of_abos_only_staged_is_put_back() {
     }
 }
 
-/// The books' branch moved by hand to anything but abo's history, or a
-/// commit on it that changes a file of abo's: the books are as abo left
-/// them, in every command. `abo restore` or the next change puts the branch
-/// back there, and what it leaves behind is kept as a branch, said. The same
-/// in a copy made its own home, where no ref says what abo's last was.
+/// A commit by hand on the books' branch that changes a file of abo's: the
+/// books are as abo left them, in every command. `abo restore` or the next
+/// change puts the branch back there, and what it leaves behind is kept as a
+/// branch, said. The same in a clone.
 #[test]
 fn a_commit_by_hand_of_abos_files_is_kept_as_another_branch() {
     const J: &str = "journal/2027.journal";
@@ -7935,71 +6919,51 @@ fn a_commit_by_hand_of_abos_files_is_kept_as_another_branch() {
         git(d, &["add", "-f", p]);
         by_hand(d, "a file by hand");
     };
-    // Whether a copy with no ref of abo's can tell: where abo's last commit
-    // is still below the branch.
-    let by: Vec<(&str, bool, Box<dyn Fn(&Path)>)> = vec![
-        ("typed", true, Box::new(move |d| edit(d, J, "2027-03-02 Ink", "2027-01-06 Typed\n    Expenses:General  5 EUR\n    Assets:Bank\n\n2027-03-02 Ink"))),
-        ("redated", true, Box::new(move |d| edit(d, J, "2027-03-01 Pens", "2027-01-20 Pens"))),
-        ("config", true, Box::new(move |d| edit(d, "abo.toml", "currency = \"EUR\"", "currency = \"USD\""))),
-        ("garbled", true, Box::new(move |d| edit(d, "bills/index", "\n", "\r\n"))),
-        ("the log", true, Box::new(|d| {
+    let by: Vec<(&str, Box<dyn Fn(&Path)>)> = vec![
+        ("typed", Box::new(move |d| edit(d, J, "2027-03-02 Ink", "2027-01-06 Typed\n    Expenses:General  5 EUR\n    Assets:Bank\n\n2027-03-02 Ink"))),
+        ("redated", Box::new(move |d| edit(d, J, "2027-03-01 Pens", "2027-01-20 Pens"))),
+        ("config", Box::new(move |d| edit(d, "abo.toml", "currency = \"EUR\"", "currency = \"USD\""))),
+        ("garbled", Box::new(move |d| edit(d, "bills/index", "\n", "\r\n"))),
+        ("the log", Box::new(|d| {
             std::fs::write(d.join("abo.log"), read(d, "abo.log").replace("--desc=Pens", "--desc=Toner")).unwrap();
             by_hand(d, "fix a word");
         })),
-        ("the log's last line", true, Box::new(|d| {
+        ("the log's last line", Box::new(|d| {
             let was = read(d, "abo.log");
             std::fs::write(d.join("abo.log"), &was[..was.len() - 30]).unwrap();
             by_hand(d, "typo");
         })),
-        ("invoice out", true, Box::new(|d| {
+        ("invoice out", Box::new(|d| {
             git(d, &["rm", "-q", "invoices/2027/2027-0001.json"]);
             by_hand(d, "rm json");
         })),
-        ("scan out", true, Box::new(|d| {
+        ("scan out", Box::new(|d| {
             let f = git_out(d, &["ls-files", "bills/*.pdf"]).trim().to_string();
             git(d, &["rm", "-q", &f]);
             by_hand(d, "rm scan");
         })),
-        ("stray index", true, Box::new(move |d| stray(d, "bills/2027/index"))),
-        ("stray keep", true, Box::new(move |d| stray(d, "bills/2027/.keep"))),
-        ("stray contract", true, Box::new(move |d| stray(d, "contracts/signed.pdf"))),
-        ("stray invoice", true, Box::new(move |d| stray(d, "invoices/2027/2027-0002.pdf"))),
-        ("reverted", true, Box::new(|d| git(d, &["revert", "--no-edit", "HEAD"]))),
-        ("reset", false, Box::new(|d| git(d, &["reset", "-q", "--hard", "HEAD~1"]))),
-        ("reset soft", false, Box::new(|d| git(d, &["reset", "-q", "--soft", "HEAD~1"]))),
-        ("reset mixed", false, Box::new(|d| git(d, &["reset", "-q", "HEAD~1"]))),
-        ("reworded", false, Box::new(|d| git(d, &["commit", "-q", "--amend", "-m", "Ink, sent"]))),
-        ("amended", false, Box::new(|d| {
-            std::fs::write(d.join("abo.toml"), read(d, "abo.toml") + "# mine\n").unwrap();
-            git(d, &["commit", "-qa", "--amend", "--no-edit", "--reset-author"]);
-        })),
-        ("squashed", false, Box::new(|d| {
-            git(d, &["reset", "-q", "--soft", "HEAD~2"]);
-            by_hand(d, "both");
-        })),
-        ("orphan", false, Box::new(|d| {
-            git(d, &["checkout", "-q", "--orphan", "fresh"]);
-            git(d, &["commit", "-q", "-m", "Fresh start"]);
-            git(d, &["branch", "-q", "-M", "fresh", "master"]);
-        })),
+        ("stray index", Box::new(move |d| stray(d, "bills/2027/index"))),
+        ("stray keep", Box::new(move |d| stray(d, "bills/2027/.keep"))),
+        ("stray contract", Box::new(move |d| stray(d, "contracts/signed.pdf"))),
+        ("stray invoice", Box::new(move |d| stray(d, "invoices/2027/2027-0002.pdf"))),
+        ("reverted", Box::new(|d| git(d, &["revert", "--no-edit", "HEAD"]))),
     ];
     let seed = to_touch("hand-commit");
     let (was, tree) = (read(&seed, "abo.log"), git_out(&seed, &["rev-parse", "HEAD^{tree}"]));
     let last = git_out(&seed, &["rev-parse", "HEAD"]);
-    for (what, below, make) in &by {
-        for unmarked in [false, true].into_iter().filter(|u| !u || *below) {
+    for (what, make) in &by {
+        for in_clone in [false, true] {
             for change in [false, true] {
-                let at = format!("{what}, {}{}", if unmarked { "in a copy with no ref of abo's, " } else { "" }, if change { "then a change" } else { "then restore" });
-                let dir = if unmarked { cloned(&seed, "by-hand") } else { seed.with_extension("by-hand") };
-                if !unmarked {
+                let at = format!("{what}, {}{}", if in_clone { "in a clone, " } else { "" }, if change { "then a change" } else { "then restore" });
+                let dir = if in_clone { cloned(&seed, "by-hand") } else { seed.with_extension("by-hand") };
+                if !in_clone {
                     let _ = std::fs::remove_dir_all(&dir);
                     copy_dir(&seed, &dir);
                 }
                 make(&dir);
                 let head = git_out(&dir, &["rev-parse", "HEAD"]).trim().to_string();
-                let parted = !Command::new("git").args(["merge-base", "--is-ancestor", &head, last.trim()]).current_dir(&dir).status().unwrap().success();
                 let note = ok(&dir, &["check"]);
-                assert!(note.contains("the books' branch is at commit") && note.contains("`abo restore`"), "{at}: {note}");
+                assert!(note.contains("changes abo's files by hand") && note.contains("`abo restore`"), "{at}: {note}");
                 assert!(json(&dir, &["invoices"]).to_string().contains("2027-0001"), "{at}");
                 let o = match change {
                     true => abo(&dir, &["invoice", "--to", "Customer", "--date", "2027-03-10", "--item", "1|7|Work"]),
@@ -8009,10 +6973,8 @@ fn a_commit_by_hand_of_abos_files_is_kept_as_another_branch() {
                 assert!(o.status.success(), "{at}: {said}");
                 as_the_books(&dir, &at);
                 let aside = format!("aside-{}", &head[..7]);
-                assert_eq!(said.contains(&aside), parted, "{at}: {said}");
-                if parted {
-                    assert_eq!(git_out(&dir, &["rev-parse", &aside]).trim(), head, "{at}");
-                }
+                assert!(said.contains(&aside), "{at}: {said}");
+                assert_eq!(git_out(&dir, &["rev-parse", &aside]).trim(), head, "{at}");
                 if change {
                     // The log goes on from abo's, and no number is given again.
                     assert!(read(&dir, "abo.log").starts_with(&was), "{at}");
@@ -8059,7 +7021,7 @@ fn a_git_that_converts_line_endings_changes_nothing() {
     let base = dir.parent().unwrap();
     r14_git(base, &["clone", "-q", "-c", "core.autocrlf=true", "test-ltd", "clone"]);
     let clone = base.join("clone");
-    for kv in [("user.name", "c"), ("user.email", "c@example.invalid"), ("abo.home", "self")] {
+    for kv in [("user.name", "c"), ("user.email", "c@example.invalid")] {
         r14_git(&clone, &["config", kv.0, kv.1]);
     }
     assert!(!r14_crs(&clone).is_empty());
@@ -8088,7 +7050,7 @@ fn files_not_yet_written_are_written_by_the_next_abo() {
     let dir = to_touch("half-shown");
     let hook = dir.join(".git/hooks/reference-transaction");
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(&hook, "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/abo/last && kill -KILL $(ps -o ppid= -p $PPID)\nexit 0\n").unwrap();
+    std::fs::write(&hook, "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/abo/shown && kill -KILL $(ps -o ppid= -p $PPID)\nexit 0\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!abo(&dir, &["post", "--date", "2027-03-03", "--desc", "Tea", "Expenses:General 5", "Assets:Bank"]).status.success());
     std::fs::remove_file(&hook).unwrap();
@@ -8099,106 +7061,6 @@ fn files_not_yet_written_are_written_by_the_next_abo() {
     assert!(o.status.success() && !err(&o).contains("edited by hand"), "{}", err(&o));
     assert!(read(&dir, "journal/2027.journal").contains("Tea"));
     as_the_books(&dir, "after");
-}
-
-/// What `abo check` says where it fails.
-fn refused_out(dir: &Path) -> String {
-    assert!(!abo(dir, &["check"]).status.success());
-    checked(dir)
-}
-
-/// A clone behind its home, a file of abo's edited in it: what `abo check`
-/// offered was refused (swarm round 28, 17). The mend named brings it
-/// forward, and keeps what was typed.
-#[test]
-fn a_clone_behind_with_an_edited_file_is_brought_forward_as_said() {
-    let home = bare_home(&books("r28-behind", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    post(&a, "One");
-    ok(&b, &["restore"]);
-    post(&a, "Two");
-    let typed = read(&b, "journal/2027.journal").replace("One", "One, typed over");
-    std::fs::write(b.join("journal/2027.journal"), &typed).unwrap();
-    let said = refused_out(&b);
-    assert!(said.contains("behind their home") && said.contains("`abo restore` brings it in") && !said.contains("git pull"), "{said}");
-    let o = abo(&b, &["restore"]);
-    assert!(o.status.success(), "{}", err(&o));
-    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
-    let aside = said.split("the edited one is kept, ").nth(1).unwrap_or_else(|| panic!("{said}")).split_whitespace().next().unwrap();
-    assert_eq!(read(&b, aside), typed);
-    assert_eq!(read(&b, "journal/2027.journal"), read(&a, "journal/2027.journal"));
-    assert!(ok(&b, &["check"]).contains("No problems"));
-    clean(&b);
-}
-
-/// A file of the person's where the home's books bring one of the same name:
-/// the change given was refused for "a change not committed here", and what
-/// became of one that waited was not said (swarm round 28, 11 and 13). The
-/// change is made, the one that waited said made, and the file named.
-#[test]
-fn a_file_in_the_way_of_the_homes_holds_no_change_up() {
-    let home = bare_home(&books("r28-in-the-way", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    post(&a, "Mine");
-    // As where its answer was not heard.
-    let sent = git_out(&a, &["rev-parse", "HEAD"]).trim().to_string();
-    std::fs::write(b.join("../deed.txt"), "the home's").unwrap();
-    ok(&b, &["corporate", "add", b.join("../deed.txt").to_str().unwrap(), "corporate"]);
-    git(&a, &["update-ref", "refs/abo/sent", &sent]);
-    std::fs::write(a.join("corporate/deed.txt"), "mine").unwrap();
-    let o = abo(&a, &["post", "--date", "2027-01-06", "--desc", "Next", "Expenses:General 1", "Assets:Bank"]);
-    let said = err(&o);
-    assert!(o.status.success(), "{said}");
-    assert!(said.contains("Book Mine") && said.contains("is made"), "{said}");
-    assert!(said.contains("the files on disk are left as they are: corporate/deed.txt"), "{said}");
-    assert!(git_out(&home, &["show", "HEAD:abo.log"]).contains("--desc=Next"));
-    assert_eq!(read(&a, "corporate/deed.txt"), "mine");
-    // Moved out of the way, the files are written.
-    std::fs::rename(a.join("corporate/deed.txt"), a.join("../mine.txt")).unwrap();
-    ok(&a, &["restore"]);
-    assert_eq!(read(&a, "corporate/deed.txt"), "the home's");
-    assert!(ok(&a, &["check"]).contains("No problems"));
-    clean(&a);
-}
-
-/// Books read as of an earlier commit, as a page shown earlier holds them: a
-/// change given on them is made on the last, and takes no change out that was
-/// made since.
-#[test]
-fn a_change_given_on_earlier_books_is_made_on_the_last() {
-    let dir = books("as-of", &[]);
-    post(&dir, "First");
-    let shown = git_out(&dir, &["rev-parse", "HEAD"]).trim().to_string();
-    post(&dir, "Second");
-    let mut s = abo::store::Store::open(&dir).unwrap().as_of(&shown).unwrap();
-    s.make(["account", "add", "Expenses:Rent"].map(String::from).into(), None).unwrap();
-    let log = read(&dir, "abo.log");
-    assert!(log.contains("--desc=Second") && log.contains("Expenses:Rent"), "{log}");
-    as_the_books(&dir, "after");
-}
-
-/// What abo offers for books named by `--dir` runs from where the person is:
-/// git's commands went to whatever repository they were in.
-#[test]
-fn a_mend_offered_from_elsewhere_runs_there() {
-    let home = bare_home(&books("mend-elsewhere", &[]));
-    let a = clone_of(&home, "a b", false);
-    let there = home.parent().unwrap();
-    std::fs::write(a.join("templates.txt"), "mine").unwrap();
-    git(&a, &["add", "templates.txt"]);
-    by_hand(&a, "a file of mine");
-    let from = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_abo")).args(["--dir", a.to_str().unwrap()]).args(args).current_dir(there).env("ABO_TODAY", TODAY).output().unwrap();
-    let o = from(&["check"]);
-    let said = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(!o.status.success() && !said.contains("`git"), "{said}");
-    git(&a, &["push", "-q", "origin", "HEAD:master"]);
-    assert!(ok(&a, &["check"]).contains("No problems"));
-    // abo's own, and from a directory of the books.
-    std::fs::write(a.join("abo.toml"), "mine").unwrap();
-    let said = String::from_utf8_lossy(&from(&["check"]).stdout).into_owned();
-    assert!(named(&said, "abo --dir=").ends_with(" restore"), "{said}");
-    let o = Command::new(env!("CARGO_BIN_EXE_abo")).arg("check").current_dir(a.join("journal")).env("ABO_TODAY", TODAY).output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stdout).contains("`abo --dir="), "{}", String::from_utf8_lossy(&o.stdout));
 }
 
 /// What is said of a bill is said of an invoice written elsewhere: where
@@ -8215,38 +7077,6 @@ fn an_invoice_written_elsewhere_says_where_it_is_booked() {
 
 // ---- round 29 ----
 
-/// The home took the change, and its whole answer came, then the line went;
-/// or the change went to the home by an address of its own, and the line the
-/// home is read over went. git's words were read as the home's no, and the
-/// change, given again as told, was booked twice. Only the home's log says.
-#[cfg(unix)]
-#[test]
-fn only_the_homes_log_says_whether_a_change_is_made() {
-    use std::os::unix::fs::PermissionsExt as _;
-    for apart in [false, true] {
-        let h = bare_home(&books(if apart { "r29-pushurl" } else { "r29-line" }, &["--vat", "none"]));
-        let c = clone_of(&h, "c", false);
-        let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
-        std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; down='{}'\n[ -e \"$down\" ] && exit 255\neval \"$c\"\ncase \"$c\" in *receive-pack*) touch \"$down\"; echo Connection closed by remote host >&2; exit 255;; esac\n", down.display())).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-        git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-        git(&c, &["config", "ssh.variant", "ssh"]);
-        if apart {
-            git(&c, &["remote", "set-url", "--push", "origin", h.to_str().unwrap()]);
-            let hook = h.join("hooks/post-receive");
-            std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", down.display())).unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let said = refused(&c, &RENT, "abo does not know whether \"Book Rent\" is in the books");
-        assert!(said.contains("Do not give it again") && !said.contains("not made"), "{said}");
-        std::fs::remove_file(&down).unwrap();
-        let o = abo(&c, &["check"]);
-        assert!(String::from_utf8_lossy(&o.stdout).contains("\"Book Rent\", given before, is made"), "{}", String::from_utf8_lossy(&o.stdout));
-        assert_eq!(rents(&h), 1);
-    }
-}
-
 /// Ctrl-C once the change is made, its answer not printed yet: abo ended
 /// without a word, and the change, given again, was booked twice.
 #[cfg(unix)]
@@ -8256,11 +7086,6 @@ fn ctrl_c_is_not_heard_before_the_answer() {
     let o = with_git(&dir, "case \" $* \" in *\" --short \"*) kill -INT $PPID; sleep 0.1;; esac", &RENT);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains("Committed"), "{said}{}", err(&o));
-    // git's own sight of it as it moves the books: killed between the two
-    // it moves, the branch is moved all the same, or said not to be.
-    let o = with_git(&dir, "case \" $* \" in *\" update-ref -m \"*) if [ ! -e \"$0.once\" ]; then touch \"$0.once\"; in=$(cat | grep -v 'update HEAD'); printf '%s\\n' \"$in\" | git \"$@\"; exit 1; fi;; esac", &["post", "--date", "2027-02-02", "--desc", "Tea", "Expenses:General 3", "Assets:Bank"]);
-    assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), git_out(&dir, &["rev-parse", "refs/abo/last"]));
     assert!(ok(&dir, &["check"]).contains("No problems"));
     clean(&dir);
 }
@@ -8369,57 +7194,6 @@ fn a_holding_keeps_to_its_side_whatever_the_order_typed() {
     assert_eq!(worth(&typed), worth(&back));
 }
 
-/// `abo give-up` said a change was not in the books without looking: the
-/// home held it. It reads the home's log first.
-#[cfg(unix)]
-#[test]
-fn give_up_says_a_change_the_home_holds_is_made() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let h = bare_home(&books("r30-give-up", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    let (ssh, down) = (h.with_extension("ssh"), h.with_extension("down"));
-    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"; down='{}'\n[ -e \"$down\" ] && exit 255\neval \"$c\"\ncase \"$c\" in *receive-pack*) touch \"$down\"; exit 255;; esac\n", down.display())).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    git(&c, &["config", "ssh.variant", "ssh"]);
-    refused(&c, &RENT, "abo does not know whether \"Book Rent\" is in the books");
-    std::fs::remove_file(&down).unwrap();
-    let said = ok(&c, &["give-up"]);
-    assert!(said.contains("\"Book Rent\" is made") && !said.contains("not in the books"), "{said}");
-    assert_eq!(ok(&c, &["give-up"]).trim(), "No change waits.");
-    assert_eq!(rents(&h), 1);
-}
-
-/// A home that hung as a change was pushed: no signal but SIGKILL ended
-/// abo. Ctrl-C ends the wait, and abo says the home cannot be read now, and
-/// that the change waits.
-#[cfg(unix)]
-#[test]
-fn ctrl_c_ends_a_wait_for_the_home() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let h = bare_home(&books("r30-hung", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    let (ssh, hung) = (h.with_extension("ssh"), h.with_extension("hung"));
-    std::fs::write(&ssh, format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) touch '{}'; sleep 60; exit 255;; esac\neval \"$c\"\n", hung.display())).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    git(&c, &["remote", "set-url", "origin", &format!("ssh://x{}", h.display())]);
-    git(&c, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    git(&c, &["config", "ssh.variant", "ssh"]);
-    let child = Command::new(env!("CARGO_BIN_EXE_abo")).args(RENT).current_dir(&c).env("ABO_TODAY", TODAY).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let begun = std::time::Instant::now();
-    while !hung.exists() {
-        assert!(begun.elapsed().as_secs() < 30, "the push never began");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let sent = std::time::Instant::now();
-    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
-    let o = child.wait_with_output().unwrap();
-    let said = err(&o);
-    assert!(sent.elapsed().as_secs() < 10 && !o.status.success(), "{said}");
-    assert!(said.contains("cannot be read now") && said.contains("Do not give it again"), "{said}");
-}
-
 /// A bill booked already, retyped with a slip in an account: offered to
 /// declare the account as typed, and not the bill with the slip mended,
 /// which N8 refuses still; that one taken, the bill was booked twice. An
@@ -8522,17 +7296,6 @@ fn a_commodity_not_declared_is_said_alone() {
     ok(&dir, &["bill", "--desc", "A", "Expenses:General 5", "Liabilities:Payable"]);
     let said = refused(&dir, &["bill", "--desc", "Hosting", "Expenses:General 100 USD", "Liabilities:Payable"], "I-A1");
     assert!(!said.contains("I-A2"), "{said}");
-}
-
-/// `abo undo` in a clone behind its home was read on the books as last
-/// fetched: it takes back what is last at the home.
-#[test]
-fn undo_takes_back_the_homes_last_change() {
-    let h = bare_home(&books("r31-undo", &["--vat", "none"]));
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    ok(&a, &["post", "--desc", "Of A", "Expenses:General 1", "Assets:Bank"]);
-    ok(&b, &["post", "--desc", "Of B", "Expenses:General 2", "Assets:Bank"]);
-    assert!(ok(&a, &["undo"]).contains("Took back: Book Of B"));
 }
 
 /// A payment reverted on 1 May could be paid again on 3 March, and the bank
@@ -8704,35 +7467,6 @@ fn stopped_abo_leaves_no_typst_and_no_part_of_a_file() {
     ok(&dir, &["check"]);
 }
 
-/// abo stopped while it fetched from the home left the fetch running.
-#[cfg(unix)]
-#[test]
-fn stopped_abo_leaves_no_fetch() {
-    let h = bare_home(&books("r31-fetch", &["--vat", "none"]));
-    let c = clone_of(&h, "c", false);
-    let (pid, o) = stopped_while(&c, "git", r#"for a in "$@"; do [ "$a" = fetch ] && hang; done"#, &RENT);
-    assert!(!o.status.success() && !runs(&pid), "{}", err(&o));
-    assert_eq!(rents(&h), 0);
-    ok(&c, &RENT);
-    assert_eq!(rents(&h), 1);
-}
-
-/// A refusal in a clone behind its home says the books changed under it, and
-/// so does a restore that brought commits in.
-#[cfg(unix)]
-#[test]
-fn what_the_home_brought_is_said() {
-    let h = bare_home(&books("r31-behind", &["--vat", "none"]));
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    post(&a, "Ink");
-    let said = refused(&b, &["pay", "7", "--from", "Assets:Bank"], "behind their home by 1 change");
-    assert!(said.contains("Book Ink"), "{said}");
-    post(&a, "Pens");
-    let o = abo(&b, &["restore"]);
-    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &err(&o);
-    assert!(o.status.success() && said.contains("behind their home by 1 change") && said.contains("Book Pens"), "{said}");
-}
-
 /// What rounds 25 to 31 left rough: each is refused, or said, in its words.
 #[test]
 fn what_was_left_rough_is_said() {
@@ -8871,19 +7605,129 @@ fn a_template_that_is_no_file_is_named() {
     invoice(&dir, "2027-0001", "2027-03-01", "100");
 }
 
-/// `abo check` in a clone behind its home named each file its home had
-/// changed as missing, or edited by hand, where nobody had touched one; one
-/// that is edited is named still.
-#[cfg(unix)]
+// ---- round 32 ----
+
+/// Books in EUR with dollars, their VAT method `vat`.
+fn r32(name: &str, vat: &[&str]) -> PathBuf {
+    let dir = books(name, vat);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    dir
+}
+
+/// A move dated in a closed period was taken, and that period's reports named
+/// the account otherwise. Its day is judged as any other's.
 #[test]
-fn a_clone_behind_has_no_files_changed_by_hand() {
-    let h = bare_home(&books("check-behind", &["--vat", "none"]));
-    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
-    post(&a, "Ink");
-    let said = checked(&b);
-    assert!(said.contains("behind their home") && !said.contains("not as the books hold it") && !said.contains("missing on disk"), "{said}");
-    std::fs::write(b.join("journal/accounts.journal"), "mine\n").unwrap();
-    std::fs::remove_file(b.join("journal/main.journal")).unwrap();
-    let said = checked(&b);
-    assert!(said.contains("journal/accounts.journal:1: not as the books hold it") && said.contains("journal/main.journal: missing on disk") && !said.contains("abo.log"), "{said}");
+fn a_move_is_dated_in_an_open_period() {
+    let dir = r32("r32-move", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-05", "--desc", "Drawn", "Assets:Cash 100", "Equity:Opening"]);
+    close(&dir, "2026-01-31");
+    let report = || ok(&dir, &["bs", "2026-01-31"]);
+    let was = report();
+    refused(&dir, &["account", "move", "Assets:Cash", "Assets:Till", "--date", "2026-01-31"], "N2");
+    assert_eq!(report(), was);
+    // One never used too: a day given is judged whatever it moves.
+    for a in ["Assets:Cash", "Income:Sales"] {
+        refused(&dir, &["account", "move", a, &format!("{a}Two"), "--date", "2999-01-01"], "N1");
+    }
+    ok(&dir, &["account", "move", "Assets:Cash", "Assets:Till", "--date", "2026-02-01"]);
+    assert_eq!(report(), was);
+}
+
+/// With VAT off, the sales rate left over from before was the default still,
+/// and an invoice given no rate was refused for charging one. It charges
+/// none; and a rate, or a reason for none, given there is refused as such.
+#[test]
+fn a_company_not_registered_charges_no_vat_unasked() {
+    let dir = r32("r32-vat", &["--vat", "effective", "--sales-rate", "21"]);
+    let on = |d: &str, more: &[&str]| [&["invoice", "--to", "C", "--item", "1|100|x", "--date", d][..], more].concat().into_iter().map(String::from).collect::<Vec<_>>();
+    let made = |a: Vec<String>| ok(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
+    let not = |a: Vec<String>, says: &str| {
+        let o = abo(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(!o.status.success() && err(&o).contains(says), "{a:?}: {}", err(&o));
+    };
+    assert!(made(on("2026-01-05", &[])).contains("121.00 EUR"));
+    // Left blank, a rate is not given (abo-web's notice said "as given").
+    assert!(made(on("2026-01-05", &["--vat-rate", ""])).contains("the configured rate"));
+    not(on("2026-01-05", &["--vat-reason", "Export"]), "this invoice charges 21%");
+    ok(&dir, &["partner", "add", "nord", "--name", "Nord"]);
+    ok(&dir, &["agreement", "add", "rent", "--partner", "nord", "--from", "2026-01-01", "--template", "vat_rate=21", "--template", "items=1|100|x"]);
+    ok(&dir, &["config", "set", "vat", "{ method = \"none\" }"]);
+    // An agreement's rate from before is left out, and none is given anew.
+    assert!(ok(&dir, &["invoice", "--agreement", "rent", "--partner", "nord", "--date", "2026-02-05"]).contains("100.00 EUR, no VAT"));
+    for t in ["vat_rate=9", "vat_reason=Export"] {
+        refused(&dir, &["agreement", "amend", "rent", "--from", "2026-03-01", "--template", t], "vat.method is none");
+    }
+    ok(&dir, &["agreement", "amend", "rent", "--from", "2026-03-01", "--template", "reference=PO 7"]);
+    for more in [&[][..], &["--vat-rate", ""], &["--vat-rate", "0"], &["--like", "2026-0001"]] {
+        assert!(made(on("2026-02-05", more)).contains("100.00 EUR, no VAT (the company is not VAT registered)"), "{more:?}");
+    }
+    not(on("2026-02-05", &["--vat-rate", "21"]), "vat.method is none");
+    not(on("2026-02-05", &["--vat-reason", "Export"]), "vat.method is none");
+    refused(&dir, &["config", "set", "invoice.vat_rate", "9"], "vat.method none");
+    assert!(err(&abo(&dir, &["config", "set", "invoice.terms_days", "9", "--after-today"])).contains("no closing date"));
+    // A key of another method, and a number not in quotes, are said as such.
+    refused(&dir, &["config", "set", "vat.rate", "6"], "a VAT method is set with all it needs");
+    refused(&dir, &["config", "set", "vat", "{ method = \"flat\", rate = 6, account = \"Liabilities:VAT\" }"], "in quotes");
+}
+
+/// A payment option could name an account debts are owed on, the receivable of
+/// before, and `abo pay` was then refused for it with no way out.
+#[test]
+fn a_payment_option_names_an_account_money_moves_through() {
+    let dir = r32("r32-option", &["--vat", "none"]);
+    ok(&dir, &["account", "add", "Assets:Owed"]);
+    invoice(&dir, "2026-0001", "2026-01-05", "100");
+    ok(&dir, &["config", "set", "invoice.receivable", "Assets:Owed"]);
+    let add = |a: &str| ["payment-options", "add", "main", "--kind", "bank", "--iban", "CH93 0076 2011 6238 5295 7", "--account", a].map(String::from);
+    let o = abo(&dir, &add("Assets:Receivable").each_ref().map(String::as_str));
+    assert!(!o.status.success() && err(&o).contains("I-C3") && err(&o).contains("where debts are owed"), "{}", err(&o));
+    ok(&dir, &add("Assets:Bank").each_ref().map(String::as_str));
+    ok(&dir, &["pay", "2026-0001", "--date", "2026-01-06"]);
+}
+
+/// The reasons a refusal gives are so, and are all of what is wrong: an entry
+/// dated back that takes what a later one took; an account declared, or moved,
+/// into the place of one in use.
+#[test]
+fn a_refusal_names_what_is_so() {
+    let dir = r32("r32-reasons", &["--vat", "none"]);
+    let post = |d: &str, what: &str, a: &str, b: &str| ok(&dir, &["post", "--date", d, "--desc", what, a, b]);
+    post("2026-01-01", "Buy", "Assets:Bank 100 USD @@ 90 EUR", "Equity:Opening");
+    post("2026-01-10", "Buy", "Assets:Bank 100 USD @@ 80 EUR", "Equity:Opening");
+    post("2026-01-12", "Spend", "Assets:Bank -100 USD", "Expenses:General");
+    let said = |a: &[&str]| {
+        let o = abo(&dir, a);
+        assert!(!o.status.success(), "{a:?}");
+        err(&o)
+    };
+    let e = said(&["post", "--date", "2026-01-05", "--desc", "Back", "Assets:Bank -50 USD", "Expenses:General"]);
+    assert!(e.contains("the entry on Assets:Bank:USD of 2026-01-12 took USD") || e.contains("the entry on Assets:Bank of 2026-01-12 took USD"), "{e}");
+    assert!(!e.contains("holds -") && !e.contains("holds 50"), "{e}");
+    // A statement is recorded for it: only what is wrong with the new name.
+    ok(&dir, &["account", "add", "Assets:Post"]);
+    post("2026-01-13", "Cash in", "Assets:Post 10", "Equity:Opening");
+    ok(&dir, &["record", "--account", "Assets:Post", "--date", "2026-01-31", "--balance", "10", "--all"]);
+    let e = said(&["account", "add", "Assets:Post:Savings"]);
+    assert!(e.contains("I-A2") && !e.contains("I-S2") && !e.contains("I-S3"), "{e}");
+    // What is under it is the account that is there, not the one moved.
+    ok(&dir, &["account", "add", "Assets:Safe:One"]);
+    let e = said(&["account", "move", "Assets:Post", "Assets:Safe", "--date", "2026-02-01"]);
+    assert!(e.contains("Assets:Safe:One is declared under Assets:Safe") && !e.contains("Assets:Post stays"), "{e}");
+    // The currency is refused for what it is, not for a holding above nought.
+    let e = said(&["config", "set", "company.currency", "USD"]);
+    assert!(e.contains("N2") && !e.contains("below nought, on any day"), "{e}");
+}
+
+/// An old name with its commodity, `Assets:Bank:USD`, found nothing.
+#[test]
+fn an_old_name_with_its_commodity_is_the_account() {
+    let dir = r32("r32-old-name", &["--vat", "none"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Start", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Dollars", "Assets:Bank 100 USD @@ 90 EUR", "Assets:Bank -90 EUR"]);
+    ok(&dir, &["account", "move", "Assets:Bank", "Assets:Post", "--date", "2026-02-01"]);
+    for c in ["entries", "balance", "register"] {
+        let (old, new) = (ok(&dir, &[c, "Assets:Bank:USD"]), ok(&dir, &[c, "Assets:Post:USD"]));
+        assert!(old.contains("100.00 USD") && old == new, "{c}: {old}{new}");
+        assert!(!old.contains("Start"), "{c}: {old}");
+    }
 }

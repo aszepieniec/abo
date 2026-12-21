@@ -1265,9 +1265,16 @@ impl Books {
     }
 
     /// The names accounts had before and have no more, each with what it is
-    /// called now.
-    pub fn former(&self) -> BTreeMap<&str, Account> {
-        self.renamed.iter().map(|r| (r.from.as_str(), self.now(&r.from))).filter(|(a, now)| a != now).collect()
+    /// called now, their accounts in a commodity among them: `Assets:Old:USD`
+    /// of `Assets:New:USD`.
+    pub fn former(&self) -> BTreeMap<Account, Account> {
+        let bare: Vec<(Account, Account)> = self.renamed.iter().map(|r| (r.from.clone(), self.now(&r.from))).filter(|(a, now)| a != now).collect();
+        let of = |(was, now): &(Account, Account)| {
+            let in_commodity = self.accounts.iter().filter(|a| a.len() > now.len() && self.base_of(a) == now);
+            in_commodity.map(|a| (format!("{was}{}", &a[now.len()..]), a.clone())).collect::<Vec<_>>()
+        };
+        let more: Vec<_> = bare.iter().flat_map(of).collect();
+        more.into_iter().chain(bare).collect()
     }
 
     /// The agreement invoice `id` is issued under.
@@ -1394,6 +1401,13 @@ impl Books {
             (Some(theirs), Some(ours)) if theirs != ours => Some(format!("the customer's tax number is of {theirs}, the company's of {ours}")),
             _ => None,
         }
+    }
+
+    /// The rate an invoice to a customer of this tax number charges, none
+    /// given: none where the company is not registered, or the sale is known
+    /// to be taxed elsewhere; else the configured one.
+    pub fn vat_rate_for(&self, customer_tax_id: &str) -> Decimal {
+        if matches!(self.config.vat, Vat::None) || self.untaxed(customer_tax_id).is_some() { Decimal::ZERO } else { self.config.invoice.vat_rate }
     }
 
     /// The account an account named after a commodity is under, whose

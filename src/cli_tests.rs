@@ -1487,7 +1487,7 @@ fn every_command_abo_suggests_reads() {
                 // sentence: it is offered by its words, once tried (G-O16).
                 // But for those no trial can make: a home's own, git's.
                 let w: Vec<&str> = typed.split(' ').collect();
-                let reads = ["check", "log", "balance", "pl", "bs", "invoices", "bills", "entries", "comments", "register", "reconcile", "receive", "git"].contains(w.get(1).unwrap_or(&"")) || w.get(2) == Some(&"list");
+                let reads = ["check", "log", "balance", "pl", "bs", "invoices", "bills", "entries", "comments", "register", "reconcile", "git"].contains(w.get(1).unwrap_or(&"")) || w.get(2) == Some(&"list");
                 if !help && w[0] == "abo" && !reads && !typed.contains("--help") && !crate::suggested::named(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>()) {
                     wrong.push(format!("{at}: `{}` is offered in a sentence, untried: give the refusal its words, `Subject::Do` or `First`", &c[1]));
                 }
@@ -1582,65 +1582,6 @@ fn a_change_made_is_never_said_to_have_failed() {
         }
     }
     assert!(after > 0, "nothing failed after a change was made");
-}
-
-/// A setup abo refuses is said as what it is, with no command to run:
-/// setting git up is git's (G-O18).
-#[cfg(unix)]
-#[test]
-fn a_setup_refused_names_no_command() {
-    let (parent, made) = opened();
-    // Each in a directory of its own, where `at` is the copy refused.
-    let setup = |name: &str, root: &Path| {
-        let _ = std::fs::remove_dir_all(root);
-        std::fs::create_dir(root).unwrap();
-        let (own, home, at) = (root.join("own"), root.join("home.git"), root.join("at"));
-        std::fs::create_dir(&own).unwrap();
-        copy_into(&made, &own, &[]).unwrap();
-        let branch = git_at(&own, &["symbolic-ref", "--short", "HEAD"]);
-        let clone = |of: &Path, to: &Path, bare: bool| {
-            git_at(root, &[&["clone", "-q"][..], if bare { &["--bare"] } else { &[] }, &[of.to_str().unwrap(), to.to_str().unwrap()]].concat());
-        };
-        if let Some(how) = name.strip_prefix("own, ") {
-            git_at(&own, if how == "detached" { &["checkout", "-q", "--detach"] } else { &["checkout", "-q", "-b", "wip"] });
-            return own;
-        }
-        if name == "clone of books" {
-            clone(&own, &at, false);
-            return at;
-        }
-        clone(&own, &home, true);
-        if name != "clone of a backup" {
-            assert!(abo(&home, start(), &args(&["receive", "--install"])).ok);
-        }
-        if name == "clone of a clone" {
-            clone(&home, &root.join("first"), false);
-            clone(&root.join("first"), &at, false);
-            return at;
-        }
-        clone(&home, &at, false);
-        match name {
-            "clone, detached" => drop(git_at(&at, &["checkout", "-q", "--detach"])),
-            "clone on a branch of its own" => drop(git_at(&at, &["checkout", "-q", "--no-track", "-b", "wip"])),
-            "clone on another branch of the home's" => {
-                git_at(&home, &["branch", "side"]);
-                git_at(&at, &["fetch", "-q"]);
-                git_at(&at, &["checkout", "-q", "--track", "origin/side"]);
-                git_at(&at, &["branch", "-q", "-D", &branch]);
-            }
-            "made its own home, following one" => drop(git_at(&at, &["config", "abo.home", "self"])),
-            "clone of a backup" => {}
-            _ => unreachable!("{name}"),
-        }
-        at
-    };
-    let add = args(&["account", "add", "Expenses:Car"]);
-    for name in ["own, detached", "own, on another branch", "clone of books", "clone of a backup", "clone of a clone", "clone, detached", "clone on a branch of its own", "clone on another branch of the home's", "made its own home, following one"] {
-        let o = abo(&setup(name, &parent.0.join("setup")), start(), &add);
-        assert!(!o.ok, "{name}: taken");
-        let said = o.json.unwrap()["error"].as_str().unwrap().to_string();
-        assert!(said.contains("README") && !said.contains('`'), "{name}: {said}");
-    }
 }
 
 /// But where a line ends in `// shown`, as it shortens the words to show
@@ -1758,8 +1699,7 @@ fn an_offer_is_taken_whole(#[strategy(plan())] plan: Vec<Step>, slips: Vec<(prop
 }
 
 /// An error thrown away says why that is safe, in a comment at it: one that
-/// was not, `abo receive --install`'s hook not written, had abo say it was
-/// done. A file taken out that may not be there says it itself.
+/// was not once had abo say it had written a file it had not. A file taken out that may not be there says it itself.
 pub fn ignored_errors(src: &Path) -> Vec<String> {
     let (mut dirs, mut wrong) = (vec![src.to_path_buf()], vec![]);
     while let Some(d) = dirs.pop() {
@@ -2219,8 +2159,7 @@ pub(crate) fn copy_books(root: &std::path::Path, to: &std::path::Path) -> std::i
 
 
 /// G-F3: the log on disk, broken or taken out, changes nothing the books say
-/// and holds nothing up; and a branch reset by hand past abo's last commit
-/// is put back where abo left it.
+/// and holds nothing up.
 #[test]
 fn a_broken_log_is_written_back() {
     let (_parent, books) = opened();
@@ -2244,12 +2183,6 @@ fn a_broken_log_is_written_back() {
     let o = abo(&books, start(), &args(&["post", "--desc", "Later", "Assets:Bank=1 EUR", "Equity:Opening=-1 EUR"]));
     assert!(o.ok, "{}", o.stderr);
     assert!(std::fs::read_to_string(books.join("abo.log")).unwrap().starts_with(&log));
-    let n = store::Store::open(&books).unwrap().books;
-    crate::repo::git_in(&books, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
-    assert_eq!(store::Store::open(&books).unwrap().books, n);
-    assert!(abo(&books, start(), &args(&["restore"])).ok);
-    let s = store::Store::open(&books).unwrap();
-    assert_eq!((&s.books, s.notes_on_disk()), (&n, vec![]));
 }
 
 /// G-F6: a log another abo wrote replays to the state it made, as the files
@@ -2287,8 +2220,8 @@ fn old_logs_replay_as_made() {
 fn old_moves_replay_as_names() {
     let (m, violations) = crate::log::replay(include_str!("model/format/moved.log")).unwrap();
     assert_eq!(violations, vec![]);
-    let former: Vec<(&str, String)> = m.former().into_iter().collect();
-    let to = |a: &'static str, b: &str| (a, b.to_string());
+    let former: Vec<(String, String)> = m.former().into_iter().collect();
+    let to = |a: &str, b: &str| (a.to_string(), b.to_string());
     assert_eq!(former, [to("Assets:Bank", "Assets:Post"), to("Expenses:General", "Expenses:Rent"), to("Expenses:Office", "Expenses:Rent")]);
     let held: Vec<String> = m.balances().iter().map(|((a, _), q)| format!("{a} {q}")).collect();
     assert_eq!(held, ["Assets:A 3", "Assets:B 5", "Assets:Post -108", "Expenses:Rent 100"]);
@@ -2371,293 +2304,32 @@ fn all_taken(dir: &Path, commands: &[&[&str]]) {
     }
 }
 
-/// `books` in a bare home of abo's in `parent`, and `n` clones of it.
-#[cfg(unix)]
-fn cloned(parent: &Path, books: &Path, n: usize) -> (PathBuf, Vec<PathBuf>) {
-    let home = parent.join("home.git");
-    git_at(parent, &["clone", "-q", "--bare", books.to_str().unwrap(), home.to_str().unwrap()]);
-    assert!(abo(&home, start(), &args(&["receive", "--install"])).ok);
-    let clones = (0..n).map(|i| {
-        let c = parent.join(format!("clone{i}"));
-        git_at(parent, &["clone", "-q", home.to_str().unwrap(), c.to_str().unwrap()]);
-        c
-    });
-    let clones = clones.collect();
-    (home, clones)
-}
-
-/// Each row of MODEL.md §5.6's table: a command given in a clone that does
-/// not hold a teammate's change yet, read on the home's last commit, which
-/// does, fetched first.
-#[cfg(unix)]
-#[test]
-fn a_change_given_before_anothers_stands_as_the_table_says() {
-    let (_parent, books) = opened();
-    let post = |d: &'static str, q: &'static str| ["post", "--date", "2025-11-03", "--desc", d, q, "Assets:Bank"];
-    all_taken(&books, &[
-        &["partner", "add", "acme", "--name", "Acme", "--address", "Old Street"],
-        &post("First", "Expenses:Other 10"),
-        &["bill", "--date", "2025-11-03", "--desc", "Chair", "Expenses:Other 100", "Liabilities:Payable"],
-        &["pay", "2", "--amount", "60", "--date", "2025-11-04"],
-        &["record", "--date", "2025-11-03", "--balance=-10", "1.1"],
-    ]);
-    type Row = (&'static [&'static str], &'static [&'static str], Result<&'static str, &'static str>);
-    let rows: [Row; 10] = [
-        (&["undo"], &["account", "add", "Expenses:Car"], Ok("Take back: ")),
-        // The teammate's statement, the last there.
-        (&["unrecord"], &["record", "--date", "2025-11-04", "--balance=-70", "3.1"], Ok("2025-11-04")),
-        // A hundred open on the home's books: a hundred are written off.
-        (&["write-off", "2", "--to", "Income:Sales"], &["revert", "3"], Ok("100.00")),
-        (&["pay", "2"], &["pay", "2", "--amount", "10"], Ok("30.00")),
-        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--tax-id", "DE123456789"], Ok("New Street")),
-        (&["partner", "edit", "acme", "--address", "New Street"], &["partner", "edit", "acme", "--address", "Third Street"], Ok("New Street")),
-        (&["corporate", "rm", "corporate/minutes"], &["corporate", "mkdir", "corporate/minutes/2025"], Ok("corporate/minutes")),
-        (&["post", "--date", "2025-11-05", "--desc", "Mine", "Expenses:Other 5", "Assets:Bank"], &["post", "--date", "2025-11-05", "--desc", "Theirs", "Expenses:Other 6", "Assets:Bank"], Ok("Mine")),
-        (&["account", "remove", "Expenses:Hosting"], &["post", "--date", "2025-11-05", "--desc", "Host", "Expenses:Hosting 6", "Assets:Bank"], Err("OP")),
-        (&["account", "add", "Expenses:Car"], &["account", "add", "Expenses:Van"], Ok("Expenses:Car")),
-    ];
-    for (i, (mine, theirs, then)) in rows.iter().enumerate() {
-        let at = Dir::new();
-        all_taken(&books, &[&["corporate", "mkdir", &format!("corporate/row{i}")]]);
-        if !books.join("corporate/minutes").exists() {
-            all_taken(&books, &[&["corporate", "mkdir", "corporate/minutes"]]);
-        }
-        let (home, clones) = cloned(&at.0, &books, 2);
-        all_taken(&clones[1], &[theirs]);
-        let was = git_at(&home, &["rev-parse", "HEAD"]);
-        let o = abo(&clones[0], start(), &args(mine));
-        let now = git_at(&home, &["rev-parse", "HEAD"]);
-        match then {
-            Ok(holds) => {
-                assert!(o.ok && was != now, "{mine:?} after {theirs:?}: {:?}", o.json);
-                assert!(git_at(&home, &["show", "HEAD"]).contains(holds), "{mine:?}: {holds}");
-            }
-            Err(rule) => {
-                assert!(!o.ok && was == now, "{mine:?} after {theirs:?}: taken");
-                assert!(rule.is_empty() || o.json.as_ref().unwrap()["rules"].to_string().contains(rule), "{mine:?}: {:?}", o.json);
-            }
-        }
-    }
-}
-
-/// What becomes of one push.
-#[cfg(unix)]
-#[derive(Arbitrary, Clone, Copy, Debug)]
-enum Line {
-    #[weight(3)]
-    Heard,
-    /// The home takes or refuses it, and its answer is lost.
-    #[weight(2)]
-    Unanswered,
-    /// Not there yet: it arrives later.
-    #[weight(4)]
-    Late,
-    /// The home refuses it for a reason of its own.
-    Locked,
-    /// Another's change reaches the home first.
-    #[weight(2)]
-    Raced,
-}
-
-#[cfg(unix)]
-#[derive(Arbitrary, Clone, Debug)]
-enum Event {
-    #[weight(5)]
-    Post(bool),
-    /// An account declared, or taken out, of two: refused as often as not.
-    #[weight(3)]
-    Account(bool, bool, bool),
-    /// One partner's address, which each change replaces.
-    #[weight(3)]
-    Address(bool),
-    #[weight(2)]
-    Undo(bool),
-    /// A file of abo's committed by hand in no way, but taken out of the
-    /// home's books by a commit of abo's alone: written again.
-    #[weight(1)]
-    Restore(bool),
-    /// A push sent before arrives, for the first time or once more.
-    #[weight(5)]
-    Arrives(u8),
-}
-
-/// Whatever is lost, late, refused or raced, between the abo people run, in
-/// clones, and the hook it installs: a change said made is in the home's log
-/// once; one refused is in it never, then or later; one that waits ends, as
-/// soon as the home is heard, and what is said of it is so (G-O6).
-#[cfg(unix)]
-#[proptest(cases(3))]
-fn a_change_is_in_the_log_once_or_refused(#[strategy(vec(any::<Event>(), 4..14))] events: Vec<Event>, #[strategy(vec(any::<Line>(), 0..14))] lines: Vec<Line>) {
-    given_over(&events, &lines)?;
-}
-
-/// The same, of the sequences chance seldom draws: both pushes of a change
-/// late, and one there before the home takes anything else, or after; and
-/// an answer lost of a change the home took, or refused as another's came.
-#[cfg(unix)]
-#[test]
-fn a_change_unheard_waits_until_the_home_is_heard() {
-    use Line::*;
-    let (first, post) = (Event::Arrives, Event::Post);
-    for (events, lines) in [
-        (vec![post(false), first(0), post(true)], vec![Late, Late]),
-        (vec![post(false), post(true), first(0), post(false)], vec![Late, Late]),
-        (vec![post(false), post(false)], vec![Unanswered]),
-        (vec![post(false), post(false)], vec![Raced, Late, Late]),
-    ] {
-        given_over(&events, &lines).unwrap_or_else(|e| panic!("{events:?} over {lines:?}: {e}"));
-    }
-}
-
-#[cfg(unix)]
-fn given_over(events: &[Event], lines: &[Line]) -> std::result::Result<(), TestCaseError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let (parent, books) = opened();
-    all_taken(&books, &[&["partner", "add", "acme", "--name", "Acme", "--address", "Old Street"], &["account", "add", "Expenses:Car"]]);
-    let (home, clones) = cloned(&parent.0, &books, 3);
-    let (clones, racer) = (&clones[..2], &clones[2]);
-    // The line: what becomes of each push, a word a line, the first first.
-    let (ssh, plan, late) = (parent.0.join("ssh"), parent.0.join("plan"), parent.0.join("late"));
-    std::fs::create_dir(&late).unwrap();
-    std::fs::write(&plan, lines.iter().map(|l| format!("{l:?}\n")).collect::<String>()).unwrap();
-    let script = r#"#!/bin/bash
-c="${@: -1}"
-case "$c" in *receive-pack*) ;; *) eval "$c"; exit;; esac
-how=$(head -n 1 'PLAN'); sed -i 1d 'PLAN'
-case "$how" in
-Unanswered) git-receive-pack --http-backend-info-refs 'HOME'; git-receive-pack --stateless-rpc 'HOME' > /dev/null 2>&1; exit 255;;
-Late) git-receive-pack --http-backend-info-refs 'HOME'; timeout 0.2 cat > "$(mktemp 'LATE'/XXXXXX)"; exit 255;;
-Locked) touch 'HOME'/refs/heads/master.lock; (sleep 2; rm -f 'HOME'/refs/heads/master.lock) > /dev/null 2>&1 & ;;
-Raced) (cd 'RACER' && unset ${!GIT_@} && 'ABO' --json post --desc "Race $RANDOM$RANDOM" 'Expenses:Other 1' Assets:Bank) > /dev/null 2>&1;;
-esac
-eval "$c"
-"#;
-    let s = |p: &Path| p.to_str().unwrap().to_string();
-    std::fs::write(&ssh, script.replace("PLAN", &s(&plan)).replace("HOME", &s(&home)).replace("LATE", &s(&late)).replace("RACER", &s(racer)).replace("ABO", &s(&exe()))).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for c in clones {
-        for (k, v) in [("remote.origin.url", format!("ssh://x{}", s(&home))), ("core.sshCommand", s(&ssh)), ("ssh.variant", "ssh".into())] {
-            git_at(c, &["config", k, &v]);
-        }
-    }
-    let log = || git_at(&home, &["show", "HEAD:abo.log"]);
-    let opened_with = log().lines().count();
-    let arrives = |p: &Path| {
-        // Taken or not, as the home then stands.
-        let _ = Command::new("git-receive-pack").arg("--stateless-rpc").arg(&home).stdin(std::fs::File::open(p).unwrap()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    };
-    let sent = |c: &Path| Command::new("git").args(["rev-parse", "-q", "--verify", "refs/abo/sent"]).current_dir(c).output().unwrap().status.success();
-    // The id of the line a clone's waiting commit adds.
-    let last = |c: &Path, rev: &str| git_at(c, &["show", &format!("{rev}:abo.log")]).lines().last().and_then(crate::log::Line::read).map(|l| l.id).unwrap_or_default();
-    // By id: whether it was said made, and not made; by clone, what waits.
-    let mut said: std::collections::BTreeMap<String, bool> = Default::default();
-    let mut waits: [Option<String>; 2] = [None, None];
-    let mut n = 0;
-    let mut give = |which: usize, argv: &[String], waits: &mut [Option<String>; 2]| -> std::result::Result<Out, TestCaseError> {
-        let (c, before) = (&clones[which], log());
-        let o = abo(c, start(), argv);
-        let now = log();
-        // What waited before ended, if none waits, or another does.
-        let still = sent(c).then(|| last(c, "refs/abo/sent"));
-        if let Some(id) = waits[which].take() {
-            if still.as_ref() != Some(&id) {
-                let held = now.contains(&id);
-                prop_assert!(said.insert(id.clone(), held).is_none());
-                prop_assert!(o.stderr.contains("given before"), "what became of {} is not said: {}", id, o.stderr);
-                prop_assert!(!held || !o.stderr.contains(", given before, is not made"), "{}", o.stderr);
-            }
-        }
-        waits[which] = still;
-        let made = o.json.as_ref().and_then(|j| j["commit"].as_str()).is_some_and(|c| !c.is_empty());
-        if o.ok && made {
-            let id = last(c, "HEAD");
-            prop_assert!(!before.contains(&id) && now.contains(&id), "{:?} is said made, and is not", argv);
-            said.insert(id, true);
-        }
-        if !o.ok && waits[which].is_none() {
-            // Refused: the home holds no line more of this clone's.
-            let mine = now.strip_prefix(before.as_str()).unwrap_or_default().lines().filter_map(crate::log::Line::read).map(|l| l.id).filter(|id| !said.contains_key(id)).count();
-            let raced = now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc=Race").count() + now.strip_prefix(before.as_str()).unwrap_or_default().matches("--desc='Race").count();
-            prop_assert!(mine <= raced, "{:?} is refused, and made: {:?}", argv, o.json);
-        }
-        Ok(o)
-    };
-    for e in events {
-        n += 1;
-        let words: Vec<String> = match e {
-            Event::Arrives(i) => {
-                let mut all: Vec<PathBuf> = std::fs::read_dir(&late).unwrap().flatten().map(|e| e.path()).collect();
-                all.sort();
-                if !all.is_empty() {
-                    arrives(&all[*i as usize % all.len()]);
-                }
-                continue;
-            }
-            Event::Post(_) => args(&["post", "--desc", &format!("Post {n}"), "Expenses:Other 5", "Assets:Bank"]),
-            Event::Account(_, add, car) => args(&["account", if *add { "add" } else { "remove" }, if *car { "Expenses:Car" } else { "Expenses:Van" }]),
-            Event::Address(_) => args(&["partner", "edit", "acme", "--address", &format!("Street {n}")]),
-            Event::Undo(_) => args(&["undo"]),
-            Event::Restore(_) => args(&["restore"]),
-        };
-        let (Event::Post(c) | Event::Account(c, ..) | Event::Address(c) | Event::Undo(c) | Event::Restore(c)) = e else { continue };
-        give(*c as usize, &words, &mut waits)?;
-    }
-    // The line is good again: every copy changes the books, whatever it held.
-    std::fs::write(&plan, "").unwrap();
-    let _ = std::fs::remove_file(home.join("refs/heads/master.lock"));
-    for which in [0, 1] {
-        n += 1;
-        let o = give(which, &args(&["post", "--desc", &format!("Post {n}"), "Expenses:Other 5", "Assets:Bank"]), &mut waits)?;
-        prop_assert!(o.ok && waits[which].is_none(), "nothing can be changed any more: {:?} {}", o.json, o.stderr);
-    }
-    // Whatever arrives still changes nothing.
-    let was = log();
-    for p in std::fs::read_dir(&late).unwrap().flatten() {
-        arrives(&p.path());
-    }
-    prop_assert_eq!(&log(), &was);
-    // Every line but the racer's is of a change said made: one refused, or
-    // dropped, has none, however late what was sent of it arrives.
-    for l in was.lines().skip(opened_with).filter_map(crate::log::Line::read).filter(|l| !l.command.contains("Race ")) {
-        prop_assert_eq!(said.get(&l.id), Some(&true), "{} is in the log, and was never said made", l.command);
-    }
-    for (id, made) in &said {
-        prop_assert_eq!(was.matches(id.as_str()).count() >= 1, *made, "{}", id);
-        let lines = was.lines().filter_map(crate::log::Line::read).filter(|l| l.id == *id).count();
-        prop_assert_eq!(lines, *made as usize, "{} is in the log {} times", id, lines);
-    }
-    let o = abo(&clones[1], start(), &args(&["check"]));
-    prop_assert!(o.ok, "{:?}", o.json);
-    Ok(())
-}
-
-/// §5.8: one function moves HEAD of books that are there, and one sends a
-/// commit to the home.
+/// §5.8: one function moves HEAD of books that are there; and nothing in abo
+/// reaches another copy of them.
 #[test]
 fn the_books_move_in_one_place() {
     let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-    let (mut moves, mut sends) = (vec![], vec![]);
+    let (mut moves, mut reaches) = (vec![], vec![]);
     for p in walk(src) {
         let name = p.strip_prefix(src).unwrap().display().to_string();
         // The tests of each file come last in it.
         let text = std::fs::read_to_string(&p).unwrap();
         let text = text.split("\nmod tests").next().unwrap();
-        // What a person is to run, which abo does not.
-        if name.ends_with("tests.rs") || name == "mend.rs" {
+        if name.ends_with("tests.rs") {
             continue;
         }
         for l in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
-            if l.contains("update HEAD ") || ["\"merge\"", "\"pull\"", "\"rebase\"", "\"reset\", \"--hard\"", "\"reset\", \"--soft\""].iter().any(|w| l.contains(&format!("&[{w}"))) {
+            if l.contains("update HEAD ") || ["\"merge\"", "\"rebase\"", "\"reset\", \"--hard\"", "\"reset\", \"--soft\""].iter().any(|w| l.contains(&format!("&[{w}"))) {
                 moves.push(format!("{name}: {}", l.trim()));
             }
-            if l.contains("send(root") && !l.contains("fn send(") {
-                sends.push(name.clone());
+            if ["\"push\"", "\"pull\"", "\"fetch\"", "\"ls-remote\""].iter().any(|w| l.contains(w)) {
+                reaches.push(format!("{name}: {}", l.trim()));
             }
         }
     }
-    assert_eq!(moves.len(), 1, "the books' commit is moved in other places than files::moved: {moves:?}");
-    sends.sort();
-    assert_eq!(sends, ["files.rs", "home.rs"], "a commit is sent by other than a change and one that waits");
+    assert_eq!(moves.len(), 1, "HEAD is moved in other places than files::moved: {moves:?}");
+    // A file of the books, taken in from this computer.
+    assert!(reaches.len() == 1 && reaches[0].contains("bundle"), "abo reaches another copy of the books: {reaches:?}");
 }
 
 /// Every command in the list of mends, run as written where it is named,
@@ -2666,91 +2338,24 @@ fn the_books_move_in_one_place() {
 #[test]
 fn every_mend_mends() {
     use crate::mend::Mend;
-    use std::os::unix::fs::PermissionsExt as _;
-    // The case that shows each: a mend added to the list is added here.
-    let case = |m: &Mend| match m {
-        Mend::Restore => "a file of abo's changed",
-        Mend::GiveUp => "a change waits",
-    };
-    let (parent, made) = opened();
-    all_taken(&made, &[&["corporate", "mkdir", "corporate/minutes"]]);
-    std::fs::write(parent.0.join("notes.txt"), "One\n").unwrap();
-    all_taken(&made, &[&["corporate", "add", parent.0.join("notes.txt").to_str().unwrap(), "corporate/minutes"]]);
-    let hand = crate::store::HAND;
-    std::fs::write(made.join(hand), "; mine\n").unwrap();
-    git_at(&made, &["add", "--", hand]);
-    git_at(&made, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "Hand"]);
-    all_taken(&made, &[&["account", "add", "Expenses:Van"]]);
-    let add = ["account", "add", "Expenses:Car"];
-    let setup = |name: &str, root: &Path| -> PathBuf {
-        let _ = std::fs::remove_dir_all(root);
-        std::fs::create_dir(root).unwrap();
-        let own = root.join("own");
-        std::fs::create_dir(&own).unwrap();
-        copy_into(&made, &own, &[]).unwrap();
-        let clone = || {
-            let (home, mut c) = cloned(root, &own, 2);
-            let (b, a) = (c.pop().unwrap(), c.pop().unwrap());
-            for c in [&a, &b] {
-                git_at(c, &["config", "user.name", "t"]);
-                git_at(c, &["config", "user.email", "t@example.invalid"]);
-            }
-            (home, a, b)
-        };
-        let write = |p: &Path, t: &str| std::fs::write(p, t).unwrap();
-        match name {
-            "a file of abo's changed" => write(&own.join("abo.toml"), "nothing"),
-            _ => {
-                let (home, a, b) = clone();
-                match name {
-                    "behind" => all_taken(&b, &[&add]),
-                    "a change waits" => {
-                        let ssh = root.join("ssh");
-                        write(&ssh, &format!("#!/bin/bash\nc=\"${{@: -1}}\"\ncase \"$c\" in *receive-pack*) git-receive-pack --http-backend-info-refs '{}'; timeout 0.2 cat > /dev/null; exit 255;; esac\neval \"$c\"\n", home.display()));
-                        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-                        for (k, v) in [("remote.origin.url", format!("ssh://x{}", home.display())), ("core.sshCommand", ssh.display().to_string()), ("ssh.variant", "ssh".into())] {
-                            git_at(&a, &["config", k, &v]);
-                        }
-                        assert!(!abo(&a, start(), &args(&add)).ok);
-                    }
-                    _ => unreachable!("{name}"),
-                }
-                return a;
-            }
-        }
-        own
-    };
+    let (_parent, books) = opened();
+    all_taken(&books, &[&["account", "add", "Expenses:Van"]]);
     let path = format!("{}:{}", exe().parent().unwrap().display(), std::env::var("PATH").unwrap());
-    // Each mend abo names in `at`, as data.
-    let named = |at: &Path| -> Vec<Mend> {
-        let mut all = vec![];
-        let pulled = crate::home::compared(at);
-        match store::Store::open(at) {
-            Ok(s) => {
-                let s = s.found(pulled);
-                all.extend(s.problems.iter().chain(&s.notes_on_disk()).flat_map(|p| p.mends().to_vec()));
-            }
-            Err(e) => all.extend(crate::mend::Problem::from(e).mends().to_vec()),
-        }
-        all
+    let named = || store::Store::open(&books).unwrap().notes_on_disk().iter().flat_map(|p| p.mends().to_vec()).collect::<Vec<_>>();
+    let edited = || std::fs::write(books.join("abo.toml"), "nothing").unwrap();
+    let by_hand = || {
+        edited();
+        git_at(&books, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-a", "-m", "Hand"]);
     };
-    let mut ran = BTreeSet::new();
-    let cases = ["a file of abo's changed", "behind", "a change waits"];
-    for name in cases {
-        let root = parent.0.join("mend");
-        let mends = named(&setup(name, &root));
-        assert!(mends.iter().any(|m| case(m) == name || name == "behind" && *m == Mend::Restore), "{name}: names {mends:?}");
-        for mend in mends {
-            let at = setup(name, &root);
-            let run_in = at.clone();
-            let o = Command::new("sh").args(["-c", &mend.run()]).current_dir(&run_in).env("PATH", &path).output().unwrap();
-            assert!(o.status.success(), "{name}: {mend}: {}", String::from_utf8_lossy(&o.stderr));
-            let left = named(&at);
-            assert!(!left.contains(&mend), "{name}: {mend} is named still: {left:?}");
-            ran.insert(if name == "behind" { name } else { case(&mend) });
-        }
+    for case in [&edited as &dyn Fn(), &by_hand] {
+        case();
+        let mends = named();
+        // One list, of one command yet: another added has its case here.
+        assert!(!mends.is_empty() && mends.iter().all(|m| *m == Mend::Restore), "{mends:?}");
+        let o = Command::new("sh").args(["-c", &mends[0].run()]).current_dir(&books).env("PATH", &path).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(named(), vec![]);
     }
-    assert_eq!(ran.len(), 3, "{ran:?}");
 }
 
 /// Every figure `figures` works out is hledger's, of the journal the books

@@ -133,7 +133,8 @@ pub fn render(m: &Books) -> Files {
     }
     let mut main = "include accounts.journal\n".to_string();
     // The names before, each read as the one now, in the entries after.
-    main.extend(m.former().iter().map(|(a, now)| format!("alias {a} = {now}\n")));
+    // hledger reads an alias of those under the account too.
+    main.extend(m.former().iter().filter(|(a, _)| m.renamed.iter().any(|r| r.from == **a)).map(|(a, now)| format!("alias {a} = {now}\n")));
     for (y, text) in years {
         main += &format!("include {y:04}.journal\n");
         f.insert(format!("journal/{y:04}.journal"), text);

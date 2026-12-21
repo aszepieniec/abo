@@ -27,13 +27,6 @@ pub struct Store {
     at: String,
     /// The files that commit holds.
     pub(crate) held: crate::files::Held,
-    /// Why abo makes no change in these books as they are set up, or as
-    /// they stand to their home, if so; with its mend (MODEL.md §8).
-    pub(crate) apart: Option<Problem>,
-    /// Whether the first of `problems` is one the next change mends of
-    /// itself: the books behind their home, or a change that waits.
-    pub behind: bool,
-    told: Option<crate::home::Told>,
     did: Vec<String>,
     /// What to warn of in the PDF the last change made.
     pub(crate) warned: Vec<String>,
@@ -341,12 +334,6 @@ pub(crate) fn ours(p: &str) -> bool {
     OURS.iter().any(|o| p == *o || p.starts_with(&format!("{o}/")))
 }
 
-/// Whether commit `c` is abo's (MODEL.md §5.4).
-pub(crate) fn is_abos(root: &Path, c: &str) -> bool {
-    let msg = repo::git_in(root, &["log", "-1", "--format=%B", c]).unwrap_or_default();
-    log_at(root, c).is_some_and(|l| holds_last(&msg, &l))
-}
-
 /// The last commit of abo's from `rev` back, along first parents, and its log.
 fn walk(root: &Path, rev: &str) -> Option<(String, String)> {
     let out = repo::git_in(root, &["log", "--first-parent", "-z", "--format=%H%x01%B", rev, "--"]).ok()?;
@@ -366,19 +353,9 @@ fn keyed(root: &Path, at: &str) -> bool {
     repo::git_bytes(root, &format!("{at}:abo.toml")).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| l.trim_start().starts_with("log =")))
 }
 
-/// The log of the last commit of abo's from `rev` back, if any.
-pub(crate) fn abos_log(root: &Path, rev: &str) -> Option<String> {
-    walk(root, rev).map(|(_, l)| l)
-}
-
 /// The last commit of abo's from `rev` back, if any.
 pub(crate) fn abos_commit(root: &Path, rev: &str) -> Option<String> {
     walk(root, rev).map(|(h, _)| h)
-}
-
-/// Whether the log at `rev` is that of the last commit of abo's from it back.
-pub(crate) fn abos_last(root: &Path, rev: &str) -> bool {
-    walk(root, rev).is_some_and(|(_, l)| log_at(root, rev).as_deref() == Some(l.as_str()))
 }
 
 impl Store {
@@ -407,7 +384,7 @@ impl Store {
             return Err(amiss(AmissKind::Unreadable, format!("{path} does not read as commit {} holds it: {e}. Take the history of a copy that holds the books", &base.at[..7])));
         }
         let held = std::sync::Arc::new(crate::files::tree(&root, &base.at)?);
-        let mut problems: Vec<Problem> = base.apart.iter().cloned().collect();
+        let mut problems: Vec<Problem> = vec![];
         let r = replayed(&root, &text).map_err(|e| amiss(AmissKind::Unreadable, format!("the books cannot be read:\n  {e}")))?;
         let mut broken = r.stopped.as_ref().map(|e| {
             // In its chain, as abo's commits hold it, and not read: a newer
@@ -426,34 +403,7 @@ impl Store {
             broken.get_or_insert(p);
         }
         let log = Log { text, whats: r.whats, before: r.before, broken };
-        Ok(Store { root, books, problems, log, apart: base.apart, at: base.at, held, behind: false, told: None, did: vec![], warned: vec![] })
-    }
-
-    /// The books as their home was found before they were read
-    /// (`making::pull`, `home::compared`): not reached, or taking no change of theirs, said first
-    /// of what is wrong.
-    pub fn found(mut self, pulled: Option<crate::home::Pulled>) -> Store {
-        match pulled {
-            Some(crate::home::Pulled::Apart(why)) => {
-                match self.apart.is_some() {
-                    true => self.problems[0] = why.clone(),
-                    false => self.problems.insert(0, why.clone()),
-                }
-                self.apart = Some(why);
-            }
-            Some(crate::home::Pulled::Behind(why)) => {
-                self.behind = true;
-                self.problems.insert(0, why);
-            }
-            Some(crate::home::Pulled::Settled(told)) => self.told = Some(told),
-            None => {}
-        }
-        self
-    }
-
-    /// What became of a change whose answer their home was not heard to give.
-    pub fn taken(&self) -> Option<&crate::home::Told> {
-        self.told.as_ref()
+        Ok(Store { root, books, problems, log, at: base.at, held, did: vec![], warned: vec![] })
     }
 
     /// The entries of the hand journal, each with what abo says of it: the
@@ -466,12 +416,6 @@ impl Store {
     /// What each line of the log did, as its commit's subject said it.
     pub fn whats(&self) -> &[String] {
         &self.log.whats
-    }
-
-    /// Why abo makes no change in these books as they are set up, or as
-    /// they stand to their home, if so: said with its mend.
-    pub fn apart(&self) -> Option<&Problem> {
-        self.apart.as_ref()
     }
 
     /// What in the files on disk is not as the books have it: nothing the
@@ -494,39 +438,20 @@ impl Store {
     /// the books' branch where abo left it. It makes no commit, and changes
     /// nothing the books say. What it wrote, and what there is to say.
     pub fn restore(&mut self) -> Result<Vec<String>> {
-        let was = self.at();
-        let base = self.home()?;
-        let mut said: Vec<String> = crate::making::brought(&self.root, &was).into_iter().collect();
-        if base.own {
-            said.extend(crate::files::moved(&self.root, &base, &base.at, "abo: the branch put back")?);
-        }
-        let p = crate::files::print(&self.root, &base.at, &[&base.at, &base.refs.2]);
+        let base = crate::files::base(&self.root)?;
+        let mut said = crate::files::moved(&self.root, &base, &base.at, "abo: the branch put back")?;
+        let p = crate::files::print(&self.root, &base.at, &[&base.at, &base.head]);
         said.extend(p.did);
         said.extend(p.said);
         *self = Store::open(&self.root)?;
         Ok(said)
     }
 
-    /// The books on their home's last commit, a change that waits made
-    /// first, for what is no change of the log's: files written again, a
-    /// file of books taken in (MODEL.md §5.6, §8).
-    pub(crate) fn home(&mut self) -> Result<crate::files::Base> {
-        crate::files::changed_here(&self.root)?;
-        crate::making::before_this(&self.root, "")?;
-        match self.last()? {
-            Some(base) => Ok(base),
-            None => {
-                *self = Store::open(&self.root)?;
-                self.last()?.context("the books changed as they were read; run it again")
-            }
-        }
-    }
-
     /// The books' commit as git has it now, where these books are read from
     /// it; none where they are of another, a page's shown earlier say. The
     /// one way to what moves the books, `Base`, from books read.
     pub(crate) fn last(&self) -> Result<Option<crate::files::Base>> {
-        let base = crate::files::changed_here(&self.root)?;
+        let base = crate::files::base(&self.root)?;
         Ok((base.at == self.at).then_some(base))
     }
 
@@ -586,6 +511,11 @@ impl Store {
 
     pub(crate) fn log_text(&self) -> &str {
         &self.log.text
+    }
+
+    /// Whether the log holds the change `id`: it is made.
+    pub fn holds(&self, id: &str) -> bool {
+        self.line_of(id).is_some()
     }
 
     /// The line of the log, from 0, that holds the change `id`.
@@ -658,7 +588,7 @@ impl Store {
         let Plan { after: mut n, argv, file, whats, puts: also, gone: removed, exec } = p;
         let Who { stamp, user } = who;
         // Made on the books' last commit alone, whatever these are of.
-        let Some(base) = self.last()? else { return Err(crate::home::NotTaken::Moved.into()) };
+        let Some(base) = self.last()? else { bail!("the books' commit moved as abo read them: run it again") };
         // A comment added is signed with the line's writer (MODEL.md §2.10).
         for (_, c) in n.comments.iter_mut().filter(|(id, c)| c.by.is_none() && !self.books.comments.contains_key(id)) {
             c.by = Some(Written { name: stamp.name.clone(), email: stamp.email.clone(), user: user.clone(), time: stamp.time, tz: stamp.tz.clone() });
@@ -777,14 +707,12 @@ impl Store {
     /// are as it left them. Undo of an undo is redo. It names the change it
     /// takes back, so that it takes back no other (MODEL.md §5.3, §5.6).
     pub fn undo(&mut self) -> Result<String> {
-        self.fresh()?;
         let last = self.log.text.lines().last().and_then(crate::log::Line::read).context("the log holds no change to take back")?;
         self.undo_of(&last.id)
     }
 
     /// Take back the change of this name, while it is the last.
     pub fn undo_of(&mut self, name: &str) -> Result<String> {
-        self.fresh()?;
         let commit = self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")?;
         Ok(commit)
     }
@@ -1039,22 +967,14 @@ pub(crate) fn message(subject: &str, argv: &[String], user: Option<&str>) -> Str
     m += &format!("{}\n", crate::command::shell(&argv.iter().map(String::as_str).collect::<Vec<_>>()));
     // Whom the gateway says made it, as git's trailers are written: last,
     // after a blank line. The log reads no command in it.
-    let on = repo::GIVEN.try_with(|g| g.on.clone()).ok().flatten();
-    if user.is_some() || on.is_some() {
+    if user.is_some() {
         m += "\n";
     }
     if let Some(u) = user {
         m += &format!("Gateway-User: {}\n", one(u));
     }
-    // A form's: the books its page showed, on which alone it is made.
-    if let Some(c) = on {
-        m += &format!("{FORM_ON}: {c}\n");
-    }
     m
 }
-
-/// The trailer that names the books a form's page showed.
-pub(crate) const FORM_ON: &str = "Abo-Form-On";
 
 /// A directory taken out when it goes out of use.
 pub(crate) struct Gone(pub PathBuf);
@@ -1139,11 +1059,6 @@ pub(crate) fn made(commit: &str) {
 pub(crate) fn was_made() -> Option<String> {
     MADE.with(|m| m.borrow().clone())
 }
-
-/// abo's last commit, kept where git keeps a branch, in `.git` alone: HEAD
-/// amended, reset or rebased by hand past it, it is kept, and what it gave
-/// with it (MODEL.md §5.4).
-pub const LAST: &str = "refs/abo/last";
 
 /// A file of abo's in git's directory taken out, with the lock a git killed
 /// over it left: abo's alone, and one abo at a time holds the books.
@@ -1246,9 +1161,6 @@ pub fn init(dir: &Path, config: model::Config, author: Option<(String, String)>,
         // Added though a .gitignore names `*.log`.
         repo::git_in(dir, &["add", "--force", "--", crate::log::PATH])?;
         repo::git_env(dir, &["commit", "-q", "-m", &message(&what, &argv, repo::user().as_deref())], &stamp.env())?;
-        // New books are their own home (MODEL.md §8).
-        crate::home::own(dir, Some("master"));
-        repo::git_in(dir, &["update-ref", LAST, "HEAD"])?;
         Ok(repo::git_in(dir, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
     })
 }
@@ -1327,9 +1239,6 @@ pub fn import(dir: &Path, bundle: &Path, author: Option<(String, String)>) -> Re
             .map_err(|_| anyhow::anyhow!("the file is not a copy of books, as Download the books makes one; books are brought up to date only from such a file"))?;
         // Where it came from is a file gone by now.
         repo::git_in(dir, &["remote", "remove", "origin"])?;
-        // So they are their own home, on the branch the file holds.
-        let branch = repo::git_in(dir, &["symbolic-ref", "-q", "--short", "HEAD"])?;
-        crate::home::own(dir, Some(branch.trim()));
         plain(dir, "HEAD")?;
         for (key, value) in author.iter().flat_map(|(n, e)| [("user.name", n), ("user.email", e)]) {
             if !value.is_empty() {
@@ -1381,14 +1290,9 @@ impl Store {
     /// Bring the books forward to those in `bundle`: taken in only when the
     /// file holds every change these do and more after them, so that
     /// nothing here is lost, and then checked as any books are. Anything
-    /// else changes nothing. Only where the books are their own home: to a
-    /// clone, every change comes from its home.
+    /// else changes nothing.
     pub fn update(&mut self, bundle: &Path) -> Result<Update> {
-        if let Ok(crate::home::Setup::Clone(h)) = crate::home::setup(&self.root) {
-            bail!("these books follow a home, {}, and changes come to them from there alone: a file of them is taken in only where the books are their own home", h.url);
-        }
-        // As any change: on the books' branch, at the home's last commit.
-        let base = self.home()?;
+        let base = crate::files::base(&self.root)?;
         self.changeable()?;
         let git = |args: &[&str]| repo::git_in(&self.root, args);
         let fetched = format!("+HEAD:{IMPORTED}");
