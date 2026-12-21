@@ -935,11 +935,59 @@ None changes what the books hold. Recorded here, to mend together:
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
 
+## Swarm round 31, on abo's commands and abo-web (57e88d4): found 2026-12-21
+
+abo-web at df97f9e. 9 wrong or stuck, three of them doubtful; each made again
+from fresh books. The user decided each cause, and all are mended, in
+`tests/regressions.rs`, round 31, and abo-web's.
+
+**Undo had no rule of its own.** Decided: it takes back whatever change is last.
+1. Wrong: `abo undo` in a clone was read on the books as last fetched. It
+   fetches first, as every command does.
+2. No fault, by that rule: abo-web's undo form, refused on books that changed
+   and sent again, takes back a teammate's change. It now says which.
+
+**A holding was settled in the order booked, not by day (MODEL §2.3).** Decided:
+by day, I-E5 on every day; an entry dated back is refused where it would take
+what a later one took.
+3. Wrong: a spend dated before the purchase was booked, below nought between.
+   abo's own offer after a move led there.
+4. Wrong: an entry that adds to a holding and takes from it, reverted, left an
+   exchange gain: the reversal took another lot than the one put in.
+
+**One field for two values, one name for two fields.**
+5. Wrong: a partner's name and address were one field: set by two people at
+   once, one of the two was lost, in 6 of 6 trials.
+6. Stuck: the form that ends an agreement named its date `on`, as the hidden
+   field of the commit: shown again, it had no date, and was refused.
+
+**Sentences not abo's.**
+7. Wrong: the Backups page named `git clone` and `git pull`.
+8. Wrong: a commodity not declared was refused for I-A2 too. (And, rough, a
+   notice was the log's line, not abo's answer: `Store::answer` is both now.)
+
+**A move (N15).** Doubtful, and decided:
+9. A payment reverted after its money account moved left the old account off
+   nought. A reversal posts where the account went; a debt stays on its own.
+
+**Rough, and not mended:** SIGTERM to abo alone while typst writes a named PDF
+leaves `.FILE.abo-part~` beside it, and while it fetches, its `git fetch` runs
+on. After a refusal in a clone that was behind, "the command was read on the
+books as they were before" is not so. `abo restore` says nothing is to be
+written again where it brings commits in. An invoice under an agreement alone is
+told to give `--to`, which I-T4 then refuses. A form shown again lists its
+fields by their raw names. A change left waiting: the page says not to give it
+again, beside a form that would.
+
+**Held:** a year's books in three currencies by hand and against hledger; eight
+clones and 49 entries, no id or number twice; about 800 interruptions, each
+change whole or not made; every kind of form sent with the home away.
+
 ## Swarm round 30, on abo's commands and abo-web (2c68926): found 2026-12-20
 
 abo-web at 63aac34. Each finding counted was made again from fresh books, and
 run on round 29's build too. 8 wrong, 5 stuck (two of them doubtful), and 5
-doubtful besides. Not mended: put to the user. Brought by the mends of round
+doubtful besides. Mended since in d69bf10, as the user decided, but 6. Brought by the mends of round
 29: 1, 2 and 3, three of the 13. The others are older.
 
 **Said without asking the function that knows it:**

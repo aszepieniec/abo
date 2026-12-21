@@ -250,6 +250,12 @@ pub fn preview(s: &Store, words: &[String], out: &Path) -> Result<(String, model
     Ok((number, trial, op))
 }
 
+/// What invoice or credit note `id` comes to; nought where it is neither.
+pub(crate) fn total(b: &model::Books, id: model::EntryId) -> Amount {
+    let all = today().map(|d| invoices(b, d)).unwrap_or_default();
+    all.into_iter().find(|i| i.entry == id).map(|r| r.total).unwrap_or_else(|| Amount::new(b, Decimal::ZERO, &b.config.company.currency))
+}
+
 /// Issue the invoice or the credit note `words` ask for: its number and its
 /// PDF made as the change is (`Store::make`). With what was asked.
 pub fn issue(s: &mut Store, words: Vec<String>) -> Result<(Issued, Op)> {
@@ -257,7 +263,7 @@ pub fn issue(s: &mut Store, words: Vec<String>) -> Result<(Issued, Op)> {
     let op = ops.pop().context("nothing was asked for")?;
     let id = s.books.entries.len();
     let number = s.books.number_text(id).context("what was issued is not numbered")?;
-    let total = invoices(&s.books, today()?).into_iter().find(|i| i.entry == id).map(|r| r.total).unwrap_or_else(|| Amount::new(&s.books, Decimal::ZERO, &s.books.config.company.currency));
+    let total = total(&s.books, id);
     Ok((Issued { entry: id, pdf: model::invoice_path(&number, "pdf"), number, total, commit: commit.unwrap_or_default(), warnings: s.warned().to_vec() }, op))
 }
 

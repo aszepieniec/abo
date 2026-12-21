@@ -171,7 +171,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-A1", "what is named is declared", &[]),
     ("I-A0", "an account's name is well formed", &["I-A1"]),
     ("I-A3", "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone", &[]),
-    ("I-A2", "postings go only to accounts with none under them but their accounts in commodities", &["I-A3"]),
+    ("I-A2", "postings go only to accounts with none under them but their accounts in commodities", &["I-A1", "I-A3"]),
     ("I-A4", "an account moved names where it went: another account of its class, declared, taking postings, not moved itself", &[]),
     ("I-K0", "a commodity's name and places", &[]),
     ("I-K1", "no more than 8 places after the point", &["I-A1"]),

@@ -2446,7 +2446,7 @@ fn an_exchange_on_an_invoice_is_said_as_what_it_brings_in() {
     let said = ok(&dir, &["pay", "2026-0001", "--amount", "600.00 USD", "--cost", "1,000.00 EUR", "--from", "Assets:Checking", "--date", "2026-03-02"]);
     assert!(said.contains("an exchange gain"), "{said}");
     assert!(ok(&dir, &["invoices"]).contains("settled"));
-    let said = ok(&dir, &["revert", "3"]);
+    let said = ok(&dir, &["revert", "3", "--date", "2026-03-03"]);
     assert!(said.contains("It takes back an exchange gain of 448.00 EUR, booked to Income:ExchangeGains."), "{said}");
     refused(&dir, &["pay", "2026-0001", "--amount", "EUR 10"], "give the amount in USD");
     // Paid in its own commodity, it exchanges nothing: check notes no difference.
@@ -2989,18 +2989,53 @@ fn an_agreement_goes_with_its_signed_copies() {
     assert!(read(&dir, "contracts/index").contains(" p1/1\n"));
 }
 
-/// A reversal of an entry made before a move puts its amount back on the
-/// old name; moved again to where it went, it carries that there too.
+/// A reversal of an entry made before a move left the old name off nought
+/// (round 31): it posts where the account went, and no earlier than the
+/// move. A move is not reverted: that would move nothing.
 #[test]
-fn what_a_moved_account_holds_again_follows_it() {
+fn a_reversal_posts_where_its_account_went() {
     let dir = books("move-again", &["--vat", "none"]);
     ok(&dir, &["account", "add", "Expenses:X"]);
     let first = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "A", "Expenses:X=10.00", "Assets:Bank"]);
     ok(&dir, &["account", "move", "--date", "2026-04-01", "Expenses:X", "Expenses:Y"]);
-    ok(&dir, &["revert", &first, "--date", "2026-04-02"]);
-    refused(&dir, &["account", "move", "Expenses:X", "Expenses:Z"], "goes there too");
-    ok(&dir, &["account", "move", "Expenses:X", "Expenses:Y"]);
+    refused(&dir, &["revert", "2", "--date", "2026-04-02"], "another move");
+    refused(&dir, &["revert", &first, "--date", "2026-03-20"], "N15");
+    let back = entry(&dir, &["revert", &first, "--date", "2026-04-02"]);
+    let journal = read(&dir, "journal/2026.journal");
+    let last = &journal[journal.find("2026-04-02 Revert").unwrap()..];
+    assert!(last.contains("Expenses:Y") && !last.contains("Expenses:X"), "{last}");
+    ok(&dir, &["revert", &back, "--date", "2026-04-03"]);
     refused(&dir, &["account", "move", "Expenses:X", "Expenses:Y"], "already");
+    ok(&dir, &["check"]);
+}
+
+/// The payment of a debt settled before both its accounts moved: the money is
+/// taken back where it went; the debt is owed on its own account still, and
+/// moves again from there once settled. A holding bought before the move is
+/// taken back at what it cost, though another lot is older.
+#[test]
+fn a_payment_reverted_after_its_accounts_moved() {
+    let dir = books("r31-move-pay", &["--vat", "none"]);
+    ok(&dir, &["bill", "--date", "2027-01-02", "--desc", "Pens", "Expenses:General 100", "Liabilities:Payable"]);
+    let paid = entry(&dir, &["pay", "1", "--date", "2027-01-03"]);
+    ok(&dir, &["account", "move", "--date", "2027-01-04", "Assets:Bank", "Assets:Money:Bank"]);
+    ok(&dir, &["account", "move", "--date", "2027-01-04", "Liabilities:Payable", "Liabilities:Trade"]);
+    ok(&dir, &["revert", &paid, "--date", "2027-01-05"]);
+    let left = |a: &str| ok(&dir, &["balance", "-N", &format!("^{a}$|^{a}:EUR$")]);
+    assert_eq!(left("Assets:Bank").trim(), "");
+    assert_eq!(left("Assets:Money:Bank").trim(), "");
+    assert!(left("Liabilities:Payable").contains("-100.00"), "{}", left("Liabilities:Payable"));
+    ok(&dir, &["pay", "1", "--date", "2027-01-06"]);
+    // Two lots; the later taken back after the move, at its own cost.
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2027-01-01", "USD", "1.00", "EUR"]);
+    ok(&dir, &["account", "add", "Assets:W"]);
+    ok(&dir, &["post", "--date", "2027-02-01", "--desc", "One", "Assets:W 10 USD @@ 5 EUR", "Assets:Money:Bank"]);
+    let two = entry(&dir, &["post", "--date", "2027-02-02", "--desc", "Two", "Assets:W 10 USD @@ 15 EUR", "Assets:Money:Bank"]);
+    ok(&dir, &["account", "move", "--date", "2027-02-03", "Assets:W", "Assets:V"]);
+    ok(&dir, &["revert", &two, "--date", "2027-02-04"]);
+    assert_eq!(exchange_differences(&dir).0, None);
+    assert!(ok(&dir, &["balance", "-B", "-N", "Assets:V"]).contains("5.00 EUR"));
     ok(&dir, &["check"]);
 }
 
@@ -6049,18 +6084,6 @@ fn a_change_on_another_branch_of_the_home_is_refused() {
     post(&dir, "After");
 }
 
-/// `abo undo` in a clone the home had moved past would take back another's
-/// change: brought forward, it takes nothing back, and names that change.
-#[test]
-fn undo_brought_forward_takes_nothing_back() {
-    let home = bare_home(&books("r20-undo", &[]));
-    let (a, b) = (clone_of(&home, "a", false), clone_of(&home, "b", false));
-    post(&a, "Mine");
-    post(&b, "Theirs");
-    refused(&a, &["undo"], "Book Theirs");
-    assert!(git_out(&home, &["show", "HEAD:abo.log"]).contains("Theirs"));
-}
-
 // ---- round 20: the inbox's exact rule ----
 
 /// A bill paid when it came, and three entries typed of that day: the one
@@ -8459,4 +8482,44 @@ fn a_reversal_of_an_entry_that_adds_and_takes_leaves_nothing() {
         assert_eq!(ok(&dir, &["balance", "--cost", "Assets:W"]), before, "{method}: {v}");
         assert_eq!(exchange_differences(&dir).0, None, "{method}");
     }
+}
+
+/// Two people changed a partner at once, one the name, one the address: the
+/// change of the address wrote the name back as it had read it. Each is a
+/// field of its own, and what was not typed is no part of the change.
+#[test]
+fn a_partners_name_and_address_are_changed_apart() {
+    let dir = books("r31-partner", &[]);
+    ok(&dir, &["partner", "add", "nord", "--name", "Nord AG", "--address", "Street 1", "--address", "Town"]);
+    let line = |dir: &Path| read(dir, "abo.log").lines().last().unwrap().to_string();
+    ok(&dir, &["partner", "edit", "nord", "--address", "Street 2"]);
+    assert!(line(&dir).contains("--address=Street 2") && !line(&dir).contains("--name"), "{}", line(&dir));
+    ok(&dir, &["partner", "edit", "nord", "--name", "Nord SE"]);
+    assert!(line(&dir).contains("--name=Nord SE") && !line(&dir).contains("--address"), "{}", line(&dir));
+    let p = read(&dir, "partners.toml");
+    assert!(p.contains("Nord SE") && p.contains("Street 2") && !p.contains("Street 1") && !p.contains("Town"), "{p}");
+    ok(&dir, &["partner", "edit", "nord", "--address="]);
+    assert!(!read(&dir, "partners.toml").contains("Street 2"));
+    ok(&dir, &["check"]);
+}
+
+/// A bill in a commodity not declared was refused for I-A2 too, of the
+/// payable, whose account in that commodity is known only once it is one.
+#[test]
+fn a_commodity_not_declared_is_said_alone() {
+    let dir = books("r31-ia2", &["--vat", "none"]);
+    ok(&dir, &["bill", "--desc", "A", "Expenses:General 5", "Liabilities:Payable"]);
+    let said = refused(&dir, &["bill", "--desc", "Hosting", "Expenses:General 100 USD", "Liabilities:Payable"], "I-A1");
+    assert!(!said.contains("I-A2"), "{said}");
+}
+
+/// `abo undo` in a clone behind its home was read on the books as last
+/// fetched: it takes back what is last at the home.
+#[test]
+fn undo_takes_back_the_homes_last_change() {
+    let h = bare_home(&books("r31-undo", &["--vat", "none"]));
+    let (a, b) = (clone_of(&h, "a", false), clone_of(&h, "b", false));
+    ok(&a, &["post", "--desc", "Of A", "Expenses:General 1", "Assets:Bank"]);
+    ok(&b, &["post", "--desc", "Of B", "Expenses:General 2", "Assets:Bank"]);
+    assert!(ok(&a, &["undo"]).contains("Took back: Book Of B"));
 }

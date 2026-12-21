@@ -172,7 +172,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let s = Store::open(&here)?;
             outside(&s, &path, "a preview")?;
             let (number, trial, op) = crate::invoice::preview(&s, &words, &path)?;
-            let vat = vat_of(&trial, trial.entries.len(), &op);
+            let vat = vat_of(&trial, trial.entries.len(), &op, RATE_FLAG);
             let r = serde_json::json!({ "number": number, "preview": path });
             emit(cli.json, &r, || format!("Preview of invoice {number}{vat}, as it would be issued now, written to {}. Nothing is booked.", path.display()))
         }
@@ -183,7 +183,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                 eprintln!("Warning: {}", crate::model::answer::printed(w));
             }
             let what = if matches!(op, Op::Credit { .. }) { "Credit note" } else { "Invoice" };
-            emit(cli.json, &r, || format!("{what} {} for {}{}: {}\nCommitted {}.", r.number, r.total.text(" "), vat_of(&s.books, r.entry, &op), r.pdf, r.commit))
+            emit(cli.json, &r, || format!("{what} {} for {}{}: {}\nCommitted {}.", r.number, r.total.text(" "), vat_of(&s.books, r.entry, &op, RATE_FLAG), r.pdf, r.commit))
         }
         Cmd::Partner { change } => super::partners::partner(&here, cli.json, change, words),
         Cmd::Agreement { change } => super::partners::agreement(&here, cli.json, change, words),
@@ -342,9 +342,8 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                 Some(name) => s.undo_of(name)?,
                 None => s.undo()?,
             };
-            // As the log says it now: its last line's.
-            let said = s.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
-            emit(cli.json, &serde_json::json!({ "commit": commit, "what": said }), || format!("{said}. Committed {commit}."))
+            let said = s.answer().unwrap_or_default();
+            emit(cli.json, &serde_json::json!({ "commit": commit, "what": said.trim_end_matches('.') }), || format!("{said} Committed {commit}."))
         }
         Cmd::Receive { .. } => crate::home::receive(),
         Cmd::GiveUp => {
@@ -728,7 +727,7 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
     let before = if commit.is_some() { s.entries_before() } else { s.books.entries.len() };
     let entries: Vec<usize> = (before + 1..=s.books.entries.len()).collect();
     let warnings: Vec<String> = vec![];
-    let warned: String = warnings.iter().map(|w| format!("\nWarning: {w}.")).collect();
+    let answer = s.answer().unwrap_or_default().to_string();
     // One that may make more than one entry says each: the first as `entry`,
     // as a change of one says it.
     if asked.ops.len() > 1 || matches!(asked.ops[..], [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
@@ -736,7 +735,7 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
         let r = serde_json::json!({ "commit": commit, "entry": entries.first(), "entries": entries, "what": what, "warnings": warnings });
         emit(json, &r, || match commit {
             None => "Nothing to change: the books say that already.".to_string(),
-            Some(c) => format!("{}.{}{warned}\nCommitted {c}.", what.iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(&s.books, &asked.ops, before)),
+            Some(c) => format!("{answer}\nCommitted {c}."),
         })?;
         still_after(s);
         return Ok(asked);
@@ -744,17 +743,43 @@ pub(crate) fn changed(s: &mut Store, words: Vec<String>, file: Option<Vec<u8>>, 
     // As the log has it, which is the commit's subject.
     let what = s.whats().last().cloned().unwrap_or_default();
     let entry = entries.last().copied();
-    let description = entry.map(|id| s.books.entries[id - 1].description.clone());
     let r = serde_json::json!({ "commit": commit, "entry": entry, "what": what, "warnings": warnings });
-    emit(json, &r, || match (commit, entry, description) {
-        (None, ..) => "Nothing to change: the books say that already.".to_string(),
-        // What moves money is said with its amount, as the log says it.
-        (Some(c), Some(id), Some(_)) if matches!(&asked.ops[0], Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }) => format!("{}: entry {id}.{}{}{warned}\nCommitted {c}.", past(&what), exchanged(&s.books, id), filled(&s.books, &asked.ops, before)),
-        (Some(c), Some(id), Some(d)) => format!("Booked entry {id}: {d}.{}{}{warned}\nCommitted {c}.", exchanged(&s.books, id), filled(&s.books, &asked.ops, before)),
-        (Some(c), ..) => format!("{}.{warned} Committed {c}.", past(&what)),
+    emit(json, &r, || match (commit, entry) {
+        (None, _) => "Nothing to change: the books say that already.".to_string(),
+        (Some(c), Some(_)) => format!("{answer}\nCommitted {c}."),
+        (Some(c), None) => format!("{answer} Committed {c}."),
     })?;
     still_after(s);
     Ok(asked)
+}
+
+/// What `ops`, just made in books that had `before` entries, are answered
+/// with: here, and as the notice of a page (`Store::answer`, G-W7).
+pub(crate) fn answer(s: &Store, ops: &[Op], before: usize) -> String {
+    let b = &s.books;
+    if let [Op::Invoice { .. } | Op::Credit { .. }] = ops {
+        return format!("{}.", issued(b, &ops[0]));
+    }
+    if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
+        return format!("{}.{}", s.did().iter().map(|w| past(w)).collect::<Vec<_>>().join(".\n"), filled(b, ops, before));
+    }
+    let what = past(s.whats().last().map(String::as_str).unwrap_or_default());
+    let id = b.entries.len();
+    match ops {
+        _ if id <= before => format!("{what}."),
+        // What moves money is said with its amount, as the log says it.
+        [Op::Pay { .. } | Op::WriteOff { .. } | Op::Revert { .. }] => format!("{what}: entry {id}.{}{}", exchanged(b, id), filled(b, ops, before)),
+        _ => format!("Booked entry {id}: {}.{}{}", b.entries[id - 1].description, exchanged(b, id), filled(b, ops, before)),
+    }
+}
+
+/// The invoice or credit note `op` issued, the last entry: its number, what
+/// it comes to and its VAT.
+fn issued(b: &model::Books, op: &Op) -> String {
+    let id = b.entries.len();
+    let what = if matches!(op, Op::Credit { .. }) { "Credit note" } else { "Invoice" };
+    let total = crate::invoice::total(b, id).text(" ");
+    format!("{what} {} for {total}{}", b.number_text(id).unwrap_or_default(), vat_of(b, id, op, ""))
 }
 
 /// What entry `id` booked as an exchange gain or loss, said: a payment that
@@ -812,13 +837,16 @@ pub(crate) fn past(what: &str) -> String {
 }
 
 
+/// How a command says another VAT rate than the one abo chose.
+const RATE_FLAG: &str = "; --vat-rate gives another";
+
 /// The VAT invoice `id` charges, which `op` issued, as its line says it: ",
 /// VAT 10%", ", no VAT"; and why. Nothing of a credit note.
-fn vat_of(b: &model::Books, id: usize, op: &Op) -> String {
+fn vat_of(b: &model::Books, id: usize, op: &Op, flag: &str) -> String {
     let (Op::Invoice { rate, .. }, Some(model::Kind::Debt(model::Debt::Issued { content, .. }))) = (op, b.entry(id).map(|e| &e.kind)) else { return String::new() };
     let (rate, why, configured) = views::vat_taken(b, content, rate.is_some());
-    // A rate abo chose may be another: the flag that says so.
-    let tail = if configured { "; --vat-rate gives another" } else { "" };
+    // A rate abo chose may be another: `flag` says how.
+    let tail = if configured { flag } else { "" };
     format!(", {rate} ({why}{tail})")
 }
 

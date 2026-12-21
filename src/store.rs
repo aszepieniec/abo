@@ -35,6 +35,8 @@ pub struct Store {
     pub behind: bool,
     told: Option<crate::home::Told>,
     did: Vec<String>,
+    /// What the last change made here is answered with.
+    pub(crate) answer: Option<String>,
     /// What to warn of in the PDF the last change made.
     pub(crate) warned: Vec<String>,
 }
@@ -426,7 +428,7 @@ impl Store {
             broken.get_or_insert(p);
         }
         let log = Log { text, whats: r.whats, before: r.before, broken };
-        Ok(Store { root, books, problems, log, apart: base.apart, at: base.at, held, behind: false, told: None, did: vec![], warned: vec![] })
+        Ok(Store { root, books, problems, log, apart: base.apart, at: base.at, held, behind: false, told: None, did: vec![], answer: None, warned: vec![] })
     }
 
     /// The books as their home was found before they were read
@@ -541,6 +543,12 @@ impl Store {
     /// What each operation of the last change made did, in turn.
     pub fn did(&self) -> &[String] {
         &self.did
+    }
+
+    /// What the last change made here is answered with, on the command line
+    /// and as a page's notice alike (G-W7).
+    pub fn answer(&self) -> Option<&str> {
+        self.answer.as_deref()
     }
 
     pub fn warned(&self) -> &[String] {
@@ -758,7 +766,11 @@ impl Store {
     /// Take back the change of this name, while it is the last.
     pub fn undo_of(&mut self, name: &str) -> Result<String> {
         self.fresh()?;
-        self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")
+        let commit = self.make_change(Change::new(Work::Undo(name.into()), vec![])?)?.context("the undo changed nothing; this is a bug in abo")?;
+        // As the log says it now: its last line's.
+        let said = self.whats().last().cloned().unwrap_or_default().replacen("Take back: ", "Took back: ", 1).replacen("Make again: ", "Made again: ", 1);
+        self.answer = Some(format!("{said}."));
+        Ok(commit)
     }
 
     /// The undo of the change `name`, worked out: abo's files from the state

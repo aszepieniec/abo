@@ -311,9 +311,16 @@ company's: each asset or liability account has one for each such commodity,
 and each debt (§2.4) has one of its own. A holding is a list of **lots**, each
 a day, a quantity and a worth. Its **side** is given by its account: above
 nought for an asset, below for a liability; for a debt, above where it is owed
-to the company and below where the company owes it. All its quantities are on
-its side (I-E5). Its quantity and its worth are the sums of theirs. Income,
-expenses and equity have none.
+to the company and below where the company owes it. Its quantity and its worth
+are the sums of theirs. Income, expenses and equity have none.
+
+**On a day.** The holding on day `d` is what the entries dated `d` or before
+leave of it, taken by day, and of one day in the order added. An entry dated
+`d` is settled on the holdings on `d`, whatever is booked already of a later
+day. On every day all quantities of a holding are on its side, and each lot an
+entry took is there, on that entry's day, to be taken (I-E5). So an entry
+dated before others is refused where it takes a lot one of them took: no
+booked worth changes, and the holding is not off its side on any day.
 
 **What is typed.** An operation gives its postings amounts, and to some a
 **cost**: what the whole amount was exchanged for, in another commodity. Typed,
@@ -339,8 +346,11 @@ an entry on day `d`. Its worth is:
 1. Where `c` is the company's currency, `q`.
 2. Where `p` takes from its holding, it takes lots out until `q` is used up,
    and is worth the opposite of what they were worth. Where the holding holds
-   less than `q`, the entry is refused (I-E5). Where the entry names an earlier one (a reversal, a credit
-   note, a payment or a credit), the lots that one put in go first. Then, by
+   less than `q` on `d`, the entry is refused (I-E5). Where the entry names an
+   earlier one (a reversal, a credit note, a payment or a credit), the lots
+   that one put in go first, then those this entry gives back in its stead; a
+   reversal takes first, of each, those of the day of the lot it takes out,
+   and after them any other of that day, moved since with its account. Then, by
    `company.cost_method` as it is set at that moment: `fifo`, the earliest day
    first; `average`, the same share of each lot. Part of a lot is worth its
    share of the lot, rounded to the currency's places and no more than is left
@@ -369,7 +379,9 @@ write-off has none: the posting to the account it is written off to takes
 `−s` instead.
 
 **A reversal** has each posting of the entry it names, its exchange posting
-too, with its quantity negated. A posting to a holding gives back the lots it
+too, with its quantity negated, on the same account or, where that was moved
+since, on the one it was moved to; but a posting on its debt's own account
+stays on it (N15). A posting to a holding gives back the lots it
 took, with their days and worths, and takes out the lots it put in. Each other
 posting is worth the opposite of what it was. Where those lots have been used
 since, rule 2 takes others, and the difference is an exchange posting of the
@@ -1176,7 +1188,7 @@ does, and that the books do not depend on the tree.
 | G-O18 | A setup abo refuses is said as what it is, and names no command: setting git up is git's; every command in the list of mends, abo's own, run where it is named, does what it is named for; no command of git's is typed in a sentence | §8 | `a_setup_refused_names_no_command`, `every_mend_mends`, `no_command_of_gits_is_typed_in_a_sentence` |
 | G-O20 | Books move by a change, an opening, commits taken in or being brought forward, and in no other way: one function moves them, and one sends them | §5.8 | `the_books_move_in_one_place` |
 | G-O19 | A file abo writes is, whenever it is read, the old one whole or the new one whole; and once a change is made, abo says it is made, whatever fails after, and Ctrl-C ends nothing until it has but a wait for the home, of which abo then says that the home cannot be read now | §5 | `a_change_made_is_never_said_to_have_failed`, `a_program_that_ends_early_does_not_end_abo`; ctrl_c_is_not_heard_before_the_answer, in the regression tests; killed at each git command, in the regression tests |
-| G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but for what follows an entry made before the move; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
+| G-O17 | An account moved takes nothing new: an entry posting to it, or to its accounts in commodities, is refused, naming where it went, but on a debt's own account, by what follows that debt; a reversal posts where the account went; the old name is kept where entries name it, and says where it went | N15, I-A4, §5.1 | `moved_accounts_take_nothing_new` |
 
 ### Whoever uses the pages
 
@@ -1191,7 +1203,7 @@ operations, each logged as the command that makes the same change.
 | G-W4 | A post from another site changes nothing | §5 | `abo-web::cross_site_posts_are_refused` |
 | G-W5 | A form is a change given on the books its page showed, named by their commit: it is made only where that is the books' commit as it comes; else it is refused, and shown again as filled in, on the books as they are (§5.6). While the books' home cannot be read, no form can be sent, and one that comes is not processed (§8) | §5.6 | `abo-web::every_form_names_the_books_it_shows`, `abo-web::a_form_on_what_has_changed_since_makes_nothing`, `abo-web::pages_read_the_home_and_forms_write_to_it` |
 | G-W6 | Every figure on a page is abo's: a line of a report, or worked out by `figures`, and equal to what hledger gives of the same journal; abo-web adds up nothing | §5 | `the_figures_are_hledgers`, `abo-web::the_web_adds_up_nothing` |
-| G-W7 | A page says of a refusal what abo does, the ways out of it too, each as the page that does it; and it offers a button for a command only where abo would take that command; a notice that a change is made is abo's answer, given only where abo says it is made | §5.7 | `abo-web::a_refusal_says_abos_ways_out`; abo-web's the_bills_page_offers_what_abo_takes, in its regression tests |
+| G-W7 | A page says of a refusal what abo does, the ways out of it too, each as the page that does it; and it offers a button for a command only where abo would take that command; a notice that a change is made is abo's answer (`Store::answer`), as the command line gives it, but for the commit, and is given only where abo says it is made | §5.7 | `abo-web::a_refusal_says_abos_ways_out`; abo-web's the_bills_page_offers_what_abo_takes, in its regression tests |
 
 ### Messages, and checks of this document
 
@@ -1305,9 +1317,10 @@ about one now kept.
 - **I-E4** An invoice or a credit note posts to its income and VAT accounts
   in the company's currency, and an invoice is owed in its own commodity at
   the price it keeps, so that VAT is reckoned in one currency.
-- **I-E5** A holding's lots are all on its side of nought, and one whose
-  quantity is nought has no worth (§2.3): no asset holds less than nought of
-  another commodity than the company's, and no liability or debt more.
+- **I-E5** On every day, a holding's lots are all on its side of nought, and
+  one whose quantity is nought has no worth (§2.3): no asset holds less than
+  nought of another commodity than the company's, and no liability or debt
+  more; and no entry takes a lot that is not there on its day.
 
 ### 4.3 Bills
 
@@ -1528,10 +1541,12 @@ each the new state holds no more. An agreement's document has none for N2.
 - **N15** Nothing new is booked to an account moved (§5.1), nor to its
   accounts in commodities: an entry, a bill, an invoice, a payment from it
   or a write-off to it is refused, naming the account it was moved to.
-  What follows an entry made before the move posts where that did: a
-  reversal, a credit note, and a payment's posting to its debt's own
-  account; but none dated before the old account's last posting, the
-  move's, so that it stays at nought from the move on. Nor do the
+  A reversal and a credit note of an entry made before the move post where
+  the account went, so that the old one stays at nought from the move on.
+  A debt is owed on its own account, whatever was moved since: what pays it,
+  takes a payment of it back or reverses it posts there. None of these is
+  dated before the old account's last posting, the move's. A move is not
+  reverted: both its postings would be to one account. Nor do the
   settings name one: they follow a move, and are not set back. So the old
   name, kept where entries name it, takes no new figure by mistake: a
   template, a habit, a script naming it.
@@ -1632,7 +1647,7 @@ where it is asked.
 | `commodity_add(commodity, places)`, `commodity_remove(commodity)` | `commodities`; a removal is refused while an amount, a price, a statement or the configuration is in it |
 | `price_add(date, commodity, amount)`, `price_remove(date, commodity)` | `prices` |
 | `partner_add(id, lines, tax_id, employee)` | a `Partner`; refused if the id is taken |
-| `partner_edit(id, lines?, tax_id?, employee?)` | the partner's details given; no invoice changes |
+| `partner_edit(id, name?, address?, tax_id?, employee?)` | the partner's details given, each by itself: `lines` is the name, then the address; no invoice changes |
 | `partner_remove(id)` | the partner, while nothing names them (I-T2) |
 | `agreement_add(id, parties, version)` | an active `Agreement` of one version, its template without the fields left blank, and none if none is left; refused if the id is taken |
 | `amend(agreement, version)` | a version, added after the agreement's last |
@@ -1733,7 +1748,8 @@ rearrangement is confirmed: a move each, in the order made. What each refuses is
 | `account move` of an account a standing debt is owed on | a payment takes off the debt's own account |
 | `account move` dated before a posting to the account or one under it | the move carries the balance on its day, and the old account is at nought from then |
 | `account move` of an account in a commodity alone, `Assets:Bank:EUR` | it is its account's, and moves with it |
-| `account move` of an account moved already | it went where its mark says; that one moves on; but what it holds again, a reversal's, is moved to where it went |
+| `account move` of an account moved already | it went where its mark says; that one moves on; but what it holds again, a debt's whose payment was taken back, is moved to where it went |
+| `revert` of a move | a reversal posts where the account went, so nothing would move; it is moved back by a move |
 | `account move` of `Income:ExchangeGains` or `Expenses:ExchangeLosses` | abo books exchange differences to them by name |
 | `account move` onto its own name | there is nothing to move |
 | `account move` of an account above both its account in a commodity, which stays, and others | it would stay too, marked moved to one that takes no postings (I-A4); each account under it moves by itself |
@@ -1752,8 +1768,8 @@ its declaration says so, `account Income:Consulting  ; moved:
 Income:Advisory`, which hledger reads as the account's tag, and nothing
 new is booked to it (N15). A mark that names an account moved on follows
 it (I-A4), and an account moved stays where it is when the one above it
-moves. What one holds again — a reversal of an entry made before the move
-puts it back — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. An account
+moves. What one holds again — a debt's own account, a payment of it taken
+back and made again — is moved to where it went, by `account move` to that name. Moved back to, a name is in use again. An account
 of income, expenses or equity in another commodity moves at what its postings
 are worth, so that what each year made is as it was: in one posting, or,
 where that has not the sign of the amount (I-E2), what was debited and what
@@ -1825,9 +1841,14 @@ the states after and before the last operation, `undo(after, before)`:
   did not send: undo takes it back, and, being the last operation, no
   invoice abo issued came after it.
 
-`abo undo` is given with the id of the change it takes back, the last of the
-books it is given on, and is defined only where that change is the last. Given
-twice, or on books that have changed since, it takes back nothing else.
+`abo undo` takes back the last change of the books it is given on, whoever
+made it: as any command, it is read on the home's last commit, fetched first
+(§5.6). It is then a change like another, whose operation names the one it
+takes back, by its id, and is defined only where that is the last: given
+twice, or made as another change reaches the home, it takes back nothing else.
+A page's undo form is given on the books its page showed; refused as they
+changed, it is shown again with the change that is last now, which it takes
+back if it is sent.
 
 In the books, it appends the line `abo undo <id>` to the log, whose result
 takes `after`, the state the line above it left, to `undo(after, before)`,
@@ -2103,7 +2124,9 @@ What follows, with no rule of its own:
 |---|---|
 | A form sent twice | 1 fails the second time: made, and one line |
 | A form sent again with other fields | 1 fails and `op` differs: refused |
-| `abo undo` after a teammate's change | `op` names the change it takes back, not the last of `m`: 2 fails |
+| `abo undo` after a teammate's change | `m₀` is the home's last commit, and the teammate's change its last: that is taken back |
+| `abo undo`, a teammate's change made between its fetch and its push | `op` names the change that was last, which is not the last of `m`: 2 fails |
+| The name of a partner set by one command, the address by another | `op` holds what was typed alone: both are made |
 | A form, after any change since its page was shown | 3 fails: refused, and shown again as filled in, on the books as they are |
 | `abo write-off 4`, a teammate's 40.00 of 100.00 paid just before | `m₀` is the home's last commit: 60.00 is written off |
 | `abo pay 4` of 100.00, 40.00 paid by a teammate in between | more than is open: 2 fails (I-P1) |

@@ -2387,7 +2387,7 @@ fn a_change_given_before_anothers_stands_as_the_table_says() {
     ]);
     type Row = (&'static [&'static str], &'static [&'static str], Result<&'static str, &'static str>);
     let rows: [Row; 10] = [
-        (&["undo"], &["account", "add", "Expenses:Car"], Err("OP")),
+        (&["undo"], &["account", "add", "Expenses:Car"], Ok("Take back: ")),
         // The teammate's statement, the last there.
         (&["unrecord"], &["record", "--date", "2025-11-04", "--balance=-70", "3.1"], Ok("2025-11-04")),
         // A hundred open on the home's books: a hundred are written off.

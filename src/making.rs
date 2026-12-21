@@ -250,7 +250,9 @@ impl Store {
             _ => bail!("not a command that changes the books"),
         };
         let files = file.into_iter().map(|b| (String::new(), b)).collect();
-        Ok(Made { commit: self.make_change(Change::new(work, files)?)?, ops })
+        let commit = self.make_change(Change::new(work, files)?)?;
+        self.answer = commit.is_some().then(|| crate::cli::run::answer(self, &ops, self.entries_before()));
+        Ok(Made { commit, ops })
     }
 
     /// A command is read on the home's last commit, fetched first; a form

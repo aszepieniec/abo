@@ -424,7 +424,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
             // Each posting where the credit note books it (§2.4): an
             // account's account in a commodity, declared with it.
-            let postings: Vec<Posting> = m.postings(invoice).iter().map(Posting::negated).map(|p| Posting { account: credited_to(m, &p, date), ..p }).collect();
+            let postings: Vec<Posting> = undone(m, invoice, date).into_iter().map(|p| Posting { account: credited_to(m, &p, date), ..p }).collect();
             for p in &postings {
                 if !n.accounts.contains(&p.account) && m.accounts.contains(p.account.rsplit_once(':').map_or("", |(x, _)| x)) {
                     n.accounts.insert(p.account.clone());
@@ -482,7 +482,17 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             }
         }
         Op::Revert { entry: id, date, number, document } => {
-            n.entries.push(entry(date, format!("Revert {}", about(id)?), Kind::Reversal { of: id, paper: number.map(|t| Paper::Received(t.trim().to_string())), postings: m.postings(id).iter().map(Posting::negated).collect() }).into());
+            let what = about(id)?;
+            let postings = undone(m, id, date);
+            // A move's: where it went is where it is, so nothing would move.
+            let mut sums: BTreeMap<(&str, &str), Decimal> = BTreeMap::new();
+            for p in &postings {
+                *sums.entry((&p.account, &p.amount.commodity)).or_default() += p.amount.quantity;
+            }
+            if postings.iter().zip(m.postings(id)).any(|(p, was)| p.account != was.account) && sums.values().all(Decimal::is_zero) {
+                return Err(No::from(format!("{} took what its accounts held to where they were moved, and a reversal posts there too, so nothing would change: moved back, it is by another move", name(m, id))));
+            }
+            n.entries.push(entry(date, format!("Revert {what}"), Kind::Reversal { of: id, paper: number.map(|t| Paper::Received(t.trim().to_string())), postings }).into());
             filed_with(m, &mut n, document, date, Of::Reversal(next))?;
         }
         Op::Record { account, commodity, date, balance, clears } => {
@@ -922,6 +932,16 @@ pub fn undo(after: &Books, before: &Books) -> Result<Books, String> {
         n.entries.resize_with(after.entries.len(), || Entry::gone().into());
     }
     Ok(n)
+}
+
+/// The postings of entry `id`, each the other way, on `date`: where the
+/// entry posted, or, of an account moved since, where that went, so that the
+/// old one stays at nought (N15); but on its debt's own account, on which
+/// alone the debt is owed (I-P3).
+fn undone(m: &Books, id: EntryId, date: Date) -> Vec<Posting> {
+    let own = m.debt_of(id).and_then(|d| m.debt(d)).map(|d| d.account);
+    let went = |p: &Posting| m.moved_to(&p.account).filter(|_| own.as_ref() != Some(&p.account)).map(|to| suffixed_on(m, &to, &p.amount.commodity, Some(date)));
+    m.postings(id).iter().map(Posting::negated).map(|p| Posting { account: went(&p).unwrap_or_else(|| p.account.clone()), ..p }).collect()
 }
 
 /// Where a credit note dated `date` books `p`, its invoice's posting
@@ -1396,25 +1416,24 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     let closed_through = m.config.company.closed_through;
     let closed = |d: Date| m.closed(d);
     let added = n.entries.get(m.entries.len());
-    // N15: nothing new is booked to an account moved. What follows an
-    // entry made before the move posts where it did — a reversal, a credit
-    // note, a payment's posting to its debt's own account — but not before
-    // the old account's last posting, the move's, so that it stays at
-    // nought from the move on.
+    // N15: nothing new is booked to an account moved, but to a debt's own,
+    // by its payment, a reversal or a credit note, which follow it; and not
+    // before the old account's last posting, the move's. What a reversal
+    // takes back elsewhere goes where the account went (`undone`), and is
+    // dated no earlier than the move that took it there.
     if let Some(e) = added.filter(|_| !matches!(op, Op::AccountMove { .. })) {
         let id = n.entries.len();
-        let follows: Box<dyn Fn(&Posting) -> bool> = match &e.kind {
-            Kind::Reversal { .. } => Box::new(|_| true),
-            Kind::Payment { of, .. } => {
-                let own = n.debt(*of).map(|d| d.account);
-                Box::new(move |p: &Posting| own.as_deref() == Some(p.account.as_str()))
-            }
-            _ => Box::new(|_| false),
+        let own = match &e.kind {
+            Kind::Reversal { .. } | Kind::Payment { .. } => n.debt_of(id).and_then(|d| n.debt(d)).map(|d| d.account),
+            _ => None,
         };
-        for p in n.postings(id) {
+        let mut ps = n.postings(id);
+        let back = e.kind.reverses().map(|of| m.postings(of)).unwrap_or_default();
+        ps.extend(back.into_iter().filter(|p| !n.postings(id).iter().any(|q| q.account == p.account)));
+        for p in ps {
             let Some(to) = m.moved_to(&p.account) else { continue };
             let last = m.all_postings().iter().filter(|(_, _, q)| q.account == p.account).map(|(_, d, _)| *d).max();
-            if !follows(&p) {
+            if own.as_ref() != Some(&p.account) && e.kind.reverses().is_none() {
                 v.push(Violation { code: "N15", what: format!("{} was moved to {to}: what is booked now goes to {to}", p.account), of: Subject::Instead(p.account.clone(), to.to_string()) });
             } else if let Some(last) = last.filter(|l| e.date < *l) {
                 v.push(Violation { code: "N15", what: format!("{} was moved to {to}, its last posting dated {last}: what follows an entry made before the move is dated {last} or later", p.account), of: Subject::Field("date") });

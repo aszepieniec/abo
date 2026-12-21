@@ -65,6 +65,8 @@ pub struct On<'a> {
     pub day: Date,
     /// The entry this one takes back, or takes back a part of.
     pub undoes: Option<EntryId>,
+    /// Whether it takes that one back.
+    pub back: bool,
     pub method: CostMethod,
     pub home: &'a str,
     /// The places of the company's currency.
@@ -117,6 +119,12 @@ fn take(lots: &mut Vec<(LotId, Lot)>, want: Decimal, day: Date, on: &On) -> (Vec
             for l in lots.iter_mut().filter(|l| l.0 .0 == of && (l.1.day == day) == that_day) {
                 after = some(l, want);
             }
+        }
+    }
+    // Moved since with their account, they are of the move, on their day.
+    if on.back {
+        for l in lots.iter_mut().filter(|l| l.1.day == day) {
+            after = some(l, want);
         }
     }
     let all: Decimal = lots.iter().map(|l| l.1.quantity).sum();
@@ -416,7 +424,7 @@ impl Books {
         let Some(e) = self.entry(id) else { return };
         let (day, home) = (e.date, self.config.company.currency.clone());
         let back = e.kind.reverses().filter(|of| *of < id);
-        let on = On { id, day, undoes: e.kind.names(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
+        let on = On { id, day, undoes: e.kind.names(), back: back.is_some(), method: self.config.company.cost_method, home: &home, places: self.places(&home) };
         let mut ps = self.postings(id);
         if back.is_none() && rest.is_none() && !Books::balances_typed(&ps) {
             return;
@@ -578,7 +586,7 @@ mod tests {
                 .collect();
             let mut all: Vec<Given> = given.iter().map(|g| g.1.clone()).collect();
             all.extend(home.iter().map(|(a, q)| Given { account: a.clone(), commodity: HOME.into(), holding: None, parts: vec![Part { day, quantity: *q, worth: None }] }));
-            let on = On { id, day, undoes, method: self.method, home: HOME, places: 2 };
+            let on = On { id, day, undoes, back: undoes.is_some(), method: self.method, home: HOME, places: 2 };
             let (settled, exchange) = self.held.settle(&all, &on, |c| Some(price(c, day))).unwrap();
             assert!((settled.iter().map(|s| s.worth).sum::<Decimal>() + exchange).is_zero());
             self.entries.push(Booked { day, given, settled, exchange, home, debt, reverted: false });
@@ -790,7 +798,7 @@ mod tests {
             holding: held.then(|| (a.to_string(), "BTC".to_string(), None)),
             parts: vec![Part { day, quantity, worth: worth.map(Decimal::from) }],
         };
-        let on = |id, day| On { id, day, undoes: None, method: CostMethod::Fifo, home: HOME, places: 2 };
+        let on = |id, day| On { id, day, undoes: None, back: false, method: CostMethod::Fifo, home: HOME, places: 2 };
         let mut h = Holdings::default();
         for (id, cost) in [(1, 800), (2, 1000)] {
             let bank = Given { account: "Assets:Bank".into(), commodity: HOME.into(), holding: None, parts: vec![Part { day: d(id), quantity: Decimal::from(-cost), worth: None }] };
