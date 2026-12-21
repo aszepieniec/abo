@@ -846,6 +846,8 @@ wrong and stuck findings, each verified before it is counted):
 | 27, a14d60c | 9, and 3 doubtful | not counted | not counted | not counted |
 | 28, fceaf52 | 15, and 3 doubtful | not counted | not counted | not counted |
 | 29, bfb24f6 | 10, and 4 doubtful | not counted | not counted | not counted |
+| 31, 57e88d4 | 6, and 3 doubtful | not counted | not counted | not counted |
+| 32, a38e9dd | 15, and 5 doubtful | 4 of the 15 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -987,6 +989,94 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 32, on abo's commands and abo-web (a38e9dd): found 2026-12-21
+
+abo-web at 93b2f46. 15 wrong or stuck, and 5 doubtful; each made again from
+fresh books by the tester's script. None is mended, and nothing is decided.
+"New" marks what the mends since round 31 brought, told by the builds of
+bfb24f6 and f7eb1d7 and by the code. No amount booked by one command was wrong.
+
+**A change made again on other books, from words that mean something else
+there.** `Op` does not hold all that its command meant.
+1. Wrong: `abo unrecord` holds no day. Two people take out the same statement
+   at once, or one waits: the second takes out the one before it too.
+2. Wrong: a setting that waits, and that a teammate set alike meanwhile, is
+   said to be "made now", and no line of the log is its. `abo undo` then takes
+   back the teammate's.
+3. Doubtful: `agreement amend` holds a whole version. Amending the reference
+   while a teammate amends the price puts the old price in force again, and
+   the next invoice has it. Round 31's finding 5, of another thing.
+4. Doubtful: an id of a comment is given again (MODEL 2.10), so a waiting
+   `uncomment 1` takes out a teammate's later comment.
+
+**What became of a change that waits is known to one process, and lost.**
+5. Wrong: abo-web, the line dropped after the push: the change waits. The
+   request sent again with the home away is shown as a form with a new token;
+   that sent, the thing is booked twice (`given.rs`, `again`).
+6. Wrong: a form's change that waits and is then refused as the books changed
+   is said to be "shown again as it was filled in", on a page or in a terminal
+   that shows no form; what was typed is lost (`making.rs`, `Differs`).
+7. Wrong: Ctrl-C to the command that settles a waiting change: made or
+   refused, it is said nowhere, as `refs/abo/sent` goes before the word is
+   printed.
+
+**A refusal's reasons.**
+8. Wrong: `account add` under an account in use with a statement: I-S2 and
+   I-S3 are named beside I-A2, and are not so. Likewise `bill.payable` set to
+   a bank account asks for "a debt or its payment".
+9. Wrong, new: an entry dated back that takes what a later one took: "holds
+   50.00 USD ... nothing below nought". Its reason, the lot, is not said. A
+   change of the company's currency says the same of 90.00 EUR.
+10. Wrong: `account move` onto an account with others under it says that the
+    account moved is under it.
+
+**A move, a change of name.**
+11. Wrong, new: a move dated in a closed period is taken, and that period's
+    reports name the account otherwise. MODEL 5.1 says N2 dates it; `days`
+    leaves `renamed` out.
+12. Wrong, new: an old name with its commodity, `Assets:Bank:USD`, finds
+    nothing in `entries`, `balance`, `register`.
+
+**A setting that is no longer of use, still used.**
+13. Wrong: the VAT method set to none, the sales rate stays the default, and
+    an invoice given no rate is refused for charging one.
+14. Doubtful: a payment option may name a former receivable that a debt is
+    on; `abo pay` is then refused for it with no way out named.
+
+**abo-web's own knowledge.**
+15. Stuck: the form that books a filed document, refused and shown again, is
+    sent in an encoding `/bill` does not read: "Invalid `boundary`".
+16. Stuck: the pages to pay or write off a debt written off or credited show
+    their button; abo refuses it.
+17. Wrong, new: the notice of an invoice with the rate left blank says "as
+    given", as it is read from the log, which names every value.
+
+**Signals and git.**
+18. Stuck: Ctrl-C reaches the `git push` abo runs, and by it the
+    `receive-pack` of a home on the same computer; its lock may stay, and no
+    clone changes the books any more. 2 in 452 aimed tries.
+19. Doubtful, new: SIGTERM has abo kill its fetch; a lock may stay in the
+    clone, and the home is said not to be reached. Only with the moment made
+    longer; not in 1,200 tries without.
+20. Doubtful: in a clone, a file put in `corporate/` by hand where the home
+    adds one: "Commit it", followed, parts the clone from its home for good.
+
+**Rough:** `abo restore` in a clone behind after `abo check` says there is
+nothing to write, and writes; it exits 0 where a file holds it up. The home's
+HEAD on a missing branch: a garbled sentence. `corporate rm DIR` that waits
+takes out a teammate's file added since. A slip in an account's old name is
+offered `account add` alone. An asset paid at once: "Wanted" asks for the
+money account, which was given. abo-web suggests `Expenses:Bad debts`, a name
+abo refuses; loses a comment too long; "File it, to book later" drops what was
+typed; asked to stop while its home hangs on a read, it runs on (5 s and more),
+and SIGTERM to abo leaves its `git ls-remote`. `abo log` in a shallow clone.
+
+**Held:** 1,861 entries at random against lots, each day's holdings and the
+reports; 18 random histories of clones (856 changes) of documents, settings,
+agreements and statements, but for finding 2; about 6,000 interruptions, each
+change whole or not made; 41 kinds of form with the home away; about 240
+refusals, each offer followed.
 
 ## Swarm round 31, on abo's commands and abo-web (57e88d4): found 2026-12-21
 
