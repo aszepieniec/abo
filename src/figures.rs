@@ -177,10 +177,7 @@ pub fn open_debts(b: &Model, bills: bool) -> (Bag, Bag) {
 /// where VAT is not booked as charged and paid.
 pub fn vat_due(b: &Model, accounts: &[(String, Bag)]) -> Option<Bag> {
     // Those named now, and those bills and invoices booked VAT to before.
-    let mut vat: BTreeSet<String> = match &b.config.vat {
-        model::Vat::Effective { input, output } => [input, output].map(|a| a.to_string()).into(),
-        _ => BTreeSet::new(),
-    };
+    let mut vat: BTreeSet<String> = b.vat_accounts().into_iter().cloned().collect();
     vat.extend(b.vat_booked());
     if vat.is_empty() {
         return None;

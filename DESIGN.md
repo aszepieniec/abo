@@ -369,34 +369,25 @@ is arguably a document that belongs in the repository beside the bills. Add
 `--file` writing under reports/<year>/ when a filing actually needs archiving.
 ```
 
-### Nothing in the code knows where you are
+### Nothing in the code knows VAT
 
-Tax law is the one part of this that differs everywhere, so none of it is
-compiled in. What the code knows is the *shape* of three schemes, because the
-shape changes what a correct booking is:
+VAT is what the user gives. An invoice charges the rate it is given, as
+`--vat-rate`, and none where it is given none: abo multiplies the net by the
+rate, rounds to the commodity's places, and books the product to the account
+`[vat] output` names. Where it charges none, `--vat-reason` is printed as
+written: "Reverse charge", say. A bill's VAT is a posting like any other; `abo
+bill --total --vat` books the VAT typed to the account `[vat] input` names.
+No rate is a default, no customer's country changes one, and no scheme —
+registered or not, a flat rate, input tax reclaimed or not — is known to abo.
+What is due is the user's, and their accountant's, to work out.
 
-| `[vat] method` | What it means | What a bill looks like |
-|---|---|---|
-| `none` | not registered | no VAT account may be posted to at all |
-| `flat` | a flat percentage of gross turnover is remitted, no input tax deductible | one gross expense posting; an input-VAT posting is a **hard reject**, not a warning |
-| `effective` | output tax collected less input tax paid | expense + input VAT + payable |
+What abo still does with VAT is arithmetic on what it booked: a credit takes
+back each of the debt's postings, its VAT among them, in proportion (N3), and a
+payment or a write-off moves none.
 
-Everything else is configuration, which means changing it is not a rebuild:
-
-- **`[invoice] vat_rate`** — the rate charged to customers. Statutory, therefore
-  not in the code. `--vat-rate` overrides it per invoice, which is how an export,
-  a reduced rate or an exempt supply is issued.
 - **`[company] country`** — printed on invoices.
 
 abo makes no tax return (§12).
-
-Under `flat`, an invoice still charges the ordinary rate to the customer; the
-flat percentage is what gets remitted, computed on gross turnover when the return
-is filed, not per invoice, and not by abo. So `flat` books the whole invoice to
-income and posts no output tax.
-
-If somewhere needs a fourth shape, add a variant — but check first whether it is
-really a shape and not just a rate under a different name.
 
 ### Config
 
@@ -408,13 +399,11 @@ country   = "Exampleland"
 tax_id    = ""                 # blank if not registered
 currency  = "EUR"
 
-[vat]
-method  = "flat"               # "effective" | "flat" | "none"
-rate    = 5.3                  # flat only: the percentage remitted on gross
-account = "Liabilities:VAT"
+[vat]                          # each optional
+input   = "Assets:VAT:Input"   # a bill's --vat is booked here
+output  = "Liabilities:VAT:Output"  # what an invoice's --vat-rate charges
 
 [invoice]
-vat_rate   = 8.1               # charged to customers
 receivable = "Assets:Receivable"
 income     = "Income:Sales"
 terms_days = 30
@@ -442,24 +431,9 @@ details = "Please send the exact amount"  # any kind: further lines
 account = "Assets:Crypto"
 ```
 
-```rust
-#[derive(Deserialize)]
-#[serde(tag = "method", rename_all = "lowercase")]
-pub enum Vat {
-    None,
-    Flat { rate: Decimal, account: String },
-    Effective { input: String, output: String },
-}
-```
-
-Exactly one place reads the method: the validator. A model reads it with
-`abo config`, as a person would.
-
-```
-ponytail: one VAT method for all time. A report over a past period under a
-previous method would need dated config. Filed returns are not regenerated, so
-this only bites if the company switches methods and then re-runs an old period.
-```
+Books from before 2026-12-22 named a VAT method, a flat rate and a default
+rate charged: they still read, the method and the rates dropped, a flat rate's
+account taken as `output`.
 
 ---
 
@@ -530,7 +504,7 @@ and indigo for the primary button, links and the current page. The dark
 palette is a dim blue-grey rather than near-black, with the sidebar only a
 shade darker than the page. The figures along the top of the front page are
 every asset account holding something, bar the VAT ones, and output less input
-VAT when input tax is deductible. On a phone the sidebar becomes a bar of
+VAT once VAT is booked. On a phone the sidebar becomes a bar of
 icons across the top.
 
 Each item in the sidebar is one word, and the word need not be the model's:
@@ -614,7 +588,7 @@ Separately, every change to the books writes one line of the log, from the
 CLI and the browser alike, and nothing else does: not a read, not a
 refusal, not a PDF of a report. A line is the `abo` command that made the
 change, as an argument vector, with every default it used written out — the
-date that was today, the VAT rate from `abo.toml`, the payment options an
+date that was today, the payment options an
 invoice printed — so that the same command means the same thing on any day.
 The first line is always `abo init`. An action in the browser is logged as the
 command it amounts to; the bill form is two, `abo file` and `abo bill`.
@@ -1057,10 +1031,9 @@ Each with the trigger for revisiting.
 | Bootstrap, Tailwind, or any CSS framework | The hand-written stylesheet stops fitting on one screen, or a component needs behaviour rather than style. |
 | An icon font or an icon package | You need more than about twenty icons. |
 | JSON API | A native phone client is chosen (§7). |
-| Dated / versioned VAT config | The company switches methods and an old period must be reproduced. |
 | Currency conversion | Never at booking time. In a report, at the latest price. |
 | QR or structured payment codes on invoices | A customer asks for one. It is a template change plus a QR crate, not an abo change. |
-| Statutory rates in code | Never. They are `[invoice] vat_rate` and `--vat-rate`. |
+| Statutory rates in code | Never. A rate is `--vat-rate`, given each time. |
 | Auth in the application | Never: the gateway's (§8). |
 | Templating engine, ORM | Not foreseen. The workspace's three crates are §3's. |
 | A third typst template before it is needed | A document abo makes that is neither an invoice nor a statement. |

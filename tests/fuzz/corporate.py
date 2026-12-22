@@ -387,7 +387,7 @@ class Seq:
         self.b = os.path.join(base, "books")
         self.src = os.path.join(base, "src")
         os.makedirs(self.b); os.makedirs(self.src)
-        rc, o, e = sh([ABO, "init", "Test", "LLC", "--currency", "EUR", "--vat", "none", "--git-name", "t", "--git-email", "t@x.invalid"], self.b)
+        rc, o, e = sh([ABO, "init", "Test", "LLC", "--currency", "EUR", "--git-name", "t", "--git-email", "t@x.invalid"], self.b)
         assert rc == 0, e
         bare(ABO, self.b, ENV)
         self.hand = False

@@ -612,6 +612,7 @@ fn is_default<T: Default + PartialEq>(t: &T) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub company: Company,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub vat: Vat,
     pub invoice: InvoiceCfg,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -659,16 +660,48 @@ pub enum CostMethod {
     Average,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "method", rename_all = "lowercase", deny_unknown_fields)]
-pub enum Vat {
-    None,
-    Flat {
-        #[serde(serialize_with = "short")]
-        rate: Decimal,
-        account: Account,
-    },
-    Effective { input: Account, output: Account },
+/// `[vat]`: where VAT given is booked, what an invoice charges to
+/// `output`, what a bill's total holds to `input`. abo works out no VAT of
+/// its own and judges none: the rate an invoice charges is given each time,
+/// and a bill's VAT is typed (MODEL.md §2.6).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "VatRead")]
+pub struct Vat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Account>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Account>,
+}
+
+/// `[vat]` as any abo wrote it: before 2026-12-22 with a method, `none`,
+/// `flat` with a rate and the account VAT charged was owed on, or
+/// `effective`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VatRead {
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    rate: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    account: Option<Account>,
+    #[serde(default)]
+    input: Option<Account>,
+    #[serde(default)]
+    output: Option<Account>,
+}
+
+impl From<VatRead> for Vat {
+    fn from(v: VatRead) -> Vat {
+        // What a VAT method once said is no longer held: VAT is as given.
+        let _ = (v.method, v.rate);
+        Vat { input: v.input, output: v.output.or(v.account) }
+    }
+}
+
+/// A key abo wrote once and reads no more.
+fn ignored<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(drop)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -677,8 +710,9 @@ pub struct InvoiceCfg {
     pub receivable: Account,
     pub income: Account,
     pub terms_days: i64,
-    #[serde(serialize_with = "short")]
-    pub vat_rate: Decimal,
+    /// The rate invoices charged unless given another, before 2026-12-22.
+    #[serde(default, rename = "vat_rate", deserialize_with = "ignored", skip_serializing)]
+    pub old_rate: (),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1408,24 +1442,6 @@ impl Books {
         format!("{year:04}-{:04}", (1..).find(|n| !taken.contains(n)).unwrap_or_default())
     }
 
-    /// Why an invoice charges no VAT unless given a rate, if it does not:
-    /// its customer is known to be in another country — their tax number
-    /// and the company's each name a country, as EU VAT numbers do, and the
-    /// two differ. The commodity it is in says nothing of where the customer
-    /// is, and does not count.
-    pub fn untaxed(&self, customer_tax_id: &str) -> Option<String> {
-        match (country(customer_tax_id), country(&self.config.company.tax_id)) {
-            (Some(theirs), Some(ours)) if theirs != ours => Some(format!("the customer's tax number is of {theirs}, the company's of {ours}")),
-            _ => None,
-        }
-    }
-
-    /// The rate an invoice to a customer of this tax number charges, none
-    /// given: none where the company is not registered, or the sale is known
-    /// to be taxed elsewhere; else the configured one.
-    pub fn vat_rate_for(&self, customer_tax_id: &str) -> Decimal {
-        if matches!(self.config.vat, Vat::None) || self.untaxed(customer_tax_id).is_some() { Decimal::ZERO } else { self.config.invoice.vat_rate }
-    }
 
     /// The account an account named after a commodity is under, whose
     /// account in that commodity it is: `Assets:Bank` of `Assets:Bank:CHF`,
@@ -1628,11 +1644,7 @@ impl Books {
 
     /// The VAT accounts the configuration names.
     pub fn vat_accounts(&self) -> Vec<&Account> {
-        match &self.config.vat {
-            Vat::None => vec![],
-            Vat::Flat { account, .. } => vec![account],
-            Vat::Effective { input, output } => vec![input, output],
-        }
+        self.config.vat.input.iter().chain(&self.config.vat.output).collect()
     }
 
     /// The invoice template of an agreement's version, the account it names
@@ -2081,11 +2093,7 @@ impl Books {
         let c = &mut self.config;
         let mut v = vec![&mut c.invoice.receivable, &mut c.invoice.income];
         v.extend(c.bill.payable.as_mut());
-        match &mut c.vat {
-            Vat::None => {}
-            Vat::Flat { account, .. } => v.push(account),
-            Vat::Effective { input, output } => v.extend([input, output]),
-        }
+        v.extend(c.vat.input.as_mut().into_iter().chain(c.vat.output.as_mut()));
         v.extend(c.payment.values_mut().map(|o| &mut o.account));
         v
     }
@@ -2094,11 +2102,7 @@ impl Books {
         let c = &self.config;
         let mut v = vec![c.invoice.receivable.clone(), c.invoice.income.clone()];
         v.extend(c.bill.payable.clone());
-        match &c.vat {
-            Vat::None => {}
-            Vat::Flat { account, .. } => v.push(account.clone()),
-            Vat::Effective { input, output } => v.extend([input.clone(), output.clone()]),
-        }
+        v.extend(c.vat.input.iter().chain(&c.vat.output).cloned());
         v.extend(c.payment.values().map(|o| o.account.clone()));
         v
     }

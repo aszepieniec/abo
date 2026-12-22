@@ -216,7 +216,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-T5", "agreements subsume no loop", &[]),
     ("I-N1", "a comment is on a bill or an invoice, issued by abo or not", &[]),
     ("N1", "nothing is dated after today", &[]),
-    ("N3", "VAT is posted only as the VAT method allows", &[]),
+    ("N3", "a payment or a write-off moves no VAT, and a credit realises no exchange difference", &[]),
     ("N6", "a closed period stays closed", &[]),
     ("N7", "nothing is booked on or before an account's statement", &[]),
     ("N8", "a bill is booked once", &[]),
@@ -403,10 +403,6 @@ fn numbers(m: &Books) -> Vec<Decimal> {
     }
     v.extend(m.prices.values().map(|p| p.quantity));
     v.extend(m.statements.values().map(|s| s.balance));
-    v.push(m.config.invoice.vat_rate);
-    if let Vat::Flat { rate, .. } = m.config.vat {
-        v.push(rate);
-    }
     v
 }
 
@@ -516,10 +512,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     if !v.is_empty() {
         return v;
     }
-    let mut rates = vec![m.config.invoice.vat_rate];
-    if let Vat::Flat { rate, .. } = m.config.vat {
-        rates.push(rate);
-    }
+    let mut rates = vec![];
     for e in &m.entries {
         if let Kind::Debt(Debt::Issued { content, .. }) = &e.kind {
             if let InvoiceVat::Charged { rate } = content.vat {
@@ -823,25 +816,21 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
                 let charged = matches!(c.vat, InvoiceVat::Charged { .. });
                 let texts = c.lines.iter().map(|l| l.description.as_str()).chain([c.reference.as_str()]).chain(c.pay_to.iter().flat_map(|p| p.lines.iter().chain([&p.label]).map(String::as_str)));
                 let (customer, reason) = (c.customer.lines().next().unwrap_or_default().trim(), match &c.vat { InvoiceVat::Exempt { reason } => reason.trim(), _ => "-" });
-                let rate = match c.vat { InvoiceVat::Charged { rate } => rate, _ => Decimal::ZERO };
                 let nought = c.home.is_some() && !total.is_zero() && (made.home_net + made.home_vat).is_zero();
                 // The first thing wrong, and what of it is asked for.
                 let wrong = match () {
                     _ if c.lines.is_empty() => Some(("an invoice needs a line".into(), Subject::None)),
                     _ if c.lines.iter().any(|l| l.description.trim().is_empty()) => Some(("a line needs a description".into(), Subject::None)),
                     _ if total <= Decimal::ZERO => Some((format!("the lines come to {}, and an invoice comes to more than nought: what is taken back of one is a credit note", super::explain::amount(m, total, &c.commodity)), Subject::None)),
-                    // A rate so small its VAT rounds away is nought, which needs a reason.
-                    _ if charged && vat <= Decimal::ZERO => Some((format!("the VAT at {rate}% rounds to nought; at 0% VAT, say why"), Subject::None)),
                     _ if c.due < e.date => Some(("the invoice would be due before its date".into(), Subject::None)),
                     _ if c.period.is_some_and(|p| p.to < p.from) => Some(("the period it is for ends before it begins".into(), Subject::None)),
-                    _ if reason.is_empty() => Some(("at 0% VAT, say why no VAT is charged".into(), Subject::Field("reason"))),
-                    _ if !text_ok(reason) => Some(("the reason for 0% VAT holds a hidden character".into(), Subject::None)),
+                    _ if !text_ok(reason) => Some(("what the invoice says of VAT holds a hidden character".into(), Subject::None)),
                     _ if c.home.as_ref().is_some_and(|h| h.price.quantity <= Decimal::ZERO || h.price.commodity == c.commodity) => Some(("it converts at a price not above nought, or in its own commodity".into(), Subject::None)),
                     // As kept: nothing is worked out again, and compared.
                     _ if made.net + vat != total || made.amounts.len() != c.lines.len() => Some(("the total kept is not its net and its VAT, or its lines have not each an amount".into(), Subject::None)),
                     _ if nought => Some(("it comes to nought in the company's currency, at its price".into(), Subject::None)),
                     _ if class(&c.accounts.income) != "Income" => Some((format!("{} is not an income account, as what an invoice earns is booked to", c.accounts.income), Subject::None)),
-                    _ if class(&c.accounts.receivable) != "Assets" || !c.accounts.output.as_ref().is_none_or(|o| class(o) == "Liabilities" && charged) => Some(("what is owed is booked to an asset, and the VAT charged to a liability".into(), Subject::None)),
+                    _ if class(&c.accounts.receivable) != "Assets" || c.accounts.output.is_some() != charged => Some(("what is owed is booked to an asset, and VAT to an account only where it is charged".into(), Subject::None)),
                     _ if !hash_ok(pdf) => Some(("the PDF's hash is not a SHA-256".into(), Subject::None)),
                     _ if customer.is_empty() => Some(("a customer is needed".into(), m.under(id).and_then(|a| m.agreements.get(a)).map_or(Subject::Field("customer"), |a| Subject::Party(a.parties.clone())))),
                     _ if !lines_ok(&c.customer) => Some(("the customer's name or address holds a hidden character".into(), Subject::None)),
@@ -1135,28 +1124,17 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         say!("I-C3", "invoice.receivable names {under}:{cy}, its account in {cy}: what customers owe is in an account for each commodity under it, so name {name}");
     }
     // VAT is booked in the company's currency, on an account of its own.
-    let vat_keys: Vec<(&str, &Account)> = match &c.vat {
-        Vat::None => vec![],
-        Vat::Flat { account, .. } => vec![("vat.account", account)],
-        Vat::Effective { input, output } => vec![("vat.input", input), ("vat.output", output)],
-    };
+    let vat_keys: Vec<(&str, &Account)> = [("vat.input", &c.vat.input), ("vat.output", &c.vat.output)].into_iter().filter_map(|(k, a)| Some((k, a.as_ref()?))).collect();
     for (key, a) in &vat_keys {
         if let Some((under, cy)) = a.rsplit_once(':').filter(|(_, cy)| m.commodities.contains_key(*cy)) {
             say!("I-C3", "{key} names {a}, {under}'s account in {cy}: VAT is booked in {}, on an account of its own", c.company.currency);
         }
+        if **a == c.invoice.income {
+            say!("I-C3", "{key} names {a}, which invoice.income names too: VAT is booked on an account of its own");
+        }
         if c.payment.is_empty() && **a == m.paid_from() {
             say!("I-C3", "{key} names {a}, which payments come from where no payment option names another: VAT is booked on an account of its own");
         }
-    }
-    match &c.vat {
-        Vat::None => {}
-        Vat::Flat { account, rate } => {
-            kinds.push(("vat.account".into(), account, "Liabilities", "a liability"));
-            if *rate <= Decimal::ZERO {
-                say!("I-C3", "the flat rate is {rate}%, not above nought");
-            }
-        }
-        Vat::Effective { input, output } => kinds.extend([("vat.input".into(), input, "Assets", "an asset"), ("vat.output".into(), output, "Liabilities", "a liability")]),
     }
     kinds.extend(c.payment.iter().map(|(id, o)| (format!("payment.{id}.account"), &o.account, "Assets", "an asset")));
     // Debts are owed on the receivable and the payable, and no plain entry
@@ -1181,7 +1159,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     // is booked to, now or before, which no money moves through (N4).
     let money = m.money();
     for (id, o) in c.payment.iter().filter(|(_, o)| class(&o.account) == "Assets" && !money(&o.account)) {
-        if matches!(&c.vat, Vat::Effective { input, .. } if *input == o.account) {
+        if c.vat.input.as_ref() == Some(&o.account) {
             say!("I-C3", "vat.input names {}, which payment.{id}.account names too: money moves through one, and VAT is booked on an account of its own", o.account);
             continue;
         }

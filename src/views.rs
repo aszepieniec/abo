@@ -303,40 +303,15 @@ pub fn entries(b: &Books, words: &[String]) -> anyhow::Result<Vec<EntryRow>> {
         .collect())
 }
 
-/// The VAT an invoice charges, and why that rate: as given, as the company
-/// is not registered, by the tax numbers, or the configured rate. And
-/// whether the rate is one abo chose, which another may then be given for.
-/// Words for any reader; each interface adds how another rate is given.
-/// Whether an invoice's rate was given rather than the default's, read back
-/// from what the default would be: none to a customer abroad by tax number,
-/// the configured rate otherwise.
-pub fn vat_given(b: &Books, c: &model::Content) -> bool {
-    let rate = match &c.vat {
-        model::InvoiceVat::Charged { rate } => *rate,
-        _ => Decimal::ZERO,
-    };
-    rate != b.vat_rate_for(&c.customer_tax_id)
-}
-
-pub fn vat_taken(b: &Books, c: &model::Content, given: bool) -> (String, String, bool) {
-    let rate = match &c.vat {
-        model::InvoiceVat::Charged { rate } => format!("VAT {}%", rate.normalize()),
-        _ => "no VAT".into(),
-    };
-    if matches!(c.vat, model::InvoiceVat::NotRegistered) {
-        return (rate, "the company is not VAT registered".into(), false);
+/// The VAT an invoice charges, as given: "VAT 10%"; "no VAT", and what
+/// the invoice says of it; nothing where it says nothing of VAT.
+pub fn vat_words(c: &model::Content) -> Option<String> {
+    match &c.vat {
+        model::InvoiceVat::Charged { rate } => Some(format!("VAT {}%", rate.normalize())),
+        model::InvoiceVat::Exempt { reason } if reason.trim().is_empty() => Some("no VAT".into()),
+        model::InvoiceVat::Exempt { reason } => Some(format!("no VAT: {reason}")),
+        model::InvoiceVat::NotRegistered => None,
     }
-    if given {
-        return (rate, "as given".into(), false);
-    }
-    let ours = model::country(&b.config.company.tax_id);
-    let why = match (model::country(&c.customer_tax_id), ours) {
-        (Some(theirs), Some(ours)) if theirs != ours => format!("the customer's tax number is of {theirs}, the company's of {ours}"),
-        (Some(theirs), Some(_)) => format!("the configured rate: the customer's tax number is of {theirs}, as the company's"),
-        (Some(_), None) => format!("the configured rate: the company's tax number ({}) names no country, so where the customer is cannot be told", b.config.company.tax_id),
-        (None, _) => "the configured rate: no tax number says the customer is abroad".to_string(),
-    };
-    (rate, why, true)
 }
 
 #[derive(serde::Serialize)]
@@ -535,25 +510,6 @@ pub fn agreements(b: &Books, today: model::Date) -> Vec<AgreementView> {
     b.agreements.keys().filter_map(|id| agreement(b, id, today)).collect()
 }
 
-/// `draft`, what an invoice made before or an agreement's template says, as it
-/// goes for an invoice made now, charged at `rate` where one is given: the VAT
-/// of a company registered then is none's now, and a rate charged has no
-/// reason for charging none.
-pub fn brought(b: &Books, mut draft: std::collections::BTreeMap<String, String>, rate: Option<&str>) -> std::collections::BTreeMap<String, String> {
-    if matches!(b.config.vat, model::Vat::None) {
-        draft.remove("vat_rate");
-    }
-    let rate = match rate.or(draft.get("vat_rate").map(String::as_str)).map(|r| r.trim().trim_end_matches('%').trim()) {
-        // Left blank, it is the default.
-        Some("") => Some(b.config.invoice.vat_rate),
-        r => r.and_then(|r| r.parse::<crate::cli::arg::Rate>().ok()).map(|r| r.0),
-    };
-    if matches!(b.config.vat, model::Vat::None) || rate.is_some_and(|r| !r.is_zero()) {
-        draft.remove("vat_reason");
-    }
-    draft
-}
-
 /// The payment options invoice `id` was asked to print, by their ids: none
 /// where it printed them all.
 pub fn paid_by(b: &Books, id: usize) -> Vec<String> {
@@ -583,8 +539,7 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
                 put("currency", c.commodity.clone());
             }
             match &c.vat {
-                // A customer of another country is charged none by default.
-                InvoiceVat::Charged { rate } if *rate != b.config.invoice.vat_rate || b.untaxed(&c.customer_tax_id).is_some() => put("vat_rate", rate.normalize().to_string()),
+                InvoiceVat::Charged { rate } => put("vat_rate", rate.normalize().to_string()),
                 InvoiceVat::Exempt { reason } => {
                     put("vat_rate", "0".into());
                     put("vat_reason", reason.clone());

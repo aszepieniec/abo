@@ -148,8 +148,8 @@ pub fn opened() -> (Dir, PathBuf) {
 fn open() -> (Dir, PathBuf) {
     let parent = Dir::new();
     let init = args(&[
-        "init", "Test", "LLC", "--currency", "EUR", "--vat", "effective", "--vat-input", mt::INPUT, "--vat-output", mt::OUTPUT,
-        "--sales-rate", "8.1", "--git-name", "abo test", "--git-email", "test@example.invalid",
+        "init", "Test", "LLC", "--currency", "EUR", "--vat-input", mt::INPUT, "--vat-output", mt::OUTPUT,
+        "--git-name", "abo test", "--git-email", "test@example.invalid",
         "--payment", r#"{ kind = "bank", iban = "CH93 0076 2011 6238 5295 7" }"#,
     ]);
     let books = parent.0.join("test-llc");
@@ -649,11 +649,11 @@ fn what_abo_shows_is_the_models(#[strategy(vec(any::<Step>(), 1..20))] plan: Vec
 }
 
 #[derive(Arbitrary, Debug, Clone)]
-enum Method {
-    Effective,
-    Flat(#[strategy(prop_oneof![Just("6.5".to_string()), arg_text()])] String),
+enum Vat {
+    Both,
+    Output(#[strategy(prop_oneof![Just("Liabilities:VAT".to_string()), arg_text()])] String),
     None,
-    Other(#[strategy(arg_text())] String),
+    Input(#[strategy(arg_text())] String),
 }
 
 /// `abo init`, whatever it is told: books that read with no problem, their
@@ -662,17 +662,16 @@ enum Method {
 fn init_opens_valid_books_or_nothing(
     #[strategy(prop_oneof![3 => "[A-Z][a-z]{1,8}( [A-Z][a-z]{1,8}){0,2}", 1 => arg_text()])] name: String,
     #[strategy(prop_oneof![3 => Just("EUR".to_string()), 1 => "[A-Za-z]{2,4}", 1 => arg_text()])] currency: String,
-    method: Method,
-    #[strategy(prop_oneof![Just("8.1".to_string()), Just("0".to_string()), "[0-9]{1,3}(\\.[0-9]{1,2})?", arg_text()])] rate: String,
+    vat: Vat,
     #[strategy(prop_oneof![Just(String::new()), Just("CH93 0076 2011 6238 5295 7".to_string()), arg_text()])] iban: String,
 ) {
     let parent = Dir::new();
     let mut a = vec!["init".to_string(), name.clone(), flag("currency", &currency), flag("git-name", "abo test"), flag("git-email", "test@example.invalid")];
-    match &method {
-        Method::Effective => a.extend([flag("vat", "effective"), flag("sales-rate", &rate)]),
-        Method::Flat(r) => a.extend([flag("vat", "flat"), flag("flat-rate", r), flag("sales-rate", &rate)]),
-        Method::None => a.push(flag("vat", "none")),
-        Method::Other(m) => a.push(flag("vat", m)),
+    match &vat {
+        Vat::Both => a.extend([flag("vat-input", mt::INPUT), flag("vat-output", mt::OUTPUT)]),
+        Vat::Output(o) => a.push(flag("vat-output", o)),
+        Vat::None => {}
+        Vat::Input(i) => a.push(flag("vat-input", i)),
     }
     if !iban.is_empty() {
         a.push(flag("payment", format!("{{ kind = \"bank\", iban = {} }}", toml::Value::from(iban.as_str()))));

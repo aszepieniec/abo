@@ -35,14 +35,12 @@ pub fn fresh() -> Books {
         name = "Test LLC"
         currency = "EUR"
         [vat]
-        method = "effective"
         input = "{INPUT}"
         output = "{OUTPUT}"
         [invoice]
         receivable = "{RECEIVABLE}"
         income = "Income:Sales"
         terms_days = 30
-        vat_rate = "8.1"
         [payment.bank]
         kind = "bank"
         iban = "CH93 0076 2011 6238 5295 7"
@@ -552,11 +550,11 @@ pub fn op(d: &Draw, m: &Books, today: Date) -> Option<Op> {
         }
         Draw::Config(k) => match k {
             Key::ClosedThrough(w) => set("company.closed_through", w.at(today).to_string()),
-            Key::VatRate => set("invoice.vat_rate", "7.7".into()),
+            Key::VatRate => set("vat.input", INPUT.into()),
             Key::Name(s) => set("company.name", s),
             Key::Iban(s) => set("payment.bank.iban", s),
-            Key::Flat => set("vat", format!(r#"{{ method = "flat", rate = "6.5", account = "{OUTPUT}" }}"#)),
-            Key::Effective => set("vat", format!(r#"{{ method = "effective", input = "{INPUT}", output = "{OUTPUT}" }}"#)),
+            Key::Flat => set("vat", format!(r#"{{ output = "{OUTPUT}" }}"#)),
+            Key::Effective => set("vat", format!(r#"{{ input = "{INPUT}", output = "{OUTPUT}" }}"#)),
             Key::Unset(key) => Op::ConfigUnset { key },
             Key::Any(key, value) => Op::ConfigSet { after_today: key == "company.closed_through", key, value },
         },
@@ -1058,22 +1056,16 @@ fn nothing_is_dated_after_today(#[strategy(plan())] plan: Vec<Step>) {
 /// by reversals and credit notes, which undo what was booked under the method
 /// of its day; and none by a payment or a write-off.
 #[proptest]
-fn vat_accounts_move_as_the_method_says(#[strategy(plan())] plan: Vec<Step>) {
+fn vat_accounts_move_only_with_what_books_vat(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, op, n| {
         if op.is_none() || n.entries.len() == m.entries.len() {
             return Ok(());
         }
         let id = n.entries.len();
         let kind = &n.entries[id - 1].kind;
-        let by_hand = matches!(kind, Kind::Plain(..) | Kind::Reversal { .. });
-        let allowed = |a: &str| -> bool {
-            match &m.config.vat {
-                Vat::Effective { input, .. } if a == input => by_hand || matches!(kind, Kind::Debt(Debt::Received(Received { side: Side::ToPay, .. }))),
-                Vat::Effective { output, .. } if a == output => by_hand || matches!(kind, Kind::Debt(Debt::Issued { .. }) | Kind::Debt(Debt::Received(Received { side: Side::ToCollect, .. }))),
-                Vat::Flat { account, .. } if a == account => by_hand,
-                _ => true,
-            }
-        };
+        // A payment, or a write-off that is no credit, moves no VAT (N3).
+        let moves = matches!(kind, Kind::Payment { credit: false, .. });
+        let allowed = |a: &str| !moves || !m.vat_accounts().iter().any(|v| *v == a);
         for p in n.postings(id) {
             prop_assert!(allowed(&p.account), "{:?} posts to {} under {:?}", op, p.account, m.config.vat);
         }
@@ -2072,7 +2064,7 @@ fn payments_move_through_money_accounts(#[strategy(plan())] plan: Vec<Step>, deb
     let cost = (owed.commodity != "EUR").then(|| eur(Decimal::new(1, 2)));
     let pay = Op::Pay { debt: d, date: today, amount: m.open(d, &standing), from: from.into(), cost };
     let now = m.now(from);
-    let input = matches!(&m.config.vat, Vat::Effective { input, .. } if *input == now);
+    let input = m.config.vat.input.as_ref() == Some(&now);
     // What a bill or an invoice booked there: what is owed, or its VAT, as it
     // was VAT when booked: under a flat rate, no posting to INPUT is.
     let booked = (1..=m.entries.len()).any(|id| m.debt(id).is_some_and(|d| m.base_of(&d.account) == now || m.vat_of(id).iter().any(|p| m.base_of(&p.account) == now)));
@@ -2126,20 +2118,10 @@ fn issuing_follows_the_configuration(#[strategy(plan())] plan: Vec<Step>, usd: b
     prop_assert_eq!(&c.accounts.receivable, &super::ops::owed_on(&m, &cfg.invoice.receivable, &c.commodity));
     prop_assert_eq!(&c.accounts.income, &cfg.invoice.income);
     prop_assert_eq!(c.due, today.checked_add(jiff::Span::new().days(cfg.invoice.terms_days)).unwrap());
-    match (&cfg.vat, &c.vat) {
-        (Vat::None, InvoiceVat::NotRegistered) => {}
-        (Vat::None, v) => prop_assert!(false, "not registered, and the invoice says {:?}", v),
-        // The configured rate, whatever the commodity: only tax numbers say
-        // a customer is abroad.
-        (_, InvoiceVat::Exempt { .. }) => prop_assert!(cfg.invoice.vat_rate.is_zero() || m.untaxed("").is_some()),
-        (method, InvoiceVat::Charged { rate }) => {
-            prop_assert!(m.untaxed("").is_none());
-            prop_assert_eq!(*rate, cfg.invoice.vat_rate);
-            let apart = matches!(method, Vat::Effective { .. });
-            prop_assert_eq!(c.accounts.output.is_some(), apart);
-        }
-        (_, v) => prop_assert!(false, "registered, and the invoice says {:?}", v),
-    }
+    // No rate given: none charged, whatever the settings; what it says of
+    // VAT as written (MODEL.md §2.6).
+    prop_assert_eq!(&c.vat, &InvoiceVat::Exempt { reason: "Export".into() });
+    prop_assert!(c.accounts.output.is_none());
     let latest = m.prices.range((commodity.to_string(), Date::MIN)..=(commodity.to_string(), today)).rev().find(|(_, p)| p.commodity == cfg.company.currency).map(|((_, d), p)| Price { date: *d, price: p.clone() });
     prop_assert_eq!(&c.home, &if commodity == cfg.company.currency { None } else { latest });
 }
@@ -2252,14 +2234,8 @@ fn rename(m: &Books, f: &dyn Fn(&str) -> String) -> Books {
     let c = &mut n.config;
     c.invoice.receivable = f(&c.invoice.receivable);
     c.invoice.income = f(&c.invoice.income);
-    match &mut c.vat {
-        Vat::None => {}
-        Vat::Flat { account, .. } => *account = f(account),
-        Vat::Effective { input, output } => {
-            *input = f(input);
-            *output = f(output);
-        }
-    }
+    c.vat.input = c.vat.input.as_deref().map(f);
+    c.vat.output = c.vat.output.as_deref().map(f);
     c.payment.values_mut().for_each(|o| o.account = f(&o.account));
     c.bill.payable = c.bill.payable.as_deref().map(f);
     n.renamed = m.renamed.iter().map(|r| Renamed { on: r.on, from: f(&r.from), to: f(&r.to) }).collect();

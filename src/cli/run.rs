@@ -86,14 +86,12 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                                 format!("--payment number {}: a {kind} option has no {field}", n + 1)
                             }
                             None => {
-                                // As typed: the keys of the VAT method's own questions are not their flags.
+                                // As typed: the VAT accounts' keys are not their flags.
                                 let flag = match k.as_str() {
-                                    "method" => "vat".to_string(),
                                     "input" | "output" => format!("vat-{k}"),
                                     _ => k.replace('_', "-"),
                                 };
-                                let method = answers.get("method").map_or("none", String::as_str);
-                                format!("--{flag} does not apply with the other answers given (the VAT method is {method})")
+                                format!("--{flag} does not apply with the other answers given")
                             }
                         });
                     }
@@ -149,7 +147,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let s = Store::open(&here)?;
             outside(&s, &path, "a preview")?;
             let (number, trial, op) = crate::invoice::preview(&s, &words, &path)?;
-            let vat = vat_of(&trial, trial.entries.len(), &op, RATE_FLAG);
+            let vat = vat_of(&trial, trial.entries.len(), &op);
             let r = serde_json::json!({ "number": number, "preview": path });
             emit(cli.json, &r, || format!("Preview of invoice {number}{vat}, as it would be issued now, written to {}. Nothing is booked.", path.display()))
         }
@@ -160,7 +158,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                 eprintln!("Warning: {}", crate::model::answer::printed(w));
             }
             let what = if matches!(op, Op::Credit { .. }) { "Credit note" } else { "Invoice" };
-            emit(cli.json, &r, || format!("{what} {} for {}{}: {}\nCommitted {}.", r.number, r.total.text(" "), vat_of(&s.books, r.entry, &op, RATE_FLAG), r.pdf, r.commit))
+            emit(cli.json, &r, || format!("{what} {} for {}{}: {}\nCommitted {}.", r.number, r.total.text(" "), vat_of(&s.books, r.entry, &op), r.pdf, r.commit))
         }
         Cmd::Partner { change } => super::partners::partner(&here, cli.json, change, words),
         Cmd::Agreement { change } => super::partners::agreement(&here, cli.json, change, words),
@@ -756,7 +754,7 @@ fn issued(b: &model::Books, op: &Op) -> String {
     let id = b.entries.len();
     let what = if matches!(op, Op::Credit { .. }) { "Credit note" } else { "Invoice" };
     let total = crate::invoice::total(b, id).text(" ");
-    format!("{what} {} for {total}{}", b.number_text(id).unwrap_or_default(), vat_of(b, id, op, ""))
+    format!("{what} {} for {total}{}", b.number_text(id).unwrap_or_default(), vat_of(b, id, op))
 }
 
 /// What entry `id` booked as an exchange gain or loss, said: a payment that
@@ -814,17 +812,11 @@ pub(crate) fn past(what: &str) -> String {
 }
 
 
-/// How a command says another VAT rate than the one abo chose.
-const RATE_FLAG: &str = "; --vat-rate gives another";
-
 /// The VAT invoice `id` charges, which `op` issued, as its line says it: ",
-/// VAT 10%", ", no VAT"; and why. Nothing of a credit note.
-fn vat_of(b: &model::Books, id: usize, op: &Op, flag: &str) -> String {
-    let (Op::Invoice { rate, .. }, Some(model::Kind::Debt(model::Debt::Issued { content, .. }))) = (op, b.entry(id).map(|e| &e.kind)) else { return String::new() };
-    let (rate, why, configured) = views::vat_taken(b, content, rate.is_some() && views::vat_given(b, content));
-    // A rate abo chose may be another: `flag` says how.
-    let tail = if configured { flag } else { "" };
-    format!(", {rate} ({why}{tail})")
+/// VAT 10%", ", no VAT"; nothing where none was given, nor of a credit note.
+fn vat_of(b: &model::Books, id: usize, op: &Op) -> String {
+    let (Op::Invoice { .. }, Some(model::Kind::Debt(model::Debt::Issued { content, .. }))) = (op, b.entry(id).map(|e| &e.kind)) else { return String::new() };
+    views::vat_words(content).map_or(String::new(), |w| format!(", {w}"))
 }
 
 /// Every key of a table, dotted, with its value.

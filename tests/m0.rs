@@ -50,10 +50,10 @@ fn m0() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
 
-    // address, country, tax id, no payment option, currency, method, flat rate,
-    // vat account, rate charged to customers
+    // address, country, tax id, no payment option, currency, input and
+    // output VAT accounts, git user.name and user.email
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\nflat\n5.3\nLiabilities:VAT\n0\n\n\n");
+    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\n\nLiabilities:VAT\n\n\n");
     assert!(o.status.success(), "init failed: {}", err(&o));
     assert_eq!(commits(&dir), 1);
 
@@ -164,15 +164,15 @@ fn invoices() {
         // address and the empty line ending it, country, tax id; a bank
         // option: holder as offered, IBAN, then as offered BIC (none), bank
         // (none), further lines (none), name, id and account; then no other
-        // option, as offered; currency, method, input, output, rate charged
-        // to customers; git user.name and user.email as offered
+        // option, as offered; currency, input and output VAT accounts; git
+        // user.name and user.email as offered
         "1 Example Street\n\nExampleland\nTAX-1\nbank\n\nCH9300762011623852957\n\n\n\n\n\n\n\n\
-         EUR\neffective\n\n\n10\n\n\n",
+         EUR\n\n\n\n\n",
     );
     assert!(o.status.success(), "init failed: {}", err(&o));
 
     let v = json(&dir, &["invoice", "--to", "Customer Ltd\n2 Other Street", "--item", "10|150.00|Consulting",
-                         "--item", "1|100.00|Hosting", "--date", "2026-09-20"]);
+                         "--item", "1|100.00|Hosting", "--date", "2026-09-20", "--vat-rate", "10"]);
     assert_eq!(v["number"], "2026-0001", "{v}");
     // 1600 net + 10% = 1760
     assert_eq!((&v["total"]["quantity"], &v["total"]["commodity"]), (&"1760.00".into(), &"EUR".into()), "{v}");
@@ -203,14 +203,13 @@ fn invoices() {
     Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "Customise the invoice"]).current_dir(&dir).output().unwrap();
 
     // numbering continues from the books, with no counter file anywhere
-    let v = json(&dir, &["invoice", "--to", "Customer Ltd", "--item", "1|10.00|Thing", "--date", "2026-09-21"]);
+    let v = json(&dir, &["invoice", "--to", "Customer Ltd", "--item", "1|10.00|Thing", "--date", "2026-09-21", "--vat-rate", "10"]);
     assert_eq!(v["number"], "2026-0002", "{v}");
 
-    // an export at zero rate says why, still balances and books no output tax
+    // an export at zero rate says what it is given to, still balances and
+    // books no output tax
     let export = ["invoice", "--to", "Foreign Customer", "--item", "1|500.00|Consulting",
                   "--date", "2026-09-22", "--vat-rate", "0", "--customer-tax-id", "US-12-3456789"];
-    let o = abo(&dir, &export, "");
-    assert!(!o.status.success() && err(&o).contains("I-I1"), "{}", err(&o));
     let v = json(&dir, &[&export[..], &["--vat-reason", "Export of services"]].concat());
     assert_eq!(v["number"], "2026-0003", "{v}");
     let data: serde_json::Value =
@@ -308,7 +307,7 @@ fn reconciliation() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\nnone\n\n\n");
+    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\n\n\n\n\n");
     assert!(o.status.success(), "init failed: {}", err(&o));
 
     let book = |date: &str, desc: &str, amount: &str| {
@@ -461,7 +460,7 @@ fn undo_and_revert() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\nnone\n\n\n");
+    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\n\n\n\n\n");
     assert!(o.status.success(), "init failed: {}", err(&o));
     let journal = || std::fs::read_to_string(dir.join("journal/2026.journal")).unwrap_or_default();
 
@@ -517,9 +516,8 @@ fn init_asks_again() {
     std::fs::create_dir_all(&base).unwrap();
 
     // address, country, tax id, no payment option; currency blank, spaced,
-    // then good;
-    // method unknown, then a prefix; flat rate not a number, too big, then
-    // good; VAT account; rate charged to customers
+    // then good; an input VAT account of no class, then good; the output
+    // VAT account as offered
     // Each in a directory of its own, empty, as init takes.
     let fresh = |name: &str| {
         let d = base.join(name);
@@ -530,14 +528,14 @@ fn init_asks_again() {
         &fresh("test-ltd"),
         // A name of several words needs no quotes.
         &["init", "Test", "Ltd"],
-        "\n\n\nskip\n\ne u r\neur\nx\nfl\nabc\n150\n5.3%\n\n0\n\n\n",
+        "\n\n\nskip\n\ne u r\neur\nx\nAssets:Tax\n\n\n\n",
     );
     assert!(o.status.success(), "init failed: {}", err(&o));
-    for says in ["A currency is needed", "is not a currency code", "is not a VAT method", "is not a number", "from 0 up to 100"] {
+    for says in ["A currency is needed", "is not a currency code", "does not begin with its class"] {
         assert!(err(&o).contains(says), "no {says:?} in: {}", err(&o));
     }
     let toml = std::fs::read_to_string(base.join("test-ltd/abo.toml")).unwrap();
-    for has in ["name = \"Test Ltd\"", "currency = \"EUR\"", "method = \"flat\"", "rate = \"5.3\""] {
+    for has in ["name = \"Test Ltd\"", "currency = \"EUR\"", "input = \"Assets:Tax\"", "output = \"Liabilities:VAT:Output\""] {
         assert!(toml.contains(has), "no {has:?} in:\n{toml}");
     }
 
@@ -546,8 +544,8 @@ fn init_asks_again() {
     let o = abo(&fresh("piped"), &["init", "Piped"], "\n\n\nbank\n");
     assert!(!o.status.success() && err(&o).contains("no answer came in at Account holder") && err(&o).len() < 10_000, "{}", err(&o));
     // A flag no question asks for is refused, not dropped.
-    let o = abo(&fresh("flagged"), &["init", "Flagged", "--currency", "EUR", "--vat", "none", "--sales-rate", "5"], "");
-    assert!(!o.status.success() && err(&o).contains("--sales-rate does not apply"), "{}", err(&o));
+    let o = abo(&fresh("flagged"), &["init", "Flagged", "--currency", "EUR", "--sales-rate", "5"], "");
+    assert!(!o.status.success() && err(&o).contains("--sales-rate"), "{}", err(&o));
     let o = abo(&fresh("flagged"), &["init", "Flagged", "--currency", "EUR", "--payment", "{ kind = \"cash\", details = \"Till\", iban = \"x\" }"], "");
     assert!(!o.status.success() && err(&o).contains("a cash option has no iban"), "{}", err(&o));
 
@@ -568,7 +566,7 @@ fn payment_options() {
     std::fs::create_dir_all(&base).unwrap();
     // address, country, tax id, no payment option, currency, method
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\nnone\n\n\n");
+    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\n\n\n\n\n");
     assert!(o.status.success(), "init failed: {}", err(&o));
     let toml = dir.join("abo.toml");
     let po = |args: &[&str]| abo(&dir, &[&["payment-options"][..], args].concat(), "");
@@ -659,7 +657,7 @@ fn refile_missing_document() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\nnone\n\n\n");
+    let o = abo(&dir, &["init", "Test Ltd"], "\n\n\nskip\nEUR\n\n\n\n\n");
     assert!(o.status.success(), "init failed: {}", err(&o));
     let (found, other) = (base.join("found.pdf"), base.join("other.pdf"));
     std::fs::write(&found, b"%PDF-1.4\n% found\n%%EOF\n").unwrap();
@@ -711,7 +709,7 @@ fn company_details() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd", "--address", "1 Street", "--tax-id", "CHE-1", "--currency", "EUR", "--vat", "none",
+    let o = abo(&dir, &["init", "Test Ltd", "--address", "1 Street", "--tax-id", "CHE-1", "--currency", "EUR",
                          "--payment", "{ kind = \"bank\", iban = \"CH9300762011623852957\" }"], "");
     assert!(o.status.success(), "init failed: {}", err(&o));
     let show = || out(&abo(&dir, &["company"], ""));
@@ -746,7 +744,7 @@ fn paying_invoices() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
-    let o = abo(&dir, &["init", "Test Ltd", "--currency", "EUR", "--vat", "none"], "");
+    let o = abo(&dir, &["init", "Test Ltd", "--currency", "EUR"], "");
     assert!(o.status.success(), "init failed: {}", err(&o));
 
     for date in ["2026-01-10", "2026-01-11", "2026-01-12", "2026-01-13"] {

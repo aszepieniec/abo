@@ -659,11 +659,12 @@ struct PayOut { label: Text, lines: Vec<Text> }
 struct InvoiceAccounts { receivable: Account, income: Account, output: Option<Account> }
 
 enum InvoiceVat {
-    /// Issued while the company was not VAT registered: it says nothing of VAT.
+    /// Given no rate and no reason: it says nothing of VAT.
     NotRegistered,
-    /// Registered, charging none — an export, an exempt supply — and why.
+    /// Charging none, a rate of nought or a reason given: the reason, as
+    /// written (a reverse charge, an export), printed.
     Exempt { reason: Text },
-    /// Charged at `rate` percent.
+    /// Charged at `rate` percent, above nought, to `accounts.output`.
     Charged { rate: Decimal },
 }
 
@@ -800,8 +801,9 @@ of today's Bills page cannot occur.
 ### 2.8 Configuration
 
 `Config` is `abo.toml`: the company's name, address, tax number and currency,
-and the date the books are closed through; the VAT method and its accounts;
-the receivable, income, terms and VAT rate invoices are issued with; the
+and the date the books are closed through; the accounts VAT is booked to,
+input and output, where named; the receivable, income and terms invoices are
+issued with; the
 payable a bill paid when it came is owed on; and the payment options, by
 id. Its invariants
 are in §4.8. It is part of the state, so changing it is an operation like any
@@ -1120,7 +1122,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | G-P1 | Nothing dated on or before `closed_through` changes, nor any figure of it, whatever is booked, set or declared since, but that a document no standing entry names may be taken out; and it never moves back | N2, N6 | `closed_periods_stay_closed`, `closed_dates_are_refused`, `what_is_booked_is_worth_the_same_ever_after`, `a_holding_moved_both_ways_takes_after_it_adds`; a_document_no_entry_books_leaves_a_closed_period, in the regression tests |
 | G-P2 | Nothing is dated after the day it is added | N1 | `nothing_is_dated_after_today` |
 | G-P4 | An invoice's income and VAT are in the company's currency, so VAT is reckoned in one currency; an account holds one commodity at a time, and reports show each in it and in the company's currency | I-E4, N12 | `an_invoice_is_booked_in_the_company_currency`, `an_account_holds_one_commodity_at_a_time` |
-| G-P3 | VAT accounts are posted to only as the VAT method in force allows: input VAT by bills, output VAT by invoices, a flat rate's account by neither; each also by plain entries, and by reversals and credit notes, which undo what was booked under the method of its day; none by a payment or a write-off | N3, I-C3 | `vat_accounts_move_as_the_method_says` |
+| G-P3 | No payment, nor write-off but a credit, posts to a VAT account | N3, I-C3 | `vat_accounts_move_only_with_what_books_vat` |
 
 ### A bill's document
 
@@ -1191,7 +1193,7 @@ does, and that the books do not depend on the tree.
 | G-O11 | Every amount in a command's JSON is `{quantity, commodity}`: the number to its commodity's places, the commodity apart, and nothing of how to write it, which is the reader's to choose; what cannot be read as typed ends abo with 2, as a usage error | §5 | `amounts_in_json_are_quantity_and_commodity`, `an_unreadable_date_exits_2` |
 | G-O12 | An id once given names that entry, or a gap, ever after: no operation and no undo gives it again, while the books' history only grows: what git takes out of it by hand, or two copies changed apart, abo does not see (§8); an invoice or credit note issued is not undone | §2.3, §5.3, §8 | `ids_are_never_given_twice`, `issued_invoices_are_not_undone` |
 | G-O10 | A refusal says what is wrong with what the operation was given, of the books before it: it names no entry that is not there yet, an invoice or a credit note by its number and never by its id, and quotes nothing as Rust's debug format does | §5 | `refusals_speak_of_the_books_before` |
-| G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). `abo bill --total T --vat V --for A [--paid-from M]` is the postings `A` T−V, the input VAT account V (refused where VAT is not reclaimed, and unless 0 ≤ V < T in T's commodity), and the payable, or M, −T; with V = 0 the VAT posting is none, and with M given they are read as above. Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
+| G-O13 | A bill's postings that credit one money account and no other credit but an expense or the payable (`Books::payable`: `bill.payable`, never what earlier bills were owed on), and debit neither, are read as a bill crediting the payable with all it owes and a payment of what the money account paid; the two, booked in turn, leave open what the liability was credited. Postings that move money in, debit a liability, or credit any other account are not read so. `abo bill`, and a form, given such postings book the two as one change, which one undo takes back; `abo bill --paid-on` dates the payment on that day, on or after the bill's (I-E3). `abo bill --total T --vat V --for A [--paid-from M]` is the postings `A` T−V, `vat.input` V (refused where `vat.input` names no account, and unless 0 ≤ V < T in T's commodity), and the payable, or M, −T; with V = 0 the VAT posting is none, and with M given they are read as above. Postings that credit two money accounts so are refused (I-B2) in words that say a bill is paid from one, and to book a payment from each | §4.3, §5 | `a_bill_paid_when_it_came`, `abo_bill_books_a_bill_paid_when_it_came`, `abo_bill_paid_on_dates_the_payment` |
 | G-O14 | An account refused as not declared (I-A1) is said with the declared one likely meant, the same but for case, by its last part, or two letters off; one with accounts under it is said as such, and is nothing to declare; one declared with a part begun by a small letter, or with a space or `;`, is refused (I-A0), written as it should be, and books holding one from before stay as they are | §4.1, §5 | `an_account_misnamed` |
 | G-O15 | An account holds one commodity at a time: an entry posting another commodity to one whose balance is not nought posts it to the account's account in that commodity, declared with it (N12), whatever operation adds it; a payment at a cost from an account holding the debt's own commodity and none of the cost's is refused; one empty, never used or emptied, takes any | §4.9, §5 | `an_account_holds_one_commodity_at_a_time`, `accounts_in_commodities_are_their_accounts_own` |
 | G-O16 | Every command abo offers is complete, with no blank, and none is git's; the books take each, after those named before it, and the last is the command refused, as given or with values of it replaced, taken out or added, or leaves the problem it is offered for gone; a command refused still, for what the first refusal did not name, is shown with that refusal. None says for a person what is theirs to say. Every command abo names otherwise, in its help, reads as a command abo takes. No code reads a sentence abo wrote | §5.7 | `every_command_abo_suggests_reads`, `a_name_is_swapped_in_no_text`, `an_offer_is_taken_whole`, `an_offer_is_taken_whole_whatever_was_moved`, `no_sentence_is_read_back`, `the_model_names_no_command`; an_offer_says_nothing_for_the_person, in the regression tests |
@@ -1354,10 +1356,9 @@ about one now kept.
 - **I-I1** An invoice has a line or more, each saying what it is for, a total
   above nought, a customer named on the first line,
   and a due date on or after its own; its period, if it has one, ends on
-  or after the day it begins. It books output VAT only when it charges
-  VAT, and VAT it charges comes to more than nought once rounded to the
-  commodity's places; its receivable is an asset, its income an income account,
-  its output VAT a liability. An exempt invoice says why. Its total does not come to nought at its home price. A home price is above nought and in
+  or after the day it begins. It books VAT to an account, `accounts.output`,
+  exactly when it charges VAT; its receivable is an asset, its income an
+  income account. Its total does not come to nought at its home price. A home price is above nought and in
   another commodity. The total it keeps is its net and its VAT, and each of its
   lines has an amount. A credit note's `of` is an invoice.
 - **I-I2** Within a year, invoices and credit notes abo issued are dated in
@@ -1440,18 +1441,18 @@ about one now kept.
   if given. No two options pay to the same IBAN, or to the same wallet on the
   same network.
 - **I-C3** Every account the configuration names is of its kind: money arrives
-  in an asset, the receivable is an asset, income is income, input VAT is an
-  asset, a payment option's account one that money moves through (N4), so
+  in an asset, the receivable is an asset, income is income, a payment
+  option's account one that money moves through (N4), so
   neither the receivable nor input VAT, nor an account debts were owed on or
-  VAT was booked to before, output and flat-rate VAT are liabilities, the payable is a
+  VAT was booked to before, the payable is a
   liability, and not an account in a commodity, since it owes in one for
-  each under it; neither the receivable nor the payable is a VAT account,
+  each under it. A VAT account is of any class, and is neither
+  `invoice.income` nor an account in a commodity; neither the receivable nor the payable is a VAT account,
   nor under or above one, as plain entries post to those (I-P3), and no
   VAT account is an account a standing debt is owed on, nor beside one. The
   receivable too is no account in a commodity.
-  `invoice.income` is no account abo books exchange differences to. A flat
-  rate is above nought; terms and the VAT rate are not below it, and terms are
-  3650 days at most.
+  `invoice.income` is no account abo books exchange differences to. Terms
+  are not below nought, and 3650 days at most.
 
 ### 4.9 Conditions on a change
 
@@ -1477,10 +1478,8 @@ each the new state holds no more. An agreement's document has none for N2.
   open day, and booked there. `company.currency` is not changed once an entry is
   booked: every worth is in it (§2.3). An agreement's document changes no figure of a period,
   so a contract signed in a period closed is filed when it is scanned.
-- **N3** VAT accounts, and their accounts in a commodity (I-A3), are posted
-  to only as the VAT method allows (DESIGN §6):
-  a bill posts nothing to output VAT, nor, under a flat rate, to the flat
-  rate's account; a payment or a write-off posts nothing to any VAT account —
+- **N3** VAT accounts, and their accounts in a commodity (I-A3): a payment or
+  a write-off posts nothing to any VAT account —
   the VAT was booked with the debt, and writing a bill off to input VAT would
   change what is reclaimed — but a write-off as a credit, which takes back
   the VAT the debt booked, in proportion to what it credits of the debt's
@@ -1491,8 +1490,6 @@ each the new state holds no more. An agreement's document has none for N2.
   in first (§2.3), and what the credit writes off to `to` is what the debt and
   the VAT leave, so it realises nothing.
   A credit goes to no account exchange differences are booked to (N16).
-  An invoice books output VAT as the method in force says, which `invoice`
-  does by construction.
 - **N4** `pay` moves the money through a money account: an asset, not the
   receivable, not input VAT, nor its account in a commodity, nor an account
   a debt is owed on or a bill's VAT was booked to when the configuration
@@ -1634,7 +1631,7 @@ where it is asked.
 | `file(bytes, date, issuer, for)` | a `Document`, by the bytes' hash; `for`, when given, a bill or a `Plain` entry, an agreement's version, or an external invoice or its credit note, it is the document of: that one's dated as its entry and named after its number |
 | `unfile(document)` | removes a `Document` that names no standing bill and no version: one filed by mistake, or a reverted bill's |
 | `bill(document, description, postings)` | a bill, its partner, when given, among what it says besides; `document`, when given — filed already, naming no bill or a reversed one — now names it |
-| `invoice(customer, lines, rate, …)` | an invoice issued, with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: nought to a customer whose tax number names another country than the company's does (a country's code, then a digit, or `ATU`, `CHE`); nought too with `vat.method` `none` (§5.2); the configured rate otherwise, whatever commodity the invoice is in, which says nothing of where the customer is |
+| `invoice(customer, lines, rate, …)` | an invoice issued, with its content and its PDF's hash; `to`, `agreement` and `period`, when given, in its content, and the customer and their tax number, when not given, copied from the partner `to` names; the accounts, terms, payment options and, in another commodity, the price, as configured and declared now. `rate`, when not given: none, and no VAT is charged (§5.2) |
 | `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF; refused if `invoice` is no invoice abo issued |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
@@ -1817,12 +1814,11 @@ a question about the day asked for, and is never booked.
 keys of its own, `payment.<id>.iban`. Each key has a shape, from
 `abo.toml`'s schema, and its value is read as that shape and nothing else: a
 key that names a table — `vat`, `payment.<id>` — takes
-its keys together, `{ … }`, for what cannot change one key at a time, such as
-the VAT method and its accounts; `invoice.terms_days` takes a whole number;
+its keys together, `{ … }`; `invoice.terms_days` takes a whole number;
 every other key takes text, an address beginning with `{` as well:
 
 ```
-abo config set vat '{ method = "flat", rate = "6.5", account = "Liabilities:VAT" }'
+abo config set vat '{ input = "Assets:VAT:Input", output = "Liabilities:VAT:Output" }'
 ```
 
 Every change is checked by I-C1 to I-C3 and the invariants they bear on, and
@@ -1831,12 +1827,12 @@ or a value not of its key's shape, is refused. `abo company` and `abo
 payment-options` stay, to ask what they need as questions; each answer is a
 `config_set`.
 
-**The default VAT rate** of an invoice to a customer is 0 where `vat.method` is
-`none`, or where the customer is known to be in another country, and
-`invoice.vat_rate` otherwise. Where `vat.method` is `none`, a VAT rate above 0
-given with an invoice or an agreement's template, a reason for charging none,
-and a change that sets `invoice.vat_rate` above 0 are refused; one that a
-template or an invoice from before brings along is left out.
+**An invoice's VAT** is `net × rate / 100` for the rate it is given, rounded
+to its commodity's places, booked to `vat.output`; given no rate it charges
+none. No rate is a default. A rate given where `vat.output` names no account is
+refused. Books that named a VAT method, a flat rate or `invoice.vat_rate` read
+as before, those keys dropped; a flat rate's `vat.account` is read as
+`vat.output`.
 
 ### 5.3 Undo
 

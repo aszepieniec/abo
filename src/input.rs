@@ -460,7 +460,7 @@ pub fn period(s: &str) -> Result<model::Period> {
 /// elsewhere, refused.
 #[test]
 fn postings_as_hledger_writes_them() {
-    let b = Books::new(toml::from_str("[company]\nname = \"T\"\ncurrency = \"EUR\"\n[vat]\nmethod = \"none\"\n[invoice]\nreceivable = \"Assets:Receivable\"\nincome = \"Income:Sales\"\nterms_days = 30\nvat_rate = \"0\"").unwrap());
+    let b = Books::new(toml::from_str("[company]\nname = \"T\"\ncurrency = \"EUR\"\n[invoice]\nreceivable = \"Assets:Receivable\"\nincome = \"Income:Sales\"\nterms_days = 30\nvat_rate = \"0\"").unwrap());
     let read = |ts: &[&str]| postings(&b, ts).map(|ps| ps.iter().map(|p| format!("{}|{} {}|{:?}", p.account, p.amount.quantity, p.amount.commodity, p.cost.as_ref().map(|c| format!("{} {}", c.quantity, c.commodity)))).collect::<Vec<_>>());
     let one = |t: &str| read(&[t]).map(|v| v[0].clone());
     // A word where the currency would be: said as what was likely meant.

@@ -150,7 +150,7 @@ fn refused(r: &Run, says: &str) {
 }
 
 const ADDRESS: &str = "an empty line ends it:";
-const METHOD: &str = "VAT method (up";
+const INPUT: &str = "Input VAT account";
 const PAYMENT: &str = "Payment option (up";
 
 /// Keys that move and delete within an answer, lines of an address, Ctrl-D
@@ -169,11 +169,8 @@ fn editing() {
             ("Tax registration", CTRL_D),
             (PAYMENT, "s "),
             ("Currency code", "eur\r"),
-            (METHOD, &format!("{UP} ")),
-            ("Flat rate", "5\r"),
-            ("VAT account: ", "\r"),
-            // Needed now: a VAT-registered company says what it charges.
-            ("VAT rate charged", "10\r"),
+            (INPUT, "\r"),
+            ("Output VAT account", &format!("{CTRL_A}{CTRL_K}Liabilities:VAT\r")),
             ("git user.name", "\r"),
             ("git user.email", "\r"),
         ],
@@ -184,41 +181,36 @@ fn editing() {
     assert_eq!(company["country"].as_str(), Some("BE"));
     assert_eq!(company["tax_id"].as_str(), Some(""));
     assert_eq!(company["currency"].as_str(), Some("EUR"));
-    assert_eq!(vat["method"].as_str(), Some("flat"));
-    assert_eq!(vat["account"].as_str(), Some("Liabilities:VAT"));
+    assert_eq!(vat["input"].as_str(), Some("Assets:VAT:Input"));
+    assert_eq!(vat["output"].as_str(), Some("Liabilities:VAT"));
 }
 
 /// Up and down, a letter, and space or enter; keys arriving together in one
 /// read are each acted on.
 #[test]
-fn vat_method_list() {
+fn choice_list() {
     let blank = |p| (p, "\r");
-    for (i, (keys, method)) in [
-        (format!("{UP} "), "flat"),
-        ("e ".to_string(), "effective"),
-        (format!("{DOWN}{DOWN}{UP} "), "effective"),
-        (format!("{DOWN}{DOWN}{DOWN}\r"), "none"),
-        ("n\r".to_string(), "none"),
+    for (i, keys) in [
+        "s ".to_string(),
+        format!("{DOWN}{DOWN}{DOWN}\r"),
+        format!("{DOWN}{DOWN}{DOWN}{UP}{DOWN} "),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut steps = vec![
+        let steps = vec![
             (ADDRESS, "\r"),
             blank("Country: "),
             blank("Tax registration"),
-            (PAYMENT, "s "),
+            (PAYMENT, keys.as_str()),
             ("Currency code", "EUR\r"),
-            (METHOD, keys.as_str()),
+            blank(INPUT),
+            blank("Output VAT account"),
+            blank("git user.name"),
+            blank("git user.email"),
         ];
-        match method {
-            "flat" => steps.extend([("Flat rate", "5\r"), blank("VAT account"), ("VAT rate charged", "10\r")]),
-            "effective" => steps.extend([blank("Input VAT"), blank("Output VAT"), ("VAT rate charged", "10\r")]),
-            _ => {}
-        }
-        steps.extend([blank("git user.name"), blank("git user.email")]);
         let c = done(&init(&format!("list{i}"), "Acme", &steps));
-        assert_eq!(c["vat"]["method"].as_str(), Some(method), "{keys:?}");
+        assert!(c.get("payment").is_none_or(|p| p.as_table().is_some_and(|t| t.is_empty())), "{keys:?}: {c}");
     }
 }
 
@@ -231,8 +223,7 @@ fn giving_up() {
     };
     refused(&init("ctrl-d", "Acme", &to_currency(CTRL_D)), "A currency is needed");
     refused(&init("ctrl-c", "Acme", &to_currency(CTRL_C)), "Error:");
-    let mut steps = to_currency("EUR\r");
-    steps.push((METHOD, CTRL_C));
+    let steps = vec![(ADDRESS, "\r"), ("Country: ", "\r"), ("Tax registration", "\r"), (PAYMENT, CTRL_C)];
     refused(&init("ctrl-c-list", "Acme", &steps), "Error: interrupted");
 }
 
@@ -267,7 +258,8 @@ fn payment_options() {
         ("Account the money arrives in: ", "\r"),
         ("Add another payment option [no]: ", "\r"),
         ("Currency code", "EUR\r"),
-        (METHOD, "n "),
+        (INPUT, "\r"),
+        ("Output VAT account", "\r"),
         ("git user.name", "\r"),
         ("git user.email", "\r"),
     ];

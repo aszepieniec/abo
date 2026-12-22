@@ -38,9 +38,6 @@ fn books(name: &str, extra: &[&str]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let mut args = vec!["init", "Test Ltd", "--currency", "EUR", "--git-name", "t", "--git-email", "t@example.invalid"];
-    if !extra.contains(&"--vat") {
-        args.extend(["--vat", "effective", "--sales-rate", "10"]);
-    }
     args.extend(extra);
     let books = base.join("test-ltd");
     copy_dir(&initialised(&args), &books);
@@ -180,11 +177,7 @@ fn log_len(dir: &Path) -> usize {
 /// entry's id.
 fn invoice(dir: &Path, n: &str, date: &str, total: &str) -> String {
     let item = format!("1|{total}|Work");
-    let mut a = vec!["invoice", "--to", "Customer", "--date", date, "--item", &item];
-    // A company not VAT registered charges none, and gives no reason.
-    if !read(dir, "abo.toml").contains("method = \"none\"") {
-        a.extend(["--vat-rate", "0", "--vat-reason", "Export"]);
-    }
+    let a = vec!["invoice", "--to", "Customer", "--date", date, "--item", &item];
     let v = json(dir, &a);
     assert_eq!(v["number"], n, "{v}");
     v["entry"].to_string()
@@ -353,9 +346,41 @@ fn a_reversal_is_not_dated_before_what_it_reverses() {
 // ---- settling and invoicing ----
 
 #[test]
-fn no_vat_rate_without_vat_registration() {
-    let dir = books("no-vat", &["--vat", "none"]);
-    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--vat-rate", "10"], "not VAT registered");
+fn vat_is_charged_only_as_given_to_the_account_vat_output_names() {
+    let dir = books("no-vat", &[]);
+    // No rate: none charged, nothing said of VAT; a rate, to vat.output.
+    let none = ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01"]);
+    assert!(none.contains("for 10.00 EUR:"), "{none}");
+    let data: serde_json::Value = serde_json::from_str(&read(&dir, "invoices/2026/2026-0001.json")).unwrap();
+    assert_eq!(data["content"]["vat"]["kind"], "not_registered", "{data}");
+    assert!(ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--vat-rate", "10"]).contains("for 11.00 EUR, VAT 10%"));
+    assert!(read(&dir, "journal/2026.journal").contains("Liabilities:VAT:Output                         -1.00 EUR"));
+    // A reason said where none is charged, printed as written.
+    assert!(ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--vat-reason", "Reverse charge"]).contains("no VAT: Reverse charge"));
+    // No account named: a rate is refused, and what to set said.
+    ok(&dir, &["config", "unset", "vat.output"]);
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--vat-rate", "10"], "config set vat.output");
+    // A bill's VAT, to vat.input; none named, refused.
+    ok(&dir, &["bill", "--desc", "B", "--date", "2026-03-01", "--total", "11", "--vat", "1", "--for", "Expenses:General"]);
+    assert!(read(&dir, "journal/2026.journal").contains("Assets:VAT:Input                                1.00 EUR"));
+    ok(&dir, &["config", "unset", "vat.input"]);
+    refused(&dir, &["bill", "--desc", "B", "--date", "2026-03-01", "--total", "11", "--vat", "1", "--for", "Expenses:General"], "config set vat.input");
+    ok(&dir, &["check"]);
+}
+
+/// Books of a VAT method read as before: the method and its rates dropped,
+/// the accounts kept, a flat rate's account as vat.output.
+#[test]
+fn old_vat_settings_still_read() {
+    for (vat, input, output) in [
+        ("method = \"none\"", None, None),
+        ("method = \"flat\"\nrate = \"6.5\"\naccount = \"Liabilities:VAT\"", None, Some("Liabilities:VAT")),
+        ("method = \"effective\"\ninput = \"Assets:VAT:Input\"\noutput = \"Liabilities:VAT:Output\"", Some("Assets:VAT:Input"), Some("Liabilities:VAT:Output")),
+    ] {
+        let c: abo::model::Config = toml::from_str(&format!("[company]\nname = \"T\"\ncurrency = \"EUR\"\n[vat]\n{vat}\n[invoice]\nreceivable = \"Assets:Receivable\"\nincome = \"Income:Sales\"\nterms_days = 30\nvat_rate = \"8.1\"")).unwrap();
+        assert_eq!((c.vat.input.as_deref(), c.vat.output.as_deref()), (input, output), "{vat}");
+        assert!(!toml::to_string(&c).unwrap().contains("vat_rate"));
+    }
 }
 
 #[test]
@@ -496,7 +521,7 @@ fn a_commodity_in_the_wrong_case_is_refused() {
 /// amount of bitcoin is not rounded to nothing.
 #[test]
 fn an_invoice_takes_its_commoditys_places() {
-    let dir = books("places", &["--vat", "none"]);
+    let dir = books("places", &[]);
     ok(&dir, &["commodity", "add", "BTC", "8"]);
     ok(&dir, &["price", "add", "2026-03-01", "BTC", "60000", "EUR"]);
     let v = json(&dir, &["invoice", "--to", "C", "--item", "1|0.00123456|Tiny", "--currency", "BTC", "--date", "2026-03-01"]);
@@ -562,7 +587,6 @@ fn init_refuses_a_flag_no_question_asks_for() {
     let base = std::env::temp_dir().join(format!("abo-reg-flags-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    refused(&base, &["init", "A", "--currency", "EUR", "--vat", "none", "--sales-rate", "5"], "--sales-rate does not apply");
     refused(&base, &["init", "B", "--currency", "EUR", "--payment", "{ kind = \"cash\", details = \"Till\", iban = \"x\" }"], "a cash option has no iban");
     assert!(std::fs::read_dir(&base).unwrap().next().is_none());
 }
@@ -621,7 +645,7 @@ fn init_without_a_git_identity_leaves_nothing_behind() {
     let base = std::env::temp_dir().join(format!("abo-reg-noident-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["init", "Nobody", "--currency", "EUR", "--vat", "none"])
+    let o = Command::new(env!("CARGO_BIN_EXE_abo")).args(["init", "Nobody", "--currency", "EUR"])
         .current_dir(&base).env("GIT_AUTHOR_NAME", "").stdin(Stdio::null()).output().unwrap();
     assert!(!o.status.success() && err(&o).contains("no name and email"), "{}", err(&o));
     assert!(std::fs::read_dir(&base).unwrap().next().is_none(), "left behind");
@@ -659,14 +683,13 @@ fn a_statement_clears_its_accounts_postings_in_an_open_period() {
     clean(&dir);
 }
 
-/// Without VAT registration, an invoice says nothing of VAT, whatever rate
-/// of nought it is asked for.
+/// A rate of nought is given: the invoice says no VAT.
 #[test]
-fn a_nought_rate_without_vat_registration_says_nothing_of_vat() {
-    let dir = books("no-vat-zero", &["--vat", "none"]);
+fn a_nought_rate_says_no_vat() {
+    let dir = books("no-vat-zero", &[]);
     ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--vat-rate", "0", "--date", "2026-03-01"]);
     let data: serde_json::Value = serde_json::from_str(&read(&dir, "invoices/2026/2026-0001.json")).unwrap();
-    assert_eq!(data["content"]["vat"]["kind"], "not_registered", "{data}");
+    assert_eq!(data["content"]["vat"]["kind"], "exempt", "{data}");
 }
 
 #[test]
@@ -674,14 +697,6 @@ fn a_credit_note_is_not_dated_before_its_invoice() {
     let dir = books("credit-early", &[]);
     invoice(&dir, "2026-0001", "2026-03-01", "110.00");
     refused(&dir, &["credit", "2026-0001", "--date", "2025-06-01"], "I-E3");
-}
-
-#[test]
-fn init_names_the_vat_flags_as_typed() {
-    let base = std::env::temp_dir().join(format!("abo-reg-vatflag-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    refused(&base, &["init", "F", "--vat", "none", "--vat-input", "Assets:X", "--currency", "EUR"], "--vat-input does not apply");
 }
 
 #[test]
@@ -702,7 +717,7 @@ fn no_name_holds_a_line_break() {
     let base = std::env::temp_dir().join(format!("abo-reg-ctrl-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    refused(&base, &["init", "A", "--currency", "EUR", "--vat", "none", "--country", "C\u{1}"], "control character");
+    refused(&base, &["init", "A", "--currency", "EUR", "--country", "C\u{1}"], "control character");
     // An issuer is a document's name in its path, which holds none.
     let dir = books("ctrl-issuer", &[]);
     let scan = dir.parent().unwrap().join("scan.pdf");
@@ -794,12 +809,12 @@ fn an_invoice_of_nought_is_refused_as_such() {
 }
 
 #[test]
-fn vat_accounts_are_of_their_kind() {
+fn vat_accounts_are_of_any_class() {
+    // Where VAT is booked is the user's to say, as everything of VAT is.
     let base = std::env::temp_dir().join(format!("abo-reg-vatacct-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    refused(&base, &["init", "A", "--currency", "EUR", "--vat", "effective", "--vat-input", "Liabilities:X", "--git-name", "t", "--git-email", "t@x.invalid"], "not an Assets account");
-    refused(&base, &["init", "B", "--currency", "EUR", "--vat", "flat", "--flat-rate", "5", "--flat-account", "Assets:Bank", "--git-name", "t", "--git-email", "t@x.invalid"], "not a Liabilities account");
+    ok(&made(&base, "a"), &["init", "A", "--currency", "EUR", "--vat-input", "Liabilities:VAT:In", "--vat-output", "Assets:VAT:Out", "--git-name", "t", "--git-email", "t@x.invalid"]);
 }
 
 // ---- the fixes of 2026-10-01 that went without a test at first ----
@@ -1032,7 +1047,7 @@ fn flags_are_trimmed_as_typed_answers_are() {
     let base = std::env::temp_dir().join(format!("abo-reg-trim-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    ok(&made(&base, "trim"), &["init", "Trim", "--currency", " chf ", "--country", " CH ", "--address", " Line A ", "--address", "", "--vat", "none",
+    ok(&made(&base, "trim"), &["init", "Trim", "--currency", " chf ", "--country", " CH ", "--address", " Line A ", "--address", "",
                 "--git-name", "t", "--git-email", "t@example.invalid"]);
     let toml = read(&base.join("trim"), "abo.toml");
     assert!(toml.contains("country = \"CH\"") && toml.contains("currency = \"CHF\"") && toml.contains("address = \"Line A\""), "{toml}");
@@ -1053,7 +1068,7 @@ fn abo_toml_holds_what_a_command_would_take() {
     for (key, value, says) in [("payment.bank.iban", "CH00 1234", "I-C2"),
                                ("payment.Bad Id", "{ kind = \"cash\", details = \"Till\", account = \"Assets:Cash\" }", "I-C2"),
                                ("company.name", "", "I-C1"),
-                               ("vat", "{ method = \"effective\", input = \"Income:Sales\", output = \"Liabilities:VAT:Output\" }", "I-C3")] {
+                               ("vat", "{ input = \"Income:Sales\", output = \"Liabilities:VAT:Output\" }", "I-C3")] {
         refused(&dir, &["config", "set", key, value], says);
     }
     clean(&dir);
@@ -1088,7 +1103,7 @@ fn init_asks_again_for_an_account_of_no_class() {
     let mut c = Command::new(env!("CARGO_BIN_EXE_abo")).args(["init", "Lower"]).current_dir(&base)
         .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.invalid").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.invalid")
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    c.stdin.take().unwrap().write_all(b"\n\n\nskip\nEUR\nflat\n5.3\nliabilities:vat\nLiabilities:VAT\n0\n\n\n").unwrap();
+    c.stdin.take().unwrap().write_all(b"\n\n\nskip\nEUR\nassets:vat\nAssets:VAT\n\n\n\n").unwrap();
     let o = c.wait_with_output().unwrap();
     assert!(o.status.success(), "{}", err(&o));
 }
@@ -1097,8 +1112,11 @@ fn init_asks_again_for_an_account_of_no_class() {
 
 #[test]
 fn vat_charged_comes_to_more_than_nought() {
+    // A rate is multiplied and rounded, and is no one's to judge: books that
+    // check whatever it comes to.
     let dir = books("vat-nought", &[]);
-    refused(&dir, &["invoice", "--to", "R", "--date", "2026-03-01", "--item", "1|10|x", "--vat-rate", "0.0000001"], "rounds to nought");
+    ok(&dir, &["invoice", "--to", "R", "--date", "2026-03-01", "--item", "1|10|x", "--vat-rate", "0.0000001"]);
+    ok(&dir, &["check"]);
 }
 
 #[test]
@@ -1238,31 +1256,6 @@ fn a_forgiven_bill_may_take_back_its_expense() {
     let pl = json(&dir, &["pl", "-p", "2026"]);
     assert!(!pl.to_string().contains("40.00"), "{pl}");
     assert!(ok(&dir, &["bills"]).contains("written off"));
-}
-
-/// Fourth CLI run: an invoice in another currency, or to a customer in
-/// another country, charged the domestic rate without a word.
-#[test]
-fn an_invoice_abroad_charges_no_vat_unless_told() {
-    let base = std::env::temp_dir().join(format!("abo-reg-vat-abroad-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    ok(&made(&base, "abroad"), &["init", "Abroad", "--currency", "EUR", "--vat", "effective", "--sales-rate", "10", "--tax-id", "DE123456789", "--git-name", "t", "--git-email", "t@t"]);
-    let dir = base.join("abroad");
-    ok(&dir, &["commodity", "add", "USD", "2"]);
-    ok(&dir, &["price", "add", "2026-03-01", "USD", "0.92", "EUR"]);
-    // Option b, after the eighth run: the currency says nothing of where the
-    // customer is; in USD, at home, the configured rate.
-    let said = ok(&dir, &["invoice", "--to", "H", "--item", "1|100|x", "--currency", "USD", "--date", "2026-03-01"]);
-    assert!(said.contains("VAT 10% (the configured rate: no tax number says the customer is abroad"), "{said}");
-    refused(&dir, &["invoice", "--to", "B", "--item", "1|100|x", "--customer-tax-id", "IE6388047V", "--date", "2026-03-01"], "the customer's tax number is of IE, the company's of DE");
-    let v = json(&dir, &["invoice", "--to", "B", "--item", "1|100|x", "--customer-tax-id", "IE6388047V", "--vat-reason", "Reverse charge", "--date", "2026-03-01"]);
-    assert_eq!(v["total"]["quantity"], "100.00", "{v}");
-    // At home, the configured rate; given, the rate given.
-    assert_eq!(json(&dir, &["invoice", "--to", "D", "--item", "1|100|x", "--customer-tax-id", "DE999", "--date", "2026-03-01"])["total"]["quantity"], "110.00");
-    assert_eq!(json(&dir, &["invoice", "--to", "B", "--item", "1|100|x", "--customer-tax-id", "IE6388047V", "--vat-rate", "10", "--date", "2026-03-01"])["total"]["quantity"], "110.00");
-    // The log writes out the rate taken.
-    assert!(log_jsonl(&dir).contains("--vat-rate=0"));
 }
 
 // ---- known faults, fixed 2026-10-05 ----
@@ -1408,11 +1401,11 @@ fn init_prints_its_questions_without_a_terminal() {
     c.args(["init", "Piped"]).current_dir(&base).env("ABO_TODAY", TODAY).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     use std::io::Write as _;
-    child.stdin.take().unwrap().write_all(b"Main St 1\n\nSwitzerland\n\nskip\nchf\nnone\nt\nt@t\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"Main St 1\n\nSwitzerland\n\nskip\nchf\n\n\nt\nt@t\n").unwrap();
     let o = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{}", err(&o));
-    for q in ["Country: Switzerland", "Tax registration number", "Currency code", "VAT method"] {
+    for q in ["Country: Switzerland", "Tax registration number", "Currency code", "Input VAT account"] {
         assert!(said.contains(q), "{q}: {said}");
     }
 }
@@ -1424,7 +1417,6 @@ fn a_refusal_says_what_to_type() {
     refused(&dir, &["post", "--date", "2026-03-01", "--desc", "Rent", "Expenses:Rent=1800", "Assets:Bank=-1800"], "abo account add Expenses:Rent");
     ok(&dir, &["commodity", "add", "USD", "2"]);
     refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--currency", "USD", "--date", "2026-03-01"], "`abo price add --help`");
-    refused(&dir, &["invoice", "--to", "X", "--item", "1|100|a", "--vat-rate", "0", "--date", "2026-03-01"], "as --vat-reason");
     let id = entry(&dir, &["bill", "--date", "2026-03-03", "--desc", "Chairs", "Expenses:General=40.00", "Liabilities:Payable=-40.00"]);
     ok(&dir, &["pay", &id, "--date", "2026-03-04"]);
     refused(&dir, &["pay", &id, "--date", "2026-03-04"], "is settled already: nothing is open");
@@ -1461,7 +1453,7 @@ fn a_payment_options_lines_are_taken_alike() {
     let base = std::env::temp_dir().join(format!("abo-reg-pay-lines-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    ok(&made(&base, "lines"), &["init", "Lines", "--currency", "EUR", "--vat", "none", "--git-name", "t", "--git-email", "t@t",
+    ok(&made(&base, "lines"), &["init", "Lines", "--currency", "EUR", "--git-name", "t", "--git-email", "t@t",
                 "--payment", "{ kind = \"bank\", iban = \"CH93 0076 2011 6238 5295 7\", bank = [\"PostFinance\", \"Bern\"] }"]);
     let dir = base.join("lines");
     assert!(read(&dir, "abo.toml").contains("PostFinance\nBern"), "{}", read(&dir, "abo.toml"));
@@ -1512,15 +1504,6 @@ fn only_a_change_that_mends_goes_ahead_on_broken_books() {
     refused(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"], "does not mend");
     ok(&dir, &["account", "add", "Expenses:General"]);
     ok(&dir, &["post", "--date", "2026-03-02", "--desc", "More", "Assets:Cash=1.00", "Assets:Bank=-1.00"]);
-}
-
-/// Fifth run: `TAX-123` was read as a tax number of country TA, so every
-/// customer with a tax number went without VAT by default.
-#[test]
-fn only_a_country_code_names_a_country() {
-    let dir = books("tax-country", &["--tax-id", "TAX-123456789"]);
-    let v = json(&dir, &["invoice", "--to", "C", "--customer-tax-id", "IE6388047V", "--item", "1|100|x", "--date", "2026-03-01"]);
-    assert_eq!(v["total"]["quantity"], "110.00", "{v}");
 }
 
 /// Fifth run: reconcile, record and unrecord took Assets:Bank, though the
@@ -1769,7 +1752,7 @@ fn the_same_bill_within_a_week_is_the_same_bill() {
 /// again: the two come to nought on the account's next statement.
 #[test]
 fn an_entry_a_statement_shows_is_reverted_and_booked_again() {
-    let dir = books("revert-cleared", &["--vat", "none"]);
+    let dir = books("revert-cleared", &[]);
     ok(&dir, &["bill", "--date", "2026-05-01", "--desc", "Rent", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["bill", "--date", "2026-05-02", "--desc", "Phone", "Expenses:General 100", "Liabilities:Payable", "--again"]);
     ok(&dir, &["pay", "1", "--date", "2026-05-05"]);
@@ -1849,7 +1832,7 @@ fn record_says_how_the_books_stand() {
 #[test]
 fn small_things_of_the_fourth_run() {
     let dir = books("small-four", &[]);
-    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01"]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01", "--vat-rate", "10"]);
     assert!(ok(&dir, &["invoices"]).contains("open, 110.00 EUR"));
     ok(&dir, &["config", "set", "company.closed_through", "2026-03-31"]);
     refused(&dir, &["post", "--date", "2026-03-15", "--desc", "Late", "Expenses:General=1.00", "Assets:Bank=-1.00"], "the first open day is 2026-04-01");
@@ -1862,7 +1845,7 @@ fn small_things_of_the_fourth_run() {
     c.args(["init", "Skip Co"]).current_dir(&base).env("ABO_TODAY", TODAY).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     use std::io::Write as _;
-    child.stdin.take().unwrap().write_all(b"Main St 1\n\nCH\n\ncash\nAt the till\n\n\n\n\nskip\nchf\nnone\nt\nt@t\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"Main St 1\n\nCH\n\ncash\nAt the till\n\n\n\n\nskip\nchf\n\n\nt\nt@t\n").unwrap();
     let o = child.wait_with_output().unwrap();
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), err(&o));
 }
@@ -1953,16 +1936,6 @@ fn the_splitting_hint_is_for_declaring_alone() {
     assert!(!o.status.success() && !err(&o).contains("declare the new one beside it"), "{}", err(&o));
 }
 
-/// The VAT rate an invoice took was said nowhere but in its PDF; and a
-/// customer of a country, invoiced by a company of none, got VAT unsaid.
-#[test]
-fn an_invoice_says_its_vat_rate() {
-    let dir = books("vat-said", &["--tax-id", "TAX-1"]);
-    let o = abo(&dir, &["invoice", "--to", "C", "--customer-tax-id", "IE6388047V", "--item", "1|100|x", "--date", "2026-03-01"]);
-    let said = String::from_utf8_lossy(&o.stdout);
-    assert!(o.status.success() && said.contains(", VAT 10% (the configured rate: the company's tax number (TAX-1) names no country"), "{said}");
-}
-
 /// record said how the books stood, not what the statement said.
 #[test]
 fn record_says_what_the_statement_says() {
@@ -2049,24 +2022,12 @@ fn the_same_supplier_number_is_that_bill_whatever_is_said() {
 /// filed: a PDF must end as a PDF does.
 #[test]
 fn a_document_cut_short_is_refused() {
-    let dir = books("cut-short", &["--vat", "none"]);
+    let dir = books("cut-short", &[]);
     let scan = dir.join("../half.pdf");
     std::fs::write(&scan, b"%PDF-1.4\n1 0 obj << /Type /Catalog >>\n").unwrap();
     refused(&dir, &["file", "--date", "2026-03-01", "--issuer", "Acme", &scan.to_string_lossy()], "not a whole PDF");
     std::fs::write(&scan, b"%PDF-1.4\n1 0 obj << /Type /Catalog >>\n%%EOF\n").unwrap();
     ok(&dir, &["file", "--date", "2026-03-01", "--issuer", "Acme", &scan.to_string_lossy()]);
-}
-
-/// A VAT-registered company opened with no rate charged: invoices then
-/// charged 0% by default, with nothing said.
-#[test]
-fn a_vat_registered_company_says_its_rate() {
-    let base = std::env::temp_dir().join(format!("abo-reg-no-rate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    let o = abo(&base, &["init", "Test Ltd", "--currency", "EUR", "--vat", "effective", "--git-name", "t", "--git-email", "t@example.invalid"]);
-    assert!(!o.status.success() && err(&o).contains("A rate is needed"), "{}", err(&o));
-    assert!(std::fs::read_dir(&base).unwrap().next().is_none(), "left behind");
 }
 
 // ---- found by the fifth web run, 2026-10-07 ----
@@ -2251,7 +2212,7 @@ fn an_iban_is_one_options() {
 /// does: nothing.
 #[test]
 fn an_invoice_in_btc_says_of_vat_what_one_in_eur_does() {
-    let dir = books("btc-no-vat", &["--vat", "none"]);
+    let dir = books("btc-no-vat", &[]);
     ok(&dir, &["commodity", "add", "BTC", "8"]);
     ok(&dir, &["price", "add", "2026-03-01", "BTC", "60000", "EUR"]);
     let vat = |currency: &str, item: &str| {
@@ -2438,7 +2399,7 @@ fn an_exchange_on_an_invoice_is_said_as_what_it_brings_in() {
         ok(&dir, &["account", "add", a]);
     }
     ok(&dir, &["partner", "add", "acme", "--name", "Acme Inc", "--address", "NY", "--ni"]);
-    ok(&dir, &["invoice", "--date", "2026-02-01", "--to", "acme", "--currency", "USD", "--item", "1|1000|Work", "--ni"]);
+    ok(&dir, &["invoice", "--date", "2026-02-01", "--to", "acme", "--currency", "USD", "--item", "1|1000|Work", "--ni", "--vat-rate", "10"]);
     let said = ok(&dir, &["pay", "2026-0001", "--amount", "500", "--cost", "470.00 EUR", "--from", "Assets:Checking", "--date", "2026-03-01"]);
     assert!(said.contains("It brings in 10.00 EUR more than its debt was booked at: an exchange gain, booked to Income:ExchangeGains."), "{said}");
     let said = ok(&dir, &["pay", "2026-0001", "--amount", "600.00 USD", "--cost", "1,000.00 EUR", "--from", "Assets:Checking", "--date", "2026-03-02"]);
@@ -2949,7 +2910,7 @@ fn undo_keeps_itself_and_each_mode() {
 /// its new name alone, and the payable the configuration names moves too.
 #[test]
 fn an_account_in_a_commodity_moves_with_the_one_above_it() {
-    let dir = books("move-payable", &["--vat", "none"]);
+    let dir = books("move-payable", &[]);
     ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Pens", "Expenses:General=5.00", "Assets:Bank"]);
     let year = read(&dir, "journal/2026.journal");
     ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Trade"]);
@@ -2967,7 +2928,7 @@ fn an_account_in_a_commodity_moves_with_the_one_above_it() {
 /// that ends before it has the name of then; hledger reads both as one.
 #[test]
 fn a_move_is_another_name() {
-    let dir = books("move-name", &["--vat", "none"]);
+    let dir = books("move-name", &[]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Tea", "Expenses:General 100", "Assets:Bank"]);
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2026-01-31", "--balance", "-100", "1.1"]);
     let before = ok(&dir, &["pl", "--period", "2026-01"]);
@@ -2995,7 +2956,7 @@ fn a_move_is_another_name() {
 /// with it, and no directory left behind; undo puts both back (G-T2).
 #[test]
 fn an_agreement_goes_with_its_signed_copies() {
-    let dir = books("remove-agreement", &["--vat", "none"]);
+    let dir = books("remove-agreement", &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
     let scan = dir.parent().unwrap().join("signed.pdf");
     std::fs::write(&scan, b"%PDF-1.4\nsigned\n%%EOF\n").unwrap();
@@ -3013,7 +2974,7 @@ fn an_agreement_goes_with_its_signed_copies() {
 /// taken for a move, and not reverted.
 #[test]
 fn a_reversal_across_a_move_leaves_nothing() {
-    let dir = books("move-again", &["--vat", "none"]);
+    let dir = books("move-again", &[]);
     ok(&dir, &["account", "add", "Expenses:X"]);
     let first = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "A", "Expenses:X=10.00", "Assets:Bank"]);
     let itself = entry(&dir, &["post", "--date", "2026-03-01", "--desc", "B", "Expenses:X=10.00", "Expenses:X=-10.00"]);
@@ -3030,7 +2991,7 @@ fn a_reversal_across_a_move_leaves_nothing() {
 /// taken back at what it cost, though another lot is older.
 #[test]
 fn a_payment_reverted_after_its_accounts_moved() {
-    let dir = books("r31-move-pay", &["--vat", "none"]);
+    let dir = books("r31-move-pay", &[]);
     ok(&dir, &["bill", "--date", "2027-01-02", "--desc", "Pens", "Expenses:General 100", "Liabilities:Payable"]);
     let paid = entry(&dir, &["pay", "1", "--date", "2027-01-03"]);
     ok(&dir, &["account", "move", "--date", "2027-01-04", "Assets:Bank", "Assets:Money:Bank"]);
@@ -3359,14 +3320,13 @@ fn an_external_invoice_booked_again_under_another_number_takes_its_pdf() {
 /// with VAT was refused, and check said nothing.
 #[test]
 fn no_vat_account_is_one_a_debt_is_owed_on() {
-    let dir = books("vat-on-debt", &["--vat", "none"]);
+    let dir = books("vat-on-debt", &[]);
     ok(&dir, &["config", "unset", "bill.payable"]);
     ok(&dir, &["account", "add", "Liabilities:Tax"]);
     ok(&dir, &["config", "set", "bill.payable", "Liabilities:Tax"]);
     ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "a", "Expenses:General 10", "Assets:Bank"]);
     ok(&dir, &["config", "set", "bill.payable", "Liabilities:Payable"]);
-    ok(&dir, &["account", "add", "Assets:VAT:Input"]);
-    refused(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:VAT:Input\", output = \"Liabilities:Tax\" }"], "which a debt is owed on");
+    refused(&dir, &["config", "set", "vat", "{ input = \"Assets:VAT:Input\", output = \"Liabilities:Tax\" }"], "which a debt is owed on");
 }
 
 // ---- found by the careless-user swarm of 2026-12-06 ----
@@ -3463,7 +3423,7 @@ fn undo_writes_lf_whatever_git_is_told() {
 fn the_payable_taken_when_none_is_set_is_no_vat_account() {
     let dir = books("vat-fallback-payable", &[]);
     ok(&dir, &["config", "unset", "bill.payable"]);
-    refused(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:VAT:Input\", output = \"Liabilities:Payable\" }"], "the payable abo takes is Liabilities:Payable");
+    refused(&dir, &["config", "set", "vat", "{ input = \"Assets:VAT:Input\", output = \"Liabilities:Payable\" }"], "the payable abo takes is Liabilities:Payable");
 }
 
 /// A VAT account set to one whose only debt was reverted: accepted, and then
@@ -3471,14 +3431,14 @@ fn the_payable_taken_when_none_is_set_is_no_vat_account() {
 /// check saying nothing. Its debts reverted, an account is free again.
 #[test]
 fn an_account_whose_debts_are_reverted_takes_vat() {
-    let dir = books("vat-after-revert", &["--vat", "none"]);
-    ok(&dir, &["account", "add", "Liabilities:VAT"]);
-    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Typo", "Expenses:General 100", "Liabilities:VAT"]);
+    let dir = books("vat-after-revert", &[]);
+    ok(&dir, &["account", "add", "Liabilities:Tax"]);
+    ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Typo", "Expenses:General 100", "Liabilities:Tax"]);
     ok(&dir, &["revert", "1"]);
     ok(&dir, &["account", "add", "Assets:VAT:In"]);
-    ok(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:VAT:In\", output = \"Liabilities:VAT\" }"]);
+    ok(&dir, &["config", "set", "vat", "{ input = \"Assets:VAT:In\", output = \"Liabilities:Tax\" }"]);
     ok(&dir, &["invoice", "--to", "A", "--item", "1|100|Work", "--date", "2027-02-01", "--vat-rate", "10"]);
-    ok(&dir, &["post", "--date", "2027-02-10", "--desc", "VAT paid", "Liabilities:VAT 10", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2027-02-10", "--desc", "VAT paid", "Liabilities:Tax 10", "Assets:Bank"]);
     assert!(ok(&dir, &["check"]).contains("No problems"));
     refused(&dir, &["revert", "2"], "which a debt is owed on");
 }
@@ -3524,7 +3484,7 @@ fn books_kept_as_a_submodule_are_offered_what_runs() {
 /// held: the payment took that USD's cost first, and realised a loss.
 #[test]
 fn a_debt_paid_in_the_companys_currency_realises_nothing() {
-    let dir = books("paid-at-booked", &["--vat", "none"]);
+    let dir = books("paid-at-booked", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.95", "EUR"]);
     ok(&dir, &["account", "add", "Assets:Bank:USD"]);
@@ -3628,7 +3588,7 @@ fn a_report_reads_past_a_balance_assertion_that_fails() {
 /// cost: it realised a difference, from the other's lot (G-H6).
 #[test]
 fn a_debt_paid_at_its_own_cost_realises_nothing() {
-    let dir = books("lots-per-debt", &["--vat", "none"]);
+    let dir = books("lots-per-debt", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.95", "EUR"]);
     ok(&dir, &["price", "add", "2027-03-01", "USD", "0.90", "EUR"]);
@@ -3644,7 +3604,7 @@ fn a_debt_paid_at_its_own_cost_realises_nothing() {
 /// recorded of it.
 #[test]
 fn an_account_in_a_commodity_beside_another_takes_a_statement() {
-    let dir = books("usd-beside-savings", &["--vat", "none"]);
+    let dir = books("usd-beside-savings", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Assets:Bank:Savings"]);
     ok(&dir, &["account", "add", "Assets:Bank:USD"]);
@@ -3659,7 +3619,7 @@ fn an_account_in_a_commodity_beside_another_takes_a_statement() {
 /// it realised a difference, from the other bill's lot (G-H6).
 #[test]
 fn a_bill_paid_at_its_own_cost_realises_nothing() {
-    let dir = books("bill-lots-per-debt", &["--vat", "none"]);
+    let dir = books("bill-lots-per-debt", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
     ok(&dir, &["bill", "--date", "2027-01-15", "--desc", "X", "Expenses:General 90", "Liabilities:Payable:USD -100 USD @@ 90 EUR"]);
@@ -3673,7 +3633,7 @@ fn a_bill_paid_at_its_own_cost_realises_nothing() {
 /// cost as the debt's, and the difference was realised unsaid.
 #[test]
 fn a_bill_booked_at_no_cost_is_paid_at_its_days_price() {
-    let dir = books("bill-no-cost", &["--vat", "none"]);
+    let dir = books("bill-no-cost", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-03-10", "USD", "0.80", "EUR"]);
     ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
@@ -3764,7 +3724,7 @@ fn an_amount_past_its_places_is_shown_rounded_and_written_exactly() {
 /// its date and due date.
 #[test]
 fn a_credit_after_the_due_date_writes_off_part_of_a_bill() {
-    let dir = books("credit-after-due", &["--vat", "none"]);
+    let dir = books("credit-after-due", &[]);
     let b = entry(&dir, &["bill", "--date", "2027-01-10", "--due", "2027-02-10", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["write-off", &b, "--amount", "30", "--to", "Expenses:General", "--date", "2027-03-01"]);
     let bills = ok(&dir, &["bills"]);
@@ -3777,7 +3737,7 @@ fn a_credit_after_the_due_date_writes_off_part_of_a_bill() {
 /// write-off of part now, and the payment stands.
 #[test]
 fn a_credit_after_a_payment_writes_off_part_of_a_bill() {
-    let dir = books("credit-after-payment", &["--vat", "none"]);
+    let dir = books("credit-after-payment", &[]);
     let b = entry(&dir, &["bill", "--date", "2027-01-10", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["pay", &b, "--amount", "20", "--date", "2027-01-20"]);
     ok(&dir, &["write-off", &b, "--amount", "30.00 EUR", "--to", "Expenses:General", "--date", "2027-02-01"]);
@@ -3792,7 +3752,7 @@ fn a_credit_after_a_payment_writes_off_part_of_a_bill() {
 /// credits of the whole take it back exactly, in thirds too (N3).
 #[test]
 fn a_credit_takes_back_its_share_of_vat() {
-    let dir = books("credit-vat", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let dir = books("credit-vat", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     let b = entry(&dir, &["bill", "--date", "2027-01-10", "--desc", "Hosting", "Expenses:General 100", "Assets:VAT:Input 10", "Liabilities:Payable"]);
     ok(&dir, &["write-off", &b, "--amount", "55", "--credit", "--to", "Expenses:General", "--date", "2027-01-15"]);
     let j = read(&dir, "journal/2027.journal");
@@ -3814,7 +3774,7 @@ fn a_credit_takes_back_its_share_of_vat() {
 /// at its day's price now, and a price added later changes nothing.
 #[test]
 fn a_price_added_later_changes_nothing_a_bill_was_booked_at() {
-    let dir = books("bill-at-days-price", &["--vat", "none"]);
+    let dir = books("bill-at-days-price", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Liabilities:Payable:USD"]);
     ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
@@ -3833,7 +3793,7 @@ fn a_price_added_later_changes_nothing_a_bill_was_booked_at() {
 /// and the difference between them was nowhere, the balance sheet off by it.
 #[test]
 fn a_bill_paid_in_another_commodity_realises_what_it_cost_more() {
-    let dir = books("bill-paid-in-usdc", &["--vat", "none"]);
+    let dir = books("bill-paid-in-usdc", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["commodity", "add", "USDC", "6"]);
     ok(&dir, &["account", "add", "Assets:Wallet"]);
@@ -3924,7 +3884,7 @@ fn compare_books_names_an_invoice_booked_to_the_wrong_partner() {
 /// price, the first exchange's, and the rest as not realised.
 #[test]
 fn held_and_owing_are_valued_each_at_its_own_cost() {
-    let dir = books("held-and-owing", &["--vat", "none"]);
+    let dir = books("held-and-owing", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Assets:Bank:USD"]);
     ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-01-10", "--desc", "a", "Assets:Receivable 1000.00 USD @@ 900.00 EUR", "Income:Sales -900.00"]);
@@ -3942,7 +3902,7 @@ fn held_and_owing_are_valued_each_at_its_own_cost() {
 /// of the VAT's cost (N3; refused from round 4 to round 7).
 #[test]
 fn a_credit_on_vat_in_a_commodity_takes_it_back_there() {
-    let dir = books("credit-vat-usd", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let dir = books("credit-vat-usd", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-03-01", "USD", "0.9", "EUR"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Local", "Expenses:General 100", "Assets:VAT:Input 10", "Liabilities:Payable"]);
@@ -3957,7 +3917,7 @@ fn a_credit_on_vat_in_a_commodity_takes_it_back_there() {
 /// taken, where one from `Assets:VAT:Input` is refused (N3, N4).
 #[test]
 fn a_payment_from_input_vat_in_a_commodity_is_refused() {
-    let dir = books("pay-from-vat-usd", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let dir = books("pay-from-vat-usd", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-03-01", "USD", "0.9", "EUR"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Local", "Expenses:General 100", "Assets:VAT:Input 10", "Liabilities:Payable"]);
@@ -3971,7 +3931,7 @@ fn a_payment_from_input_vat_in_a_commodity_is_refused() {
 /// held was valued at the price where it was booked at its cost (G-H6).
 #[test]
 fn a_price_added_later_changes_nothing_a_bills_vat_realises() {
-    let dir = books("bill-vat-at-cost", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let dir = books("bill-vat-at-cost", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-03-01", "USD", "0.9", "EUR"]);
     let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Tool", "Expenses:General 100 USD", "Assets:VAT:Input 10 USD", "Liabilities:Payable"]);
@@ -3987,7 +3947,7 @@ fn a_price_added_later_changes_nothing_a_bills_vat_realises() {
 /// document. A credit takes one, by `--document` or `--for` (G-B1).
 #[test]
 fn a_credit_takes_its_credit_note() {
-    let dir = books("credit-note-filed", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "20"]);
+    let dir = books("credit-note-filed", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     let b = entry(&dir, &["bill", "--date", "2027-03-05", "--desc", "Laptop", "Expenses:General 1500.00", "Assets:VAT:Input 300.00", "Liabilities:Payable"]);
     let c = entry(&dir, &["write-off", &b, "--amount", "240.00", "--credit", "--to", "Expenses:General", "--date", "2027-03-25"]);
     let scan = dir.parent().unwrap().join("credit-note.pdf");
@@ -4009,7 +3969,7 @@ fn a_credit_takes_its_credit_note() {
 /// debt takes none: its cost is offered as the total its other side states.
 #[test]
 fn a_debt_at_a_unit_cost_is_offered_its_cost_as_a_total() {
-    let dir = books("unit-cost-debt", &["--vat", "none"]);
+    let dir = books("unit-cost-debt", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     let said = refused(&dir, &["book-invoice", "--number", "U-1", "--date", "2027-04-01", "--desc", "S", "Assets:Receivable 1234.57 USD @ 0.9213 EUR", "Income:Sales -1137.41"], "I-E1");
     assert!(said.contains("'Assets:Receivable 1234.57 USD @@ 1137.41 EUR'") && !said.contains("ExchangeLosses") && said.contains("Try:"), "{said}");
@@ -4036,7 +3996,7 @@ fn checked(dir: &Path) -> String {
 /// Books at `name`, with an entry; a copy of them with an entry of its
 /// own, fetched as `theirs`, and one more in the books: two lines.
 fn two_copies(name: &str) -> PathBuf {
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 12.50", "Assets:Bank"]);
     let other = dir.with_extension("other");
     let _ = std::fs::remove_dir_all(&other);
@@ -4068,14 +4028,14 @@ fn a_merge_of_two_lines_under_way_is_called_off() {
 /// the first's, so that the two take back the whole VAT.
 #[test]
 fn a_credits_vat_goes_where_any_posting_in_its_commodity_does() {
-    let dir = books("credit-vat-routed", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    let dir = books("credit-vat-routed", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
     ok(&dir, &["account", "add", "Expenses:Discounts"]);
     let b = entry(&dir, &["bill", "--date", "2027-02-01", "--desc", "Shop", "Expenses:General 100", "Assets:VAT:Input 8.10", "Liabilities:Payable"]);
     ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT reclaimed", "Assets:VAT:Input -8.10", "Assets:Bank"]);
     ok(&dir, &["bill", "--date", "2027-02-03", "--desc", "Dev", "Expenses:General 50 USD", "Assets:VAT:Input 5 USD", "Liabilities:Payable"]);
-    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|A", "--date", "2027-02-01"]);
+    ok(&dir, &["invoice", "--to", "X", "--item", "1|100|A", "--date", "2027-02-01", "--vat-rate", "8.1"]);
     let i = "2027-0001".to_string();
     ok(&dir, &["post", "--date", "2027-02-02", "--desc", "VAT remitted", "Liabilities:VAT:Output 8.10", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2027-02-03", "--desc", "VAT in USD", "Liabilities:VAT:Output -5 USD", "Assets:Bank:USD 5 USD"]);
@@ -4097,7 +4057,7 @@ fn a_credits_vat_goes_where_any_posting_in_its_commodity_does() {
 /// every amount offered written to its commodity's places.
 #[test]
 fn a_debt_with_several_unit_costs_is_offered_totals_that_sum_to_its_other_side() {
-    let dir = books("unit-costs-debt", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    let dir = books("unit-costs-debt", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     let args = ["bill", "--date", "2027-03-12", "--desc", "Hosting", "Expenses:General 1234.57 USD @ 0.9213 EUR", "Assets:VAT:Input 100.00 USD @ 0.9213 EUR", "Liabilities:Payable -1229.54"];
     let said = refused(&dir, &args, "I-E1");
@@ -4156,18 +4116,18 @@ fn compare_books_names_a_wrong_partner_paid_within_the_month() {
 #[test]
 fn an_invoice_and_its_credit_note_book_vat_where_a_posting_in_its_commodity_goes() {
     for credit in [false, true] {
-        let dir = books(&format!("invoice-vat-routed-{credit}"), &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "19"]);
+        let dir = books(&format!("invoice-vat-routed-{credit}"), &["--vat-output", "Liabilities:VAT:Output"]);
         ok(&dir, &["commodity", "add", "USD", "2"]);
         ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
         if credit {
             // Its VAT remitted, output VAT then holding USD.
-            ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-01-10"]);
+            ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-01-10", "--vat-rate", "19"]);
             ok(&dir, &["post", "--date", "2027-01-31", "--desc", "VAT remitted", "Liabilities:VAT:Output 19", "Assets:Bank"]);
         }
         ok(&dir, &["post", "--date", "2027-02-02", "--desc", "Odd", "Assets:Bank 10 USD", "Liabilities:VAT:Output -10 USD"]);
         let booked = match credit {
             true => ok(&dir, &["credit", "2027-0001", "--date", "2027-02-05"]),
-            false => ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-02-05"]),
+            false => ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-02-05", "--vat-rate", "19"]),
         };
         let j = read(&dir, "journal/2027.journal");
         let vat = if credit { "Liabilities:VAT:Output:EUR                     19.00 EUR" } else { "Liabilities:VAT:Output:EUR                    -19.00 EUR" };
@@ -4206,7 +4166,7 @@ fn a_foreign_debt_balanced_by_costs_in_its_commodity_is_booked_as_given() {
 /// is the sum of the amounts not rounded, rounded once (MODEL §7.4).
 #[test]
 fn a_total_is_summed_exact_and_rounded_once() {
-    let dir = books("totals-exact", &["--vat", "none"]);
+    let dir = books("totals-exact", &[]);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Sale", "Assets:Bank 1.006", "Income:Sales -1.006"]);
     ok(&dir, &["post", "--date", "2027-01-06", "--desc", "Pens", "Expenses:General 0.004", "Assets:Bank -0.004"]);
     let pl = ok(&dir, &["pl"]);
@@ -4223,9 +4183,9 @@ fn a_total_is_summed_exact_and_rounded_once() {
 /// goes to an expense.
 #[test]
 fn a_credit_on_an_invoice_takes_income_down() {
-    let dir = books("credit-to-income", &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "10"]);
+    let dir = books("credit-to-income", &["--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-03-01", "--desc", "Globex", "Assets:Receivable 110.00", "Income:Sales -100.00", "Liabilities:VAT:Output -10.00"]);
-    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-03-02"]);
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|100|Work", "--date", "2027-03-02", "--vat-rate", "10"]);
     let said = refused(&dir, &["write-off", "--number", "X-1", "--to", "Income:Sales", "--amount", "11", "--date", "2027-03-05"], "N4");
     assert!(said.contains("--credit"), "{said}");
     ok(&dir, &["write-off", "--number", "X-1", "--credit", "--to", "Income:Sales", "--amount", "11", "--date", "2027-03-05"]);
@@ -4272,7 +4232,7 @@ fn compare_books_takes_a_bill_paid_when_it_came_and_an_included_declaration() {
         return;
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/compare-books.py");
-    let dir = books("compare-paid-at-once", &["--vat", "none"]);
+    let dir = books("compare-paid-at-once", &[]);
     let old = dir.parent().unwrap().join("old.journal");
     let accounts = dir.parent().unwrap().join("accounts.journal");
     std::fs::write(&accounts, "account Liabilities:Payables:Acme\naccount Liabilities:Payables:Hooli\n").unwrap();
@@ -4299,10 +4259,10 @@ fn flat(dir: &Path) -> String {
 /// at their share of what the invoice was booked at (N3).
 #[test]
 fn a_credit_on_an_invoice_in_another_commodity_takes_income_and_vat_down_at_its_cost() {
-    let dir = books("r7-credit-usd", &["--vat", "effective", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "8.1"]);
+    let dir = books("r7-credit-usd", &["--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.90", "EUR"]);
-    ok(&dir, &["invoice", "--ni", "--to", "K", "--currency", "USD", "--item", "1|1000|Work", "--date", "2027-02-01"]);
+    ok(&dir, &["invoice", "--ni", "--to", "K", "--currency", "USD", "--item", "1|1000|Work", "--date", "2027-02-01", "--vat-rate", "8.1"]);
     assert!(flat(&dir).contains("Assets:Receivable:USD 1081.00 USD @@ 972.90 EUR Income:Sales -900.00 EUR Liabilities:VAT:Output -72.90 EUR"), "{}", flat(&dir));
     ok(&dir, &["write-off", "2027-0001", "--credit", "--to", "Income:Sales", "--amount", "108.10", "--date", "2027-02-03"]);
     assert!(flat(&dir).contains("Assets:Receivable:USD -108.10 USD @@ 97.29 EUR ; lots: 1.0.0 2027-02-01 108.1 97.29 Income:Sales 90.00 EUR Liabilities:VAT:Output 7.29 EUR"), "{}", flat(&dir));
@@ -4318,7 +4278,7 @@ fn a_credit_on_an_invoice_in_another_commodity_takes_income_and_vat_down_at_its_
 /// taken back at its share of the bill's cost in EUR.
 #[test]
 fn a_credit_on_a_debt_written_elsewhere_or_a_bill_in_another_commodity_is_taken() {
-    let dir = books("r7-credit-gbp", &["--vat", "effective", "--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output", "--sales-rate", "19"]);
+    let dir = books("r7-credit-gbp", &["--vat-input", "Assets:VAT:Input", "--vat-output", "Liabilities:VAT:Output"]);
     ok(&dir, &["commodity", "add", "GBP", "2"]);
     ok(&dir, &["commodity", "add", "CHF", "2"]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
@@ -4337,7 +4297,7 @@ fn a_credit_on_a_debt_written_elsewhere_or_a_bill_in_another_commodity_is_taken(
 /// exchange gain: a credit takes a price down, realising nothing (N3).
 #[test]
 fn a_credit_to_an_exchange_account_is_refused() {
-    let dir = books("r7-credit-exchange", &["--vat", "none"]);
+    let dir = books("r7-credit-exchange", &[]);
     ok(&dir, &["account", "add", "Income:ExchangeGains"]);
     ok(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-02-14", "--desc", "Workshop", "Assets:Receivable 100.00", "Income:Sales -100.00"]);
     refused(&dir, &["write-off", "--number", "X-1", "--amount", "10", "--credit", "--to", "Income:ExchangeGains", "--date", "2027-02-20"], "N3");
@@ -4350,7 +4310,7 @@ fn a_credit_to_an_exchange_account_is_refused() {
 /// and realises nothing (§2.3).
 #[test]
 fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
-    let dir = books("r7-parts", &["--vat", "none"]);
+    let dir = books("r7-parts", &[]);
     ok(&dir, &["commodity", "add", "CHF", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.0049", "EUR"]);
     ok(&dir, &["account", "add", "Income:Forgiven"]);
@@ -4378,7 +4338,7 @@ fn a_debt_settled_in_parts_at_their_shares_realises_nothing() {
 /// is refused as the payable typed is, its `@@` total offered (I-K1).
 #[test]
 fn a_posting_left_out_is_worked_out_to_its_commoditys_places() {
-    let dir = books("r7-elided", &["--vat", "none"]);
+    let dir = books("r7-elided", &[]);
     ok(&dir, &["commodity", "add", "GBP", "2"]);
     let typed = refused(&dir, &["bill", "--date", "2027-02-15", "--desc", "Hotel", "Expenses:General 210.37 GBP @ 1.1713 EUR", "Liabilities:Payable -246.41"], "I-E1");
     let left = refused(&dir, &["bill", "--date", "2027-02-15", "--desc", "Hotel", "Expenses:General 210.37 GBP @ 1.1713 EUR", "Liabilities:Payable"], "I-E1");
@@ -4406,7 +4366,7 @@ fn compare_books_names_an_invoice_to_the_wrong_partner_paid_the_same_day() {
     let old = std::env::temp_dir().join(format!("abo-reg-compare-same-day-{}.journal", std::process::id()));
     std::fs::write(&old, "2027-05-20 Globex\n    Assets:Receivables:Globex  EUR 300.00\n    Income:Sales\n2027-05-20 Globex paid\n    Assets:Bank  EUR 300.00\n    Assets:Receivables:Globex\n").unwrap();
     for (name, to, code) in [("compare-same-day-wrong", "initech", 1), ("compare-same-day-right", "globex", 0)] {
-        let dir = books(name, &["--vat", "none"]);
+        let dir = books(name, &[]);
         ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
         ok(&dir, &["partner", "add", "initech", "--name", "Initech", "--ni"]);
         ok(&dir, &["book-invoice", "--number", "2027-006", "--date", "2027-05-20", "--desc", "Services", "--partner", to, "Assets:Receivable 300.00", "Income:Sales -300.00"]);
@@ -4425,7 +4385,7 @@ fn compare_books_names_an_invoice_to_the_wrong_partner_paid_the_same_day() {
 /// `hand_edits_are_checked_and_tidied`.
 #[test]
 fn restore_writes_again_an_include_line_typed_with_a_space() {
-    let dir = books("r7-include-space", &["--vat", "none"]);
+    let dir = books("r7-include-space", &[]);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 10", "Assets:Bank"]);
     let main = read(&dir, "journal/main.journal");
     std::fs::write(dir.join("journal/main.journal"), main.replace("include 2027", " include 2027")).unwrap();
@@ -4440,7 +4400,7 @@ fn restore_writes_again_an_include_line_typed_with_a_space() {
 /// Two entries of abo's, the second `rest`, `Ink` on 2027-02-04, after
 /// `first`; the year's journal as abo wrote it.
 fn two_entries(name: &str, first: impl Fn(&Path)) -> (PathBuf, String) {
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     first(&dir);
     ok(&dir, &["post", "--date", "2027-02-04", "--desc", "Ink", "Expenses:General 3", "Assets:Bank"]);
     (dir.clone(), read(&dir, "journal/2027.journal"))
@@ -4490,7 +4450,7 @@ fn compare_books_nets_a_bill_paid_when_it_came_by_its_tags() {
     let old = std::env::temp_dir().join(format!("abo-reg-compare-paid-came-{}.journal", std::process::id()));
     std::fs::write(&old, "2027-05-12 KPN mobile, not paid yet\n    Expenses:General  50.00 EUR\n    Liabilities:Payables:KPN  -50.00 EUR\n2027-05-12 KPN prepaid card, paid by card\n    Expenses:General  20.00 EUR\n    Assets:Bank  -20.00 EUR\n").unwrap();
     for (name, to, code) in [("compare-paid-came-right", "kpn", 0), ("compare-paid-came-wrong", "ziggo", 1)] {
-        let dir = books(name, &["--vat", "none"]);
+        let dir = books(name, &[]);
         ok(&dir, &["partner", "add", "kpn", "--name", "KPN", "--ni"]);
         ok(&dir, &["partner", "add", "ziggo", "--name", "Ziggo", "--ni"]);
         ok(&dir, &["bill", "--date", "2027-05-12", "--desc", "Mobile", "--partner", to, "Expenses:General 50.00", "Liabilities:Payable"]);
@@ -4541,7 +4501,7 @@ fn a_credit_takes_back_vat_in_another_commodity_at_its_cost() {
 /// never takes more than is left, none being left below nought (§2.3).
 #[test]
 fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
-    let dir = books("r8-rest-nought", &["--vat", "none"]);
+    let dir = books("r8-rest-nought", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.8137", "EUR"]);
@@ -4578,7 +4538,7 @@ fn a_debt_whose_parts_took_all_its_cost_is_settled_still() {
 /// back every file abo's last commit holds, read or not (MODEL §8, P3).
 #[test]
 fn restore_on_books_abo_cannot_read_puts_back_their_documents() {
-    let dir = books("r9-unread-documents", &["--vat", "none"]);
+    let dir = books("r9-unread-documents", &[]);
     invoice(&dir, "2027-0001", "2027-02-01", "100");
     let doc = bill(&dir, "Acme", "2027-02-02", "50");
     let (pdf, scan) = (std::fs::read(dir.join("invoices/2027/2027-0001.pdf")).unwrap(), std::fs::read(dir.join(&doc)).unwrap());
@@ -4601,7 +4561,7 @@ fn restore_on_books_abo_cannot_read_puts_back_their_documents() {
 
 /// A bill with a comment, `Checked by T`, and its block as abo wrote it.
 fn commented_bill(name: &str) -> (PathBuf, String) {
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     ok(&dir, &["partner", "add", "sup", "--name", "Supplier", "--ni"]);
     ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "--partner", "sup", "Expenses:General 12", "Liabilities:Payable"]);
     ok(&dir, &["comment", "1", "Checked by T"]);
@@ -4731,7 +4691,7 @@ fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
         2027-04-07 Globex inv:C\n    Assets:Receivables:Globex  EUR 70.00\n    Income:Services\n\n\
         2027-04-07 Globex pays B and C\n    Assets:Bank  EUR 120.00\n    Assets:Receivables:Globex  EUR -120.00\n";
     for (to, agree) in [("globex", true), ("initech", false)] {
-        let dir = books(&format!("r9-compare-sizes-{to}"), &["--vat", "none"]);
+        let dir = books(&format!("r9-compare-sizes-{to}"), &[]);
         let path = dir.parent().unwrap().join("old.journal");
         std::fs::write(&path, old).unwrap();
         ok(&dir, &["account", "add", "Income:Services"]);
@@ -4758,7 +4718,7 @@ fn compare_books_takes_a_days_debts_settled_in_other_sizes() {
 /// restore puts those lines back with it (MODEL §2.10).
 #[test]
 fn a_comment_restored_is_its_writers() {
-    let dir = books("r10-restore-author", &["--vat", "none"]);
+    let dir = books("r10-restore-author", &[]);
     let who = |name: &str, date: &str, args: &[&str]| {
         git(&dir, &["config", "user.name", name]);
         git(&dir, &["config", "user.email", &format!("{name}@example.invalid")]);
@@ -4787,7 +4747,7 @@ fn a_comment_restored_is_its_writers() {
 #[test]
 fn a_comments_line_after_a_garbled_one_is_put_back() {
     for typed in ["    #", "    x"] {
-        let dir = books(&format!("r10-comment-garbled-{}", typed.trim()), &["--vat", "none"]);
+        let dir = books(&format!("r10-comment-garbled-{}", typed.trim()), &[]);
         ok(&dir, &["bill", "--date", "2027-02-05", "--desc", "Tool", "Expenses:General 12", "Liabilities:Payable"]);
         ok(&dir, &["comment", "1", "Customer asked: split it?\n\nyes, later"]);
         let j = read(&dir, "journal/2027.journal");
@@ -4878,7 +4838,7 @@ fn compare_books_counts_a_disagreeing_day_alike_in_both() {
         2027-01-05 Globex invoice E\n    Assets:Receivables:Globex  30.00 EUR\n    Income:Services\n";
     let args = ["--alias", "Assets:Receivables:Globex=Assets:Receivable", "--partner", "Assets:Receivables:Globex=globex"];
     for more in [false, true] {
-        let dir = books(&format!("r10-compare-day-{more}"), &["--vat", "none"]);
+        let dir = books(&format!("r10-compare-day-{more}"), &[]);
         ok(&dir, &["account", "add", "Income:Services"]);
         ok(&dir, &["partner", "add", "globex", "--name", "Globex", "--ni"]);
         let mut invoices = vec![("A", "2027-01-05", "100.00", Some("2027-01-05")), ("E", "2027-01-06", "30.00", None)];
@@ -4908,7 +4868,7 @@ fn compare_books_sums_a_partners_old_accounts() {
     let old = "account Assets:Receivables:Acme\naccount Assets:Receivables:Acme Ltd\naccount Income:Services\n\n\
         2027-01-05 Acme invoice 1\n    Assets:Receivables:Acme  100.00 EUR\n    Income:Services\n\n\
         2027-01-20 Acme invoice 2\n    Assets:Receivables:Acme Ltd  40.00 EUR\n    Income:Services\n";
-    let dir = books("r10-compare-two", &["--vat", "none"]);
+    let dir = books("r10-compare-two", &[]);
     ok(&dir, &["account", "add", "Income:Services"]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
     for (n, date, amount) in [("1", "2027-01-05", "100.00"), ("2", "2027-01-20", "40.00")] {
@@ -4950,7 +4910,7 @@ fn r11_writer(dir: &Path, id: usize) -> String {
 #[test]
 fn a_restored_comment_is_its_writers_whoever_edited_another() {
     let abo = env!("CARGO_BIN_EXE_abo");
-    let dir = books("r11-writer-restored", &["--vat", "none"]);
+    let dir = books("r11-writer-restored", &[]);
     ok(&dir, &["partner", "add", "sup", "--name", "Supplier", "--ni"]);
     r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-03", "--desc", "Rent", "--partner", "sup", "Expenses:General 800", "Liabilities:Payable"]);
     r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-04", "--desc", "Rent2", "Expenses:General 100", "Liabilities:Payable"]);
@@ -5252,7 +5212,7 @@ fn reports_are_made_under_the_c_locale() {
 #[test]
 fn a_comment_restored_over_an_unreadable_commit_has_a_writer() {
     let abo = env!("CARGO_BIN_EXE_abo");
-    let dir = books("r12-unreadable-writer", &["--vat", "none"]);
+    let dir = books("r12-unreadable-writer", &[]);
     r11_as(&dir, "anna", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 10", "Liabilities:Payable"]);
     r11_as(&dir, "anna", "2027-03-01T10:01:00", &[abo, "comment", "1", "First line\nsecond line"]);
     let j = read(&dir, "journal/2027.journal");
@@ -5271,7 +5231,7 @@ fn a_comment_restored_over_an_unreadable_commit_has_a_writer() {
 fn a_garble_reverted_leaves_each_comment_its_writer() {
     let abo = env!("CARGO_BIN_EXE_abo");
     for (n, (from, to)) in [("    ; comment: 2", "    ; comment: x"), ("    ; id: 1\n", ""), ("    ; id: 3", "    ; id: x")].into_iter().enumerate() {
-        let dir = books(&format!("r12-revert-{n}"), &["--vat", "none"]);
+        let dir = books(&format!("r12-revert-{n}"), &[]);
         r11_as(&dir, "t", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-03", "--desc", "Pens", "Expenses:General 10", "Liabilities:Payable"]);
         r11_as(&dir, "t", "2027-03-01T10:00:00", &[abo, "bill", "--date", "2027-02-05", "--desc", "Ink", "Expenses:General 20", "Liabilities:Payable"]);
         r11_as(&dir, "t", "2027-03-01T10:00:00", &[abo, "post", "--date", "2027-04-01", "--desc", "Lunch", "Expenses:General 30", "Assets:Bank"]);
@@ -5302,7 +5262,7 @@ fn abo_ok(dir: &Path, args: &[&str]) -> bool {
 /// offered to restore (MODEL §8).
 #[test]
 fn an_untracked_file_is_not_committed_never_restored() {
-    let dir = books("r12-untracked", &["--vat", "none"]);
+    let dir = books("r12-untracked", &[]);
     for (p, text) in [("contracts/notes.toml", "x = 1\n"), ("partners.toml", "garbled\n")] {
         let was = read(&dir, p);
         if !was.is_empty() {
@@ -5401,7 +5361,7 @@ fn a_part_made_again_takes_no_more_than_is_left() {
 /// Two bills, Paper (1) and Ink (2), and alice's comment 1 on Paper.
 fn r13_commented(name: &str) -> PathBuf {
     let abo = env!("CARGO_BIN_EXE_abo");
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "Expenses:General 10", "Liabilities:Payable"]);
     ok(&dir, &["bill", "--date", "2027-03-02", "--desc", "Ink", "Expenses:General 20", "Liabilities:Payable"]);
     r11_as(&dir, "alice", "2027-03-03T10:00:00", &[abo, "comment", "1", "Ask the accountant"]);
@@ -5506,7 +5466,7 @@ fn r14_crs(dir: &Path) -> Vec<&'static str> {
 /// Bill Paper (1), its partner bobs, and alice's comment 1 on it.
 fn r14_bill(name: &str) -> PathBuf {
     let abo = env!("CARGO_BIN_EXE_abo");
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     ok(&dir, &["partner", "add", "--name", "Bob's", "bobs"]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Paper", "--partner", "bobs", "Expenses:General 10", "Liabilities:Payable"]);
     r11_as(&dir, "alice", "2027-03-03T10:00:00", &[abo, "comment", "1", "Ask the accountant"]);
@@ -5548,7 +5508,7 @@ fn a_comment_given_again_after_uncomment_is_its_new_writers() {
 /// is not changed once there is one (N2).
 #[test]
 fn the_currency_is_not_changed_once_an_entry_is_booked() {
-    let dir = books("r16-currency", &["--vat", "none"]);
+    let dir = books("r16-currency", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
     close(&dir, "2026-12-31");
@@ -5557,7 +5517,7 @@ fn the_currency_is_not_changed_once_an_entry_is_booked() {
     assert!(said.contains("company.currency") && !said.contains("reopen"), "{said}");
     assert_eq!(ok(&dir, &["pl", "-p", "2026"]), pl);
     // With none, it is changed as before.
-    let dir = books("r16-currency-open", &["--vat", "none"]);
+    let dir = books("r16-currency-open", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["config", "set", "company.currency", "USD"]);
 }
@@ -5573,7 +5533,7 @@ fn the_currency_is_not_changed_once_an_entry_is_booked() {
 #[test]
 fn a_thing_held_is_valued_at_one_price() {
     let nil = "Difference (should be nil)                                0.00 EUR";
-    let dir = books("r16-one-price", &["--vat", "none"]);
+    let dir = books("r16-one-price", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
     ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy USD", "Assets:Bank 100 USD @@ 90.00", "Assets:Bank -90.00"]);
@@ -5582,7 +5542,7 @@ fn a_thing_held_is_valued_at_one_price() {
     let bs = ok(&dir, &["bs", "2026-12-12"]);
     assert!(bs.contains("100.00 USD (90.00 EUR)") && bs.contains(nil) && !bs.contains("not realised"), "{bs}");
     // Through a third commodity: at hledger's 120.00, 30.00 not realised.
-    let dir = books("r16-chain", &["--vat", "none"]);
+    let dir = books("r16-chain", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["commodity", "add", "CHF", "2"]);
     ok(&dir, &["price", "add", "2026-01-15", "USD", "0.80", "CHF"]);
@@ -5600,7 +5560,7 @@ fn a_thing_held_is_valued_at_one_price() {
 /// an expense, the exchange accounts aside.
 #[test]
 fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
-    let dir = books("r16-writes-off", &["--vat", "none"]);
+    let dir = books("r16-writes-off", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.94"]);
     ok(&dir, &["account", "add", "Expenses:ExchangeLosses"]);
@@ -5635,7 +5595,7 @@ fn a_payment_booking_an_exchange_loss_writes_nothing_off() {
 fn a_comments_writer_is_read_from_the_journal() {
     let abo = env!("CARGO_BIN_EXE_abo");
     for how in ["reword", "amend"] {
-        let dir = books(&format!("r17-writer-{how}"), &["--vat", "none"]);
+        let dir = books(&format!("r17-writer-{how}"), &[]);
         r11_as(&dir, "admin", "2027-02-01T10:00:00", &[abo, "bill", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 100", "Liabilities:Payable"]);
         r11_as(&dir, "zed", "2027-03-01T10:00:00", &[abo, "comment", "1", "Zed: pay it now"]);
         r11_as(&dir, "zed", "2027-03-01T11:00:00", &[abo, "uncomment", "1"]);
@@ -5676,7 +5636,7 @@ fn a_comments_writer_is_read_from_the_journal() {
 /// own reading finds broken (MODEL §8).
 #[test]
 fn restore_puts_back_a_block_cut_by_a_line_at_column_0() {
-    let dir = books("r17-col0", &["--vat", "none"]);
+    let dir = books("r17-col0", &[]);
     ok(&dir, &["post", "--date", "2027-02-01", "--desc", "Paper", "Expenses:General 20", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Server", "Expenses:General 300", "Assets:Bank"]);
     let j = read(&dir, "journal/2027.journal");
@@ -5692,7 +5652,7 @@ fn restore_puts_back_a_block_cut_by_a_line_at_column_0() {
 
 #[test]
 fn postings_summed_past_a_decimals_range_are_refused_not_a_panic() {
-    let dir = books("ovf-sum", &["--vat", "none"]);
+    let dir = books("ovf-sum", &[]);
     let big = "Expenses:General=74725333819939308057232671146";
     let out = run(&dir, &["bill", "--ni", "--date", "2026-01-05", "--desc", "X", big, big, "Liabilities:Payable"]);
     assert!(!out.status.success());
@@ -5717,7 +5677,7 @@ fn cloned(dir: &Path, name: &str) -> PathBuf {
 /// each back.
 #[test]
 fn a_missing_abo_toml_or_log_is_written_back() {
-    let dir = books("r19-missing", &["--vat", "none"]);
+    let dir = books("r19-missing", &[]);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
     let c = cloned(&dir, "clone");
     for (books, f) in [(&dir, "abo.toml"), (&c, "abo.log")] {
@@ -5734,7 +5694,7 @@ fn a_missing_abo_toml_or_log_is_written_back() {
 /// (MODEL §9).
 #[test]
 fn books_from_before_the_log_are_refused() {
-    let dir = books("no-log", &["--vat", "none"]);
+    let dir = books("no-log", &[]);
     logless(&dir);
     std::fs::write(dir.join("abo.toml"), read(&dir, "abo.toml").replacen("log = \"abo.log\"\n", "", 1)).unwrap();
     git(&dir, &["commit", "-qam", "As before the log"]);
@@ -5750,7 +5710,7 @@ fn books_from_before_the_log_are_refused() {
 /// abo issued again. abo.toml's first line is a key that abo refuses.
 #[test]
 fn abo_toml_holds_the_key_an_abo_before_the_log_refuses() {
-    let dir = books("r19-mark", &["--vat", "none"]);
+    let dir = books("r19-mark", &[]);
     assert!(read(&dir, "abo.toml").starts_with("log = \"abo.log\"\n"));
 }
 
@@ -5778,7 +5738,7 @@ fn r19_run(dir: &Path, said: &str) {
 /// it; and the hand journal's entries are matched to abo's one to one.
 #[test]
 fn two_alike_typed_entries_are_offered_two_bookings() {
-    let dir = books("r19-alike", &["--vat", "none"]);
+    let dir = books("r19-alike", &[]);
     let coffee = "2027-02-01 Coffee\n    Expenses:General   3.20 EUR\n    Assets:Bank\n\n";
     std::fs::write(dir.join("journal/hand.journal"), coffee.repeat(2)).unwrap();
     let said = r19_inbox(&dir);
@@ -5798,7 +5758,7 @@ fn two_alike_typed_entries_are_offered_two_bookings() {
 /// commodity, the invoice's number its code (round 20).
 #[test]
 fn a_typed_payment_and_invoice_are_offered_pay_and_book_invoice() {
-    let dir = books("r19-pay", &["--vat", "none"]);
+    let dir = books("r19-pay", &[]);
     ok(&dir, &["bill", "--date", "2027-01-05", "--desc", "Chairs", "Expenses:General 400", "Liabilities:Payable"]);
     let typed = "2027-02-02 Pay Chairs\n    Liabilities:Payable:EUR   400.00 EUR\n    Assets:Bank\n\n\
                  2027-02-03 (2027-017) Sold consulting\n    Assets:Receivable:EUR   100.00 EUR\n    Income:Sales\n\n\
@@ -5823,7 +5783,7 @@ fn a_typed_payment_and_invoice_are_offered_pay_and_book_invoice() {
 /// company's currency, as `abo post` takes one.
 #[test]
 fn a_typed_entry_on_an_undeclared_account_is_offered_its_declaration_first() {
-    let dir = books("r19-undeclared", &["--vat", "none"]);
+    let dir = books("r19-undeclared", &[]);
     std::fs::write(dir.join("journal/hand.journal"), "2027-02-22 Taxi\n    Expenses:Travl   35.00 EUR\n    Assets:Bank\n\n2027-02-23 Lunch\n    Expenses:General   20\n    Assets:Bank\n").unwrap();
     let said = r19_inbox(&dir);
     assert!(said[0].contains("first `abo account add Expenses:Travl`, then `abo "), "{said:?}");
@@ -5839,7 +5799,7 @@ fn a_typed_entry_on_an_undeclared_account_is_offered_its_declaration_first() {
 /// the others offered their commands.
 #[test]
 fn an_unreadable_typed_entry_hides_only_itself() {
-    let dir = books("r19-unreadable", &["--vat", "none"]);
+    let dir = books("r19-unreadable", &[]);
     let typed = "2027-02-01 Off\n    Expenses:General   3 EUR\n    Assets:Bank   -4 EUR\n\n2027-13-01 Bad day\n    Expenses:General   3 EUR\n    Assets:Bank\n\n2027-02-03 Fine\n    Expenses:General   3 EUR\n    Assets:Bank\n";
     std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
     let said = r19_inbox(&dir);
@@ -5865,7 +5825,7 @@ fn post(dir: &Path, desc: &str) -> String {
 /// again and its payment, and each, run, is said held by its own.
 #[test]
 fn one_payment_of_abos_is_held_for_one_typed_entry() {
-    let dir = books("r20-twice", &["--vat", "none"]);
+    let dir = books("r20-twice", &[]);
     ok(&dir, &["bill", "--date", "2027-02-01", "--desc", "Printer", "Expenses:General 120", "Assets:Bank"]);
     let typed = "2027-02-01 Printer\n    Expenses:General   120 EUR\n    Assets:Bank\n\n\
                  2027-02-01 Printer\n    Expenses:General   120 EUR\n    Liabilities:Payable:EUR\n\n\
@@ -5887,7 +5847,7 @@ fn one_payment_of_abos_is_held_for_one_typed_entry() {
 /// one without the gain, none, `abo pay` only named.
 #[test]
 fn a_payment_at_a_cost_is_offered_only_as_it_books() {
-    let dir = books("r20-cost", &["--vat", "none"]);
+    let dir = books("r20-cost", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.92", "EUR"]);
     ok(&dir, &["account", "add", "Income:ExchangeGains"]);
@@ -5912,7 +5872,7 @@ fn a_payment_at_a_cost_is_offered_only_as_it_books() {
 /// open debt is tried: the earlier bill's payment offered.
 #[test]
 fn a_typed_payment_tries_every_open_debt() {
-    let dir = books("r20-debts", &["--vat", "none"]);
+    let dir = books("r20-debts", &[]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Later", "Expenses:General 400", "Liabilities:Payable"]);
     ok(&dir, &["bill", "--again", "--date", "2027-01-01", "--desc", "Earlier", "Expenses:General 400", "Liabilities:Payable"]);
     // Another description first: no command books it as typed, `abo pay` named.
@@ -5937,7 +5897,7 @@ fn a_typed_payment_tries_every_open_debt() {
 /// Worked in the file's order.
 #[test]
 fn the_inbox_is_worked_in_the_order_of_the_file() {
-    let dir = books("r21-order", &["--vat", "none"]);
+    let dir = books("r21-order", &[]);
     let typed = "2027-02-02 Printer B\n    Expenses:General   100 EUR\n    Liabilities:Payable:EUR\n\n\
                  2027-02-01 Toner A\n    Expenses:General   200 EUR\n    Liabilities:Payable:EUR\n\n\
                  2027-02-03 Pay Printer B\n    Liabilities:Payable:EUR   100 EUR\n    Assets:Bank\n";
@@ -5957,7 +5917,7 @@ fn the_inbox_is_worked_in_the_order_of_the_file() {
 /// journal is one file: the include said at its line, not taken.
 #[test]
 fn the_inbox_takes_no_include() {
-    let dir = books("r21-include", &["--vat", "none"]);
+    let dir = books("r21-include", &[]);
     ok(&dir, &["post", "--date", "2027-01-03", "--desc", "Lunch", "Expenses:General 20", "Assets:Bank"]);
     std::fs::write(dir.join("journal/hand.journal"), "include main.journal\n\n2027-01-03 Lunch\n    Expenses:General   20\n    Assets:Bank\n").unwrap();
     let all: Vec<String> = json(&dir, &["check"]).as_array().unwrap().iter().filter_map(|s| s.as_str()).map(String::from).collect();
@@ -5972,7 +5932,7 @@ fn the_inbox_takes_no_include() {
 /// nothing offered.
 #[test]
 fn the_inbox_takes_no_posting_date() {
-    let dir = books("r21-pdate", &["--vat", "none"]);
+    let dir = books("r21-pdate", &[]);
     std::fs::write(dir.join("journal/hand.journal"), "2027-02-01 Card purchase\n    Expenses:General   50\n    Assets:Bank   ; date:2027-02-04\n").unwrap();
     let said = r19_inbox(&dir);
     assert!(said[0].contains("date:2027-02-04") && suggested::suggested(&said[0]).is_empty(), "{said:?}");
@@ -5982,7 +5942,7 @@ fn the_inbox_takes_no_posting_date() {
 /// command refused breaks is said.
 #[test]
 fn the_inbox_says_the_rule_an_entry_breaks() {
-    let dir = books("r21-rule", &["--vat", "none"]);
+    let dir = books("r21-rule", &[]);
     close(&dir, "2027-01-31");
     let typed = "2027-02-04 Taxi\n    Expences:Travel   11\n    Assets:Bank\n\n\
                  2027-01-15 Late receipt\n    Expenses:General   15\n    Assets:Bank\n\n\
@@ -5998,7 +5958,7 @@ fn the_inbox_says_the_rule_an_entry_breaks() {
 /// hledger prints neither. Each said at its line as not taken.
 #[test]
 fn the_inbox_says_periodic_and_auto_entries_at_their_line() {
-    let dir = books("r21-periodic", &["--vat", "none"]);
+    let dir = books("r21-periodic", &[]);
     let typed = "~ monthly\n    Expenses:General   10\n    Assets:Bank\n\n\
                  = Expenses:General\n    Assets:Bank   1\n    Equity:Opening   -1\n\n\
                  2027-02-01 Pens\n    Expenses:General   5\n    Assets:Bank\n";
@@ -6013,7 +5973,7 @@ fn the_inbox_says_periodic_and_auto_entries_at_their_line() {
 /// not found by it: `abo pay INV-7` said there is no entry INV-7.
 #[test]
 fn an_invoice_written_elsewhere_is_found_by_its_number() {
-    let dir = books("r21-extnum", &["--vat", "none"]);
+    let dir = books("r21-extnum", &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
     ok(&dir, &["book-invoice", "--number", "INV-7", "--desc", "From Word", "--date", "2027-01-02", "--partner", "acme", "Assets:Receivable 500", "Income:Sales"]);
     ok(&dir, &["comment", "INV-7", "hello"]);
@@ -6025,7 +5985,7 @@ fn an_invoice_written_elsewhere_is_found_by_its_number() {
 /// store's log read before its own line.
 #[test]
 fn corporate_says_its_own_change() {
-    let dir = books("r21-corp", &["--vat", "none"]);
+    let dir = books("r21-corp", &[]);
     ok(&dir, &["account", "add", "Expenses:Office"]);
     let said = ok(&dir, &["corporate", "mkdir", "corporate/minutes"]);
     assert!(said.starts_with("Made the directory corporate/minutes."), "{said}");
@@ -6038,7 +5998,7 @@ fn corporate_says_its_own_change() {
 /// above it was found to blank from. Blanked from itself, the rest read.
 #[test]
 fn the_inbox_reads_on_past_an_indented_line_above_the_first_entry() {
-    let dir = books("r22-indent", &["--vat", "none"]);
+    let dir = books("r22-indent", &[]);
     let typed = "; February\n    (ask Anna)\n\n2027-02-01 Pens\n    Expenses:General   5\n    Assets:Bank\n\n2027-02-02 Paper\n    Expenses:General   7\n    Assets:Bank\n";
     std::fs::write(dir.join("journal/hand.journal"), typed).unwrap();
     let said = r19_inbox(&dir);
@@ -6207,7 +6167,7 @@ fn killed_at_every_git(name: &str, of: &Path, args: &[&str]) {
 /// corporate document.
 #[cfg(unix)]
 fn to_kill(name: &str) -> PathBuf {
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
     ok(&dir, &["bill", "--date", "2027-01-03", "--desc", "Rent", "Expenses:General 10", "Liabilities:Payable"]);
     let doc = dir.with_extension("pdf");
@@ -6254,7 +6214,7 @@ fn an_undo_is_killed_whole() {
 #[test]
 fn init_is_killed_whole() {
     let base = std::env::temp_dir().join(format!("abo-r23-init-{}", std::process::id()));
-    let args = ["init", "Acme", "--currency", "EUR", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"];
+    let args = ["init", "Acme", "--currency", "EUR", "--git-name", "t", "--git-email", "t@example.invalid"];
     at_every_git(|n, after, all| {
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("b");
@@ -6280,7 +6240,7 @@ fn init_is_killed_whole() {
 /// date does not move back: refused unless it is said to be meant.
 #[test]
 fn a_closing_date_after_today_is_refused_unless_meant() {
-    let dir = books("r23-close", &["--vat", "none"]);
+    let dir = books("r23-close", &[]);
     refused(&dir, &["config", "set", "company.closed_through", "2999-12-31"], "after today");
     post(&dir, "Open");
     ok(&dir, &["config", "set", "company.closed_through", TODAY]);
@@ -6295,7 +6255,7 @@ fn a_closing_date_after_today_is_refused_unless_meant() {
 /// same. All are, as one change one undo takes back, or none.
 #[test]
 fn several_accounts_are_moved_as_one_change() {
-    let dir = books("r23-moves", &["--vat", "none"]);
+    let dir = books("r23-moves", &[]);
     for a in ["Expenses:A", "Expenses:B"] {
         ok(&dir, &["account", "add", a]);
     }
@@ -6315,7 +6275,7 @@ fn several_accounts_are_moved_as_one_change() {
 /// A partner's name left blank took the first line of the address.
 #[test]
 fn a_partner_needs_a_name() {
-    let dir = books("r23-noname", &["--vat", "none"]);
+    let dir = books("r23-noname", &[]);
     refused(&dir, &["partner", "add", "acme", "--name", " ", "--address", "1 High Street", "--ni"], "name");
     ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
     refused(&dir, &["partner", "edit", "acme", "--name", " ", "--address", "1 High Street"], "name");
@@ -6327,7 +6287,7 @@ fn a_partner_needs_a_name() {
 /// reverted: the supplier's one bill stood twice (N8).
 #[test]
 fn a_bill_made_to_stand_again_is_held_to_its_number() {
-    let dir = books("r23-twice", &["--vat", "none"]);
+    let dir = books("r23-twice", &[]);
     let bill = ["bill", "--date", "2027-01-03", "--desc", "Rent", "--number", "R-1", "Expenses:General 10", "Liabilities:Payable"];
     ok(&dir, &bill);
     ok(&dir, &["revert", "1"]);
@@ -6345,7 +6305,7 @@ fn a_bill_made_to_stand_again_is_held_to_its_number() {
 /// the one it was booked under, and abo says so as it is amended.
 #[test]
 fn an_invoice_made_to_stand_again_keeps_its_version() {
-    let dir = books("r23-version", &["--vat", "none"]);
+    let dir = books("r23-version", &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme", "--ni"]);
     ok(&dir, &["agreement", "add", "acme-work", "--partner", "acme", "--from", "2026-01-01", "--ni"]);
     ok(&dir, &["book-invoice", "--date", "2027-01-03", "--number", "X-1", "--desc", "Work", "--agreement", "acme-work", "--partner", "acme", "Assets:Receivable 10", "Income:Sales"]);
@@ -6395,7 +6355,7 @@ const RENT: [&str; 7] = ["post", "--date", "2027-02-01", "--desc", "Rent", "Expe
 /// beside a cost given by `@` was refused itself.
 #[test]
 fn what_abo_works_out_of_a_price_fits_a_figure() {
-    let dir = books("r24-places", &["--vat", "none"]);
+    let dir = books("r24-places", &[]);
     for a in ["Expenses:ExchangeLosses", "Expenses:Other", "Assets:Wallet"] {
         ok(&dir, &["account", "add", a]);
     }
@@ -6421,7 +6381,7 @@ fn what_abo_works_out_of_a_price_fits_a_figure() {
 /// With the payable moved and none set, the name moved away was offered.
 #[test]
 fn the_payable_offered_is_the_one_it_was_moved_to() {
-    let dir = books("r24-payable", &["--vat", "none"]);
+    let dir = books("r24-payable", &[]);
     ok(&dir, &["bill", "--desc", "A", "Expenses:General 5", "Liabilities:Payable"]);
     ok(&dir, &["pay", "1"]);
     ok(&dir, &["account", "move", "Liabilities:Payable", "Liabilities:Creditors"]);
@@ -6446,7 +6406,7 @@ fn a_period_from_the_first_year_is_read_at_once() {
 /// A commodity not declared takes no price, and none was to be offered.
 #[test]
 fn no_price_is_offered_for_a_commodity_not_declared() {
-    let dir = books("r25-usd", &["--vat", "none"]);
+    let dir = books("r25-usd", &[]);
     for c in ["usd", "GBP"] {
         let said = refused(&dir, &["post", "--date", "2027-01-05", "--desc", "Pens", &format!("Expenses:General 12 {c}"), "Assets:Bank"], "I-A1");
         assert!(!said.contains("price add"), "{said}");
@@ -6459,7 +6419,7 @@ fn no_price_is_offered_for_a_commodity_not_declared() {
 #[test]
 fn an_entry_reverted_at_another_price_leaves_nothing() {
     for priced in [true, false] {
-        let dir = books(&format!("r25-price-{priced}"), &["--vat", "none"]);
+        let dir = books(&format!("r25-price-{priced}"), &[]);
         ok(&dir, &["commodity", "add", "USD", "2"]);
         ok(&dir, &["post", "--date", "2027-01-02", "--desc", "Bought", "Assets:Cash 100 USD @@ 80 EUR", "Assets:Bank"]);
         if priced {
@@ -6486,7 +6446,7 @@ fn an_entry_reverted_at_another_price_leaves_nothing() {
 /// payment stands.
 #[test]
 fn a_paid_invoice_reverted_offers_no_credit_yet() {
-    let dir = books("r25-paid", &["--vat", "none"]);
+    let dir = books("r25-paid", &[]);
     ok(&dir, &["invoice", "--ni", "--to", "X", "--date", "2027-01-03", "--item", "1|100|x"]);
     let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "`abo credit ");
     assert!(said.contains("I-R1"), "{said}");
@@ -6499,7 +6459,7 @@ fn a_paid_invoice_reverted_offers_no_credit_yet() {
 /// entry: a bill in it was refused for want of a price.
 #[test]
 fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
-    let dir = books("r25-chain", &["--vat", "none"]);
+    let dir = books("r25-chain", &[]);
     for (c, p) in [("BTC", "8"), ("USD", "2")] {
         ok(&dir, &["commodity", "add", c, p]);
     }
@@ -6531,7 +6491,7 @@ fn an_entry_is_priced_through_a_third_commodity_as_a_report_is() {
 /// the line and its parts are there all the same.
 #[test]
 fn what_is_not_realised_is_said_by_commodity() {
-    let dir = books("not-realised-by-commodity", &["--vat", "none"]);
+    let dir = books("not-realised-by-commodity", &[]);
     for (c, places) in [("BTC", "8"), ("USD", "2")] {
         ok(&dir, &["commodity", "add", c, places]);
         ok(&dir, &["account", "add", &format!("Assets:Bank:{c}")]);
@@ -6571,7 +6531,7 @@ fn an_invoice_like_another_takes_the_moved_account_and_the_rate_charged() {
     if Command::new("typst").arg("--version").output().is_err() {
         return;
     }
-    let dir = books("like-moved-abroad", &["--vat", "effective", "--sales-rate", "10", "--tax-id", "NL123456789B01"]);
+    let dir = books("like-moved-abroad", &["--tax-id", "NL123456789B01"]);
     ok(&dir, &["account", "add", "Income:Work"]);
     ok(&dir, &["account", "add", "Income:Services"]);
     let v = json(&dir, &["invoice", "--to", "C", "--customer-tax-id", "DE123456789", "--vat-rate", "10", "--income", "Income:Work", "--due-days", "7", "--date", "2026-01-05", "--item", "1|100|Work"]);
@@ -6589,7 +6549,7 @@ fn an_invoice_like_another_takes_the_moved_account_and_the_rate_charged() {
 /// holds since; and offers nothing that is refused in its turn.
 #[test]
 fn a_reversal_goes_where_its_entry_went() {
-    let dir = books("r26-advice", &["--vat", "none"]);
+    let dir = books("r26-advice", &[]);
     ok(&dir, &["post", "--desc", "Meant for rent", "Expenses:General 10", "Assets:Bank"]);
     let said = refused(&dir, &["record", "--account", "Liabilities:Payable", "--date", "2026-03-04", "--balance", "5"], "I-S3");
     assert!(!said.contains("abo post"), "{said}");
@@ -6627,7 +6587,7 @@ fn with_git(dir: &Path, script: &str, args: &[&str]) -> Output {
 /// stood in a sentence, and was refused of an invoice.
 #[test]
 fn an_undo_of_what_is_not_the_last_offers_what_is_taken() {
-    let dir = books("r27-undo", &["--vat", "none"]);
+    let dir = books("r27-undo", &[]);
     ok(&dir, &["account", "add", "Expenses:Car"]);
     let name = read(&dir, "abo.log").lines().last().unwrap().split('\t').nth(6).unwrap().to_string();
     ok(&dir, &["account", "add", "Expenses:Boat"]);
@@ -6648,7 +6608,7 @@ fn a_great_sum_is_read_whole() {
     let base = std::env::temp_dir().join(format!("abo-reg-r27-great-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dir = made(&base, "b");
-    ok(&dir, &["init", "Great", "--currency", "IDR", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"]);
+    ok(&dir, &["init", "Great", "--currency", "IDR", "--git-name", "t", "--git-email", "t@example.invalid"]);
     for a in [&["commodity", "add", "USD", "2"][..], &["commodity", "add", "BTC", "8"], &["price", "add", "2026-01-01", "USD", "16789.1234"], &["price", "add", "2026-01-01", "BTC", "61234.56 USD"], &["account", "add", "Assets:Wallet"]] {
         ok(&dir, a);
     }
@@ -6663,7 +6623,7 @@ fn a_great_sum_is_read_whole() {
 /// heading, where one with `..` holds it.
 #[test]
 fn a_range_holds_its_last_day_however_it_is_typed() {
-    let dir = books("r27-range", &["--vat", "none"]);
+    let dir = books("r27-range", &[]);
     ok(&dir, &["post", "--date", "2026-03-31", "--desc", "Last", "Expenses:General 10", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2026-04-01", "--desc", "After", "Expenses:General 5", "Assets:Bank"]);
     let first = |p: &str| ok(&dir, &["pl", "-p", p]).lines().nth(1).unwrap_or_default().rsplit('(').next().unwrap().to_string();
@@ -6681,7 +6641,7 @@ fn a_range_holds_its_last_day_however_it_is_typed() {
 /// A group with an account in a commodity beside another is moved whole.
 #[test]
 fn a_group_is_moved_whole() {
-    let dir = books("r27-group", &["--vat", "none"]);
+    let dir = books("r27-group", &[]);
     for a in [&["commodity", "add", "USD", "2"][..], &["account", "add", "Assets:Wise"], &["account", "add", "Assets:Wise:USD"], &["account", "add", "Assets:Wise:Pot"], &["price", "add", "2026-01-01", "USD", "0.9"]] {
         ok(&dir, a);
     }
@@ -6699,7 +6659,7 @@ fn a_group_is_moved_whole() {
 /// price, a move of its account or the cost method set since.
 #[test]
 fn no_figure_booked_moves_by_what_comes_after() {
-    let dir = books("r28-worth", &["--vat", "none"]);
+    let dir = books("r28-worth", &[]);
     for a in ["Assets:Coins", "Assets:Other", "Expenses:Servers"] {
         ok(&dir, &["account", "add", a]);
     }
@@ -6752,7 +6712,7 @@ fn no_figure_booked_moves_by_what_comes_after() {
 /// is asked of it as of any debt (`Kind::terms`, MODEL §2.4).
 #[test]
 fn an_invoice_written_elsewhere_names_its_partner() {
-    let dir = books("r28-external", &["--vat", "none"]);
+    let dir = books("r28-external", &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme SA"]);
     let x = entry(&dir, &["book-invoice", "--number", "X-1", "--date", "2027-01-10", "--partner", "acme", "--desc", "Work", "Assets:Receivable 70", "Income:Sales -70"]);
     refused(&dir, &["partner", "remove", "acme"], "invoice X-1");
@@ -6770,7 +6730,7 @@ fn an_invoice_written_elsewhere_names_its_partner() {
 /// books where the person did (MODEL §5.7).
 #[test]
 fn an_offer_changes_the_field_meant_in_the_books_meant() {
-    let dir = books("r28-offer-chf", &["--vat", "none"]);
+    let dir = books("r28-offer-chf", &[]);
     ok(&dir, &["commodity", "add", "CHF", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "CHF", "1.05"]);
     let chf = dir.parent().unwrap().join("chf");
@@ -6793,7 +6753,7 @@ fn an_offer_changes_the_field_meant_in_the_books_meant() {
 /// Books with a bill and its scan, an invoice, and two entries, for what is
 /// done to them by hand.
 fn to_touch(name: &str) -> PathBuf {
-    let dir = books(name, &["--vat", "none"]);
+    let dir = books(name, &[]);
     bill(&dir, "Acme", "2027-02-02", "50");
     invoice(&dir, "2027-0001", "2027-02-03", "100");
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
@@ -7065,7 +7025,7 @@ fn an_invoice_written_elsewhere_says_where_it_is_booked() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_is_not_heard_before_the_answer() {
-    let dir = books("r29-ctrl-c", &["--vat", "none"]);
+    let dir = books("r29-ctrl-c", &[]);
     let o = with_git(&dir, "case \" $* \" in *\" --short \"*) kill -INT $PPID; sleep 0.1;; esac", &RENT);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains("Committed"), "{said}{}", err(&o));
@@ -7078,7 +7038,7 @@ fn ctrl_c_is_not_heard_before_the_answer() {
 /// in its way, taken out. What a person is to say is left to them.
 #[test]
 fn an_offer_says_nothing_for_the_person() {
-    let dir = books("r29-again", &["--vat", "none"]);
+    let dir = books("r29-again", &[]);
     let bill = |to: &str, at: &str| abo(&dir, &["bill", "--date", "2027-01-01", "--desc", "Rent", &format!("{to} 100"), at]);
     assert!(bill("Expenses:General", "Liabilities:Payable").status.success());
     let said = err(&bill("Expenses:General", "Liabilities:payable"));
@@ -7096,7 +7056,7 @@ fn an_offer_says_nothing_for_the_person() {
 /// open day (round 35). Closing names it.
 #[test]
 fn a_document_no_entry_books_leaves_a_closed_period() {
-    let dir = books("r29-closed", &["--vat", "none"]);
+    let dir = books("r29-closed", &[]);
     let scan = dir.with_extension("pdf");
     std::fs::write(&scan, "%PDF-1.4\nr29\n%%EOF\n").unwrap();
     let file = |d: &str| ok(&dir, &["file", "--date", d, "--issuer", "shop", scan.to_str().unwrap()]);
@@ -7115,7 +7075,7 @@ fn a_document_no_entry_books_leaves_a_closed_period() {
 /// neither name: N15 refused the old one and N4 the new.
 #[test]
 fn a_forgiven_bill_goes_back_to_where_its_expense_moved() {
-    let dir = books("r29-moved", &["--vat", "none"]);
+    let dir = books("r29-moved", &[]);
     ok(&dir, &["account", "add", "Expenses:Office"]);
     ok(&dir, &["bill", "--date", "2027-01-01", "--desc", "Pens", "Expenses:Office 100", "Liabilities:Payable"]);
     ok(&dir, &["account", "move", "Expenses:Office", "Expenses:Bureau", "--date", "2027-01-05"]);
@@ -7132,7 +7092,7 @@ fn a_forgiven_bill_goes_back_to_where_its_expense_moved() {
 /// entry: refused as held on both sides of nought.
 #[test]
 fn a_fee_comes_out_of_what_the_entry_bought() {
-    let dir = books("r29-fee", &["--vat", "none"]);
+    let dir = books("r29-fee", &[]);
     ok(&dir, &["commodity", "add", "BTC", "8"]);
     ok(&dir, &["account", "add", "Assets:Wallet"]);
     ok(&dir, &["account", "add", "Expenses:Fees"]);
@@ -7153,7 +7113,7 @@ fn a_fee_comes_out_of_what_the_entry_bought() {
 #[test]
 fn a_holding_keeps_to_its_side_whatever_the_order_typed() {
     let setup = |name: &str| {
-        let dir = books(name, &["--vat", "none"]);
+        let dir = books(name, &[]);
         ok(&dir, &["commodity", "add", "USD", "2"]);
         ok(&dir, &["price", "add", "2027-01-01", "USD", "1.00", "EUR"]);
         for a in ["Assets:A", "Assets:B", "Assets:C", "Expenses:X", "Liabilities:Loan"] {
@@ -7184,7 +7144,7 @@ fn a_holding_keeps_to_its_side_whatever_the_order_typed() {
 /// offer refused still is shown beside one taken.
 #[test]
 fn an_offer_refused_still_is_shown_beside_one_taken() {
-    let dir = books("r30-offers", &["--vat", "none"]);
+    let dir = books("r30-offers", &[]);
     let bill = |at: &str| abo(&dir, &["bill", "--date", "2027-01-01", "--desc", "Rent", "Expenses:General 100", at]);
     assert!(bill("Liabilities:Payable").status.success());
     let said = err(&bill("Liabilities:Payabl"));
@@ -7195,7 +7155,7 @@ fn an_offer_refused_still_is_shown_beside_one_taken() {
 /// its end (`problems_name_lines_that_are_there`): it is named at its last.
 #[test]
 fn a_difference_past_the_end_names_the_last_line() {
-    let dir = books("r30-last-line", &["--vat", "none"]);
+    let dir = books("r30-last-line", &[]);
     let main = read(&dir, "journal/main.journal");
     std::fs::write(dir.join("journal/main.journal"), main.trim_end_matches('\n')).unwrap();
     let n = main.lines().count();
@@ -7212,7 +7172,7 @@ fn a_difference_past_the_end_names_the_last_line() {
 /// and refused where a later entry took what it would take.
 #[test]
 fn a_holding_keeps_to_its_side_on_every_day() {
-    let dir = books("r31-days", &["--vat", "none"]);
+    let dir = books("r31-days", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "1.00", "EUR"]);
     for a in ["Assets:A", "Assets:B", "Expenses:X"] {
@@ -7235,7 +7195,7 @@ fn a_holding_keeps_to_its_side_on_every_day() {
 #[test]
 fn a_reversal_of_an_entry_that_adds_and_takes_leaves_nothing() {
     for method in ["fifo", "average"] {
-        let dir = books(&format!("r31-revert-{method}"), &["--vat", "none"]);
+        let dir = books(&format!("r31-revert-{method}"), &[]);
         if method == "average" {
             ok(&dir, &["config", "set", "company.cost_method", method]);
         }
@@ -7276,7 +7236,7 @@ fn a_partners_name_and_address_are_changed_apart() {
 /// payable, whose account in that commodity is known only once it is one.
 #[test]
 fn a_commodity_not_declared_is_said_alone() {
-    let dir = books("r31-ia2", &["--vat", "none"]);
+    let dir = books("r31-ia2", &[]);
     ok(&dir, &["bill", "--desc", "A", "Expenses:General 5", "Liabilities:Payable"]);
     let said = refused(&dir, &["bill", "--desc", "Hosting", "Expenses:General 100 USD", "Liabilities:Payable"], "I-A1");
     assert!(!said.contains("I-A2"), "{said}");
@@ -7287,7 +7247,7 @@ fn a_commodity_not_declared_is_said_alone() {
 /// its day on (I-P2, I-R1).
 #[test]
 fn nothing_is_paid_or_reverted_before_the_reversal_it_waits_for() {
-    let dir = books("days-debt", &["--vat", "none"]);
+    let dir = books("days-debt", &[]);
     ok(&dir, &["bill", "--date", "2027-03-01", "--desc", "Pens", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["pay", "1", "--date", "2027-03-02"]);
     ok(&dir, &["revert", "2", "--date", "2027-05-01"]);
@@ -7331,7 +7291,7 @@ fn a_credit_takes_back_vat_through_a_move() {
 /// credit took none back (§2.3, N3).
 #[test]
 fn a_credit_takes_back_vat_whatever_the_settings_are_now() {
-    let settings: [&[&str]; 2] = [&["config", "set", "vat", r#"{ method = "flat", rate = "6.5", account = "Liabilities:VAT:Flat" }"#], &["config", "set", "vat.input", "Assets:VAT2:Input"]];
+    let settings: [&[&str]; 2] = [&["config", "set", "vat", r#"{ output = "Liabilities:VAT:Flat" }"#], &["config", "set", "vat.input", "Assets:VAT2:Input"]];
     for (i, set) in settings.into_iter().enumerate() {
         let dir = books(&format!("then-vat-{i}"), &[]);
         let input = read(&dir, "abo.toml").lines().find_map(|l| l.strip_prefix("input = ").map(|v| v.trim_matches('"').to_string())).unwrap();
@@ -7455,8 +7415,8 @@ fn stopped_abo_leaves_no_typst_and_no_part_of_a_file() {
 #[test]
 fn what_was_left_rough_is_said() {
     let dir = books("r31-rough", &[]);
-    refused(&dir, &["config", "set", "vat", "none"], "method = \"none\"");
-    refused(&dir, &["config", "set", "vat.method", "flat"], "is set with all it needs");
+    refused(&dir, &["config", "set", "vat", "none"], "vat takes keys");
+    refused(&dir, &["config", "set", "vat.method", "flat"], "method is not one of input, output");
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2027-01-01", "USD", "0.9 EUR"]);
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Dollars", "Assets:Bank 5 USD", "Equity:Opening"]);
@@ -7487,7 +7447,7 @@ fn what_was_left_rough_is_said() {
 /// The receivable is an account over its commodities, not one of them.
 #[test]
 fn an_account_in_one_commodity_is_not_the_receivable() {
-    let dir = books("r31-one", &["--vat", "none"]);
+    let dir = books("r31-one", &[]);
     invoice(&dir, "2026-0001", "2026-03-01", "100");
     refused(&dir, &["config", "set", "invoice.receivable", "Assets:Receivable:EUR"], "name Assets:Receivable");
 }
@@ -7496,7 +7456,7 @@ fn an_account_in_one_commodity_is_not_the_receivable() {
 /// credit is answered as one.
 #[test]
 fn a_bill_credited_whole_is_credited() {
-    let dir = books("r31-credited", &["--vat", "none"]);
+    let dir = books("r31-credited", &[]);
     let bill = |d: &str, of: &str| entry(&dir, &["bill", "--date", "2027-03-01", "--desc", d, of, "Liabilities:Payable"]);
     let (a, b) = (bill("Rent", "Expenses:General 100"), bill("Host", "Expenses:General 90"));
     let said = ok(&dir, &["write-off", &a, "--credit", "--to", "Expenses:General", "--date", "2027-03-02"]);
@@ -7514,7 +7474,7 @@ fn a_bill_credited_whole_is_credited() {
 /// query, a part of one too; in the hand journal; at a statement.
 #[test]
 fn an_old_name_is_known_wherever_one_is_typed() {
-    let dir = books("old-names", &["--vat", "none"]);
+    let dir = books("old-names", &[]);
     ok(&dir, &["post", "--date", "2027-03-01", "--desc", "Tea", "Expenses:General 7", "Assets:Bank"]);
     ok(&dir, &["account", "move", "--date", "2027-04-01", "Expenses:General", "Expenses:Office", "Assets:Bank", "Assets:Giro"]);
     for q in ["General", "Expenses:Gen", "acct:general", "Expenses:General"] {
@@ -7546,7 +7506,7 @@ fn where_debts_and_vat_were_is_no_money_after_the_settings_change() {
         ok(&dir, &["account", "add", a]);
     }
     ok(&dir, &["config", "set", "invoice.receivable", "Assets:Debtors"]);
-    ok(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:VAT2\", output = \"Liabilities:VAT2\" }"]);
+    ok(&dir, &["config", "set", "vat", "{ input = \"Assets:VAT2\", output = \"Liabilities:VAT2\" }"]);
     for a in ["Assets:Receivable", "Assets:VAT:Input"] {
         let said = refused(&dir, &["pay", "2", "--from", a, "--date", "2027-03-02"], a);
         assert!(said.contains("N4"), "{said}");
@@ -7560,7 +7520,7 @@ fn where_debts_and_vat_were_is_no_money_after_the_settings_change() {
 /// moved: each is said once, by the account's name now.
 #[test]
 fn a_name_left_twice_is_said_once() {
-    let dir = books("left-twice", &["--vat", "none"]);
+    let dir = books("left-twice", &[]);
     ok(&dir, &["partner", "add", "nord", "--name", "Nord AG"]);
     ok(&dir, &["agreement", "add", "host", "--partner", "nord", "--from", "2027-01-01", "--template", "income=Income:Sales"]);
     ok(&dir, &["post", "--date", "2027-01-05", "--desc", "Tea", "Expenses:General 7", "Assets:Bank"]);
@@ -7578,7 +7538,7 @@ fn a_name_left_twice_is_said_once() {
 /// system's words, without its path.
 #[test]
 fn a_template_that_is_no_file_is_named() {
-    let dir = books("template-kind", &["--vat", "none"]);
+    let dir = books("template-kind", &[]);
     let one = ["invoice", "--to", "C", "--item", "1|100|x", "--date", "2027-03-01"];
     std::fs::write(dir.join("templates"), "x").unwrap();
     refused(&dir, &one, "templates is a file");
@@ -7602,7 +7562,7 @@ fn r32(name: &str, vat: &[&str]) -> PathBuf {
 /// the account otherwise. Its day is judged as any other's.
 #[test]
 fn a_move_is_dated_in_an_open_period() {
-    let dir = r32("r32-move", &["--vat", "none"]);
+    let dir = r32("r32-move", &[]);
     ok(&dir, &["post", "--date", "2026-01-05", "--desc", "Drawn", "Assets:Cash 100", "Equity:Opening"]);
     close(&dir, "2026-01-31");
     let report = || ok(&dir, &["bs", "2026-01-31"]);
@@ -7617,48 +7577,11 @@ fn a_move_is_dated_in_an_open_period() {
     assert_eq!(report(), was);
 }
 
-/// With VAT off, the sales rate left over from before was the default still,
-/// and an invoice given no rate was refused for charging one. It charges
-/// none; and a rate, or a reason for none, given there is refused as such.
-#[test]
-fn a_company_not_registered_charges_no_vat_unasked() {
-    let dir = r32("r32-vat", &["--vat", "effective", "--sales-rate", "21"]);
-    let on = |d: &str, more: &[&str]| [&["invoice", "--to", "C", "--item", "1|100|x", "--date", d][..], more].concat().into_iter().map(String::from).collect::<Vec<_>>();
-    let made = |a: Vec<String>| ok(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
-    let not = |a: Vec<String>, says: &str| {
-        let o = abo(&dir, &a.iter().map(String::as_str).collect::<Vec<_>>());
-        assert!(!o.status.success() && err(&o).contains(says), "{a:?}: {}", err(&o));
-    };
-    assert!(made(on("2026-01-05", &[])).contains("121.00 EUR"));
-    // Left blank, a rate is not given (abo-web's notice said "as given").
-    assert!(made(on("2026-01-05", &["--vat-rate", ""])).contains("the configured rate"));
-    not(on("2026-01-05", &["--vat-reason", "Export"]), "this invoice charges 21%");
-    ok(&dir, &["partner", "add", "nord", "--name", "Nord"]);
-    ok(&dir, &["agreement", "add", "rent", "--partner", "nord", "--from", "2026-01-01", "--template", "vat_rate=21", "--template", "items=1|100|x"]);
-    ok(&dir, &["config", "set", "vat", "{ method = \"none\" }"]);
-    // An agreement's rate from before is left out, and none is given anew.
-    assert!(ok(&dir, &["invoice", "--agreement", "rent", "--partner", "nord", "--date", "2026-02-05"]).contains("100.00 EUR, no VAT"));
-    for t in ["vat_rate=9", "vat_reason=Export"] {
-        refused(&dir, &["agreement", "amend", "rent", "--from", "2026-03-01", "--template", t], "vat.method is none");
-    }
-    ok(&dir, &["agreement", "amend", "rent", "--from", "2026-03-01", "--template", "reference=PO 7"]);
-    for more in [&[][..], &["--vat-rate", ""], &["--vat-rate", "0"], &["--like", "2026-0001"]] {
-        assert!(made(on("2026-02-05", more)).contains("100.00 EUR, no VAT (the company is not VAT registered)"), "{more:?}");
-    }
-    not(on("2026-02-05", &["--vat-rate", "21"]), "vat.method is none");
-    not(on("2026-02-05", &["--vat-reason", "Export"]), "vat.method is none");
-    refused(&dir, &["config", "set", "invoice.vat_rate", "9"], "vat.method none");
-    assert!(err(&abo(&dir, &["config", "set", "invoice.terms_days", "9", "--after-today"])).contains("no closing date"));
-    // A key of another method, and a number not in quotes, are said as such.
-    refused(&dir, &["config", "set", "vat.rate", "6"], "a VAT method is set with all it needs");
-    refused(&dir, &["config", "set", "vat", "{ method = \"flat\", rate = 6, account = \"Liabilities:VAT\" }"], "in quotes");
-}
-
 /// A payment option could name an account debts are owed on, the receivable of
 /// before, and `abo pay` was then refused for it with no way out.
 #[test]
 fn a_payment_option_names_an_account_money_moves_through() {
-    let dir = r32("r32-option", &["--vat", "none"]);
+    let dir = r32("r32-option", &[]);
     ok(&dir, &["account", "add", "Assets:Owed"]);
     invoice(&dir, "2026-0001", "2026-01-05", "100");
     ok(&dir, &["config", "set", "invoice.receivable", "Assets:Owed"]);
@@ -7674,7 +7597,7 @@ fn a_payment_option_names_an_account_money_moves_through() {
 /// into the place of one in use.
 #[test]
 fn a_refusal_names_what_is_so() {
-    let dir = r32("r32-reasons", &["--vat", "none"]);
+    let dir = r32("r32-reasons", &[]);
     let post = |d: &str, what: &str, a: &str, b: &str| ok(&dir, &["post", "--date", d, "--desc", what, a, b]);
     post("2026-01-01", "Buy", "Assets:Bank 100 USD @@ 90 EUR", "Equity:Opening");
     post("2026-01-10", "Buy", "Assets:Bank 100 USD @@ 80 EUR", "Equity:Opening");
@@ -7705,7 +7628,7 @@ fn a_refusal_names_what_is_so() {
 /// An old name with its commodity, `Assets:Bank:USD`, found nothing.
 #[test]
 fn an_old_name_with_its_commodity_is_the_account() {
-    let dir = r32("r32-old-name", &["--vat", "none"]);
+    let dir = r32("r32-old-name", &[]);
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Start", "Assets:Bank 1000", "Equity:Opening"]);
     ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Dollars", "Assets:Bank 100 USD @@ 90 EUR", "Assets:Bank -90 EUR"]);
     ok(&dir, &["account", "move", "Assets:Bank", "Assets:Post", "--date", "2026-02-01"]);
@@ -7723,7 +7646,7 @@ fn an_old_name_with_its_commodity_is_the_account() {
 #[test]
 fn a_reversal_is_the_exact_opposite() {
     for method in ["fifo", "average"] {
-        let dir = books(&format!("r33-exact-{method}"), &["--vat", "none"]);
+        let dir = books(&format!("r33-exact-{method}"), &[]);
         ok(&dir, &["config", "set", "company.cost_method", method]);
         ok(&dir, &["commodity", "add", "USD", "2"]);
         ok(&dir, &["price", "add", "2026-01-01", "USD", "1", "EUR"]);
@@ -7752,7 +7675,7 @@ fn a_reversal_is_the_exact_opposite() {
 /// back.
 #[test]
 fn what_rests_on_an_entry_is_taken_back_with_it() {
-    let dir = books("r33-cascade", &["--vat", "none"]);
+    let dir = books("r33-cascade", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["bill", "--date", "2026-03-01", "--desc", "Rent", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["pay", "1", "--amount", "40", "--date", "2026-03-02"]);
@@ -7799,7 +7722,7 @@ fn rules(dir: &Path, args: &[&str]) -> (Vec<String>, String) {
 /// another broken one had left without meaning.
 #[test]
 fn a_refusal_names_no_rule_but_those_broken() {
-    let dir = books("r33-reasons", &["--vat", "none"]);
+    let dir = books("r33-reasons", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["post", "--date", "2026-01-10", "--desc", "Buy", "Assets:Cash 100 USD @@ 90 EUR", "Assets:Bank"]);
     let only = |code: &str, args: &[&str]| {
@@ -7834,7 +7757,7 @@ fn a_refusal_names_no_rule_but_those_broken() {
 /// which another is made, brought along refused the invoice, as if typed.
 #[test]
 fn what_is_brought_along_is_of_use_now() {
-    let dir = books("r33-brought", &["--vat", "effective", "--sales-rate", "10"]);
+    let dir = books("r33-brought", &[]);
     ok(&dir, &["partner", "add", "ann", "--name", "Ann"]);
     ok(&dir, &["agreement", "add", "job", "--partner", "ann", "--from", "2026-01-01", "--template", "items=1|100|Work", "--template", "vat_rate=0", "--template", "vat_reason=Export"]);
     for (id, iban) in [("one", "CH93 0076 2011 6238 5295 7"), ("two", "DE89 3704 0044 0532 0130 00")] {
@@ -7844,27 +7767,23 @@ fn what_is_brought_along_is_of_use_now() {
     let job = ["--partner", "ann", "--agreement", "job"];
     assert!(made(&job).contains("for 100.00 EUR, no VAT"));
     assert!(made(&[&job[..], &["--vat-rate", "10"]].concat()).contains("for 110.00 EUR"));
-    assert!(made(&[&job[..], &["--vat-rate", ""]].concat()).contains("for 110.00 EUR"));
+    // Blank, the rate is none given: the template's reason is said.
+    assert!(made(&[&job[..], &["--vat-rate", ""]].concat()).contains("for 100.00 EUR, no VAT: Export"));
     assert!(made(&["--like", "2026-0001", "--vat-rate", "10", "--pay-to", "two"]).contains("for 110.00 EUR"));
     // Paid as the one it is like asked.
     made(&["--like", "2026-0004"]);
     assert!(read(&dir, "abo.log").lines().last().unwrap().contains("--pay-to=two"));
-    // Of a new version a rate takes the reason's place; both at once is no template.
+    // Of a new version a rate takes the reason's place.
     ok(&dir, &["agreement", "amend", "job", "--from", "2026-03-01", "--template", "vat_rate=10"]);
     let march = |more: &[&str]| ok(&dir, &[&["invoice", "--date", "2026-03-02"], more].concat());
     assert!(march(&job).contains("for 110.00 EUR"));
-    refused(&dir, &["agreement", "amend", "job", "--from", "2026-04-01", "--template", "vat_rate=10", "--template", "vat_reason=Export"], "one or the other");
-    ok(&dir, &["config", "set", "vat", "{ method = \"none\" }"]);
-    for more in [&job[..], &["--like", "2026-0001"], &["--like", "2026-0002"]] {
-        assert!(march(more).contains("for 100.00 EUR, no VAT (the company is not VAT registered)"), "{more:?}");
-    }
 }
 
 /// The accounts abo books exchange differences to by name took another's
 /// place: sales stood as exchange gains, and no invoice was taken after.
 #[test]
 fn nothing_else_goes_where_exchange_differences_are_booked() {
-    let dir = books("r33-exchange", &["--vat", "none"]);
+    let dir = books("r33-exchange", &[]);
     for (from, to) in [("Income:Sales", "Income:ExchangeGains"), ("Income:Sales", "Income:ExchangeGains:Fx"), ("Expenses:General", "Expenses:ExchangeLosses")] {
         refused(&dir, &["account", "move", from, to], "nothing else is moved there");
     }
@@ -7879,7 +7798,7 @@ fn nothing_else_goes_where_exchange_differences_are_booked() {
 /// offered as the way out; an issuer beside a document filed already.
 #[test]
 fn what_abo_says_and_offers_is_of_use() {
-    let dir = books("r33-says", &["--vat", "none"]);
+    let dir = books("r33-says", &[]);
     let pdf = dir.with_extension("ext.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
     let pdf = pdf.to_str().unwrap();
@@ -7900,7 +7819,7 @@ fn what_abo_says_and_offers_is_of_use() {
     ok(&dir, &["reconcile", "--account", "Assets:Bank:EUR"]);
     ok(&dir, &["account", "move", "Expenses:General", "Expenses:Office"]);
     ok(&dir, &["account", "move", "Expenses:Office", "Expenses:General"]);
-    refused(&dir, &["config", "set", "vat", "{ method = \"effective\", input = \"Assets:Receivable\", output = \"Liabilities:VAT:Output\" }"], "I-C3");
+    refused(&dir, &["config", "set", "vat", "{ input = \"Assets:Receivable\", output = \"Liabilities:VAT:Output\" }"], "I-C3");
     // The bank, renamed before any entry, is the bank still.
     ok(&dir, &["account", "move", "Assets:Bank", "Assets:Giro", "--date", "2026-01-01"]);
     ok(&dir, &["pay", "2", "--date", "2026-01-07"]);
@@ -8011,13 +7930,13 @@ fn round_34_what_goes_back_with_an_entry() {
 /// note was reverted.
 #[test]
 fn round_34_commas_statements_and_credit_notes() {
-    let dir = books("r34-comma", &["--vat", "none"]);
+    let dir = books("r34-comma", &[]);
     ok(&dir, &["commodity", "add", "BTC", "8"]);
     ok(&dir, &["account", "add", "Assets:Wallet"]);
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Buy", "Assets:Wallet 0,125 BTC @@ 7500 EUR", "Assets:Bank"]);
     assert!(read(&dir, "journal/2026.journal").contains("0.12500000 BTC"), "{}", read(&dir, "journal/2026.journal"));
     refused(&dir, &["post", "--date", "2026-01-03", "--desc", "Fee", "Expenses:General 1,234", "Assets:Bank"], "is the comma a decimal point");
-    let dir = books("r34-statement", &["--vat", "none"]);
+    let dir = books("r34-statement", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["commodity", "add", "BTC", "8"]);
     ok(&dir, &["account", "add", "Liabilities:Loan"]);
@@ -8028,7 +7947,7 @@ fn round_34_commas_statements_and_credit_notes() {
     ok(&dir, &["record", "--account", "Assets:Card", "--commodity", "USD", "--date", "2026-04-20", "--balance", "0", "--all"]);
     refused(&dir, &["revert", "1", "--date", "2026-04-20"], "entry 3 rests on");
     refused(&dir, &["revert", "3", "--date", "2026-04-20"], "abo unrecord");
-    let dir = books("r34-credit-note", &["--vat", "none"]);
+    let dir = books("r34-credit-note", &[]);
     let pdf = dir.parent().unwrap().join("cn.pdf");
     std::fs::write(&pdf, "%PDF-1.4\n% CN-1\n%%EOF\n").unwrap();
     ok(&dir, &["book-invoice", "--number", "EXT-1", "--date", "2026-05-10", "--desc", "Old", "Assets:Receivable 1000", "Income:Sales -1000"]);
@@ -8041,7 +7960,7 @@ fn round_34_commas_statements_and_credit_notes() {
 /// revert refused for it; a bill whose document's day was closed took that day.
 #[test]
 fn round_35_gaps_and_closed_documents() {
-    let dir = books("r35-gap", &["--vat", "none"]);
+    let dir = books("r35-gap", &[]);
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
     ok(&dir, &["bill", "--date", "2026-02-01", "--desc", "Hosting", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["pay", "2", "--date", "2026-02-05"]);
@@ -8067,7 +7986,7 @@ fn round_35_gaps_and_closed_documents() {
 /// was refused where it is none.
 #[test]
 fn round_35_rules_places_and_blanks() {
-    let dir = books("r35-twice", &["--vat", "none"]);
+    let dir = books("r35-twice", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["account", "add", "Assets:Wallet"]);
     ok(&dir, &["post", "--desc", "In", "Assets:Wallet 30 USD @@ 27 EUR", "Assets:Bank"]);
@@ -8084,7 +8003,7 @@ fn round_35_rules_places_and_blanks() {
     let base = std::env::temp_dir().join(format!("abo-reg-r35-btc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    ok(&base, &["init", "Sats Ltd", "--currency", "BTC", "--vat", "none", "--git-name", "t", "--git-email", "t@example.invalid"]);
+    ok(&base, &["init", "Sats Ltd", "--currency", "BTC", "--git-name", "t", "--git-email", "t@example.invalid"]);
     let btc = base.join("sats-ltd");
     let books = if btc.join("abo.toml").exists() { btc } else { base.clone() };
     ok(&books, &["invoice", "--to", "X", "--item", "1|0.001|W"]);
@@ -8098,7 +8017,7 @@ fn round_35_rules_places_and_blanks() {
 /// agreement's last day was the day given; I-P2 beside I-E3; blank flags.
 #[test]
 fn round_36_documents_reverts_and_flags() {
-    let dir = books("r36", &["--vat", "none"]);
+    let dir = books("r36", &[]);
     ok(&dir, &["partner", "add", "sup", "--name", "Sup"]);
     let path = file(&dir, "Sup", "2026-01-10");
     ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "A", "Expenses:General 100", "Liabilities:Payable"]);
@@ -8130,7 +8049,7 @@ fn round_36_documents_reverts_and_flags() {
 /// them is taken, and said (MODEL.md §2.9).
 #[test]
 fn agreement_periods_warn_and_refuse_nothing() {
-    let dir = books("periods", &["--vat", "none"]);
+    let dir = books("periods", &[]);
     ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
     ok(&dir, &["agreement", "add", "deal", "--partner", "acme", "--from", "2026-02-01", "--until", "2026-06-30"]);
     let o = abo(&dir, &["invoice", "--partner", "acme", "--agreement", "deal", "--item", "1|100|Work", "--date", "2026-08-01"]);
@@ -8147,7 +8066,7 @@ fn agreement_periods_warn_and_refuse_nothing() {
 /// usual default.
 #[test]
 fn flags_are_read_by_their_types() {
-    let dir = books("typed", &["--vat", "none"]);
+    let dir = books("typed", &[]);
     let n = log_len(&dir);
     refused(&dir, &["invoice", "--to", "C", "--item", "1|1,234|x"], "the unit price \"1,234\" is not a number");
     refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-02-30"], "February 2026 has 28 days");
@@ -8175,8 +8094,8 @@ fn a_bill_is_booked_by_its_total() {
         assert!(lines.iter().any(|x| x.starts_with(l)), "{l} in {j}");
     }
     ok(&dir, &["bill", "--desc", "Oven", "--date", "2026-03-02", "--total", "550", "--for", "Expenses:General", "--paid-from", "Assets:Bank"]);
-    let none = books("by-total-none", &["--vat", "none"]);
-    refused(&none, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "reclaimed under none of these settings");
+    ok(&dir, &["config", "unset", "vat.input"]);
+    refused(&dir, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "config set vat.input");
 }
 
 /// Round 37: a template's lines and rate are read as `--item` and
@@ -8195,7 +8114,7 @@ fn round_37_templates_are_read_as_flags() {
 /// a credit note rests on it, the entry stays.
 #[test]
 fn round_37_what_rests_is_named_whole() {
-    let dir = books("r37-rests", &["--vat", "none"]);
+    let dir = books("r37-rests", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90"]);
     ok(&dir, &["account", "add", "Assets:Bank:USD"]);
@@ -8204,7 +8123,7 @@ fn round_37_what_rests_is_named_whole() {
     ok(&dir, &["pay", "2026-0001", "--amount", "60", "--from", "Assets:Bank:USD", "--date", "2026-01-12"]);
     ok(&dir, &["post", "--date", "2026-01-13", "--desc", "Spend", "Expenses:General=90.00", "Assets:Bank:USD=-100 USD @@ 90.00"]);
     refused(&dir, &["credit", "2026-0001", "--date", "2026-01-14"], "entry 4, entry 3 and entry 2 rest on invoice 2026-0001");
-    let dir = books("r37-credit", &["--vat", "none"]);
+    let dir = books("r37-credit", &[]);
     ok(&dir, &["invoice", "--to", "K", "--item", "1|100|A", "--date", "2026-07-01"]);
     ok(&dir, &["pay", "2026-0001", "--date", "2026-07-02"]);
     ok(&dir, &["revert", "2", "--date", "2026-07-03"]);
@@ -8216,7 +8135,7 @@ fn round_37_what_rests_is_named_whole() {
 /// with it after.
 #[test]
 fn round_37_a_commodity_account_moves_with_its_own() {
-    let dir = books("r37-move", &["--vat", "none"]);
+    let dir = books("r37-move", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90"]);
     ok(&dir, &["account", "add", "Assets:Wise"]);

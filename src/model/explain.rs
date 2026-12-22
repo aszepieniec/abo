@@ -321,11 +321,6 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
             };
             match (new && change.is_some(), op) {
                 (false, _) => one(format!("{name}: {what}"), at),
-                // At the rate nobody gave.
-                (true, Some(Op::Invoice { rate: None, more, .. })) if *subject == Subject::Field("reason") => match m.untaxed(&more.customer_tax_id) {
-                    Some(why) => one(format!("the rate defaulted to 0%, as {why}: say why no VAT is charged, or give a rate"), Subject::Field("default rate")),
-                    None => one(what.clone(), subject.clone()),
-                },
                 (true, _) => one(what.clone(), subject.clone()),
             }
         }

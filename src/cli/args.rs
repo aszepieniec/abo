@@ -246,26 +246,12 @@ pub(crate) struct InitFlags {
     pub(crate) tax_id: Option<String>,
     #[arg(long)]
     pub(crate) currency: Option<String>,
-    /// How VAT is accounted for. effective: VAT charged and paid is booked
-    /// apart, as output and input VAT; flat: a flat rate of gross turnover
-    /// is remitted; none: not VAT registered.
-    #[arg(long = "vat")]
-    pub(crate) method: Option<String>,
-    /// Effective: the input VAT account.
+    /// The account the VAT a bill's --vat gives is booked to.
     #[arg(long = "vat-input")]
     pub(crate) input: Option<String>,
-    /// Effective: the output VAT account.
+    /// The account the VAT an invoice charges is booked to.
     #[arg(long = "vat-output")]
     pub(crate) output: Option<String>,
-    /// Flat: the rate remitted on gross turnover, percent.
-    #[arg(long)]
-    pub(crate) flat_rate: Option<String>,
-    /// Flat: the VAT account.
-    #[arg(long)]
-    pub(crate) flat_account: Option<String>,
-    /// The VAT rate charged to customers, percent.
-    #[arg(long)]
-    pub(crate) sales_rate: Option<String>,
     #[arg(long)]
     pub(crate) git_name: Option<String>,
     #[arg(long)]
@@ -286,12 +272,8 @@ impl InitFlags {
             ("country", &self.country),
             ("tax_id", &self.tax_id),
             ("currency", &self.currency),
-            ("method", &self.method),
             ("input", &self.input),
             ("output", &self.output),
-            ("flat_rate", &self.flat_rate),
-            ("flat_account", &self.flat_account),
-            ("sales_rate", &self.sales_rate),
             ("git_name", &self.git_name),
             ("git_email", &self.git_email),
         ];
@@ -710,13 +692,9 @@ pub(crate) enum Cmd {
         /// Payment terms. Defaults to invoice.terms_days.
         #[arg(long, allow_hyphen_values = true)]
         due_days: Option<Given<Days>>,
-        /// Percent. Defaults to none for a customer known to be in another
-        /// country: when both the customer's tax number and the company's
-        /// begin with a country's code (as EU VAT numbers do, IE6388047V) and
-        /// the two differ. To invoice.vat_rate otherwise: the currency an
-        /// invoice is in says nothing of where its customer is. Given, it is
-        /// the rate whatever the customer. The invoice says which it took,
-        /// and why.
+        /// The VAT charged, percent of the net, booked to vat.output. abo
+        /// charges none unless given a rate, and judges none: what is due is
+        /// yours to work out.
         #[arg(long, allow_hyphen_values = true)]
         vat_rate: Option<Given<Rate>>,
         /// Commodity to invoice in. Defaults to the company currency.
@@ -743,8 +721,8 @@ pub(crate) enum Cmd {
         /// books, marked PREVIEW on every page; nothing is booked or numbered.
         #[arg(long, value_name = "FILE.pdf")]
         preview: Option<PathBuf>,
-        /// Why no VAT is charged: needed at 0% unless the company is not VAT
-        /// registered.
+        /// What the invoice says of VAT where it charges none, such as
+        /// "Reverse charge": printed as written.
         #[arg(long)]
         vat_reason: Option<Given<String>>,
     },

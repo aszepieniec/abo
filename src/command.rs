@@ -465,21 +465,8 @@ pub fn init(b: &crate::questions::NewBooks) -> Vec<String> {
         }
     }
     flag("--currency", &c.currency);
-    match &b.config.vat {
-        model::Vat::None => flag("--vat", "none"),
-        model::Vat::Flat { rate, account } => {
-            flag("--vat", "flat");
-            flag("--flat-rate", &rate.to_string());
-            flag("--flat-account", account);
-        }
-        model::Vat::Effective { input, output } => {
-            flag("--vat", "effective");
-            flag("--vat-input", input);
-            flag("--vat-output", output);
-        }
-    }
-    if !matches!(b.config.vat, model::Vat::None) {
-        flag("--sales-rate", &b.config.invoice.vat_rate.to_string());
+    for (f, v) in [("--vat-input", &b.config.vat.input), ("--vat-output", &b.config.vat.output)] {
+        flag(f, v.as_deref().unwrap_or_default());
     }
     if let Some((name, email)) = &b.author {
         flag("--git-name", name);

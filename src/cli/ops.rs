@@ -169,18 +169,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             // of the version in force on the day it is for: its period's first.
             let day = period.as_ref().map_or(date, |p| p.from);
             let template = agreement.as_ref().and_then(|a| m.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
-            let rate_given = match vat_rate {
-                Some(Given::Blank) => Some(String::new()),
-                Some(Given::Is(r)) => Some(r.0.to_string()),
-                None => None,
-            };
-            let draft = views::brought(m, like.or(template).unwrap_or_default(), rate_given.as_deref());
-            let why_none = vat_reason.clone().value().filter(|r| !r.trim().is_empty());
+            let draft = like.or(template).unwrap_or_default();
             let text = |flag: Option<Given<String>>, k: &str| arg::over(flag, draft.get(k)).map(Option::unwrap_or_default);
             let (reference, note, vat_reason) = (text(reference, "reference")?, text(note, "note")?, text(vat_reason, "vat_reason")?);
             let currency = arg::over(currency, draft.get("currency"))?;
             let income = arg::over(income, draft.get("income"))?;
-            let registered = !matches!(m.config.vat, model::Vat::None);
             let vat_rate = arg::over(vat_rate, draft.get("vat_rate"))?.map(|r| r.0);
             let due_days = arg::over(due_days, draft.get("due_days"))?.map(|d| d.0);
             // Given, the lines typed, none where all are blank (§5.6); else
@@ -201,16 +194,6 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                 })
                 .collect();
             let more = model::InvoiceMore { customer_tax_id, income, due_days, pay_to, to: partner, agreement, period };
-            let tax_id = more.to.as_ref().and_then(|p| m.partners.get(p)).filter(|_| more.customer_tax_id.trim().is_empty()).map_or(more.customer_tax_id.as_str(), |p| p.tax_id.as_str());
-            if let Some(why) = why_none {
-                let rate = vat_rate.unwrap_or_else(|| m.vat_rate_for(tax_id));
-                if !registered {
-                    bail!("--vat-reason says why no VAT is charged, {why:?}, and vat.method is none: the company is not VAT registered, which is the reason its invoices say. Leave it out");
-                }
-                if !rate.is_zero() {
-                    bail!("--vat-reason says why no VAT is charged, {why:?}, and this invoice charges {}%: leave it out, or give --vat-rate 0", rate.normalize());
-                }
-            }
             one(Op::Invoice { date, customer: to.join("\n"), commodity, lines, rate: vat_rate, reason: vat_reason, reference, note, pdf: paper.pdf()?, more })
         }
         Cmd::Credit { date, note, number } => one(Op::Credit { invoice: input::debt(m, &number)?, date: on(date)?, note, pdf: paper.pdf()? }),
@@ -401,10 +384,7 @@ fn by_total(m: &Books, total: arg::Amount, vat: Option<arg::Amount>, what: Optio
     let what = what.context("--for: give the account the bill is for")?;
     let all = total.of(m);
     let vat = vat.map_or(model::Amount { quantity: Decimal::ZERO, commodity: all.commodity.clone() }, |v| v.of(m));
-    let input = match &m.config.vat {
-        model::Vat::Effective { input, .. } => Some(input.clone()),
-        _ => None,
-    };
+    let input = m.config.vat.input.clone();
     if vat.commodity != all.commodity {
         bail!("the VAT, --vat, is in {}, and the total, --total, in {}: give both in one currency", vat.commodity, all.commodity);
     }
@@ -412,7 +392,7 @@ fn by_total(m: &Books, total: arg::Amount, vat: Option<arg::Amount>, what: Optio
         bail!("the total on the bill, --total, is more than nought, and the VAT in it, --vat, less than the total");
     }
     if input.is_none() && !vat.quantity.is_zero() {
-        bail!("VAT paid on a bill is reclaimed under none of these settings: leave --vat out, and the whole total is booked to what it is for");
+        bail!("--vat is booked to the account vat.input names, and none is named: name an Assets account with config set vat.input, Assets:VAT:Input say; or leave --vat out, and the whole total is booked to what it is for");
     }
     let c = &all.commodity;
     let from = paid.unwrap_or_else(|| m.payable().unwrap_or_else(|| m.payable_to_declare().into()));
@@ -508,8 +488,7 @@ impl VersionFlags {
             }
             None => base.and_then(|v| v.template.clone()).unwrap_or_default(),
         };
-        let rate = self.template.iter().rev().find_map(|f| f.strip_prefix("vat_rate="));
-        let mut template = views::brought(b, template, rate);
+        let mut template = template;
         // The first of a name replaces it; each after, a line more.
         let mut given: Vec<&str> = vec![];
         for f in &self.template {

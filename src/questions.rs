@@ -11,7 +11,6 @@
 use crate::model::{self, PayKind, PayOption, Vat};
 use crate::model::answer;
 use anyhow::{bail, Result};
-use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 pub type Answers = BTreeMap<String, String>;
@@ -271,9 +270,8 @@ pub static INIT: &[Q] = &[
     Q::Group {
         title: "Currency and VAT",
         icon: "coins",
-        note: "VAT method: effective, as charged and paid, books the VAT charged to customers and the VAT paid on \
-               purchases apart, and owes the one less the other; flat, a flat rate, remits a share of gross turnover; \
-               none, not registered, is for a company not VAT registered.",
+        note: "abo works out no VAT: an invoice charges the rate given it, and a bill the VAT typed. These are the \
+               accounts it is booked to.",
         qs: &[
             Q::Text {
                 key: "currency",
@@ -282,24 +280,8 @@ pub static INIT: &[Q] = &[
                 offer: Offer::None,
                 check: Check::By(|s, _| answer::currency(s)),
             },
-            Q::Choice {
-                key: "method",
-                label: "VAT method",
-                noun: "a VAT method",
-                options: &[
-                    ("effective", &[account("input", "Input VAT account", "Assets:VAT:Input", asset), account("output", "Output VAT account", "Liabilities:VAT:Output", liability)]),
-                    // A flat percentage of gross turnover with no input
-                    // deduction. Sold under different names in different places.
-                    ("flat", &[percent("flat_rate", "Flat rate remitted on gross turnover, percent", Offer::None), account("flat_account", "VAT account", "Liabilities:VAT", liability)]),
-                    ("none", &[]),
-                ],
-                offer: "none",
-            },
-            Q::When {
-                key: "method",
-                is: &["effective", "flat"],
-                qs: &[percent("sales_rate", "VAT rate charged to customers, percent", Offer::None)],
-            },
+            account("input", "Input VAT account", "Assets:VAT:Input", account_check),
+            account("output", "Output VAT account", "Liabilities:VAT:Output", account_check),
         ],
     },
     Q::Group {
@@ -409,29 +391,6 @@ pub static OPTION: &[Q] = &[
 
 const fn account(key: &'static str, label: &'static str, offer: &'static str, check: fn(&str, &Env) -> Result<String, String>) -> Q {
     Q::Text { key, label, hint: "", offer: Offer::Value(offer), check: Check::By(check) }
-}
-
-/// VAT paid on purchases is owed back: an asset. VAT charged is owed on.
-fn asset(s: &str, env: &Env) -> Result<String, String> {
-    account_check(s, env).and_then(|a| if model::class(&a) == "Assets" { Ok(a) } else { Err(format!("{a} is not an Assets account, as VAT to reclaim is.")) })
-}
-
-fn liability(s: &str, env: &Env) -> Result<String, String> {
-    account_check(s, env).and_then(|a| if model::class(&a) == "Liabilities" { Ok(a) } else { Err(format!("{a} is not a Liabilities account, as VAT owed is.")) })
-}
-
-const fn percent(key: &'static str, label: &'static str, offer: Offer) -> Q {
-    Q::Text {
-        key,
-        label,
-        hint: "",
-        offer,
-        // Needed: a VAT-registered company says what it charges, 0 included.
-        check: Check::By(|s, _| match s.trim().is_empty() {
-            true => Err("A rate is needed, such as 21 or 5.5; 0 if none is charged.".into()),
-            false => answer::percent(s).map(|d| d.to_string()),
-        }),
-    }
 }
 
 fn blank_or(s: &str, check: fn(&str) -> Result<String, String>) -> Result<String, String> {
@@ -571,12 +530,8 @@ pub struct NewBooks {
 /// `INIT`'s answers, all of them checked, as what `store::init` takes.
 pub fn books(a: &Answers) -> NewBooks {
     let get = |k: &str| a.get(k).cloned().unwrap_or_default();
-    let rate = |k: &str| get(k).parse().unwrap_or_default();
-    let vat = match get("method").as_str() {
-        "flat" => Vat::Flat { rate: rate("flat_rate"), account: get("flat_account") },
-        "effective" => Vat::Effective { input: get("input"), output: get("output") },
-        _ => Vat::None,
-    };
+    let named = |k: &str| Some(get(k)).filter(|a| !a.trim().is_empty());
+    let vat = Vat { input: named("input"), output: named("output") };
     let n: usize = get("p.n").parse().unwrap_or(0);
     let payment = (0..n).filter(|i| a.contains_key(&format!("p{i}.kind"))).map(|i| option(a, &format!("p{i}."))).collect();
     let (git_name, git_email) = (get("git_name"), get("git_email"));
@@ -595,7 +550,7 @@ pub fn books(a: &Answers) -> NewBooks {
                 receivable: "Assets:Receivable".into(),
                 income: "Income:Sales".into(),
                 terms_days: 30,
-                vat_rate: if matches!(vat, Vat::None) { Decimal::ZERO } else { rate("sales_rate") },
+                old_rate: (),
             },
             bill: model::BillCfg { payable: Some("Liabilities:Payable".into()) },
             vat,

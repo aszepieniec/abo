@@ -91,7 +91,7 @@ impl Op {
     pub fn filled(mut self, m: &Books) -> Op {
         self = self.called_now(m);
         match &mut self {
-            Op::Invoice { customer, rate, more, .. } => {
+            Op::Invoice { customer, more, .. } => {
                 // The partner's name and address, and tax number, each where
                 // not given: an address given keeps the partner's tax number.
                 if let Some(p) = more.to.as_ref().and_then(|p| m.partners.get(p)) {
@@ -103,7 +103,6 @@ impl Op {
                     }
                 }
                 let c = &m.config.invoice;
-                rate.get_or_insert_with(|| m.vat_rate_for(&more.customer_tax_id));
                 more.due_days.get_or_insert(c.terms_days);
                 more.income.get_or_insert_with(|| c.income.clone());
             }
@@ -386,11 +385,12 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
         }
         Op::Invoice { date, customer, commodity, lines, rate, reason, reference, note, pdf, more } => {
             let c = &m.config;
-            let vat = match (&c.vat, rate.unwrap_or_default()) {
-                (Vat::None, r) if r.is_zero() => InvoiceVat::NotRegistered,
-                (Vat::None, _) => return Err(No::from("a VAT rate is given, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave the rate out")),
-                (_, r) if r.is_zero() => InvoiceVat::Exempt { reason },
-                (_, rate) => InvoiceVat::Charged { rate },
+            // The VAT given, and nothing else: none given, the invoice says
+            // nothing of VAT, or only what is written of it (MODEL.md §2.6).
+            let vat = match rate {
+                None if reason.trim().is_empty() => InvoiceVat::NotRegistered,
+                Some(r) if !r.is_zero() => InvoiceVat::Charged { rate: r },
+                _ => InvoiceVat::Exempt { reason },
             };
             // Booked in the company's currency, at the latest price on or
             // before its date; with none, I-E4 refuses it.
@@ -399,8 +399,16 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 .flatten()
                 .map(|(on, q)| Price { date: on, price: Amount { quantity: round(q, 8), commodity: c.company.currency.clone() } })
                 .filter(|p| !p.price.quantity.is_zero());
-            let output = match (&c.vat, &vat) {
-                (Vat::Effective { output, .. }, InvoiceVat::Charged { .. }) => Some(output.clone()),
+            let output = match (&c.vat.output, &vat) {
+                (Some(o), InvoiceVat::Charged { .. }) => Some(o.clone()),
+                (None, InvoiceVat::Charged { .. }) => {
+                    // The usual name, declared first where it is not.
+                    let a = "Liabilities:VAT:Output";
+                    let w = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+                    let declare = (!m.accounts.contains(a)).then(|| w(&["account", "add", a]));
+                    let of = Subject::First(declare.into_iter().chain([w(&["config", "set", "vat.output", a])]).collect());
+                    return Err(No { what: "VAT charged is booked to the account vat.output names, and none is named".into(), of });
+                }
                 _ => None,
             };
             let days = more.due_days.unwrap_or_default();
@@ -549,9 +557,6 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
                 return Err(No::from(format!("--after-today says that a closing date after today is meant, and {} is no closing date: leave it out", shown(&key))));
             }
             n.config = config_edit(&m.config, &key, Some(&value))?;
-            if key == "invoice.vat_rate" && matches!(m.config.vat, Vat::None) && !n.config.invoice.vat_rate.is_zero() {
-                return Err(No::from(format!("invoice.vat_rate is {} and vat.method none: a company not VAT registered charges none. Set the VAT method first", n.config.invoice.vat_rate.normalize())));
-            }
         }
         Op::Company { name, address, country, tax_id } => {
             let c = &mut n.config.company;
@@ -747,9 +752,9 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if m.agreements.contains_key(&id) {
                 return Err(No::from(format!("there is an agreement {} already", shown(&id))));
             }
-            n.agreements.insert(id, Agreement { parties, status: AgreementStatus::Active, versions: vec![drafted(version, &m.config.vat)?] });
+            n.agreements.insert(id, Agreement { parties, status: AgreementStatus::Active, versions: vec![drafted(version)] });
         }
-        Op::Amend { id, version } => n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.versions.push(drafted(version, &m.config.vat)?),
+        Op::Amend { id, version } => n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.versions.push(drafted(version)),
         Op::AgreementEnd { id, status } => {
             if status == AgreementStatus::Active {
                 return Err(No::from("an agreement is ended by terminating it or by its being subsumed by another"));
@@ -868,20 +873,13 @@ fn lines(s: &str) -> String {
 
 /// A version as kept: its template without the fields left blank, and none
 /// if none is left.
-fn drafted(mut v: Version, vat: &Vat) -> Result<Version, No> {
+fn drafted(mut v: Version) -> Version {
     if let Some(t) = &mut v.template {
         t.retain(|_, x| !x.trim().is_empty());
     }
     // A template of nothing is none.
     v.template = v.template.filter(|t| !t.is_empty());
-    let charges = |t: &BTreeMap<String, String>| t.contains_key("vat_reason") || t.get("vat_rate").is_some_and(|r| r.parse::<crate::cli::arg::Rate>().is_ok_and(|r| !r.0.is_zero()));
-    if matches!(vat, Vat::None) && v.template.as_ref().is_some_and(charges) {
-        return Err(No::from("the template gives a VAT rate, or a reason for charging none, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave it out"));
-    }
-    if v.template.as_ref().is_some_and(|t| t.contains_key("vat_reason") && t.get("vat_rate").is_some_and(|r| r.parse::<crate::cli::arg::Rate>().is_ok_and(|r| !r.0.is_zero()))) {
-        return Err(No::from("the template gives a VAT rate, and a reason for charging none: it is one or the other"));
-    }
-    Ok(v)
+    v
 }
 
 /// Undo (MODEL.md §5.3): from the books `after` the last operation, and the
@@ -1125,23 +1123,14 @@ enum Holds {
 
 /// The keys of the table at `path` in `root`: each with its kind, and
 /// whether abo.toml needs it. None where any key may stand there.
-fn keys(root: &toml::Value, path: &[&str]) -> Option<Vec<(&'static str, Holds, bool)>> {
+fn keys(_root: &toml::Value, path: &[&str]) -> Option<Vec<(&'static str, Holds, bool)>> {
     use Holds::*;
-    let method = root.get("vat").and_then(|v| v.get("method")).and_then(toml::Value::as_str).unwrap_or("");
     Some(match path {
-        [] => vec![("company", Keys, true), ("vat", Keys, true), ("invoice", Keys, true), ("bill", Keys, false), ("payment", Any, false)],
+        [] => vec![("company", Keys, true), ("vat", Keys, false), ("invoice", Keys, true), ("bill", Keys, false), ("payment", Any, false)],
         ["company"] => vec![("name", Text, true), ("currency", Text, true), ("address", Text, false), ("tax_id", Text, false), ("country", Text, false), ("closed_through", Date, false), ("cost_method", OneOf(&["fifo", "average"]), false)],
-        ["vat"] => {
-            let mut k = vec![("method", OneOf(&["none", "flat", "effective"]), true)];
-            match method {
-                "flat" => k.extend([("rate", Number, true), ("account", Text, true)]),
-                "effective" => k.extend([("input", Text, true), ("output", Text, true)]),
-                _ => {}
-            }
-            k
-        }
+        ["vat"] => vec![("input", Text, false), ("output", Text, false)],
         ["bill"] => vec![("payable", Text, false)],
-        ["invoice"] => vec![("receivable", Text, true), ("income", Text, true), ("terms_days", WholeNumber, true), ("vat_rate", Number, true)],
+        ["invoice"] => vec![("receivable", Text, true), ("income", Text, true), ("terms_days", WholeNumber, true)],
         ["payment"] => return None,
         ["payment", _] => {
             let mut k = vec![("kind", OneOf(&["bank", "cash", "crypto"]), true), ("account", Text, true)];
@@ -1215,17 +1204,6 @@ pub fn key_known(c: &Config, key: &str) -> bool {
 /// lacks, or a value not of its key's kind.
 fn config_problem(root: &toml::Value, key: &str, value: Option<&str>) -> Option<String> {
     let (key, value) = (shown(key), shown(value.unwrap_or_default()));
-    // The VAT method and what it needs are one setting, given whole.
-    const METHODS: &str = "a VAT method is set with all it needs, as one: vat to { method = \"none\" }; to { method = \"flat\", rate = \"6.2\", account = \"Liabilities:VAT\" }; or to { method = \"effective\", input = \"Assets:VAT:Input\", output = \"Liabilities:VAT:Output\" }";
-    if key == "vat" && !root.get("vat").is_some_and(toml::Value::is_table) {
-        return Some(METHODS.into());
-    }
-    if let Some(known) = keys(root, &["vat"]).filter(|_| ["vat.method", "vat.rate", "vat.account", "vat.input", "vat.output"].contains(&key.as_str())) {
-        let vat = root.get("vat").and_then(toml::Value::as_table)?;
-        if known.iter().any(|(n, _, needed)| *needed && !vat.contains_key(*n)) || vat.keys().any(|k| !known.iter().any(|(n, ..)| n == k)) {
-            return Some(METHODS.into());
-        }
-    }
     fn walk(root: &toml::Value, at: &toml::Value, path: &mut Vec<String>, key: &str, value: &str) -> Option<String> {
         let table = at.as_table()?;
         let here: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -1412,17 +1390,6 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     }
     // Posts to `a`, or to its account in a commodity (I-A3).
     let posts = |a: &str| added.is_some() && (n.postings(n.entries.len()).iter().any(|p| n.base_of(&p.account) == a));
-    match (op, &m.config.vat) {
-        (Op::Bill { .. }, Vat::Flat { account: a, .. }) | (Op::Bill { .. }, Vat::Effective { output: a, .. }) if posts(a) => {
-            no!("N3", "a bill posts nothing to {a} under this VAT method")
-        }
-        // As an invoice abo issues: output VAT under `effective`, nothing
-        // to input VAT or a flat rate's account.
-        (Op::External { .. }, Vat::Flat { account: a, .. }) | (Op::External { .. }, Vat::Effective { input: a, .. }) if posts(a) => {
-            no!("N3", "an invoice posts nothing to {a} under this VAT method")
-        }
-        _ => {}
-    }
     // I-I5: what the customer owes, the one debit, on the receivable or an
     // account under it; read from the configuration, so a condition.
     if let (Op::External { .. }, Some(_)) = (op, added) {
