@@ -1253,8 +1253,10 @@ fn each_commit_holds_its_line(#[strategy(plan())] plan: Vec<Step>) {
         let body = crate::repo::git_in(&books, &["log", "-1", "--format=%B", c]).unwrap();
         let last = lines.last().unwrap();
         prop_assert!(body.lines().any(|l| l == last.command), "{}: {:?} is not in\n{}", c, last.command, body);
-        let stamp = crate::repo::git_in(&books, &["log", "-1", "--format=%an%x09%ae%x09%aI", c]).unwrap();
-        prop_assert_eq!(stamp.trim(), format!("{}\t{}\t{}", last.name, last.email, last.date));
+        // The same instant: git writes UTC as Z, the log as +00:00.
+        let stamp = crate::repo::git_in(&books, &["log", "-1", "--format=%an%x09%ae%x09%at", c]).unwrap();
+        let time = last.writer().map(|w| w.time).ok_or_else(|| TestCaseError::fail(format!("{} is no date", last.date)))?;
+        prop_assert_eq!(stamp.trim(), format!("{}\t{}\t{}", last.name, last.email, time));
     }
     prop_assert_eq!(seen, crate::repo::git_in(&books, &["rev-list", "--count", "HEAD"]).unwrap().trim().parse::<usize>().unwrap());
 }
