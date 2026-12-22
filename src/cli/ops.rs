@@ -183,10 +183,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let registered = !matches!(m.config.vat, model::Vat::None);
             let vat_rate = arg::over(vat_rate, draft.get("vat_rate"))?.map(|r| r.0);
             let due_days = arg::over(due_days, draft.get("due_days"))?.map(|d| d.0);
-            // Given, the lines typed; else the template's, read as typed.
-            let lines: Vec<model::Line> = match items.into_iter().filter_map(|l| Some(l.into_value()?.0)).collect::<Vec<_>>() {
-                typed if !typed.is_empty() => typed,
-                _ => draft.get("items").map(|i| i.lines().filter(|l| !l.trim().is_empty()).map(|l| l.parse::<arg::Line>().map(|l| l.0).map_err(|e| anyhow!("{e}"))).collect::<Result<_>>()).transpose()?.unwrap_or_default(),
+            // Given, the lines typed, none where all are blank (§5.6); else
+            // the template's, read as typed.
+            let lines: Vec<model::Line> = match items.is_empty() {
+                false => items.into_iter().filter_map(|l| Some(l.into_value()?.0)).collect(),
+                true => draft.get("items").map(|i| i.lines().filter(|l| !l.trim().is_empty()).map(|l| l.parse::<arg::Line>().map(|l| l.0).map_err(|e| anyhow!("{e}"))).collect::<Result<_>>()).transpose()?.unwrap_or_default(),
             };
             let commodity = currency.unwrap_or_else(|| m.config.company.currency.clone());
             // An option's id, or the start of one alone; anything else the model refuses.

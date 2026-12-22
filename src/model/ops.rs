@@ -874,11 +874,11 @@ fn drafted(mut v: Version, vat: &Vat) -> Result<Version, No> {
     }
     // A template of nothing is none.
     v.template = v.template.filter(|t| !t.is_empty());
-    let charges = |t: &BTreeMap<String, String>| t.contains_key("vat_reason") || t.get("vat_rate").is_some_and(|r| r.trim().parse::<Decimal>().is_ok_and(|r| !r.is_zero()));
+    let charges = |t: &BTreeMap<String, String>| t.contains_key("vat_reason") || t.get("vat_rate").is_some_and(|r| r.parse::<crate::cli::arg::Rate>().is_ok_and(|r| !r.0.is_zero()));
     if matches!(vat, Vat::None) && v.template.as_ref().is_some_and(charges) {
         return Err(No::from("the template gives a VAT rate, or a reason for charging none, and vat.method is none: the company is not VAT registered, and its invoices charge none. Leave it out"));
     }
-    if v.template.as_ref().is_some_and(|t| t.contains_key("vat_reason") && t.get("vat_rate").is_some_and(|r| r.trim().parse::<Decimal>().is_ok_and(|r| !r.is_zero()))) {
+    if v.template.as_ref().is_some_and(|t| t.contains_key("vat_reason") && t.get("vat_rate").is_some_and(|r| r.parse::<crate::cli::arg::Rate>().is_ok_and(|r| !r.0.is_zero()))) {
         return Err(No::from("the template gives a VAT rate, and a reason for charging none: it is one or the other"));
     }
     Ok(v)
@@ -1664,7 +1664,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if let Op::Revert { entry, .. } = op {
         // Those that name it, I-R3 says already, of the books as they would be.
         let on: Vec<EntryId> = super::resting_on(m, *entry).into_iter().filter(|e| m.entries[e - 1].kind.names() != Some(*entry)).collect();
-        if !on.is_empty() && m.entry(*entry).is_some_and(|e| e.kind.issued().is_none() && e.kind.credits().is_none()) {
+        let kept = |e: &EntryId| m.entries[e - 1].kind.issued().is_some() || m.entries[e - 1].kind.credits().is_some();
+        if let Some(k) = on.iter().find(|e| kept(e)).filter(|_| m.entry(*entry).is_some_and(|e| e.kind.issued().is_none() && e.kind.credits().is_none())) {
+            // What is never reverted keeps what it rests on (I-R1).
+            no!("I-R3", "{} rests on {}, and an invoice or a credit note is never reverted: {} stays", name(m, *k), name(m, *entry), name(m, *entry));
+        } else if !on.is_empty() && m.entry(*entry).is_some_and(|e| e.kind.issued().is_none() && e.kind.credits().is_none()) {
             let ids: Vec<String> = on.iter().map(|e| name(m, *e)).collect();
             let (they, it) = if on.len() > 1 { ("rest", "them first, the latest first") } else { ("rests", "it first") };
             no!("I-R3", "{} {they} on {}, paying it, using what it put in, or standing where it would stand again: revert {it}", super::explain::and(&ids), name(m, *entry));

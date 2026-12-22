@@ -546,7 +546,7 @@ pub fn brought(b: &Books, mut draft: std::collections::BTreeMap<String, String>,
     let rate = match rate.or(draft.get("vat_rate").map(String::as_str)).map(|r| r.trim().trim_end_matches('%').trim()) {
         // Left blank, it is the default.
         Some("") => Some(b.config.invoice.vat_rate),
-        r => r.and_then(|r| r.parse().ok()),
+        r => r.and_then(|r| r.parse::<crate::cli::arg::Rate>().ok()).map(|r| r.0),
     };
     if matches!(b.config.vat, model::Vat::None) || rate.is_some_and(|r| !r.is_zero()) {
         draft.remove("vat_reason");
@@ -622,3 +622,43 @@ pub fn fields_of(b: &Books, id: usize) -> Option<std::collections::BTreeMap<Stri
     Some(f)
 }
 
+/// What a change that made `n` of `had` is warned of beside its answer: the
+/// invoices that stay under an older version of an agreement; an invoice
+/// outside its agreement's period; an ended agreement given a version or
+/// another end (MODEL.md §2.9); documents booked by no bill in a period
+/// closed by it (§5.2).
+pub fn warnings(had: &Books, n: &Books) -> Vec<String> {
+    let mut out = vec![];
+    // Of each version it gave an agreement, what stays under another.
+    for (a, x) in &n.agreements {
+        let had = had.agreements.get(a).map_or(x.versions.len(), |x| x.versions.len());
+        (had + 1..=x.versions.len()).filter_map(|v| crate::views::stays(&n, a, v)).for_each(|w| out.push(w));
+    }
+    // An agreement's period and status refuse nothing; what falls outside
+    // them is said (MODEL.md §2.9).
+    for e in had.entries.len() + 1..=n.entries.len() {
+        let (Some(a), Some(day)) = (n.under(e).and_then(|a| Some((a, n.agreements.get(a)?))), n.invoice_day(e)) else { continue };
+        let first = a.1.versions.first().map(|v| v.from);
+        if first.is_some_and(|f| day < f) || a.1.last_day().is_some_and(|l| day > l) {
+            out.push(format!("{} is for {day}, outside agreement {}, in force {} through {}", model::name(&n, e), a.0, first.map_or("?".into(), |f| f.to_string()), a.1.last_day().map_or("its end".into(), |l| l.to_string())));
+        }
+    }
+    for (id, a) in n.agreements.iter().filter(|(id, _)| had.agreements.get(*id).is_some_and(|x| x.status != model::AgreementStatus::Active)) {
+        let was = &had.agreements[id];
+        if a.versions.len() > was.versions.len() {
+            out.push(format!("agreement {id} had ended, its last day {}; the version is added all the same", was.last_day().map_or("?".into(), |d| d.to_string())));
+        }
+        if a.status != was.status {
+            out.push(format!("agreement {id} had ended, its last day {}; that day is now {}", was.last_day().map_or("?".into(), |d| d.to_string()), a.last_day().map_or("?".into(), |d| d.to_string())));
+        }
+    }
+    // A period closed over documents no bill books yet: closed all the
+    // same, and they are named (MODEL.md §5.2).
+    if let Some(c) = n.config.company.closed_through.filter(|c| had.config.company.closed_through.is_none_or(|b| b < *c)) {
+        let waiting = crate::views::waiting_through(&n, c);
+        if !waiting.is_empty() {
+            out.push(format!("filed in the period now closed, and booked by no bill: {}. Each is booked on the first open day, or taken out", waiting.join(", ")));
+        }
+    }
+    out
+}

@@ -533,8 +533,11 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
             // What the change reverses itself; else what it makes stand.
             let reverses = n.entries.last().filter(|_| n.entries.len() > m.entries.len()).and_then(|e| e.kind.reverses()) == Some(*to);
             if reverses {
-                let (s, them) = if by.len() > 1 { ("entries", "the payments") } else { ("entry", "the payment") };
-                return one(format!("{} is paid by {s} {}; revert {them} first", name(m, *to), and(&by.iter().map(|id| id.to_string()).collect::<Vec<_>>())), Subject::None);
+                // All that rests on it, not only what pays it (MODEL.md §5.9).
+                let on = super::resting_on(m, *to);
+                let on = if on.is_empty() { by.iter().rev().copied().collect() } else { on };
+                let (they, it) = if on.len() > 1 { ("rest", "them first, the latest first") } else { ("rests", "it first") };
+                return one(format!("{} {they} on {}, paying it or using what a payment put in: revert {it}", and(&on.iter().map(|id| name(m, *id)).collect::<Vec<_>>()), name(m, *to)), Subject::None);
             }
             by.iter().filter(|id| !is_new(**id)).flat_map(|id| one(format!("{} {}, paying {}, and {}", name(n, *id), if op.is_some() { "would stand again" } else { "stands" }, name(n, *to), gone(n, *to)), Subject::None)).collect()
         }

@@ -848,6 +848,7 @@ wrong and stuck findings, each verified before it is counted):
 | 34, ebfa6d0 | 11, and 8 doubtful | 8 of the 11 | not counted | not counted |
 | 35, 943c3dc | 1, and 4 doubtful | 1 of the 1 | not counted | not counted |
 | 36, 2d78566 | 3, and 6 doubtful | 1 of the 3 | not counted | not counted |
+| 37, 91d5dd9 | 7 | 5 of the 7 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -989,6 +990,29 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 37, on abo's commands and abo-web (91d5dd9): found and mended 2026-12-22
+
+abo-web at 268a687. 4 wrong and 3 stuck, 5 of the 7 brought by the changes
+before it (revert of one entry, agreements as information, typed flags);
+each mended with a test in `tests/regressions.rs` of either repository.
+
+1. Wrong (three testers): an agreement's template refused lines and rates
+   its flags take (`2|1,500.00|x`, `8,1`); I-T3 and the template's readers
+   read them by the flags' types.
+2. Wrong: `--item=` given blank took the template's or `--like`'s lines; it
+   is no line, refused as such (5.6).
+3. Wrong: crediting or reverting a debt named only what paid it, oldest
+   first; it names all that rests on it, the latest first.
+4. Wrong, of abo-web: a notice dropped abo's warnings (an invoice outside its
+   agreement); abo works them out from the log, for the command line and the
+   page alike (`views::warnings`, `Store::warned_of`).
+5. Stuck: a credit note was named to be reverted first; where one rests on
+   an entry, the refusal says the entry stays.
+6. Stuck: an account moved in as another's account in a commodity was lost
+   when that one moved; it moves with it (`Books::now`).
+7. Stuck, of abo-web (two testers): a reverted bill's document could not be
+   booked again from any page; Bills offers "Book it again".
 
 ## Swarm round 36, on abo's commands and abo-web (2d78566): found and mended 2026-12-22
 

@@ -6491,7 +6491,7 @@ fn a_paid_invoice_reverted_offers_no_credit_yet() {
     let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "`abo credit ");
     assert!(said.contains("I-R1"), "{said}");
     ok(&dir, &["pay", "1", "--date", "2027-01-04", "--amount", "40"]);
-    let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "revert the payment first");
+    let said = refused(&dir, &["revert", "1", "--date", "2027-01-05"], "entry 2 rests on invoice 2027-0001, paying it or using what a payment put in: revert it first");
     assert!(!said.contains("`abo credit "), "{said}");
 }
 
@@ -7758,7 +7758,7 @@ fn what_rests_on_an_entry_is_taken_back_with_it() {
     ok(&dir, &["pay", "1", "--amount", "40", "--date", "2026-03-02"]);
     ok(&dir, &["post", "--date", "2026-03-03", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
     ok(&dir, &["pay", "1", "--date", "2026-03-04"]);
-    let said = refused(&dir, &["revert", "1", "--date", "2026-03-05"], "paid by entries 2 and 4");
+    let said = refused(&dir, &["revert", "1", "--date", "2026-03-05"], "entry 4 and entry 2 rest on bill 1");
     assert!(!said.contains("Pens") && said.matches("I-R3").count() == 1, "{said}");
     let was = ok(&dir, &["balance"]);
     ok(&dir, &["revert", "4", "--date", "2026-03-05"]);
@@ -8113,7 +8113,7 @@ fn round_36_documents_reverts_and_flags() {
     ok(&dir, &["book-invoice", "--number", "E-1", "--date", "2026-04-01", "--desc", "E", "Assets:Receivable 500", "Income:Sales -500"]);
     ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-02"]);
     ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-03"]);
-    refused(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"], "paid by entries 7 and 8");
+    refused(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"], "entry 8 and entry 7 rest on invoice E-1");
     ok(&dir, &["revert", "8", "--date", "2026-04-10"]);
     ok(&dir, &["revert", "7", "--date", "2026-04-10"]);
     ok(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"]);
@@ -8177,4 +8177,52 @@ fn a_bill_is_booked_by_its_total() {
     ok(&dir, &["bill", "--desc", "Oven", "--date", "2026-03-02", "--total", "550", "--for", "Expenses:General", "--paid-from", "Assets:Bank"]);
     let none = books("by-total-none", &["--vat", "none"]);
     refused(&none, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "reclaimed under none of these settings");
+}
+
+/// Round 37: a template's lines and rate are read as `--item` and
+/// `--vat-rate` read them; a blank `--item=` is no line, not the template's.
+#[test]
+fn round_37_templates_are_read_as_flags() {
+    let dir = books("r37-template", &[]);
+    ok(&dir, &["partner", "add", "p", "--name", "P"]);
+    ok(&dir, &["agreement", "add", "a", "--partner", "p", "--from", "2026-01-01", "--template", "items=2|1,500.00|Consulting", "--template", "vat_rate=8,1"]);
+    ok(&dir, &["invoice", "--partner", "p", "--agreement", "a", "--date", "2026-02-01"]);
+    assert!(read(&dir, "journal/2026.journal").contains("3243.00 EUR"), "{}", read(&dir, "journal/2026.journal"));
+    refused(&dir, &["invoice", "--partner", "p", "--agreement", "a", "--date", "2026-02-02", "--item="], "an invoice needs a line");
+}
+
+/// Round 37: what rests on an entry, all of it, the latest first; and where
+/// a credit note rests on it, the entry stays.
+#[test]
+fn round_37_what_rests_is_named_whole() {
+    let dir = books("r37-rests", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90"]);
+    ok(&dir, &["account", "add", "Assets:Bank:USD"]);
+    ok(&dir, &["invoice", "--to", "C", "--currency", "USD", "--item", "1|100|Work", "--date", "2026-01-10"]);
+    ok(&dir, &["pay", "2026-0001", "--amount", "40", "--from", "Assets:Bank:USD", "--date", "2026-01-11"]);
+    ok(&dir, &["pay", "2026-0001", "--amount", "60", "--from", "Assets:Bank:USD", "--date", "2026-01-12"]);
+    ok(&dir, &["post", "--date", "2026-01-13", "--desc", "Spend", "Expenses:General=90.00", "Assets:Bank:USD=-100 USD @@ 90.00"]);
+    refused(&dir, &["credit", "2026-0001", "--date", "2026-01-14"], "entry 4, entry 3 and entry 2 rest on invoice 2026-0001");
+    let dir = books("r37-credit", &["--vat", "none"]);
+    ok(&dir, &["invoice", "--to", "K", "--item", "1|100|A", "--date", "2026-07-01"]);
+    ok(&dir, &["pay", "2026-0001", "--date", "2026-07-02"]);
+    ok(&dir, &["revert", "2", "--date", "2026-07-03"]);
+    ok(&dir, &["credit", "2026-0001", "--date", "2026-07-04"]);
+    refused(&dir, &["revert", "3"], "an invoice or a credit note is never reverted: entry 3 stays");
+}
+
+/// Round 37: an account moved in as another's account in a commodity moves
+/// with it after.
+#[test]
+fn round_37_a_commodity_account_moves_with_its_own() {
+    let dir = books("r37-move", &["--vat", "none"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.90"]);
+    ok(&dir, &["account", "add", "Assets:Wise"]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy", "Assets:Wise=100 USD @@ 90", "Assets:Bank"]);
+    ok(&dir, &["account", "move", "Assets:Wise", "Assets:Bank:USD", "--date", "2026-04-01"]);
+    ok(&dir, &["account", "move", "Assets:Bank", "Assets:Konto", "--date", "2026-05-01"]);
+    assert!(ok(&dir, &["account"]).contains("Assets:Konto:USD"));
+    ok(&dir, &["check"]);
 }

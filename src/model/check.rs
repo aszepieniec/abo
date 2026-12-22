@@ -1299,20 +1299,20 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} holds a hidden character");
                 } else if let Some(k) = t.keys().find(|k| !INVOICE_FIELDS.contains(&k.as_str())) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has {}, which is not a field of the invoice form: {}", super::explain::shown(k), INVOICE_FIELDS.join(", "));
-                } else if let Some((k, val)) = [("due_days", t.get("due_days").filter(|d| d.trim().parse::<u32>().is_err())), ("vat_rate", t.get("vat_rate").filter(|r| Decimal::from_str_exact(r.trim()).is_err()))].into_iter().find_map(|(k, v)| Some((k, v?))) {
+                } else if let Some((k, val)) = [("due_days", t.get("due_days").filter(|d| d.trim().parse::<u32>().is_err())), ("vat_rate", t.get("vat_rate").filter(|r| r.parse::<crate::cli::arg::Rate>().is_err()))].into_iter().find_map(|(k, v)| Some((k, v?))) {
                     let what = if k == "due_days" { "a whole number of days, as 30" } else { "a rate, as 8.1" };
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has {k} {}, which is not {what}", super::explain::shown(val));
                 } else if let Some(d) = t.get("due_days").and_then(|d| d.trim().parse::<u32>().ok()).filter(|d| *d > 3650) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} gives {d} days to pay, more than ten years");
-                } else if let Some(r) = t.get("vat_rate").and_then(|r| Decimal::from_str_exact(r.trim()).ok()).filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED) {
+                } else if let Some(r) = t.get("vat_rate").and_then(|r| r.parse::<crate::cli::arg::Rate>().ok()).map(|r| r.0).filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has a rate of {r} percent, not 0 to 100");
                 } else if let Some(cy) = t.get("currency").map(|c| c.trim()).filter(|cy| !cy.is_empty() && *cy != m.config.company.currency && !m.commodities.contains_key(*cy)) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} is in {cy}, which is not declared");
                 } else if let Some(i) = t.get("income").map(|i| i.trim()).filter(|i| !i.is_empty() && (class(i) != "Income" || super::exchange(m, i))) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} books sales to {i}: name an income account of its own");
                 } else if let Some(l) = t.get("items").into_iter().flat_map(|i| i.lines()).filter(|l| !l.trim().is_empty()).find(|l| {
-                    let p: Vec<&str> = l.splitn(3, '|').collect();
-                    p.len() < 3 || Decimal::from_str_exact(p[0].trim()).is_err() || Decimal::from_str_exact(p[1].trim()).is_err()
+                    // Read as `--item` reads it.
+                    l.parse::<crate::cli::arg::Line>().is_err()
                 }) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has the line {}, which is not a quantity, a unit price and a description, as `2|120.00|Hosting`", super::explain::shown(l));
                 }

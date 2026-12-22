@@ -486,14 +486,7 @@ impl Store {
         let of = || {
             let (lines, _) = crate::log::read(&self.log.text);
             let l = lines.get(n - 1)?;
-            let (was, now) = match n == self.log.whats.len() {
-                true => (model::object::books(self.log.before.as_ref()?).ok()?, self.books.clone()),
-                // ponytail: the log read twice from its start, for a notice of a change that is not the last.
-                false => {
-                    let to = |k: usize| crate::log::Replayed::on(&lines[..k], serde_json::json!({}), 0, None, vec![]).ok().filter(|r| r.read == k).map(|r| r.books);
-                    (to(n - 1)?, to(n)?)
-                }
-            };
+            let (was, now) = self.around(n)?;
             let ops = crate::command::ops(&l.argv()?, &was, Some(l.file.as_str()).filter(|f| !f.is_empty())).ok()?;
             crate::cli::run::answer(&was, &now, &ops, what)
         };
@@ -622,38 +615,7 @@ impl Store {
         puts.push((crate::log::PATH.into(), log.clone().into_bytes()));
         let msg = message(&subject, &argv, user.as_deref());
         let Some(commit) = crate::files::commit(&self.root, &base, &self.held, stamp, &crate::files::Made { puts: &puts, gone: &gone, exec: &exec, msg: &msg })? else { return Ok(None) };
-        // Of each version it gave an agreement, what stays under another.
-        for (a, x) in &n.agreements {
-            let had = self.books.agreements.get(a).map_or(x.versions.len(), |x| x.versions.len());
-            (had + 1..=x.versions.len()).filter_map(|v| crate::views::stays(&n, a, v)).for_each(note);
-        }
-        // An agreement's period and status refuse nothing; what falls outside
-        // them is said (MODEL.md §2.9).
-        let had = &self.books;
-        for e in had.entries.len() + 1..=n.entries.len() {
-            let (Some(a), Some(day)) = (n.under(e).and_then(|a| Some((a, n.agreements.get(a)?))), n.invoice_day(e)) else { continue };
-            let first = a.1.versions.first().map(|v| v.from);
-            if first.is_some_and(|f| day < f) || a.1.last_day().is_some_and(|l| day > l) {
-                note(format!("{} is for {day}, outside agreement {}, in force {} through {}", model::name(&n, e), a.0, first.map_or("?".into(), |f| f.to_string()), a.1.last_day().map_or("its end".into(), |l| l.to_string())));
-            }
-        }
-        for (id, a) in n.agreements.iter().filter(|(id, _)| had.agreements.get(*id).is_some_and(|x| x.status != model::AgreementStatus::Active)) {
-            let was = &had.agreements[id];
-            if a.versions.len() > was.versions.len() {
-                note(format!("agreement {id} had ended, its last day {}; the version is added all the same", was.last_day().map_or("?".into(), |d| d.to_string())));
-            }
-            if a.status != was.status {
-                note(format!("agreement {id} had ended, its last day {}; that day is now {}", was.last_day().map_or("?".into(), |d| d.to_string()), a.last_day().map_or("?".into(), |d| d.to_string())));
-            }
-        }
-        // A period closed over documents no bill books yet: closed all the
-        // same, and they are named (MODEL.md §5.2).
-        if let Some(c) = n.config.company.closed_through.filter(|c| self.books.config.company.closed_through.is_none_or(|b| b < *c)) {
-            let waiting = crate::views::waiting_through(&n, c);
-            if !waiting.is_empty() {
-                note(format!("filed in the period now closed, and booked by no bill: {}. Each is booked on the first open day, or taken out", waiting.join(", ")));
-            }
-        }
+        crate::views::warnings(&self.books, &n).into_iter().for_each(note);
         self.log.before = Some(was);
         self.books = n;
         self.log.text = log;
@@ -668,6 +630,25 @@ impl Store {
     }
 
 
+
+    /// The books before and after the change of the log's line `n`.
+    fn around(&self, n: usize) -> Option<(Books, Books)> {
+        match n == self.log.whats.len() {
+            true => Some((model::object::books(self.log.before.as_ref()?).ok()?, self.books.clone())),
+            // ponytail: the log read twice from its start, for a change that is not the last.
+            false => {
+                let (lines, _) = crate::log::read(&self.log.text);
+                let to = |k: usize| crate::log::Replayed::on(&lines[..k], serde_json::json!({}), 0, None, vec![]).ok().filter(|r| r.read == k).map(|r| r.books);
+                Some((to(n - 1)?, to(n)?))
+            }
+        }
+    }
+
+    /// What the change of the log's line `n` is warned of beside its answer,
+    /// on the command line and as a page's notice alike.
+    pub fn warned_of(&self, n: usize) -> Vec<String> {
+        self.around(n).map_or(vec![], |(was, now)| crate::views::warnings(&was, &now))
+    }
 
     /// Why the last change cannot be taken back, if it cannot: `undo`
     /// refuses for it, and a page offers Undo only where there is nothing.

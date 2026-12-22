@@ -1247,12 +1247,22 @@ impl Books {
     /// of an account in a commodity, that of the one it is of. A name never
     /// changed is itself.
     pub fn now(&self, a: &str) -> Account {
-        self.called(a, |a| self.renamed.iter().fold(a.to_string(), |x, r| if r.from == x { r.to.clone() } else { x }))
+        self.called(a, |a| self.renamed.iter().fold(a.to_string(), |x, r| self.step(&x, &r.from, &r.to)))
+    }
+
+    /// `x` once `from` is called `to`: an account in a commodity moves with
+    /// the one it is of, a name given it by an earlier move too.
+    fn step(&self, x: &str, from: &str, to: &str) -> Account {
+        match x.strip_prefix(from).and_then(|c| c.strip_prefix(':')) {
+            _ if x == from => to.to_string(),
+            Some(c) if self.is_commodity(c) => format!("{to}:{c}"),
+            _ => x.to_string(),
+        }
     }
 
     /// What the account called `a` now was called at the end of `day`.
     pub fn name_on(&self, a: &str, day: Date) -> Account {
-        self.called(a, |a| self.renamed.iter().rev().filter(|r| r.on > day).fold(a.to_string(), |x, r| if r.to == x { r.from.clone() } else { x }))
+        self.called(a, |a| self.renamed.iter().rev().filter(|r| r.on > day).fold(a.to_string(), |x, r| self.step(&x, &r.to, &r.from)))
     }
 
     fn called(&self, a: &str, name: impl Fn(&str) -> Account) -> Account {
