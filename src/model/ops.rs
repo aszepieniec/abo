@@ -413,7 +413,7 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             };
             let days = more.due_days.unwrap_or_default();
             if days < 0 {
-                return Err(No::from(format!("an invoice is due on its date or after, not {} days before", -days)));
+                return Err(No::from(format!("an invoice is due on its date or after, not {} day{} before", -days, if days == -1 { "" } else { "s" })));
             }
             // As terms are held, in the settings and a template (I-C3, I-T3).
             if days > 3650 {
@@ -1299,6 +1299,9 @@ fn config_edited(c: &Config, key: &str, value: Option<&str>) -> Result<Config, S
                 Shape::Text if value.trim().is_empty() && HOLD_ACCOUNTS.contains(last) => {
                     return Err(format!("{shown_key} is empty: name a declared account"));
                 }
+                Shape::Text if value.trim().is_empty() && key == "company.currency" => {
+                    return Err(format!("{shown_key} is empty: name a currency, such as EUR"));
+                }
                 Shape::Text => toml::Value::String(value.into()),
             };
             drop(t.insert(last.to_string(), v));
@@ -1386,6 +1389,10 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
     if let (Op::ConfigSet { after_today: false, .. }, Some(d)) = (op, n.config.company.closed_through.filter(|d| *d > today && Some(*d) != closed_through)) {
         no!("N1", "{d} is after today, {today}: closed through it, the books would take nothing dated up to it, today's entries included, and a closing date does not move back");
     }
+    // A flag that says what is not so is refused, not passed over.
+    if let (Op::ConfigSet { after_today: true, .. }, Some(d)) = (op, n.config.company.closed_through.filter(|d| *d <= today)) {
+        no!("N1", "--after-today says the closing date is after today, {today}, and {d} is not: leave it out");
+    }
     for d in touched {
         if closed(d) {
             let c = closed_through.unwrap();
@@ -1427,7 +1434,8 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N3", "{to} is where exchange gains and losses are booked, and a credit takes a price down at what the debt was booked at, realising none: credit it to the income or the expense the debt was booked to");
         }
         let invoice = m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToCollect));
-        if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !w.contains(&class(to))) {
+        // None named is I-A1's alone.
+        if let Some(want) = m.written_off_as(*debt, *credit).filter(|w| !to.trim().is_empty() && !w.contains(&class(to))) {
             match want {
                 ["Expenses"] if class(to) == "Income" => no!("N4", "{to} is income; what a customer never pays is written off to an expense, and a price reduced, a credit, is written off with --credit, to income"),
                 ["Expenses"] => no!("N4", "{to} is not an expense account; what a customer never pays is written off to an expense"),

@@ -171,7 +171,7 @@ impl std::fmt::Display for Violation {
 const RULES: &[(&str, &str, &[&str])] = &[
     ("OP", "the change cannot be made as asked", &[]),
     ("I-D1", "dates in the years 1 to 9999", &[]),
-    ("I-K3", "amounts below a million millions", &[]),
+    ("I-K3", "amounts below a million millions, and rates 0 to 100 percent", &[]),
     ("I-A1", "what is named is declared", &[]),
     ("I-A0", "an account's name is well formed", &["I-A1"]),
     ("I-A3", "a commodity is in an account's name only as its last part, of the account before it in that commodity, which holds it alone", &[]),
@@ -779,6 +779,7 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
             match m.entry(of) {
                 Some(Entry { date, .. }) if m.takes_document(of) && *date < d.date => whose!(whose(), "I-B1", "{} is dated {date}; its document cannot be dated later, {}", name(m, of), d.date),
                 Some(_) if m.takes_document(of) => {}
+                None => whose!(whose(), "I-B1", "it is filed for entry {of}, which is not in the books"),
                 _ => whose!(whose(), "I-B1", "{} is neither a bill, an entry booked by hand, nor a credit, which alone take a document", name(m, of)),
             }
             if let Some(first) = documented.insert(of, d.path(h)) {
@@ -887,7 +888,11 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
         };
         if let Some(n) = number {
             if n.is_empty() || !text_ok(n) || n.trim() != n || n.contains(',') {
-                whose!(Whose::Entry(id), "I-I6", "the number {} is empty, or holds a comma or a hidden character, where hledger would end it", super::explain::shown(n));
+                if n.trim().is_empty() {
+                    whose!(Whose::Entry(id), "I-I6", "its number is empty: the number the invoice prints is needed");
+                } else {
+                    whose!(Whose::Entry(id), "I-I6", "the number {} holds a comma or a hidden character, where hledger would end it", super::explain::shown(n));
+                }
             }
             if standing[id] && e.kind.elsewhere().is_some() {
                 if let Some(other) = printed.insert(fold(n), id) {
@@ -1200,7 +1205,13 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
     // I-T1.
     for (id, p) in &m.partners {
         if !id_ok(id) {
-            no!("I-T1", "{} is not a partner's id: an id is small letters, digits and dashes, no space, such as {}", super::explain::shown(id), crate::repo::slug(id));
+            // Its own letters, as an id, where it has any.
+            let like = Some(crate::repo::slug(id)).filter(|s| !s.is_empty()).unwrap_or_else(|| "acme".into());
+            if id.trim().is_empty() {
+                no!("I-T1", "a partner's id is needed: small letters, digits and dashes, no space, such as {like}");
+            } else {
+                no!("I-T1", "{} is not a partner's id: an id is small letters, digits and dashes, no space, such as {like}", super::explain::shown(id));
+            }
         }
         if !lines_ok(&p.lines) || p.lines.lines().next().is_none_or(|l| l.trim().is_empty()) {
             no!("I-T1", "partner {id} has no name on their first line, or a hidden character in what they say: a partner needs a name");
@@ -1242,7 +1253,11 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
     }
     for (id, a) in &m.agreements {
         for p in a.parties.iter().filter(|p| !partner(p)) {
-            no!("I-T2", "agreement {id} has party {}, and there is no such partner", super::explain::shown(p));
+            if p.trim().is_empty() {
+                no!("I-T2", "agreement {id} names a party left blank: a partner's id is needed");
+            } else {
+                no!("I-T2", "agreement {id} has party {}, and there is no such partner", super::explain::shown(p));
+            }
         }
         if let AgreementStatus::Subsumed { by, .. } = &a.status {
             if !agreement(by) {
@@ -1291,8 +1306,8 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has a rate of {r} percent, not 0 to 100");
                 } else if let Some(cy) = t.get("currency").map(|c| c.trim()).filter(|cy| !cy.is_empty() && *cy != m.config.company.currency && !m.commodities.contains_key(*cy)) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} is in {cy}, which is not declared");
-                } else if let Some(i) = t.get("income").map(|i| i.trim()).filter(|i| !i.is_empty() && (class(i) != "Income" || super::exchange(m, i))) {
-                    no!("I-T3", "the invoice template of version {n} of agreement {id} books sales to {i}: name an income account of its own");
+                } else if let Some(i) = t.get("income").map(|i| i.trim()).filter(|i| !i.is_empty() && (class(i) != "Income" || super::exchange(m, i) || !m.accounts.contains(&m.now(i)))) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} books sales to {i}: name a declared income account of its own");
                 } else if let Some(l) = t.get("items").into_iter().flat_map(|i| i.lines()).filter(|l| !l.trim().is_empty()).find(|l| {
                     // Read as `--item` reads it.
                     l.parse::<crate::cli::arg::Line>().is_err()

@@ -274,7 +274,8 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             Ok(())
         }
         Cmd::Bs { date, at, pdf } => {
-            let date = date.or(at);
+            // Blank, the usual default: today (5.6).
+            let date = date.or(at).filter(|d| !d.trim().is_empty());
             let s = Store::open(&here)?;
             statement(&s, statement::balance_sheet(&s, &input::day(date.as_deref())?.to_string())?, pdf, cli.json)?;
             still(&s);
@@ -406,6 +407,13 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             match change {
                 Some(ConfigCmd::Get { key }) => {
                     let mut at = toml::Value::try_from(&s.books.config)?;
+                    // A key left out of abo.toml where it holds its default
+                    // reads as that default.
+                    if key == "company.cost_method" {
+                        if let Some(c) = at.get_mut("company").and_then(toml::Value::as_table_mut) {
+                            c.insert("cost_method".into(), toml::Value::try_from(s.books.config.company.cost_method)?);
+                        }
+                    }
                     for part in key.split('.') {
                         // A key the schema has, not set; or one it has not.
                         at = at.get(part).cloned().with_context(|| if model::key_known(&s.books.config, &key) { format!("{key} is not set") } else { match toml::Value::try_from(&s.books.config).ok().and_then(|r| model::key_meant(&r, &key)) {

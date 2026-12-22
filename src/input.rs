@@ -416,8 +416,11 @@ pub fn filing(b: &Books, sha256: String, ext: String, date: Option<model::Date>,
         Some((of, number, day)) => (model::number_name(&number), date.unwrap_or(day), Some(of)),
         None => {
             let name = crate::repo::slug(issuer);
-            let Some(date) = date.filter(|_| !name.is_empty()) else {
-                bail!("the date on it, and who issued it, are needed: an issuer with letters or digits, to name the file after");
+            if name.is_empty() {
+                bail!("who issued it is needed, --issuer: letters or digits, to name the file after");
+            }
+            let Some(date) = date else {
+                bail!("the date on it is needed, --date");
             };
             (name, date, of)
         }
@@ -427,7 +430,7 @@ pub fn filing(b: &Books, sha256: String, ext: String, date: Option<model::Date>,
 
 /// The balance a statement in `commodity` prints, that written or not.
 pub fn balance(commodity: &str, text: &str) -> Result<Decimal> {
-    let a = amount_in(Some(commodity), text).map_err(|_| unreadable(format!("the balance {text} is not a number, such as 1250.00 or -40.00")))?;
+    let a = amount_in(Some(commodity), text).map_err(|_| unreadable(if text.trim().is_empty() { "a balance is needed, such as 1250.00 or -40.00".to_string() } else if text.contains(',') { amount_in(Some(commodity), text).err().map_or_else(String::new, |e| format!("the balance {e}")) } else { format!("the balance {text} is not a number, such as 1250.00 or -40.00") }))?;
     match a.commodity == commodity {
         true => Ok(a.quantity),
         false => Err(unreadable(format!("the balance {text} is in {}, and the statement is in {commodity}", a.commodity))),

@@ -89,9 +89,12 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         Cmd::Unfile { document } => one(Op::Unfile { sha256: input::filed(m, &document)? }),
         Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, total, vat, what, paid_from, postings } => {
-            let postings = match total.value() {
-                Some(t) => by_total(m, t, vat.value(), what.value(), paid_from.value())?,
-                None => postings,
+            let postings = match total {
+                Some(arg::Given::Blank) => bail!("--total is given blank: the total on the bill is needed, such as 121.00"),
+                _ => match total.value() {
+                    Some(t) => by_total(m, t, vat.value(), what.value(), paid_from.value())?,
+                    None => postings,
+                },
             };
             // A scan filed with it, dated as the bill: one change.
             let scanned = match &scan {
@@ -395,6 +398,14 @@ fn by_total(m: &Books, total: arg::Amount, vat: Option<arg::Amount>, what: Optio
         bail!("--vat is booked to the account vat.input names, and none is named: name an Assets account with config set vat.input, Assets:VAT:Input say; or leave --vat out, and the whole total is booked to what it is for");
     }
     let c = &all.commodity;
+    // Paid from a money account, or owed on another liability, a card's:
+    // a flag that names the payable, or neither, does nothing and is refused.
+    if let Some(p) = paid.as_ref().filter(|p| {
+        let now = m.now(p);
+        m.payable().is_some_and(|a| m.base_of(&now) == m.base_of(&a)) || !m.moves_money(&now) && model::class(&now) != "Liabilities"
+    }) {
+        bail!("--paid-from names {p}, which no money is paid from: name the account that paid it, or leave it out for a bill not paid yet");
+    }
     let from = paid.unwrap_or_else(|| m.payable().unwrap_or_else(|| m.payable_to_declare().into()));
     let mut out = vec![format!("{what}  {} {c}", all.quantity - vat.quantity)];
     out.extend(input.filter(|_| !vat.quantity.is_zero()).map(|a| format!("{a}  {} {c}", vat.quantity)));
@@ -449,6 +460,7 @@ fn yes_no(flag: &str, e: Option<String>) -> Result<Option<bool>> {
     e.map(|e| match e.as_str() {
         "yes" => Ok(true),
         "no" => Ok(false),
+        _ if e.trim().is_empty() => bail!("--{flag} takes yes or no, and was given nothing"),
         _ => bail!("--{flag} takes yes or no, not {e}"),
     })
     .transpose()
@@ -481,6 +493,9 @@ impl VersionFlags {
         let template = match &self.template_from.clone().value() {
             Some(e) => {
                 let id = input::debt(b, e)?;
+                if b.entry(id).is_none() {
+                    bail!("--template-from {e}: there is no entry {id}, nor an invoice so numbered");
+                }
                 if !b.entry(id).is_some_and(|x| x.kind.issued().is_some()) {
                     bail!("--template-from {e}: an invoice fills a template");
                 }

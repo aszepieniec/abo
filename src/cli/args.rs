@@ -213,7 +213,7 @@ pub(crate) enum PaymentCmd {
         #[command(flatten)]
         parts: OptionParts,
     },
-    /// Change the option whose id is ID, or starts with it. Without flags: the
+    /// Change the option whose id is ID. Without flags: the
     /// questions again, each answer on the line as it stands.
     Edit {
         id: String,
@@ -223,7 +223,7 @@ pub(crate) enum PaymentCmd {
         #[command(flatten)]
         parts: OptionParts,
     },
-    /// Remove the option whose id is ID, or starts with it.
+    /// Remove the option whose id is ID.
     Remove { id: String },
 }
 

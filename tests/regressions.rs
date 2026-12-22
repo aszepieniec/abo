@@ -7880,7 +7880,7 @@ fn round_34_late_bills_and_settings() {
     refused(&dir, &["config", "set", "vat.input", "Assets:Bank"], "which payments come from");
     ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
     refused(&dir, &["agreement", "add", "a1", "--partner", "acme", "--from", "2026-01-01", "--template", "vat_rate=150", "--template", "items=1|100|W"], "not 0 to 100");
-    refused(&dir, &["agreement", "add", "a1", "--partner", "acme", "--from", "2026-01-01", "--template", "income=Expenses:General", "--template", "items=1|100|W"], "name an income account");
+    refused(&dir, &["agreement", "add", "a1", "--partner", "acme", "--from", "2026-01-01", "--template", "income=Expenses:General", "--template", "items=1|100|W"], "income account of its own");
     ok(&dir, &["payment-options", "add", "bank", "--iban", "CH93 0076 2011 6238 5295 7"]);
     ok(&dir, &["payment-options", "add", "cash", "--kind", "cash", "--details", "Kiosk"]);
     ok(&dir, &["invoice", "--to", "X", "--item", "1|100|W", "--pay-to", ""]);
@@ -8198,4 +8198,30 @@ fn round_38_terms_are_ten_years_at_most_however_given() {
     let dir = books("r38-due-days", &[]);
     refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--due-days", "3651"], "within ten years");
     ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--due-days", "3650"]);
+}
+
+/// Round 38's rough points: sentences that held a blank, flags taken that did
+/// nothing, and a default read back as not set.
+#[test]
+fn round_38_no_blank_in_a_sentence_and_no_flag_taken_for_nothing() {
+    let dir = books("r38-rough", &[]);
+    let said = refused(&dir, &["config", "set", "company.currency", ""], "company.currency is empty");
+    assert!(!said.contains(" , "), "{said}");
+    refused(&dir, &["bill", "--desc", "A", "--total", "10", "--for", "Expenses:General", "--paid-from", "Liabilities:Payable"], "which no money is paid from");
+    refused(&dir, &["bill", "--desc", "A", "--total", "", "--for", "Expenses:General"], "--total is given blank");
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "O", "Assets:Bank 100", "Equity:Opening"]);
+    refused(&dir, &["config", "set", "company.closed_through", "2026-03-01", "--after-today"], "is not: leave it out");
+    ok(&dir, &["partner", "add", "p", "--name", "P"]);
+    refused(&dir, &["agreement", "add", "g", "--partner", "p", "--from", "2026-01-01", "--template", "income=Income:Typo"], "name a declared income account");
+    refused(&dir, &["agreement", "add", "g", "--partner=", "--from", "2026-01-01"], "a party left blank");
+    refused(&dir, &["partner", "add", "", "--name", "Q"], "such as acme");
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-02"]);
+    let said = refused(&dir, &["write-off", "2026-0001", "--to=", "--credit"], "an account is needed");
+    assert!(!said.contains("N4"), "{said}");
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--due-days", "-1"], "not 1 day before");
+    refused(&dir, &["record", "--account", "Assets:Bank", "--balance="], "a balance is needed");
+    refused(&dir, &["record", "--account", "Assets:Bank", "--balance", "22,500"], "is the comma a decimal point");
+    assert!(ok(&dir, &["bs", "--date="]).contains("Balance sheet"));
+    assert_eq!(ok(&dir, &["config", "get", "company.cost_method"]).trim(), "fifo");
+    refused(&dir, &["agreement", "add", "h", "--partner", "p", "--from", "2026-01-01", "--template-from", "9999"], "there is no entry 9999");
 }
