@@ -1,6 +1,7 @@
 //! The command line as clap reads it: every command, its flags and their
 //! help.
 
+use super::arg::{Amount, Day, Days, Given, Line, Period, Rate, Text as _};
 use crate::model;
 use crate::questions;
 use anyhow::Result;
@@ -56,10 +57,10 @@ pub(crate) enum PartnerCmd {
         details: PartnerFlags,
         /// One the company employs: yes or no; alone, yes.
         #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_name = "yes|no")]
-        employee: Option<String>,
+        employee: Option<Given<String>>,
         /// One who holds shares in the company: yes or no; alone, yes.
         #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_name = "yes|no")]
-        shareholder: Option<String>,
+        shareholder: Option<Given<String>>,
     },
     /// Change a partner's details. Without flags it asks again, each answer
     /// on the line as it stands. No invoice changes: each keeps what it
@@ -70,10 +71,10 @@ pub(crate) enum PartnerCmd {
         details: PartnerFlags,
         /// One the company employs: yes or no; alone, yes.
         #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_name = "yes|no")]
-        employee: Option<String>,
+        employee: Option<Given<String>>,
         /// One who holds shares in the company: yes or no; alone, yes.
         #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_name = "yes|no")]
-        shareholder: Option<String>,
+        shareholder: Option<Given<String>>,
     },
     /// Remove a partner nothing names: one added by mistake.
     Remove { id: String },
@@ -83,13 +84,13 @@ pub(crate) enum PartnerCmd {
 pub(crate) struct PartnerFlags {
     /// Their name, as invoices print it.
     #[arg(long)]
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<Given<String>>,
     /// A line of their address. Repeatable; `--address ''` clears it.
     #[arg(long)]
     pub(crate) address: Vec<String>,
     /// Their tax number, as invoices print it; `--tax-id ''` clears it.
     #[arg(long)]
-    pub(crate) tax_id: Option<String>,
+    pub(crate) tax_id: Option<Given<String>>,
 }
 
 #[derive(Subcommand)]
@@ -125,11 +126,11 @@ pub(crate) enum AgreementCmd {
         /// only with --scan. Without it, the copy is dated --from, and abo
         /// says so.
         #[arg(long, requires = "scan")]
-        signed: Option<String>,
+        signed: Option<Given<Day>>,
         /// An agreement this one takes the place of: it ends, subsumed by
         /// this one, the day before this one takes effect.
         #[arg(long, value_name = "AGREEMENT")]
-        replaces: Option<String>,
+        replaces: Option<Given<String>>,
     },
     /// Add a version: changed terms, from a day. What is not given is kept
     /// from the version in force then. It takes effect after every invoice
@@ -149,7 +150,7 @@ pub(crate) enum AgreementCmd {
         /// only with --scan. Without it, the copy is dated --from, and abo
         /// says so.
         #[arg(long, requires = "scan")]
-        signed: Option<String>,
+        signed: Option<Given<Day>>,
     },
     /// End an agreement early, by notice or a resignation: it stays
     /// active through its last day, and is kept as a record after. One
@@ -158,7 +159,7 @@ pub(crate) enum AgreementCmd {
         id: String,
         /// Its last day. Defaults to today.
         #[arg(long, alias = "on")]
-        until: Option<String>,
+        until: Option<Given<Day>>,
     },
     /// End an agreement because another holds what it agreed from the day
     /// after: a framework contract, a renegotiation.
@@ -169,7 +170,7 @@ pub(crate) enum AgreementCmd {
         by: String,
         /// Its last day. Defaults to today.
         #[arg(long, alias = "on")]
-        until: Option<String>,
+        until: Option<Given<Day>>,
     },
     /// Remove an agreement nothing names but its own signed copies, which
     /// go with it: one added by mistake.
@@ -181,11 +182,11 @@ pub(crate) struct VersionFlags {
     /// The day it takes effect: any day. Needed to add; to amend, the day
     /// the new terms begin.
     #[arg(long)]
-    pub(crate) from: Option<String>,
+    pub(crate) from: Option<Given<Day>>,
     /// Its last day, if its terms say it ends; `--until ''` amends it to
     /// end none.
     #[arg(long)]
-    pub(crate) until: Option<String>,
+    pub(crate) until: Option<Given<Day>>,
     /// A field of the invoice template, `name=value`: what an invoice
     /// issued under it starts from. Names: items, reference, note,
     /// currency, vat_rate, vat_reason, income and due_days. Again for the
@@ -196,7 +197,7 @@ pub(crate) struct VersionFlags {
     /// The invoice template, from an issued invoice, by its number: what it
     /// says, as `abo invoice --like <number>` takes it.
     #[arg(long, value_name = "INVOICE")]
-    pub(crate) template_from: Option<String>,
+    pub(crate) template_from: Option<Given<String>>,
 }
 
 #[derive(Subcommand)]
@@ -208,7 +209,7 @@ pub(crate) enum PaymentCmd {
     /// kinds, then the questions for the kind chosen.
     Add {
         /// How commands will name it, such as postfinance.
-        id: Option<String>,
+        id: Option<Given<String>>,
         #[command(flatten)]
         parts: OptionParts,
     },
@@ -218,7 +219,7 @@ pub(crate) enum PaymentCmd {
         id: String,
         /// A new id.
         #[arg(long = "id")]
-        new_id: Option<String>,
+        new_id: Option<Given<String>>,
         #[command(flatten)]
         parts: OptionParts,
     },
@@ -313,25 +314,25 @@ pub(crate) struct OptionParts {
     pub(crate) kind: Option<String>,
     /// What invoices call it, such as "PostFinance bank account".
     #[arg(long)]
-    pub(crate) label: Option<String>,
+    pub(crate) label: Option<Given<String>>,
     /// Bank: the account holder.
     #[arg(long)]
-    pub(crate) holder: Option<String>,
+    pub(crate) holder: Option<Given<String>>,
     /// Bank: its check digits are checked.
     #[arg(long)]
-    pub(crate) iban: Option<String>,
+    pub(crate) iban: Option<Given<String>>,
     /// Bank.
     #[arg(long)]
-    pub(crate) bic: Option<String>,
+    pub(crate) bic: Option<Given<String>>,
     /// Bank: a line of the bank's name and address. Repeatable.
     #[arg(long = "bank")]
     pub(crate) bank: Vec<String>,
     /// Crypto: Bitcoin, Ethereum, Lightning.
     #[arg(long)]
-    pub(crate) network: Option<String>,
+    pub(crate) network: Option<Given<String>>,
     /// Crypto: the wallet's address.
     #[arg(long = "wallet", alias = "address")]
-    pub(crate) address: Option<String>,
+    pub(crate) address: Option<Given<String>>,
     /// A further line invoices print, such as an account number or where to
     /// pay cash. Repeatable.
     #[arg(long = "details", alias = "detail")]
@@ -340,23 +341,21 @@ pub(crate) struct OptionParts {
     /// with the option if it is not yet. Adding, it defaults to Assets:Bank,
     /// Assets:Cash or Assets:Crypto by kind.
     #[arg(long)]
-    pub(crate) account: Option<String>,
+    pub(crate) account: Option<Given<String>>,
 }
 
 impl OptionParts {
     pub(crate) fn given(&self) -> bool {
-        let one = [&self.kind, &self.label, &self.holder, &self.iban, &self.bic, &self.network, &self.address, &self.account];
-        one.iter().any(|v| v.is_some()) || !self.bank.is_empty() || !self.details.is_empty()
+        let one = [&self.label, &self.holder, &self.iban, &self.bic, &self.network, &self.address, &self.account];
+        self.kind.is_some() || one.iter().any(|v| v.is_some()) || !self.bank.is_empty() || !self.details.is_empty()
     }
 
     /// The flags as answers to the option's questions, by their keys.
     pub(crate) fn answers(&self) -> questions::Answers {
         let mut a = questions::Answers::new();
-        let one = [("kind", &self.kind), ("label", &self.label), ("holder", &self.holder), ("iban", &self.iban), ("bic", &self.bic), ("network", &self.network), ("address", &self.address), ("account", &self.account)];
-        for (k, v) in one {
-            if let Some(v) = v {
-                a.insert(k.into(), v.clone());
-            }
+        let one = [("label", &self.label), ("holder", &self.holder), ("iban", &self.iban), ("bic", &self.bic), ("network", &self.network), ("address", &self.address), ("account", &self.account)];
+        for (k, v) in one.into_iter().filter_map(|(k, v)| Some((k, v.clone().text()?))).chain(self.kind.clone().map(|v| ("kind", v))) {
+            a.insert(k.into(), v);
         }
         for (k, v) in [("bank", &self.bank), ("details", &self.details)] {
             if !v.is_empty() {
@@ -371,15 +370,15 @@ impl OptionParts {
         let lines = |v: Vec<String>| (!v.is_empty()).then(|| v.join("\n"));
         model::OptionChange {
             kind: self.kind.as_deref().and_then(questions::kind),
-            label: self.label,
-            holder: self.holder,
-            iban: self.iban,
-            bic: self.bic,
+            label: self.label.text(),
+            holder: self.holder.text(),
+            iban: self.iban.text(),
+            bic: self.bic.text(),
             bank: lines(self.bank),
-            network: self.network,
-            address: self.address,
+            network: self.network.text(),
+            address: self.address.text(),
             details: lines(self.details),
-            account: self.account,
+            account: self.account.text(),
         }
     }
 }
@@ -463,7 +462,7 @@ pub(crate) enum AccountCmd {
     Move {
         /// Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// The account, and its new name; more pairs are moved with it, as
         /// one change.
         #[arg(required = true, num_args = 2..)]
@@ -536,22 +535,22 @@ pub(crate) enum Cmd {
     Post {
         /// Defaults to the document's date, else today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         #[arg(long = "desc")]
         description: String,
         /// The filed document it is booked with, by its path or hash: a
         /// receipt, a trade's record.
         #[arg(long)]
-        document: Option<String>,
+        document: Option<Given<String>>,
         /// The partner it is about, by their id, as a salary paid to an
         /// employee: it is then listed on their page.
         #[arg(long)]
-        partner: Option<String>,
+        partner: Option<Given<String>>,
         /// The agreement it is about, as a payment for a contract's
         /// services without a bill; --partner defaults to its party, if it
         /// has one.
         #[arg(long)]
-        agreement: Option<String>,
+        agreement: Option<Given<String>>,
         /// Each the account and its amount, one space or more between them,
         /// in one word: `'Expenses:General 12.50'`, `'Assets:Bank:USD 250.00
         /// USD @@ 230.00 EUR'`, `Assets:Bank` for what balances; or
@@ -565,17 +564,17 @@ pub(crate) enum Cmd {
         /// The date on it. For an invoice written elsewhere, or its credit
         /// note, its entry's, which it is dated as.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// Who issued it. Not for an invoice written elsewhere, or its credit
         /// note: its PDF is named after the number it prints.
         #[arg(long)]
-        issuer: Option<String>,
+        issuer: Option<Given<String>>,
         /// The entry it is the document of, by its id, when that is booked
         /// already: a bill, or one booked by `abo post`; or an agreement's
         /// version, as `acme-hosting/2`: its contract or amendment as
         /// signed, kept under contracts/.
         #[arg(long = "for", value_name = "ENTRY|AGREEMENT/N")]
-        bill: Option<String>,
+        bill: Option<Given<String>>,
         /// A PDF, JPEG, PNG or WebP.
         src: PathBuf,
     },
@@ -589,11 +588,11 @@ pub(crate) enum Cmd {
         /// --number, left out.
         entry: String,
         /// What to say; a newline in it starts a line.
-        text: Option<String>,
+        text: Option<Given<String>>,
         /// An invoice written elsewhere, by the number it prints: then the
         /// one word after it is what to say.
         #[arg(long)]
-        number: Option<String>,
+        number: Option<Given<String>>,
     },
     /// Take out a comment, by its id, as `abo comments` shows it.
     Uncomment { id: String },
@@ -622,19 +621,19 @@ pub(crate) enum Cmd {
     Bill {
         /// Defaults to the document's date, else today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         #[arg(long = "desc")]
         description: String,
         /// The filed document it is the bill of, by its path or hash.
         #[arg(long)]
-        document: Option<String>,
+        document: Option<Given<String>>,
         /// A document to file and book it with, as one change: a scan or a
         /// PDF, dated --date; with --issuer.
         #[arg(long, conflicts_with = "document", requires = "issuer")]
         scan: Option<PathBuf>,
         /// Who issued the --scan, to name the file after.
         #[arg(long, requires = "scan", conflicts_with = "document")]
-        issuer: Option<String>,
+        issuer: Option<Given<String>>,
         /// Book it though a bill owing the same is booked already within a
         /// week of it: it is another just like it. Not under the same number
         /// of the supplier's, which is that bill whatever is said.
@@ -643,19 +642,19 @@ pub(crate) enum Cmd {
         /// The supplier's own number for it, as the bill prints it, if it
         /// has one: one line, without a comma.
         #[arg(long)]
-        number: Option<String>,
+        number: Option<Given<String>>,
         /// The day it is due, if it says: on or after its date. `abo bills`
         /// then says when it is overdue.
         #[arg(long)]
-        due: Option<String>,
+        due: Option<Given<Day>>,
         /// The partner who sent it, by their id. Then two of theirs under
         /// one number are one bill, whatever each owes.
         #[arg(long)]
-        partner: Option<String>,
+        partner: Option<Given<String>>,
         /// The day it was paid, when its postings pay it from a money
         /// account and that is not the bill's date: on or after it.
         #[arg(long)]
-        paid_on: Option<String>,
+        paid_on: Option<Given<Day>>,
         /// As `abo post` takes them.
         postings: Vec<String>,
     },
@@ -670,33 +669,33 @@ pub(crate) enum Cmd {
         /// printed unless --to says others, and their tax number unless
         /// --customer-tax-id does.
         #[arg(long)]
-        partner: Option<String>,
+        partner: Option<Given<String>>,
         /// The agreement it is issued under: --partner names one of its
         /// parties, and what is not given is the invoice template's of the
         /// version in force on its date.
         #[arg(long)]
-        agreement: Option<String>,
+        agreement: Option<Given<String>>,
         /// What it is for, printed on it: a period as hledger reads one,
         /// `2026-01`, or `2026-01-01..2026-01-31`, the end in it.
         #[arg(long)]
-        period: Option<String>,
+        period: Option<Given<Period>>,
         /// Another like invoice NUMBER: its
         /// lines, reference, note, currency, VAT, terms and income account,
         /// to its partner, or to its customer as printed, under its
         /// agreement. What is given here is taken over them; the period is
         /// not kept.
         #[arg(long, value_name = "NUMBER")]
-        like: Option<String>,
+        like: Option<Given<String>>,
         /// `quantity|unit price|description`, repeatable; a negative quantity,
         /// such as a discount's, as it is: `--item -1|20|Discount`.
         #[arg(long = "item", allow_hyphen_values = true)]
-        items: Vec<String>,
+        items: Vec<Given<Line>>,
         /// Invoice date. Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// Payment terms. Defaults to invoice.terms_days.
         #[arg(long, allow_hyphen_values = true)]
-        due_days: Option<String>,
+        due_days: Option<Given<Days>>,
         /// Percent. Defaults to none for a customer known to be in another
         /// country: when both the customer's tax number and the company's
         /// begin with a country's code (as EU VAT numbers do, IE6388047V) and
@@ -705,18 +704,18 @@ pub(crate) enum Cmd {
         /// the rate whatever the customer. The invoice says which it took,
         /// and why.
         #[arg(long, allow_hyphen_values = true)]
-        vat_rate: Option<String>,
+        vat_rate: Option<Given<Rate>>,
         /// Commodity to invoice in. Defaults to the company currency.
         #[arg(long)]
-        currency: Option<String>,
+        currency: Option<Given<String>>,
         /// The customer's own order reference.
         #[arg(long)]
-        reference: Option<String>,
+        reference: Option<Given<String>>,
         /// The id of a payment option to print, repeatable. Defaults to all.
         #[arg(long)]
         pay_to: Vec<String>,
         #[arg(long)]
-        note: Option<String>,
+        note: Option<Given<String>>,
         /// The customer's tax registration number, printed under their address.
         #[arg(long, default_value = "")]
         customer_tax_id: String,
@@ -725,7 +724,7 @@ pub(crate) enum Cmd {
         /// reverse-charge sales, to read them apart. Defaults to
         /// invoice.income.
         #[arg(long)]
-        income: Option<String>,
+        income: Option<Given<String>>,
         /// Write the PDF this invoice would have to this file, outside the
         /// books, marked PREVIEW on every page; nothing is booked or numbered.
         #[arg(long, value_name = "FILE.pdf")]
@@ -733,7 +732,7 @@ pub(crate) enum Cmd {
         /// Why no VAT is charged: needed at 0% unless the company is not VAT
         /// registered.
         #[arg(long)]
-        vat_reason: Option<String>,
+        vat_reason: Option<Given<String>>,
     },
     /// Profit and loss for a period.
     Pl {
@@ -786,14 +785,14 @@ pub(crate) enum Cmd {
         /// Defaults to the first payment option's account; with none,
         /// Assets:Bank, or where it was moved.
         #[arg(long)]
-        account: Option<String>,
+        account: Option<Given<String>>,
         /// Defaults to the one the account is named after, or else the one
         /// it holds, if it holds one; else the company currency.
         #[arg(long)]
-        commodity: Option<String>,
+        commodity: Option<Given<String>>,
         /// Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// The closing balance printed on the statement, or counted.
         #[arg(long, allow_hyphen_values = true)]
         balance: String,
@@ -809,11 +808,11 @@ pub(crate) enum Cmd {
         /// Defaults to the first payment option's account; with none,
         /// Assets:Bank, or where it was moved.
         #[arg(long)]
-        account: Option<String>,
+        account: Option<Given<String>>,
         /// Defaults to the one the account is named after, or else the one
         /// it holds, if it holds one; else the company currency.
         #[arg(long)]
-        commodity: Option<String>,
+        commodity: Option<Given<String>>,
     },
     /// Pay a bill or an invoice, in part or in full. DEBT is its id, or an
     /// invoice's number.
@@ -821,28 +820,28 @@ pub(crate) enum Cmd {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it, such as 2026-0003.
         #[arg(required_unless_present = "number")]
-        debt: Option<String>,
+        debt: Option<Given<String>>,
         /// An invoice written elsewhere, by the number it prints.
         #[arg(long, conflicts_with = "debt")]
-        number: Option<String>,
+        number: Option<Given<String>>,
         /// Defaults to what it has open. In the debt's commodity, which may
         /// be left out: `400.00`, `1,250.00` or `400.00 USD`.
         #[arg(long, allow_hyphen_values = true)]
-        amount: Option<String>,
+        amount: Option<Given<Amount>>,
         /// The money account it is paid from, or, for an invoice, into.
         /// Defaults to the first payment option's that holds what is paid;
         /// else the first whose account in it is declared; else the first
         /// payment option's, its account in what is paid; with none,
         /// Assets:Bank, or where it was moved.
         #[arg(long)]
-        from: Option<String>,
+        from: Option<Given<String>>,
         /// What was paid, when in another commodity than the debt's:
         /// `230.00 EUR`.
         #[arg(long)]
-        cost: Option<String>,
+        cost: Option<Given<Amount>>,
         /// Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
     },
     /// Write off what a debt has open, or part of it, to an account for it:
     /// what a customer never pays, to an expense; a credit on an invoice,
@@ -853,14 +852,14 @@ pub(crate) enum Cmd {
         /// A bill's id, as `abo bills` shows it, or an invoice's number, as
         /// `abo invoices` shows it.
         #[arg(required_unless_present = "number")]
-        debt: Option<String>,
+        debt: Option<Given<String>>,
         /// An invoice written elsewhere, by the number it prints.
         #[arg(long, conflicts_with = "debt")]
-        number: Option<String>,
+        number: Option<Given<String>>,
         /// Defaults to what it has open. In the debt's commodity, which may
         /// be left out: `400.00`, `1,250.00` or `400.00 USD`.
         #[arg(long, allow_hyphen_values = true)]
-        amount: Option<String>,
+        amount: Option<Given<Amount>>,
         /// A credit, a price reduced, not a debt never paid: the VAT the
         /// debt booked is taken back in proportion, input VAT on a bill,
         /// output VAT on an invoice.
@@ -874,11 +873,11 @@ pub(crate) enum Cmd {
         to: String,
         /// Defaults to the document's date, else today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// A credit's credit note, filed, by its path or hash: `abo file`
         /// files it first.
         #[arg(long, requires = "credit")]
-        document: Option<String>,
+        document: Option<Given<String>>,
     },
     /// The latest changes from the log, oldest first, the last change at the
     /// foot, as a terminal shows the end.
@@ -915,14 +914,14 @@ pub(crate) enum Cmd {
     /// them; a flag left out leaves its detail as it is.
     Company {
         #[arg(long)]
-        name: Option<String>,
+        name: Option<Given<String>>,
         /// A line of the address. Repeatable; `--address ''` clears it.
         #[arg(long)]
         address: Vec<String>,
         #[arg(long)]
-        country: Option<String>,
+        country: Option<Given<String>>,
         #[arg(long)]
-        tax_id: Option<String>,
+        tax_id: Option<Given<String>>,
     },
     /// Whom invoices go to and bills come from: list them, with what they
     /// owe and are owed; add, change or remove one.
@@ -940,7 +939,7 @@ pub(crate) enum Cmd {
     Credit {
         /// Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// Printed at the foot, such as why it is cancelled.
         #[arg(long, default_value = "")]
         note: String,
@@ -979,12 +978,12 @@ pub(crate) enum Cmd {
     Revert {
         /// Defaults to today.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         /// The entry's id, as `abo entries` shows it.
         entry: String,
         /// Of an invoice written elsewhere: the number its credit note prints.
         #[arg(long)]
-        number: Option<String>,
+        number: Option<Given<String>>,
         /// Of an invoice written elsewhere: its credit note's PDF, filed with it.
         #[arg(long)]
         document: Option<PathBuf>,
@@ -1003,15 +1002,15 @@ pub(crate) enum Cmd {
         description: String,
         /// Defaults to today; the PDF is dated as it.
         #[arg(long)]
-        date: Option<String>,
+        date: Option<Given<Day>>,
         #[arg(long)]
-        due: Option<String>,
+        due: Option<Given<Day>>,
         /// Whom it is to, by their id.
         #[arg(long)]
-        partner: Option<String>,
+        partner: Option<Given<String>>,
         /// The agreement it is issued under; --partner defaults to its party.
         #[arg(long)]
-        agreement: Option<String>,
+        agreement: Option<Given<String>>,
         /// The PDF as it was sent, filed with it.
         #[arg(long)]
         document: Option<PathBuf>,

@@ -1,6 +1,7 @@
 //! Each command: read what it was given, do it through the store, and say
 //! what it did, as text or, with --json, as the API.
 
+use super::arg::Text as _;
 use super::args::*;
 use super::prompt::*;
 use crate::model::{self, Op};
@@ -349,7 +350,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
             let words = match change {
                 None | Some(PaymentCmd::List) => None,
                 Some(PaymentCmd::Add { id, parts }) if !parts.given() && !ni() => {
-                    let start = id.map(|id| questions::Answers::from([("id".into(), id)])).unwrap_or_default();
+                    let start = id.text().map(|id| questions::Answers::from([("id".into(), id)])).unwrap_or_default();
                     let Some((id, option)) = ask_option(&s.books, start, others(""))? else {
                         println!("Nothing added.");
                         return Ok(());

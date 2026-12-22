@@ -2,6 +2,7 @@
 //! operations it makes, by the one function that does, whoever gives them: a
 //! terminal, a form, or a line of the log.
 
+use super::arg::{self, Day, Flag as _, Given, Text as _};
 use super::args::*;
 use crate::input;
 use crate::model::{self, Books, Op};
@@ -51,37 +52,40 @@ pub(crate) struct Asked {
 /// command outside the state, under `corporate/`.
 pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) -> Result<Asked> {
     let cli = super::parsed(words).map_err(anyhow::Error::msg)?;
-    let on = |d: Option<&str>| on(day, d);
-    // A flag given blank, as a form gives a field left so, is none, and is
-    // not what the books would have for one left out.
-    let some = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
-    let given = |d: Option<String>| some(d).map(|d| on(Some(&d))).transpose();
-    let link = |partner, agreement| model::Link { partner: some(partner), agreement: some(agreement) };
-    let filed = |d: Option<String>| some(d).map(|d| input::filed(m, &d)).transpose();
+    // A flag left out or given blank, as a form gives a field left so, is
+    // none: a date today, other than where it is said.
+    let on = |d: Option<Given<Day>>| -> Result<model::Date> { Ok(arg::on(d, day)) };
+    let some = |v: Option<Given<String>>| v.value();
+    let given = |d: Option<Given<Day>>| -> Result<Option<model::Date>> { Ok(d.value().map(|d| d.on(day))) };
+    let link = |partner: Option<Given<String>>, agreement: Option<Given<String>>| model::Link { partner: partner.value(), agreement: agreement.value() };
+    let filed = |d: Option<Given<String>>| d.value().map(|d| input::filed(m, &d)).transpose();
     // Dated as its document, unless said; the model refuses an earlier date,
     // and a document not filed.
-    let dated = |d: Option<&str>, document: &Option<String>| match (d.filter(|d| !d.trim().is_empty()), document.as_ref().and_then(|h| m.documents.get(h))) {
-        // Its day, or the first open one where that is closed (N2).
-        (None, Some(doc)) => Ok(m.config.company.closed_through.filter(|c| doc.date <= *c).and_then(|c| c.tomorrow().ok()).unwrap_or(doc.date)),
-        (d, _) => on(d),
+    let dated = |d: Option<Given<Day>>, document: &Option<String>| -> Result<model::Date> {
+        Ok(match (d.value(), document.as_ref().and_then(|h| m.documents.get(h))) {
+            // Its day, or the first open one where that is closed (N2).
+            (None, Some(doc)) => m.config.company.closed_through.filter(|c| doc.date <= *c).and_then(|c| c.tomorrow().ok()).unwrap_or(doc.date),
+            (d, _) => d.map_or(day, |d| d.on(day)),
+        })
     };
     let one = |op: Op| Ok(Asked { ops: vec![op], words: None });
     match cli.cmd {
         Cmd::Post { date, description, document, partner, agreement, postings } => {
             let postings = input::postings(m, &postings)?;
             let document = filed(document)?;
-            one(Op::Post { date: dated(date.as_deref(), &document)?, description, postings, link: link(partner, agreement), document })
+            one(Op::Post { date: dated(date, &document)?, description, postings, link: link(partner, agreement), document })
         }
         Cmd::File { date, issuer, bill, src } => {
             // An entry's id, or an agreement's version: `acme-hosting/2`.
             // `06` is no id, as abo writes none so (MODEL.md §2.7).
+            let bill = bill.value();
             let of = match bill.as_deref().map(|b| (b, b.rsplit_once('/'))) {
                 None => None,
                 Some((_, Some((a, n)))) => Some(model::Of::Version(a.to_string(), n.parse().map_err(|_| anyhow!("--for {a}/{n}: {n} is not a version's number, such as 1"))?)),
                 Some((b, None)) => Some(model::Of::Entry(b.parse().ok().filter(|_| !b.starts_with('0')).ok_or_else(|| input::Unreadable(format!("--for {b} is neither an entry's id, as `abo entries` shows it, nor an agreement's version, such as acme-hosting/2")))?)),
             };
             let (sha256, ext) = paper.named(&src)?;
-            one(input::filing(m, sha256, ext, given(date)?, issuer.as_deref().unwrap_or_default(), of)?)
+            one(input::filing(m, sha256, ext, given(date)?, &issuer.value().unwrap_or_default(), of)?)
         }
         Cmd::Unfile { document } => one(Op::Unfile { sha256: input::filed(m, &document)? }),
         Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, postings } => {
@@ -89,7 +93,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let scanned = match &scan {
                 Some(path) => {
                     let (sha256, ext) = paper.named(path)?;
-                    Some(input::filing(m, sha256, ext, Some(on(date.as_deref())?), issuer.as_deref().unwrap_or_default(), None)?)
+                    Some(input::filing(m, sha256, ext, Some(on(date)?), &issuer.clone().value().unwrap_or_default(), None)?)
                 }
                 None => None,
             };
@@ -97,9 +101,9 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                 Some(Op::File { sha256, .. }) => Some(sha256.clone()),
                 _ => filed(document)?,
             };
-            let date = dated(date.as_deref(), &document)?;
+            let date = dated(date, &document)?;
             let typed = input::postings(m, &postings)?;
-            let more = model::BillMore { number: number.unwrap_or_default(), due: given(due)?, partner: some(partner) };
+            let more = model::BillMore { number: number.value().unwrap_or_default(), due: given(due)?, partner: some(partner) };
             let paid_on = given(paid_on)?;
             let paid = m.paid_at_once(&typed).ok().flatten();
             let bill = |postings, document| Op::Bill { date, description: description.clone(), postings, document, again, more: more.clone() };
@@ -126,18 +130,18 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             Ok(Asked { ops, words })
         }
         Cmd::Invoice { mut to, mut partner, mut agreement, period, like, items, date, due_days, vat_rate, currency, reference, mut pay_to, note, mut customer_tax_id, income, vat_reason, preview: _ } => {
-            let date = on(date.as_deref())?;
+            let date = on(date)?;
             // Like another: what it says, to whom it was, unless given.
-            let like = match &some(like) {
+            let like = match &like.value() {
                 Some(n) => {
                     let id = input::debt(m, n)?;
                     let Some(model::Kind::Debt(model::Debt::Issued { content: c, .. })) = m.entry(id).map(|e| &e.kind) else { bail!("--like {n}: {n} is not an invoice") };
                     if agreement.is_none() {
-                        agreement = c.agreement.clone();
+                        agreement = c.agreement.clone().map(Given::Is);
                     }
                     if to.is_empty() && partner.is_none() {
                         match m.partner_of(id) {
-                            Some(p) => partner = Some(p.clone()),
+                            Some(p) => partner = Some(Given::Is(p.clone())),
                             None => {
                                 to = c.customer.lines().map(String::from).collect();
                                 if customer_tax_id.is_empty() {
@@ -156,27 +160,30 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             };
             let (partner, agreement) = (some(partner), some(agreement));
             to.retain(|l| !l.trim().is_empty() || partner.is_none());
-            let period = some(period).as_deref().map(input::period).transpose()?;
+            let period = period.value().map(|p| p.0);
             // Under an agreement, what is not given is its invoice template's,
             // of the version in force on the day it is for: its period's first.
             let day = period.as_ref().map_or(date, |p| p.from);
             let template = agreement.as_ref().and_then(|a| m.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
-            let draft = views::brought(m, like.or(template).unwrap_or_default(), vat_rate.as_deref());
-            let why_none = vat_reason.clone().filter(|r| !r.trim().is_empty());
-            let from = |given: Option<String>, k: &str| given.or_else(|| draft.get(k).cloned()).unwrap_or_default();
-            let (reference, note, vat_reason) = (from(reference, "reference"), from(note, "note"), from(vat_reason, "vat_reason"));
-            let currency = some(currency.or_else(|| draft.get("currency").cloned()));
-            let income = some(income.or_else(|| draft.get("income").cloned()));
+            let rate_given = match vat_rate {
+                Some(Given::Blank) => Some(String::new()),
+                Some(Given::Is(r)) => Some(r.0.to_string()),
+                None => None,
+            };
+            let draft = views::brought(m, like.or(template).unwrap_or_default(), rate_given.as_deref());
+            let why_none = vat_reason.clone().value().filter(|r| !r.trim().is_empty());
+            let text = |flag: Option<Given<String>>, k: &str| arg::over(flag, draft.get(k)).map(Option::unwrap_or_default);
+            let (reference, note, vat_reason) = (text(reference, "reference")?, text(note, "note")?, text(vat_reason, "vat_reason")?);
+            let currency = arg::over(currency, draft.get("currency"))?;
+            let income = arg::over(income, draft.get("income"))?;
             let registered = !matches!(m.config.vat, model::Vat::None);
-            let vat_rate = some(vat_rate.or_else(|| draft.get("vat_rate").cloned()))
-                .map(|r| Decimal::from_str_exact(r.trim().trim_end_matches('%').trim()).map_err(|_| input::Unreadable(format!("the VAT rate {r:?} is not a number, such as 21 or 5.5"))))
-                .transpose()?;
-            let due_days = some(due_days.or_else(|| draft.get("due_days").cloned()))
-                .map(|d| d.trim().parse::<i64>().map_err(|_| input::Unreadable(format!("{d} days is not a whole number of them"))))
-                .transpose()?;
-            let items = if items.is_empty() { draft.get("items").map(|i| i.lines().map(String::from).collect()).unwrap_or_default() } else { items };
-            let items: Vec<String> = items.into_iter().filter(|i| !i.trim().is_empty()).collect();
-            let lines: Vec<model::Line> = items.iter().enumerate().map(|(n, raw)| input::line(n + 1, raw)).collect::<Result<_>>()?;
+            let vat_rate = arg::over(vat_rate, draft.get("vat_rate"))?.map(|r| r.0);
+            let due_days = arg::over(due_days, draft.get("due_days"))?.map(|d| d.0);
+            // Given, the lines typed; else the template's, read as typed.
+            let lines: Vec<model::Line> = match items.into_iter().filter_map(|l| Some(l.into_value()?.0)).collect::<Vec<_>>() {
+                typed if !typed.is_empty() => typed,
+                _ => draft.get("items").map(|i| i.lines().filter(|l| !l.trim().is_empty()).map(|l| l.parse::<arg::Line>().map(|l| l.0).map_err(|e| anyhow!("{e}"))).collect::<Result<_>>()).transpose()?.unwrap_or_default(),
+            };
             let commodity = currency.unwrap_or_else(|| m.config.company.currency.clone());
             // An option's id, or the start of one alone; anything else the model refuses.
             // One given blank is none: every option, as with none given (§5.6).
@@ -201,11 +208,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             }
             one(Op::Invoice { date, customer: to.join("\n"), commodity, lines, rate: vat_rate, reason: vat_reason, reference, note, pdf: paper.pdf()?, more })
         }
-        Cmd::Credit { date, note, number } => one(Op::Credit { invoice: input::debt(m, &number)?, date: on(date.as_deref())?, note, pdf: paper.pdf()? }),
+        Cmd::Credit { date, note, number } => one(Op::Credit { invoice: input::debt(m, &number)?, date: on(date)?, note, pdf: paper.pdf()? }),
         Cmd::Pay { debt, number, amount, from, cost, date } => {
-            let id = input::debt_or_number(m, debt.as_deref(), number.as_deref())?;
-            let amount = debt_amount(m, id, some(amount).as_deref(), true)?.unwrap_or_else(|| m.to_pay(id));
-            let cost = some(cost).map(|c| input::amount(m, &c)).transpose()?;
+            let id = input::debt_or_number(m, debt.value().as_deref(), number.value().as_deref())?;
+            let amount = debt_amount(m, id, amount.value(), true)?.unwrap_or_else(|| m.to_pay(id));
+            let cost = cost.value().map(|c| c.of(m));
             // In what is paid: the debt's commodity, or the cost's.
             // Not named: the option's account, which the payment books in
             // its commodity's, and says so (`filled`).
@@ -218,26 +225,26 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
                 let options = || m.config.payment.values();
                 if options().any(|o| o.account == base) && !options().any(|o| o.account == a) { base.to_string() } else { a }
             });
-            one(Op::Pay { debt: id, date: on(date.as_deref())?, amount, from, cost })
+            one(Op::Pay { debt: id, date: on(date)?, amount, from, cost })
         }
         Cmd::WriteOff { debt, number, amount, credit, to, date, document } => {
-            let id = input::debt_or_number(m, debt.as_deref(), number.as_deref())?;
-            let amount = debt_amount(m, id, some(amount).as_deref(), false)?;
+            let id = input::debt_or_number(m, debt.value().as_deref(), number.value().as_deref())?;
+            let amount = debt_amount(m, id, amount.value(), false)?;
             let document = filed(document)?;
-            one(Op::WriteOff { debt: id, date: dated(date.as_deref(), &document)?, to, amount, credit, document })
+            one(Op::WriteOff { debt: id, date: dated(date, &document)?, to, amount, credit, document })
         }
         Cmd::Revert { date, entry, number, document } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;
-            one(Op::Revert { entry: input::debt(m, &entry)?, date: on(some(date).as_deref())?, number: some(number), document })
+            one(Op::Revert { entry: input::debt(m, &entry)?, date: on(date)?, number: some(number), document })
         }
         Cmd::BookInvoice { number, description, date, due, partner, agreement, document, postings } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;
             let postings = input::postings(m, &postings)?;
-            one(Op::External { date: on(date.as_deref())?, description, postings, more: model::ExternalMore { number, due: given(due)?, partner: some(partner), agreement: some(agreement) }, document })
+            one(Op::External { date: on(date)?, description, postings, more: model::ExternalMore { number, due: given(due)?, partner: some(partner), agreement: some(agreement) }, document })
         }
         Cmd::Record { account, commodity, date, balance, all, clears } => {
             let (account, commodity) = statement_account(m, some(account).unwrap_or_else(|| m.paid_from()), some(commodity), "record --account")?;
-            let date = on(date.as_deref())?;
+            let date = on(date)?;
             let mut clears: std::collections::BTreeSet<model::PostingRef> = clears.iter().map(|c| input::posting_ref(c)).collect::<Result<_>>()?;
             if all {
                 let cleared: std::collections::BTreeSet<_> = m.statements.values().flat_map(|st| st.clears.iter().copied()).collect();
@@ -254,17 +261,17 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         Cmd::Config { change: Some(ConfigCmd::Set { after_today, key, value }) } => one(Op::ConfigSet { key, value, after_today }),
         Cmd::Config { change: Some(ConfigCmd::Unset { key }) } => one(Op::ConfigUnset { key }),
-        Cmd::Company { name, address, country, tax_id } => one(Op::Company { name, address: (!address.is_empty()).then(|| address.join("\n")), country, tax_id }),
+        Cmd::Company { name, address, country, tax_id } => one(Op::Company { name: name.text(), address: (!address.is_empty()).then(|| address.join("\n")), country: country.text(), tax_id: tax_id.text() }),
         // The flags answer the option's questions, as the terminal and the
         // form do: what is not given is what they offer.
         Cmd::PaymentOptions { change: Some(PaymentCmd::Add { id, parts }) } => {
-            let id = id.context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add, with its details as flags: `abo payment-options add --help`")?;
+            let id = id.value().context("an option added with flags, or --ni, needs an id, a word of small letters, digits and dashes, given after add, with its details as flags: `abo payment-options add --help`")?;
             let mut answers = parts.answers();
             answers.insert("id".into(), id);
             let (id, option) = super::prompt::flagged_option(m, answers)?;
             one(Op::OptionAdd { id, option })
         }
-        Cmd::PaymentOptions { change: Some(PaymentCmd::Edit { id, new_id, parts }) } => one(Op::OptionEdit { id: option_named(m, &id)?, new_id, change: parts.change() }),
+        Cmd::PaymentOptions { change: Some(PaymentCmd::Edit { id, new_id, parts }) } => one(Op::OptionEdit { id: option_named(m, &id)?, new_id: new_id.value(), change: parts.change() }),
         // Removed by its whole id alone: the start of one may name another than meant.
         Cmd::PaymentOptions { change: Some(PaymentCmd::Remove { id }) } => match option_named(m, &id)? {
             k if k != id => {
@@ -277,7 +284,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         Cmd::Account { change: Some(AccountCmd::Add { account }) } => one(Op::AccountAdd(account)),
         Cmd::Account { change: Some(AccountCmd::Remove { account }) } => one(Op::AccountRemove(account)),
         Cmd::Account { change: Some(AccountCmd::Move { date, names }) } => {
-            let date = on(date.as_deref())?;
+            let date = on(date)?;
             anyhow::ensure!(!names.is_empty() && names.len().is_multiple_of(2), "accounts are moved in pairs, each its name and then its new one");
             let ops: Vec<Op> = names.chunks(2).map(|p| Op::AccountMove { from: p[0].clone(), to: p[1].clone(), date }).collect();
             let words = (ops.len() > 1).then(|| crate::command::moves(&names, date));
@@ -294,18 +301,18 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             if model::ymd(&date).is_none() && date.starts_with(|c: char| c.is_alphabetic()) && date.trim() != "today" {
                 bail!("{date} is not a date: a price is added with the date first, such as 2026-09-30, then what is priced, then its price: `abo price add --help`");
             }
-            one(Op::PriceAdd { of: code, date: on(Some(&date))?, price: input::amount(m, &price.join(" "))? })
+            one(Op::PriceAdd { of: code, date: self::on(day, Some(&date))?, price: input::amount(m, &price.join(" "))? })
         }
-        Cmd::Price { change: Some(PriceCmd::Remove { date, code }) } => one(Op::PriceRemove { of: code, date: on(Some(&date))? }),
+        Cmd::Price { change: Some(PriceCmd::Remove { date, code }) } => one(Op::PriceRemove { of: code, date: self::on(day, Some(&date))? }),
         Cmd::Partner { change: Some(PartnerCmd::Add { id, details, employee, shareholder }) } => {
-            let name = details.name.context("a partner's name is needed: --name")?;
-            let partner = model::Partner { lines: joined(&name, &details.address.join("\n")), tax_id: details.tax_id.unwrap_or_default(), employee: yes_no("employee", employee)?.unwrap_or(false), shareholder: yes_no("shareholder", shareholder)?.unwrap_or(false) };
+            let name = details.name.text().context("a partner's name is needed: --name")?;
+            let partner = model::Partner { lines: joined(&name, &details.address.join("\n")), tax_id: details.tax_id.text().unwrap_or_default(), employee: yes_no("employee", employee.text())?.unwrap_or(false), shareholder: yes_no("shareholder", shareholder.text())?.unwrap_or(false) };
             one(Op::PartnerAdd { id, partner })
         }
         Cmd::Partner { change: Some(PartnerCmd::Edit { id, details, employee, shareholder }) } => {
             // Of the name and the address, the one not given is no part of it.
             let address = (!details.address.is_empty()).then(|| details.address.join("\n"));
-            one(Op::PartnerEdit { id, name: details.name, address, tax_id: details.tax_id, employee: yes_no("employee", employee)?, shareholder: yes_no("shareholder", shareholder)? })
+            one(Op::PartnerEdit { id, name: details.name.text(), address, tax_id: details.tax_id.text(), employee: yes_no("employee", employee.text())?, shareholder: yes_no("shareholder", shareholder.text())? })
         }
         Cmd::Partner { change: Some(PartnerCmd::Remove { id }) } => one(Op::PartnerRemove { id }),
         // Added, its signed copy filed, the one it replaces ended: one change.
@@ -313,7 +320,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let version = version.version(day, m, None, false)?;
             let from = version.from;
             let copy = scan.map(|p| signed_copy(m, paper.named(&p)?, given(signed)?.unwrap_or(from), &id, 1, parties.first())).transpose()?;
-            let replaces = some(replaces);
+            let replaces = replaces.value();
             let ended = replaces.as_ref().map(|old| -> Result<Op> { Ok(Op::AgreementEnd { id: old.clone(), status: model::AgreementStatus::Subsumed { by: id.clone(), on: from.yesterday()? } }) }).transpose()?;
             let add = Op::AgreementAdd { id, parties, version };
             let words = (copy.is_some() || ended.is_some()).then(|| crate::command::agreement(&add, copy.as_ref(), replaces.as_deref(), m));
@@ -321,7 +328,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         // What is not given is the version's in force from then.
         Cmd::Agreement { change: Some(AgreementCmd::Amend { id, version, no_template, scan, signed }) } => {
-            let from = on(Some(version.from.as_deref().context("--from is needed: the day the new terms begin")?))?;
+            let from = version.from.value().context("--from is needed: the day the new terms begin")?.on(day);
             let a = m.agreements.get(&id);
             let base = a.and_then(|a| a.versions.get(a.in_force(from).unwrap_or(a.versions.len()).checked_sub(1)?));
             let version = version.version(day, m, base, no_template)?;
@@ -331,11 +338,12 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let words = copy.is_some().then(|| crate::command::agreement(&amend, copy.as_ref(), None, m));
             Ok(Asked { ops: std::iter::once(amend).chain(copy).collect(), words })
         }
-        Cmd::Agreement { change: Some(AgreementCmd::Terminate { id, until }) } => one(Op::AgreementEnd { id, status: model::AgreementStatus::Terminated { on: on(until.as_deref())? } }),
-        Cmd::Agreement { change: Some(AgreementCmd::Subsume { id, by, until }) } => one(Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on: on(until.as_deref())? } }),
+        Cmd::Agreement { change: Some(AgreementCmd::Terminate { id, until }) } => one(Op::AgreementEnd { id, status: model::AgreementStatus::Terminated { on: on(until)? } }),
+        Cmd::Agreement { change: Some(AgreementCmd::Subsume { id, by, until }) } => one(Op::AgreementEnd { id, status: model::AgreementStatus::Subsumed { by, on: on(until)? } }),
         Cmd::Agreement { change: Some(AgreementCmd::Remove { id }) } => one(Op::AgreementRemove { id }),
         Cmd::Comment { entry, text, number } => {
             // By --number, the one word given is what to say.
+            let (text, number) = (text.text(), number.value());
             let (entry, text) = match (text, &number) {
                 (Some(t), None) => (Some(entry), t),
                 (None, Some(_)) => (None, entry),
@@ -353,7 +361,7 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
 /// A date as written; `day` where it is left out, or `today`.
 fn on(day: model::Date, d: Option<&str>) -> Result<model::Date> {
     match d {
-        Some(d) if d.trim() != "today" => input::day(Some(d)),
+        Some(d) if !d.trim().is_empty() && d.trim() != "today" => input::day(Some(d)),
         _ => Ok(day),
     }
 }
@@ -380,9 +388,19 @@ pub(crate) fn option_named(m: &Books, id: &str) -> Result<String> {
 /// none where not given. Of what is no debt, what it owes is not asked:
 /// paying it, or writing it off, is refused as it is. `cost`: what was
 /// paid in another commodity is `--cost`, as the refusal says.
-fn debt_amount(b: &model::Books, id: usize, amount: Option<&str>, cost: bool) -> Result<Option<Decimal>> {
-    let Some(a) = amount else { return Ok(None) };
-    input::amount_owed(b, id, a, cost).context("--amount")
+/// What is paid or written off of the debt `id`: in what it is owed in,
+/// written or not. None where `id` is no debt: paying it is refused as it
+/// is. `cost`: where what was paid in another commodity is given.
+fn debt_amount(b: &model::Books, id: usize, amount: Option<arg::Amount>, cost: bool) -> Result<Option<Decimal>> {
+    let (Some(a), Some(d)) = (amount, b.debt(id)) else { return Ok(None) };
+    let owed = d.owed.commodity;
+    match a.commodity {
+        Some(c) if c != owed => {
+            let also = if cost { format!("; what was paid in {c} is what it cost, --cost") } else { String::new() };
+            bail!("--amount: the amount {} {c} is in {c}, and {} is owed in {owed}: give the amount in {owed}{also}", a.quantity, model::name(b, id))
+        }
+        _ => Ok(Some(a.quantity)),
+    }
 }
 
 /// The account a statement is of, and its commodity: under one with an
@@ -432,13 +450,12 @@ impl VersionFlags {
     /// The version these flags say, over `base`, the one in force, for an
     /// amendment: what they do not give is its.
     fn version(&self, day: model::Date, b: &Books, base: Option<&model::Version>, no_template: bool) -> Result<model::Version> {
-        let from = match &self.from {
-            Some(d) => on(day, Some(d))?,
-            None => bail!("--from is needed: the day it takes effect"),
-        };
-        let until = match self.until.as_deref() {
-            Some("") => None,
-            Some(d) => Some(on(day, Some(d))?),
+        let Some(from) = self.from.value() else { bail!("--from is needed: the day it takes effect") };
+        let from = from.on(day);
+        // Blank, it ends none; left out, as the version it follows.
+        let until = match self.until {
+            Some(Given::Blank) => None,
+            Some(Given::Is(d)) => Some(d.on(day)),
             None => base.and_then(|v| v.until),
         };
         if no_template {
@@ -447,7 +464,7 @@ impl VersionFlags {
             }
             return Ok(model::Version { from, until, template: None });
         }
-        let template = match &self.template_from {
+        let template = match &self.template_from.clone().value() {
             Some(e) => {
                 let id = input::debt(b, e)?;
                 if !b.entry(id).is_some_and(|x| x.kind.issued().is_some()) {

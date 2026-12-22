@@ -1,6 +1,7 @@
 //! The command line: what clap reads, what each command does, and the
 //! questions it asks on the terminal.
 
+pub(crate) mod arg;
 pub(crate) mod args;
 pub(crate) mod partners;
 pub(crate) mod ops;

@@ -8141,3 +8141,19 @@ fn agreement_periods_warn_and_refuse_nothing() {
     let o = abo(&dir, &["agreement", "amend", "deal", "--from", "2026-07-01", "--until", "2026-12-31"]);
     assert!(o.status.success() && err(&o).contains("added all the same"), "{}", err(&o));
 }
+
+/// Each flag is read by its type before anything else: typed wrong, the
+/// command is refused with nothing booked; given blank, it is the field's
+/// usual default.
+#[test]
+fn flags_are_read_by_their_types() {
+    let dir = books("typed", &["--vat", "none"]);
+    let n = log_len(&dir);
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|1,234|x"], "the unit price \"1,234\" is not a number");
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-02-30"], "February 2026 has 28 days");
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--due-days", "soon"], "soon is not a number of days");
+    assert_eq!(log_len(&dir), n);
+    let id = entry(&dir, &["invoice", "--to", "C", "--item", "", "--item", "1|10|x", "--date", "2026-03-01", "--due-days", "", "--currency", ""]);
+    refused(&dir, &["pay", &id, "--amount", "1,234"], "is the comma a decimal point or does it group thousands");
+    ok(&dir, &["pay", &id, "--amount", "10,00", "--date", "", "--from", ""]);
+}

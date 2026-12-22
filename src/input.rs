@@ -326,22 +326,6 @@ fn postings_with<S: AsRef<str>>(default: Option<&str>, places: impl Fn(&str) -> 
     Ok(out)
 }
 
-/// `quantity|unit price|description`, line `n` of an invoice.
-pub fn line(n: usize, raw: &str) -> Result<model::Line> {
-    let mut parts = raw.splitn(3, '|');
-    let (Some(q), Some(u), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        bail!("line {n}, {raw:?}, is not `quantity|unit price|description`");
-    };
-    // `12,50` is 12.50, as in an amount; `1,234` is either, and refused.
-    let point = |v: &str| match v.trim().split_once(',') {
-        Some((w, p)) if !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && !(p.len() == 3 && w.bytes().any(|b| b != b'0')) => format!("{w}.{p}"),
-        _ => v.trim().to_string(),
-    };
-    let number = |what: &str, v: &str| Decimal::from_str_exact(&point(v)).map_err(|_| anyhow::anyhow!("line {n}, {raw:?}: the {what} {:?} is not a number, such as 2 or 12.50", v.trim()));
-    let (quantity, unit_price) = (number("quantity", q)?, number("unit price", u)?);
-    Ok(model::Line { description: d.to_string(), quantity, unit_price })
-}
-
 /// An entry by its id, or an invoice or credit note by its number: abo's,
 /// or one an external invoice prints.
 pub fn debt(b: &Books, text: &str) -> Result<usize> {
@@ -439,20 +423,6 @@ pub fn filing(b: &Books, sha256: String, ext: String, date: Option<model::Date>,
         }
     };
     Ok(Op::File { sha256, date, name, ext, of })
-}
-
-/// What is paid or written off of the debt `id`, as typed: in what it is
-/// owed in, written or not. None where `id` is no debt: paying it is refused
-/// as it is. `cost`: where what was paid in another commodity is given.
-pub fn amount_owed(b: &Books, id: usize, text: &str, cost: bool) -> Result<Option<Decimal>> {
-    let Some(d) = b.debt(id) else { return Ok(None) };
-    let owed = d.owed.commodity;
-    let x = amount_in(Some(&owed), text)?;
-    if x.commodity != owed {
-        let also = if cost { format!("; what was paid in {} is what it cost, --cost", x.commodity) } else { String::new() };
-        bail!("the amount {text} is in {}, and {} is owed in {owed}: give the amount in {owed}{also}", x.commodity, model::name(b, id));
-    }
-    Ok(Some(x.quantity))
 }
 
 /// The balance a statement in `commodity` prints, that written or not.
