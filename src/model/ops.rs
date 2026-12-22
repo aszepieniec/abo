@@ -772,7 +772,16 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if status == AgreementStatus::Active {
                 return Err(No::from("an agreement is ended by terminating it or by its being subsumed by another"));
             }
-            n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?.status = status;
+            let a = n.agreements.get_mut(&id).ok_or(format!("there is no agreement {}", shown(&id)))?;
+            // Ended, it stays so, as it ended (G-T2): only its last day changes.
+            let how = |s: &AgreementStatus| match s {
+                AgreementStatus::Subsumed { by, .. } => format!("subsumed by {by}"),
+                _ => "terminated".to_string(),
+            };
+            if a.status != AgreementStatus::Active && how(&a.status) != how(&status) {
+                return Err(No::from(format!("agreement {} was {}, and stays so: its last day is changed as it ended, {} again", shown(&id), how(&a.status), how(&a.status))));
+            }
+            a.status = status;
         }
         // Added by mistake: with its own signed copies, which name it alone.
         Op::AgreementRemove { id } => {

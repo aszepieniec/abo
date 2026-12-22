@@ -379,6 +379,15 @@ impl Books {
                 }
                 lots.retain(|l| !l.1.quantity.is_zero());
             }
+            // A lot of an earlier day not there, or not all there, for an
+            // entry, all it gives and takes counted: wrong, whatever the day
+            // nets after.
+            for (k, _, s) in &moved {
+                let short = s.took.iter().any(|(of, _)| self.entries[of.0 - 1].date < day && held[k].iter().any(|(i, l)| i == of && above(l.quantity) != side(k)));
+                if short {
+                    found.entry(k.clone()).or_insert((day, Amiss::Taken));
+                }
+            }
             if ids.get(i + 1).is_none_or(|&next| self.entries[next - 1].date != day) {
                 for (k, lots) in &held {
                     let sum: Decimal = lots.iter().map(|x| x.1.quantity).sum();
@@ -387,7 +396,11 @@ impl Books {
                         _ if lots.iter().any(|x| above(x.1.quantity) != side(k)) => Amiss::Taken,
                         _ => continue,
                     };
-                    found.entry(k.clone()).or_insert((day, wrong));
+                    // Below nought by the day is said as such.
+                    match found.get(k) {
+                        Some((d, Amiss::Taken)) if *d == day => drop(found.insert(k.clone(), (day, wrong))),
+                        _ => drop(found.entry(k.clone()).or_insert((day, wrong))),
+                    }
                 }
             }
         }

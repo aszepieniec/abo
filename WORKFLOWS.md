@@ -851,6 +851,7 @@ wrong and stuck findings, each verified before it is counted):
 | 37, 91d5dd9 | 7 | 5 of the 7 | not counted | not counted |
 | 38, 78fa500 | 3 | 2 of the 3 | not counted | not counted |
 | 39, f742458 | 2, and 4 doubtful | 1 of the 2 | not counted | not counted |
+| 40, d338de7 | 1, and 2 doubtful | 0 of the 1 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -992,6 +993,25 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 40, on abo's commands and abo-web (d338de7): found and mended 2026-12-22
+
+abo-web at da729ce. 1 wrong and 2 doubtful, none stuck; all of abo, none
+brought by round 39's mends. Each mended with a test in
+`tests/regressions.rs`. Testers 1, 3 and 5 found nothing wrong or stuck.
+
+1. Wrong: I-E5 was judged by the day alone. A reversal dated back took a
+   lot a later entry took that day, which a reversal the same day gave back:
+   the day netted, and it was taken. Each entry is judged too, net of what
+   it gives and takes itself, against a lot of an earlier day.
+2. Doubtful: an agreement ended one way and ended again the other way lost
+   how it ended (G-T2 "stays so"); that is refused, and only the day moves.
+3. Doubtful: a bill paid in the same change, refused by N8, did not name the
+   payment's own fault (I-E3); the operations after a refused one are judged
+   on the books it would make, and what they break is named too (§5.7).
+
+Rough, mended besides: abo-web's hint for a command no page does said
+"abo abo".
 
 ## Swarm round 39, on abo's commands and abo-web (f742458): found and mended 2026-12-22
 

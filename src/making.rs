@@ -92,9 +92,30 @@ impl Store {
         };
         let (mut n, mut whats, mut done) = (self.books.clone(), vec![], vec![]);
         let mut puts: Vec<(String, Vec<u8>)> = vec![];
-        for op in &ops {
+        for (i, op) in ops.iter().enumerate() {
             let mut op = op.clone();
-            let mut next = model::apply(&n, &op, today()?).map_err(|v| self.held(v))?;
+            let mut next = match model::apply(&n, &op, today()?) {
+                Ok(next) => next,
+                // Refused, and the ops after it judged all the same on the
+                // books it would make: each rule broken is named (§5.7).
+                Err(mut v) => {
+                    let mut k = n.clone();
+                    if model::apply_in_place(&mut k, &op).is_ok() {
+                        for later in &ops[i + 1..] {
+                            match model::apply(&k, later, today()?) {
+                                Ok(after) => k = after,
+                                Err(more) => {
+                                    v.extend(more.into_iter().filter(|x| !v.iter().any(|y| y.code == x.code && y.what == x.what)).collect::<Vec<_>>());
+                                    if model::apply_in_place(&mut k, later).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Err(self.held(v));
+                }
+            };
             self.mends(&next)?;
             // Its number is known, so that its PDF is made, and its hash.
             if let Some(blank) = with_pdf(&op, &"0".repeat(64)).filter(|_| made) {

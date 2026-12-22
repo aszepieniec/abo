@@ -7048,7 +7048,9 @@ fn an_offer_says_nothing_for_the_person() {
     assert!(!said.contains("Try:") && said.contains("--again says it is"), "{said}");
     ok(&dir, &["record", "--account", "Assets:Bank", "--date", "2027-01-31", "--balance", "0", "--all"]);
     let said = refused(&dir, &["bill", "--date", "2027-01-10", "--desc", "Pens", "Expenses:Genera 12", "Assets:Bank"], "I-A1");
-    assert!(said.contains("which is refused still:\n    N7") && !said.contains("abo unrecord"), "{said}");
+    // The payment after it judged too, the statement is named (round 40),
+    // and so may be taken out (§5.7).
+    assert!(said.contains("\n  N7 ("), "{said}");
 }
 
 /// A document filed, its period then closed, could be booked nowhere and
@@ -8306,4 +8308,36 @@ fn round_39_a_typed_rate_or_reason_takes_the_templates_place() {
     assert!(ok(&dir, &["invoice", "--date", "2026-02-01", "--partner", "ann", "--agreement", "r", "--vat-reason", "Export"]).contains("no VAT: Export"));
     refused(&dir, &["invoice", "--date", "2026-02-01", "--partner", "ann", "--agreement", "r", "--vat-rate", "8.1", "--vat-reason", "Export"], "leave the reason out");
     refused(&dir, &["agreement", "add", "s", "--partner", "ann", "--from", "2026-01-01", "--template", "vat_rate=8.1", "--template", "vat_reason=Export"], "give one of the two");
+}
+
+/// Round 40: a reversal dated back took a lot a later entry took that day,
+/// which a reversal the same day made up for: judged by the day, taken.
+#[test]
+fn round_40_a_lot_is_there_for_each_entry_not_only_by_the_day() {
+    let dir = books("r40-lot-day", &[]);
+    ok(&dir, &["commodity", "add", "BTC", "8"]);
+    ok(&dir, &["account", "add", "Assets:Hot"]);
+    ok(&dir, &["post", "--date", "2026-01-05", "--desc", "O", "Assets:Bank 100000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy", "Assets:Hot 1 BTC @@ 40000 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-07-01", "--desc", "Spend", "Assets:Hot -0.1 BTC @@ 5000 EUR", "Expenses:General"]);
+    ok(&dir, &["revert", "3", "--date", "2026-07-01"]);
+    refused(&dir, &["revert", "2", "--date", "2026-06-25"], "I-E5");
+    ok(&dir, &["revert", "2", "--date", "2026-07-01"]);
+    ok(&dir, &["check"]);
+}
+
+/// Round 40: a terminated agreement subsumed, or the other way, lost how it
+/// ended (G-T2); a bill paid in one change named only the bill's fault.
+#[test]
+fn round_40_an_ended_agreement_stays_so_and_each_fault_is_named() {
+    let dir = books("r40-ended", &[]);
+    ok(&dir, &["partner", "add", "nord", "--name", "Nord"]);
+    ok(&dir, &["agreement", "add", "old", "--partner", "nord", "--from", "2026-01-01"]);
+    ok(&dir, &["agreement", "add", "frame", "--partner", "nord", "--from", "2026-01-01"]);
+    ok(&dir, &["agreement", "subsume", "old", "--by", "frame", "--until", "2026-12-20"]);
+    refused(&dir, &["agreement", "terminate", "old", "--until", "2026-12-21"], "was subsumed by frame, and stays so");
+    ok(&dir, &["agreement", "subsume", "old", "--by", "frame", "--until", "2026-12-21"]);
+    ok(&dir, &["bill", "--desc", "Rent", "--date", "2026-12-02", "--total", "100", "--for", "Expenses:General"]);
+    let said = refused(&dir, &["bill", "--desc", "Rent", "--date", "2026-12-02", "--total", "100", "--for", "Expenses:General", "--paid-from", "Assets:Bank", "--paid-on", "2026-12-01"], "N8");
+    assert!(said.contains("I-E3"), "{said}");
 }
