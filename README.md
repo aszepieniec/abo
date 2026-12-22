@@ -37,7 +37,7 @@ What abo only reads of git is read by `gix`, a library; `cargo build --release
 
 ```sh
 mkdir acme && cd acme
-abo init Acme Ltd --currency EUR --vat none
+abo init Acme Ltd --currency EUR
 ```
 
 opens new books in the empty directory. Without flags, `abo init` asks its

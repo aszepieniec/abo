@@ -8145,3 +8145,57 @@ fn round_37_a_commodity_account_moves_with_its_own() {
     assert!(ok(&dir, &["account"]).contains("Assets:Konto:USD"));
     ok(&dir, &["check"]);
 }
+
+/// Round 38: a rate left blank under an agreement whose template charges one
+/// was logged by leaving the flag out, so the line read back took the
+/// template's rate, and abo stopped on "a bug in abo".
+#[test]
+fn round_38_a_blank_rate_is_logged_blank() {
+    let dir = books("r38-blank-rate", &[]);
+    ok(&dir, &["partner", "add", "client", "--name", "Client AG"]);
+    ok(&dir, &["agreement", "add", "ret", "--partner", "client", "--from", "2026-01-01", "--template", "items=1|100|Retainer", "--template", "vat_rate=19"]);
+    assert!(ok(&dir, &["invoice", "--agreement", "ret", "--partner", "client", "--date", "2026-06-10", "--vat-rate", ""]).contains("for 100.00 EUR:"));
+    assert!(ok(&dir, &["invoice", "--agreement", "ret", "--partner", "client", "--date", "2026-06-10"]).contains("for 119.00 EUR, VAT 19%"));
+    assert!(ok(&dir, &["invoice", "--like", "2026-0002", "--date", "2026-06-11", "--vat-rate", ""]).contains("for 100.00 EUR:"));
+    ok(&dir, &["check"]);
+}
+
+/// Round 38: an entry made to stand again whose lot a later reversal took was
+/// refused with advice to date it later, which did not help; the entry that
+/// took the lot is named instead, to be reverted first.
+#[test]
+fn round_38_what_took_a_lot_since_is_named() {
+    let dir = books("r38-lot-taken", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Bank:USD"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Buy USD", "Assets:Bank:USD 100 USD @@ 90 EUR", "Assets:Bank"]);
+    ok(&dir, &["post", "--date", "2026-01-03", "--desc", "Spend USD", "Expenses:General 40 USD", "Assets:Bank:USD -40 USD"]);
+    ok(&dir, &["revert", "2", "--date", "2026-01-05"]);
+    ok(&dir, &["revert", "1", "--date", "2026-01-05"]);
+    let said = refused(&dir, &["revert", "3", "--date", "2026-01-06"], "entry 4 took since: revert it first");
+    assert!(!said.contains("date the new one"), "{said}");
+    ok(&dir, &["revert", "4", "--date", "2026-01-06"]);
+    ok(&dir, &["revert", "3", "--date", "2026-01-06"]);
+    ok(&dir, &["check"]);
+}
+
+/// Round 38: an exchange account taken as a VAT account left every invoice
+/// charging VAT refused, with advice no command could follow.
+#[test]
+fn round_38_no_vat_account_is_an_exchange_account() {
+    let dir = books("r38-vat-exchange", &[]);
+    let gains = read(&dir, "journal/accounts.journal").lines().find_map(|l| l.strip_prefix("account ").filter(|a| a.contains("Exchange")).map(str::to_string));
+    let gains = gains.unwrap_or_else(|| "Income:ExchangeGains".into());
+    for key in ["vat.output", "vat.input"] {
+        refused(&dir, &["config", "set", key, &gains], "where abo books exchange differences itself");
+    }
+}
+
+/// Round 38: terms of more than ten years were refused in the settings and a
+/// template, and taken from `--due-days`.
+#[test]
+fn round_38_terms_are_ten_years_at_most_however_given() {
+    let dir = books("r38-due-days", &[]);
+    refused(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--due-days", "3651"], "within ten years");
+    ok(&dir, &["invoice", "--to", "C", "--item", "1|10|x", "--date", "2026-03-01", "--due-days", "3650"]);
+}

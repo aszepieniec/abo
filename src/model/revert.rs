@@ -51,3 +51,15 @@ pub fn resting_on(m: &Books, of: EntryId) -> Vec<EntryId> {
     on.remove(&of);
     on.into_iter().rev().collect()
 }
+
+/// Of a reversal `of`, which reverted makes its entry stand again, the later
+/// entries standing that took of a lot that entry took: what it would take
+/// again is theirs now (I-E5). The latest first.
+pub fn took_since(m: &Books, of: EntryId) -> Vec<EntryId> {
+    let standing = m.standing();
+    let Some(again) = m.entry(of).and_then(|e| e.kind.reverses()).and_then(|x| m.entry(x)) else { return vec![] };
+    let wanted: BTreeSet<_> = again.lots.values().flat_map(|s| &s.took).map(|(l, _)| *l).collect();
+    let mut by: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].lots.values().flat_map(|s| &s.took).any(|(l, _)| wanted.contains(l))).collect();
+    by.reverse();
+    by
+}

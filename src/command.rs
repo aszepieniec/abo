@@ -72,12 +72,16 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
             // same invoice (G-O8).
             a.extend(customer.split('\n').map(|l| flag("to", &l)));
             a.push(flag("currency", commodity));
-            a.extend(rate.map(|r| flag("vat-rate", &r.normalize())));
+            // Under an agreement, what is left blank is said so: else its
+            // template's would be taken, run again. A rate given none too.
+            let drafted = more.agreement.is_some();
+            match rate {
+                Some(r) => a.push(flag("vat-rate", &r.normalize())),
+                None if drafted => a.push(flag("vat-rate", &"")),
+                None => {}
+            }
             a.extend(more.due_days.map(|d| flag("due-days", &d)));
             a.extend(more.income.iter().map(|i| flag("income", i)));
-            // Under an agreement, what is left blank is said so: else its
-            // template's would be taken, run again.
-            let drafted = more.agreement.is_some();
             for (k, v) in [("vat-reason", reason), ("reference", reference), ("note", note), ("customer-tax-id", &more.customer_tax_id)] {
                 if !v.is_empty() || (drafted && k != "customer-tax-id") {
                     a.push(flag(k, v));

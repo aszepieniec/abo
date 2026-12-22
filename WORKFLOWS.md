@@ -849,6 +849,7 @@ wrong and stuck findings, each verified before it is counted):
 | 35, 943c3dc | 1, and 4 doubtful | 1 of the 1 | not counted | not counted |
 | 36, 2d78566 | 3, and 6 doubtful | 1 of the 3 | not counted | not counted |
 | 37, 91d5dd9 | 7 | 5 of the 7 | not counted | not counted |
+| 38, 78fa500 | 3 | 2 of the 3 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -990,6 +991,31 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 38, on abo's commands and abo-web (78fa500): found and mended 2026-12-22
+
+abo-web at 1f12370, the first round of abo VAT-agnostic. 2 wrong, 1 stuck and
+1 doubtful; 2 of the 3 brought by the VAT change. Each mended with a test in
+`tests/regressions.rs` of either repository. Testers 2 and 5 found nothing
+wrong or stuck.
+
+1. Wrong, of the VAT change: a rate left blank under an agreement whose
+   template gives one was logged by leaving `--vat-rate` out, so the line read
+   back took the template's rate ("a bug in abo"); it is logged blank.
+2. Wrong: reverting a reversal whose entry's lot a later entry took since was
+   refused with advice to date it later, which did not help; the refusal
+   names what took the lot, to be reverted first (`revert::took_since`).
+3. Stuck, of abo-web and the VAT change: with `vat.output` unset a rate was
+   refused, sending the user to the Company page, where no VAT account could
+   be set; the page sets both.
+4. Doubtful: an exchange account could be named as a VAT account, leaving
+   every invoice or bill with VAT refused with advice no command could follow;
+   I-C3 refuses it.
+
+Rough, mended besides: the README's `abo init` gave the removed `--vat`; the
+bill form hid its VAT field where `vat.input` was unset, so VAT typed was
+dropped unsaid; a page waited on a home that did not answer twice over, 40
+seconds, not 20; `--due-days` took more than the ten years terms are held to.
 
 ## Swarm round 37, on abo's commands and abo-web (91d5dd9): found and mended 2026-12-22
 

@@ -309,6 +309,13 @@ pub(super) fn said(n: &Books, change: Option<(&Books, &Op)>, b: &Broken) -> Vec<
         // Once it is a commodity, what was an account's name is its own.
         Fault::Said(what, of) => match op {
             Some(Op::CommodityAdd(c, _)) if code == "I-A3" => one(format!("{c} cannot be declared: once {c} is a commodity, {what}"), of.clone()),
+            // What it would make stand again took of a lot a later entry has
+            // taken since: that one is reverted first, not dated otherwise.
+            Some(Op::Revert { entry, .. }) if code == "I-E5" && !super::revert::took_since(m, *entry).is_empty() => {
+                let by: Vec<String> = super::revert::took_since(m, *entry).into_iter().map(|id| name(m, id)).collect();
+                let again = m.entry(*entry).and_then(|e| e.kind.reverses()).map_or_else(String::new, |x| name(m, x));
+                one(format!("{again} would take again what {} took since: revert {} first", and(&by), if by.len() == 1 { "it" } else { "them, the latest" }), of.clone())
+            }
             _ => one(what.clone(), of.clone()),
         },
         Fault::Of(whose, what, subject) => {

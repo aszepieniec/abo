@@ -415,6 +415,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             if days < 0 {
                 return Err(No::from(format!("an invoice is due on its date or after, not {} days before", -days)));
             }
+            // As terms are held, in the settings and a template (I-C3, I-T3).
+            if days > 3650 {
+                return Err(No::from(format!("an invoice is due within ten years of its date, 3650 days, not {days}")));
+            }
             let due = jiff::Span::new().try_days(days).and_then(|s| date.checked_add(s)).map_err(|_| format!("{days} days from {date} is no date abo can write"))?;
             if let Some(id) = more.pay_to.iter().find(|id| !c.payment.contains_key(*id)) {
                 return Err(No::from(format!("there is no payment option {id}")));

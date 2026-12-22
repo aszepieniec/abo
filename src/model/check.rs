@@ -1177,6 +1177,11 @@ pub(super) fn broken(m: &Books) -> Vec<Broken> {
     if super::exchange(m, &c.invoice.income) {
         say!("I-C3", "invoice.income names {}, where abo books exchange differences itself: name the account sales are booked to", c.invoice.income);
     }
+    for (key, a) in [("vat.input", &c.vat.input), ("vat.output", &c.vat.output)] {
+        if let Some(a) = a.as_ref().filter(|a| super::exchange(m, a)) {
+            say!("I-C3", "{key} names {a}, where abo books exchange differences itself: VAT is booked on an account of its own");
+        }
+    }
     v
 }
 

@@ -1447,7 +1447,8 @@ about one now kept.
   VAT was booked to before, the payable is a
   liability, and not an account in a commodity, since it owes in one for
   each under it. A VAT account is of any class, and is neither
-  `invoice.income` nor an account in a commodity; neither the receivable nor the payable is a VAT account,
+  `invoice.income`, nor an account abo books exchange differences to, nor an
+  account in a commodity; neither the receivable nor the payable is a VAT account,
   nor under or above one, as plain entries post to those (I-P3), and no
   VAT account is an account a standing debt is owed on, nor beside one. The
   receivable too is no account in a commodity.
