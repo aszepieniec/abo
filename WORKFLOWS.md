@@ -852,6 +852,7 @@ wrong and stuck findings, each verified before it is counted):
 | 38, 78fa500 | 3 | 2 of the 3 | not counted | not counted |
 | 39, f742458 | 2, and 4 doubtful | 1 of the 2 | not counted | not counted |
 | 40, d338de7 | 1, and 2 doubtful | 0 of the 1 | not counted | not counted |
+| 41, 577123d | 0, and 1 doubtful | none | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -993,6 +994,17 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 41, on abo's commands and abo-web (577123d): clean 2026-12-22
+
+abo-web at 9d66957. Nothing wrong or stuck; 1 doubtful, of abo, mended with
+a test in `tests/regressions.rs`. Testers 1, 3, 4 and 5 found nothing doubtful
+either.
+
+1. Doubtful: a revert refused under I-E5 named, among those to revert first,
+   an entry that took of the same lot and left enough for the entry made to
+   stand again. Of those, only as many as stand in its way are named, the
+   latest first, judged by the lots.
 
 ## Swarm round 40, on abo's commands and abo-web (d338de7): found and mended 2026-12-22
 
