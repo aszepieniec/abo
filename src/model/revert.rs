@@ -58,7 +58,7 @@ pub fn resting_on(m: &Books, of: EntryId) -> Vec<EntryId> {
 /// Of a reversal `of`, which reverted makes its entry stand again, the later
 /// entries standing that took of a lot that entry took: what it would take
 /// again is theirs now (I-E5). The latest first.
-pub fn took_since(m: &Books, of: EntryId) -> Vec<EntryId> {
+pub fn took_since(m: &Books, of: EntryId, date: super::Date) -> Vec<EntryId> {
     let standing = m.standing();
     let Some(again) = m.entry(of).and_then(|e| e.kind.reverses()).and_then(|x| m.entry(x)) else { return vec![] };
     // A lot and the side it is taken from: a give-back, of the other sign,
@@ -66,5 +66,22 @@ pub fn took_since(m: &Books, of: EntryId) -> Vec<EntryId> {
     let wanted: BTreeSet<_> = again.lots.values().flat_map(|s| &s.took).map(|(l, t)| (*l, t.quantity.is_sign_positive())).collect();
     let mut by: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].lots.values().flat_map(|s| &s.took).any(|(l, t)| wanted.contains(&(*l, t.quantity.is_sign_positive())))).collect();
     by.reverse();
+    // Of those, as many as are in its way, the latest first: what is taken
+    // of a lot is a quantity, and an entry that left enough is not named.
+    // Judged by the lots alone (I-E5), not by `apply`, which says why by this.
+    let revert = |entry| super::Op::Revert { entry, date, number: None, document: None };
+    let fits = |k: &Books| {
+        let mut t = k.clone();
+        super::apply_in_place(&mut t, &revert(of)).is_ok() && t.amiss().is_empty()
+    };
+    let mut k = m.clone();
+    for (i, &id) in by.iter().enumerate() {
+        if fits(&k) {
+            return by[..i].to_vec();
+        }
+        if super::apply_in_place(&mut k, &revert(id)).is_err() {
+            break;
+        }
+    }
     by
 }

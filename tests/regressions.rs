@@ -8341,3 +8341,26 @@ fn round_40_an_ended_agreement_stays_so_and_each_fault_is_named() {
     let said = refused(&dir, &["bill", "--desc", "Rent", "--date", "2026-12-02", "--total", "100", "--for", "Expenses:General", "--paid-from", "Assets:Bank", "--paid-on", "2026-12-01"], "N8");
     assert!(said.contains("I-E3"), "{said}");
 }
+
+/// Round 41: an entry that took of the same lot, and left enough for the
+/// entry made to stand again, was named among those to revert first.
+#[test]
+fn round_41_only_what_stands_in_the_way_is_named() {
+    let dir = books("r41-in-the-way", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Wallet"]);
+    ok(&dir, &["account", "add", "Assets:Wallet:USD"]);
+    ok(&dir, &["price", "add", "2026-01-01", "USD", "0.95"]);
+    ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Capital", "Assets:Bank 1000", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-03-01", "--desc", "Buy", "Assets:Wallet:USD 50 USD @@ 49", "Assets:Bank"]);
+    ok(&dir, &["bill", "--date", "2026-05-01", "--desc", "Sup", "Expenses:General 30 USD", "Liabilities:Payable -30 USD"]);
+    ok(&dir, &["pay", "3", "--from", "Assets:Wallet:USD", "--date", "2026-05-01"]);
+    ok(&dir, &["revert", "4", "--date", "2026-05-10"]);
+    ok(&dir, &["post", "--date", "2026-04-15", "--desc", "Early", "Expenses:General 20 USD", "Assets:Wallet:USD -20 USD"]);
+    ok(&dir, &["post", "--date", "2026-12-02", "--desc", "Late", "Expenses:General 10 USD", "Assets:Wallet:USD -10 USD"]);
+    let said = refused(&dir, &["revert", "5", "--date", "2026-12-10"], "what entry 7 took since: revert it first");
+    assert!(!said.contains("entry 6"), "{said}");
+    ok(&dir, &["revert", "7", "--date", "2026-12-10"]);
+    ok(&dir, &["revert", "5", "--date", "2026-12-10"]);
+    ok(&dir, &["check"]);
+}
