@@ -896,10 +896,12 @@ naming an account by a name it had before names that account (§5.1).
 
 **Status.** An agreement is active until it is terminated, or subsumed by
 another — a framework contract replacing the separate ones it gathers, a
-renegotiation that starts afresh — on a day, its last. One not active stays
-as it is: no version is added to it, and its status does not change but by
-undo. What was done under it stays done, and it is kept as a record, with
-its documents. `until` is what a version says of when the contract ends;
+renegotiation that starts afresh — on a day, its last. What was done under
+it stays done, and it is kept as a record, with its documents. Its period
+and status are information, and refuse nothing: an invoice dated outside the
+agreement's period, a version added to one ended, and a day it ended on
+changed are each taken, and said in a warning beside the answer. Only undo
+makes one ended active again. `until` is what a version says of when the contract ends;
 the status is what became of it. **The agreement's last day** is the
 earlier of the two, where either is. It is **in force** on a day from its
 first version's `from` through its last day.
@@ -1133,7 +1135,7 @@ with the ledger. Broken, the ledger and the debts in it disagree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-T1 | Whatever names a partner or an agreement — an invoice, a bill, an entry, an agreement, a document — names one there is; one is removed exactly when nothing names it, an agreement's own signed copies aside, which go with it | I-T1, I-T2 | `a_partner_is_removable_iff_unnamed`, `an_agreement_is_removable_iff_unnamed` |
-| G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo, or with its agreement, removed while nothing else names it; one terminated or subsumed stays so and takes no new version, and no agreement is subsumed, through others, by itself | I-T3, I-T5, N11 | `versions_are_kept`, `ended_agreements_stay_ended` |
+| G-T2 | An agreement is kept as a record: a version once added never changes, and is not removed, nor is a document of one, but by undo, or with its agreement, removed while nothing else names it; one terminated or subsumed stays so, and no agreement is subsumed, through others, by itself | I-T3, I-T5 | `versions_are_kept`, `ended_agreements_stay_ended` |
 | G-T3 | An invoice under an agreement is to one of its parties, on any day; it is issued under the version in force on the day it is for, and stays under it, with its amounts | I-T4, I-T2, §2.9 | `invoices_under_an_agreement_are_to_its_parties`, `what_is_issued_keeps_its_version` |
 | G-T4 | What a partner owes, and is owed, in each commodity, is what their debts have open | I-T2, I-P1 | `partners_owe_what_their_debts_have_open` |
 
@@ -1177,7 +1179,7 @@ does, and that the books do not depend on the tree.
 | | Guarantee | Rules | Properties |
 |---|---|---|---|
 | G-O1 | An operation changes what it names, and nothing else; an entry once added never changes; the opposite of an operation gives back the books as they were | §5 | `each_operation_changes_only_its_part`, `balances_move_by_the_new_entry`, `entries_never_change`, `inverses_restore`, `setting_twice_is_setting_once`, `reverting_twice_restores` |
-| G-O22 | Any standing entry but an invoice abo issued and a credit note can be reverted on a day that is open: alone, or with the later ones that rest on it, unless one of those is such an invoice or note. What is left is the books as though none of them had been booked | §5.9 | `any_entry_can_be_taken_back` |
+| G-O22 | Any standing entry but an invoice abo issued and a credit note can be reverted on a day that is open, once the later ones that rest on it are, the latest first, unless one of those is such an invoice or note. What is left is the books as though none of them had been booked | §5.9 | `any_entry_can_be_taken_back` |
 | G-O2 | Balances depend on the entries alone: not on the order they are booked in, nor on the names of the accounts — roles come from the configuration | I-C3, I-A0 | `the_order_of_entries_does_not_change_balances`, `names_mean_nothing` |
 | G-O3 | A declaration is removed exactly when nothing uses it, an account's when it has no account under it too, and nothing is declared under an account posted to but its accounts in commodities | I-A1, I-A2 | `an_account_is_removable_iff_unused`, `a_commodity_is_removable_iff_unused`, `declaring_under_a_posted_account_is_refused` |
 | G-O4 | A configuration key reads back as set; a key that names nothing is refused | I-C1, I-C2, I-C3, §5.2 | `a_key_set_reads_back`, `unknown_keys_are_refused` |
@@ -1418,9 +1420,9 @@ about one now kept.
   bill, by a reversal alone — it is corrected by a credit note, DESIGN
   M3 — and a credit note by nothing.
 - **I-R3** An entry is not reversed while another standing entry, other than
-  its reversal, names it. So a bill's booking is not reverted, nor an invoice
-  credited, while a payment of it stands: the payment is reverted with it
-  (§5.9), or, before a credit note, first.
+  its reversal, rests on it (§5.9): names it, or took of a lot it put in. So
+  a bill's booking is not reverted, nor an invoice credited, while a payment
+  of it stands: the payment is reverted first.
 
 ### 4.7 Statements
 
@@ -1521,8 +1523,6 @@ each the new state holds no more. An agreement's document has none for N2.
   neither letters nor digits is the same as none. Where both bills name the same partner, the number alone says
   so, whatever either owes; where they name two, their numbers say nothing
   of each other.
-- **N11** An agreement not active stays as it is: no version is added to it,
-  and its status does not change (§2.9).
 - **N12** An account holds one commodity at a time, that of its latest
   posting, and reports show it in that commodity. A posting to it in
   another goes as §2.2 says: to its account in that commodity,
@@ -1638,7 +1638,7 @@ where it is asked.
 | `credit(invoice, note)` | a `Reversal` of the invoice, with the credit note issued and its PDF; refused if `invoice` is no invoice abo issued |
 | `pay(debt, date, amount, from, cost)` | a `Payment` entry, from a money account; `cost`, what was paid, when in another commodity |
 | `write_off(debt, date, to, amount?, credit)` | a `Payment` entry of `amount`, or of what is open, from the account `to`: what is never paid; or, `credit`, a credit a supplier or the company gives against the debt, which takes back the VAT the debt booked in proportion, input VAT on a bill and output VAT on an invoice, as that VAT was booked, and the rest from `to`; `document`, when given, the credit note, filed with it as a bill's is |
-| `revert(entry, date, number?, document?)` | a `Reversal` entry, the opposite of `entry` (§2.3), and before it one of each entry that rests on it (§5.9); of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
+| `revert(entry, date, number?, document?)` | a `Reversal` entry, the opposite of `entry` (§2.3), refused while an entry rests on it (§5.9); of an external invoice, its credit note's printed number and PDF, when given, the PDF filed with it |
 | `external(date, description, number, postings, more, document?)` | an external invoice, what is owed on an account of its own for its commodity under the one named (N12); `document`, when given, filed with it and naming it; with an agreement and no partner, the partner is its party, if it has one alone |
 | `record(account, commodity, date, balance, postings)` | a `Statement` clearing those postings |
 | `unrecord(account, commodity)` | removes the latest statement of the account in the commodity; an earlier one cannot go, since later ones count what it cleared (I-S3) |
@@ -2277,34 +2277,24 @@ each at one instant.
 The first three are followed by writing the working files out (§8).
 
 
-### 5.9 What is reverted with an entry
+### 5.9 What rests on an entry
 
-`reverting(m, e, d)` is a set of entries `W`, with `e` its earliest, and a day
-`d'`, such that reverting those of `W` on `d'`, the latest first, is taken by
-every rule, and reverting `W` without any one of them but `e` is not. `d'` is
-`d`, or the latest date of an entry of `W` other than `e`, if that is later.
-`abo revert e` makes those reversals as one change, one line of the log, which
-one undo takes back; the line names each of them (`--with`), so that it is
-read back as it was made. Where `e` can be reverted alone, `W` is `e`.
+`abo revert e` books the opposite of `e` (§2.3), and nothing else: one entry,
+one change. Documents stay as they are: a bill's stays its document, kept as
+the record, and a bill booked again in its place may name it (§2.5).
 
-An entry rests on `e` where it pays it, where it took of a lot `e` put in,
-where it stands in the place of one that `e` reversed, or, of a debt or an
-account in another commodity, where that is off its side without `e`. `W` is
-sought so:
-
-1. `W` is `e`. If `e` is reversed already, it is refused.
-2. The later entries that name one of `W`, or took of its lots, are added.
-3. While it is refused, the latest of the others that post to an account of
-   theirs are added: one, two, four, and so on; then, likewise, the latest of
-   all the rest.
-4. Those without which it is taken too are left out, in halves, down to one.
-5. An entry of `W` without which the rest is taken on `d'` goes back only to
-   move `d'`: where the rest is refused on its own day, closed say, it is
-   refused for that.
-
-An entry reversed since comes to nought with its reversal, and neither is in
-`W`. An invoice abo issued and a credit note are in no `W`, as the customer has
-them (I-R1): where `e` can be reverted only with one, it is refused.
+An entry rests on `e` where it names `e` or an entry that rests on `e`, as a
+payment names its debt, or took of a lot one of those put in; and, where `e`
+reverses an entry, where it stands in the place that entry would take again:
+a reversal of what that entry reversed, a bill or invoice written elsewhere
+booked since under its number, and the reversal of the debt a payment paid.
+While one that stands rests on `e`, `e`
+is not reverted (I-R3), and the refusal names them, the latest first: each is
+reverted first, in that order. An entry made to stand again where too little
+is left of a holding or a debt for it, others having taken of the lots its
+reversal gave back, is refused for that (I-E5, I-P2). An invoice abo issued
+and a credit note are never reverted (I-R1): `e` with one of those resting on
+it stays.
 
 An entry a statement shows is reverted as any other. Its reversal is on the
 account's next statement, with the entry booked in its place, and the two come

@@ -27,7 +27,7 @@ pub use check::{account_canonical, account_ok, canonical_account, check, commodi
 pub use explain::{name, near};
 pub(crate) use explain::shown;
 pub use ops::{apply, apply_in_place, bill_number_key, key_known, key_meant, shape, suffixed, suffixed_on, undo, InvoiceMore, Op, Shape, BILL_WEEK, EXCHANGE_GAINS, EXCHANGE_LOSSES, exchange};
-pub use revert::reverting;
+pub use revert::resting_on;
 pub use text::{render, Files, TAGS};
 
 pub use jiff::civil::Date;

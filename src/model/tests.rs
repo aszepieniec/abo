@@ -2771,8 +2771,9 @@ fn issued_invoices_are_not_undone(#[strategy(plan())] plan: Vec<Step>) {
 }
 
 /// G-O22: any standing entry but an invoice abo issued and a credit note can be
-/// taken back on a day that is open, with later ones where they rest on it;
-/// what is left is the books as though none of those had been booked.
+/// taken back on a day that is open, once the later ones that rest on it are,
+/// the latest first; what is left is the books as though none of those had
+/// been booked.
 #[proptest]
 fn any_entry_can_be_taken_back(#[strategy(plan())] plan: Vec<Step>, entry: Index) {
     let (m, last) = end(&plan);
@@ -2780,18 +2781,20 @@ fn any_entry_can_be_taken_back(#[strategy(plan())] plan: Vec<Step>, entry: Index
     let standing = m.standing();
     let ids: Vec<EntryId> = (1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].kind.issued().is_none() && m.entries[id - 1].kind.credits().is_none() && !matches!(m.entries[id - 1].kind, Kind::Gone)).collect();
     let Some(id) = pick(&entry, &ids) else { return Ok(()) };
-    let (all, on) = match super::reverting(&m, id, today, today) {
-        Ok(r) => r,
-        // What stands on paper with a customer stays (I-R1).
-        Err((_, _, v)) => {
-            prop_assert!(m.entries[id..].iter().any(|e| e.kind.issued().is_some() || e.kind.credits().is_some()), "{:?}", v);
-            return Ok(());
-        }
-    };
-    prop_assert_eq!((all.last(), on), (Some(&id), today));
+    let all: Vec<EntryId> = super::resting_on(&m, id).into_iter().chain([id]).collect();
+    // What stands on paper with a customer stays (I-R1).
+    if all.iter().any(|&e| m.entries[e - 1].kind.issued().is_some() || m.entries[e - 1].kind.credits().is_some()) {
+        return Ok(());
+    }
     let mut n = m.clone();
     for &entry in &all {
-        n = apply(&n, &Op::Revert { entry, date: on, number: None, document: None }, today).map_err(|v| TestCaseError::fail(format!("{v:?}")))?;
+        n = match apply(&n, &Op::Revert { entry, date: today, number: None, document: None }, today) {
+            Ok(n) => n,
+            // An entry made to stand again, where too little is left of a
+            // holding or a debt for it: refused for that, and only that (§5.9).
+            Err(v) if v.iter().all(|x| x.code == "I-P2" || x.code == "I-E5") && n.entry(entry).is_some_and(|e| e.kind.reverses().is_some()) => return Ok(()),
+            Err(v) => return Err(TestCaseError::fail(format!("{entry} of {all:?}: {v:?}"))),
+        };
     }
     let mut left: BTreeMap<(Account, Commodity), Decimal> = BTreeMap::new();
     let mut add = |b: &Books, ids: &mut dyn Iterator<Item = EntryId>, sign: Decimal| {
@@ -2891,15 +2894,15 @@ fn versions_are_kept(#[strategy(plan())] plan: Vec<Step>) {
     })?;
 }
 
-/// G-T2: an agreement terminated or subsumed stays so and takes no new
-/// version; none is subsumed, through others, by itself.
+/// G-T2: an agreement terminated or subsumed stays so; none is subsumed,
+/// through others, by itself.
 #[proptest]
 fn ended_agreements_stay_ended(#[strategy(plan())] plan: Vec<Step>) {
     walk(&plan, |m, op, n| {
         if op.is_some() {
             for (id, a) in m.agreements.iter().filter(|(_, a)| a.status != AgreementStatus::Active) {
                 if let Some(x) = n.agreements.get(id) {
-                    prop_assert_eq!(x, a, "{:?} changed agreement {}, ended", op, id);
+                    prop_assert!(x.status != AgreementStatus::Active && x.versions.starts_with(&a.versions), "{:?} changed agreement {}, ended", op, id);
                 }
             }
         }
@@ -2917,14 +2920,16 @@ fn ended_agreements_stay_ended(#[strategy(plan())] plan: Vec<Step>) {
         }
         Ok(())
     })?;
-    // Each one ended, asked to end again or to take a version: refused.
+    // Each one ended, asked to end again or to take a version: still ended,
+    // its period and status information only (§2.9).
     let (m, today) = end(&plan);
     for (id, a) in m.agreements.iter().filter(|(_, a)| a.status != AgreementStatus::Active) {
         let on = a.ended_on().unwrap();
         let later = Version { from: on.tomorrow().unwrap_or(on), ..a.versions.last().unwrap().clone() };
         for op in [Op::AgreementEnd { id: id.clone(), status: AgreementStatus::Terminated { on } }, Op::Amend { id: id.clone(), version: later }] {
-            let r = apply(&m, &op, today);
-            prop_assert!(r.as_ref().is_err_and(|v| v.iter().any(|x| x.code == "N11")), "{:?} of {}, ended: {:?}", op, id, r.map(|_| ()));
+            if let Ok(n) = apply(&m, &op, today) {
+                prop_assert!(n.agreements[id].status != AgreementStatus::Active, "{:?} made {} active", op, id);
+            }
         }
     }
 }
@@ -2979,7 +2984,7 @@ fn what_is_issued_keeps_its_version(#[strategy(plan())] plan: Vec<Step>) {
         let same = Version { from: date, ..ag.versions.last().unwrap().clone() };
         match apply(&m, &Op::Amend { id: a.clone(), version: same }, today) {
             Ok(n) => prop_assert_eq!(&n.entries[e - 1], &m.entries[e - 1]),
-            Err(v) => prop_assert!(v.iter().all(|x| x.code == "N11" || x.code == "I-T3"), "a version from {} was not added to {}: {:?}", date, a, v),
+            Err(v) => prop_assert!(v.iter().all(|x| x.code == "I-T3"), "a version from {} was not added to {}: {:?}", date, a, v),
         }
     }
 }

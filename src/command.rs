@@ -249,13 +249,6 @@ pub fn argv(op: &Op, m: &Books) -> Vec<String> {
 }
 
 /// `op`, a reversal, as a command that names what is taken back with it.
-pub(crate) fn revert_with(op: &Op, with: &[model::EntryId], m: &Books) -> Vec<String> {
-    let mut a = argv(op, m);
-    let at = a.iter().position(|w| w == "--").unwrap_or(a.len());
-    a.splice(at..at, with.iter().map(|id| format!("--with={id}")));
-    a
-}
-
 /// The operations the words `argv` ask for on `m`, read as a line of the log
 /// is (MODEL.md §5.4): they leave nothing out, so the day they are read on is
 /// one no change is made on, and one that did leave its date out makes other

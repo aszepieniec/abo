@@ -726,16 +726,9 @@ pub(crate) fn answer(was: &model::Books, b: &model::Books, ops: &[Op], what: &st
     let before = was.entries.len();
     Some(if let [Op::Invoice { .. } | Op::Credit { .. }] = ops {
         format!("{}.", issued(b, &ops[0]))
-    } else if let [with @ .., Op::Revert { entry, date, .. }] = ops {
+    } else if let [Op::Revert { entry, .. }] = ops {
         let id = b.entries.len();
-        // The last of them is the one asked for; those before it, the latest
-        // entry first, go back with it.
-        let others: Vec<String> = with.iter().enumerate().filter_map(|(i, op)| match op {
-            Op::Revert { entry, .. } => Some(format!("\n  {}, by entry {}", model::name(was, *entry), was.entries.len() + 1 + i)),
-            _ => None,
-        }).collect();
-        let more = if others.is_empty() { String::new() } else { format!("\nTaken back with it, dated {date}:{}", others.concat()) };
-        format!("Reverted {}: entry {id}.{}{more}", model::name(was, *entry), exchanged(b, id))
+        format!("Reverted {}: entry {id}.{}", model::name(was, *entry), exchanged(b, id))
     } else if ops.len() > 1 || matches!(ops, [Op::AgreementAdd { .. } | Op::Amend { .. }]) {
         let (mut at, mut did) = (was.clone(), vec![]);
         for op in ops {

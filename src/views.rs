@@ -241,10 +241,19 @@ pub fn waiting(b: &Books) -> Vec<String> {
     waiting_through(b, model::Date::MAX)
 }
 
+/// Those a bill may be booked with: waiting, or a reverted bill's, booked
+/// again in its place (MODEL.md §5.9).
+pub fn bookable(b: &Books) -> Vec<String> {
+    let standing = b.standing();
+    let mut v = waiting(b);
+    v.extend(b.documents.iter().filter(|(_, d)| d.entry().is_some_and(|of| !standing[of])).map(|(h, d)| d.path(h)));
+    v
+}
+
 /// Those of them dated on `day` or before it.
 pub fn waiting_through(b: &Books, day: model::Date) -> Vec<String> {
-    let standing = b.standing();
-    b.documents.iter().filter(|(_, d)| d.date <= day && d.version().is_none() && d.invoice().is_none() && d.entry().is_none_or(|of| !standing[of])).map(|(h, d)| d.path(h)).collect()
+    // A reverted bill's stays its record (MODEL.md §5.9): not waiting.
+    b.documents.iter().filter(|(_, d)| d.date <= day && d.of.is_none()).map(|(h, d)| d.path(h)).collect()
 }
 
 #[derive(serde::Serialize)]

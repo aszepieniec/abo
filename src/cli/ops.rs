@@ -226,28 +226,9 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let document = filed(document)?;
             one(Op::WriteOff { debt: id, date: dated(date.as_deref(), &document)?, to, amount, credit, document })
         }
-        Cmd::Revert { date, entry, with, number, document } => {
+        Cmd::Revert { date, entry, number, document } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;
-            let (entry, mut date) = (input::debt(m, &entry)?, on(date.as_deref())?);
-            // What goes with it is worked out as it is typed, and named in
-            // the log, where it is that and no other.
-            let mut ids = with.iter().map(|e| input::debt(m, e)).collect::<Result<Vec<_>>>()?;
-            ids.retain(|id| *id != entry);
-            if let (true, Paper::Given(_)) = (ids.is_empty(), paper) {
-                // Refused, it is refused for what would go back with it.
-                let (Ok((all, day)) | Err((all, day, _))) = model::reverting(m, entry, date, day);
-                ids = all.into_iter().filter(|id| *id != entry).collect();
-                date = day;
-            } else {
-                // Named or found, they go back on one day: the latest of theirs.
-                date = ids.iter().filter_map(|&id| Some(m.entry(id)?.date)).fold(date, std::cmp::max);
-            }
-            ids.sort_by(|a, b| b.cmp(a));
-            ids.dedup();
-            let last = Op::Revert { entry, date, number, document };
-            let words = (!ids.is_empty()).then(|| crate::command::revert_with(&last, &ids, m));
-            let ops = ids.into_iter().map(|entry| Op::Revert { entry, date, number: None, document: None }).chain([last]).collect();
-            Ok(Asked { ops, words })
+            one(Op::Revert { entry: input::debt(m, &entry)?, date: on(some(date).as_deref())?, number: some(number), document })
         }
         Cmd::BookInvoice { number, description, date, due, partner, agreement, document, postings } => {
             let document = document.map(|p| paper.named(&p)).transpose()?;

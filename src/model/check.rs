@@ -187,7 +187,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N4", "money moves through a money account; a write-off through income or expenses", &[]),
     ("I-P1", "a payment pays one debt that stands", &["N4"]),
     ("I-E2", "what something cost is in another commodity than it, and of the same sign", &["I-I1", "I-P1"]),
-    ("I-R3", "nothing is reversed while an entry names it", &[]),
+    ("I-R3", "nothing is reversed while an entry rests on it", &[]),
     ("I-R1", "an entry is reversed once at most, an invoice abo issued by a credit note", &[]),
     ("N2", "a closed period stays as it is", &[]),
     ("I-E3", "an entry refers only to entries before it, a payment to an earlier bill or invoice", &["N2"]),
@@ -195,7 +195,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
     ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
     // Of an entry reverted twice, what is held means nothing.
-    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2", "I-R1"]),
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2", "I-R1", "I-R3"]),
     ("I-B1", "a document is filed once, under a name of its own", &[]),
     ("I-B2", "a bill credits one liability account", &["I-A0", "I-A1", "I-A2", "I-E1"]),
     ("I-B3", "a supplier's number and due date", &[]),
@@ -220,7 +220,6 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N6", "a closed period stays closed", &[]),
     ("N7", "nothing is booked on or before an account's statement", &[]),
     ("N8", "a bill is booked once", &[]),
-    ("N11", "an agreement not active stays as it is", &[]),
     ("N12", "an account holds one commodity at a time", &["I-A1", "I-A3", "I-E4"]),
 ];
 

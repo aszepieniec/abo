@@ -352,16 +352,16 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // An external invoice's, taken back with it, and booked again
             // with the right one (§2.5); a credit note's, which nothing
             // reverts (I-R1), taken out, and the right one filed for it.
-            Some(Document { of: Some(Of::External(of)), .. }) if m.standing()[*of] => {
-                return Err(No::from(format!("{} is the PDF of {}; revert it first, and book it again with the right one", m.documents[&sha256].path(&sha256), name(m, *of))));
+            // An entry's, reverted or not, is its record (§5.9): booked
+            // again in its place, the right one is named instead.
+            Some(Document { of: Some(Of::External(of)), .. }) => {
+                return Err(No::from(format!("{} is the PDF of {}, kept with it; booked again with the right one, that one is the PDF", m.documents[&sha256].path(&sha256), name(m, *of))));
             }
             Some(Document { of: Some(Of::Reversal(_)), .. }) => drop(n.documents.remove(&sha256)),
-            // As Bill: a reverted bill's document is booked by none.
-            Some(d) if d.entry().is_none_or(|of| !m.standing()[of]) => drop(n.documents.remove(&sha256)),
+            Some(d) if d.entry().is_none() => drop(n.documents.remove(&sha256)),
             Some(d) => {
                 let of = d.entry().unwrap_or_default();
-                let what = if m.entry(of).is_some_and(|e| e.kind.owed(Side::ToPay)) { "bill" } else { "entry" };
-                return Err(No::from(format!("{} is the document of {}; revert the {what} first", d.path(&sha256), name(m, of))));
+                return Err(No::from(format!("{} is the document of {}, kept with it as its record, reverted or not", d.path(&sha256), name(m, of))));
             }
             None => return Err(No { what: "no document is filed with this hash".into(), of: Subject::Unfiled }),
         },
@@ -1659,16 +1659,15 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
             no!("N8", "{}, dated {}, owes the same, {q} {}, on {}; to book another like it, say it is another", name(m, id), m.entries[id - 1].date, new.owed.commodity, new.account);
         }
     }
-    if let Op::Amend { id, .. } = op {
-        if let Some(a) = m.agreements.get(id) {
-            if a.status != AgreementStatus::Active {
-                no!("N11", "agreement {id} is not active, {}, its last day {}; an agreement not active takes no new version", status_word(&a.status), a.ended_on().unwrap());
-            }
-        }
-    }
-    if let Op::AgreementEnd { id, .. } = op {
-        if let Some(a) = m.agreements.get(id).filter(|a| a.status != AgreementStatus::Active) {
-            no!("N11", "agreement {id} is {} already, its last day {}; what became of it does not change but by undo", status_word(&a.status), a.ended_on().unwrap());
+    // One entry, while none rests on it (§5.9); one the customer has on
+    // paper, never (I-R1).
+    if let Op::Revert { entry, .. } = op {
+        // Those that name it, I-R3 says already, of the books as they would be.
+        let on: Vec<EntryId> = super::resting_on(m, *entry).into_iter().filter(|e| m.entries[e - 1].kind.names() != Some(*entry)).collect();
+        if !on.is_empty() && m.entry(*entry).is_some_and(|e| e.kind.issued().is_none() && e.kind.credits().is_none()) {
+            let ids: Vec<String> = on.iter().map(|e| name(m, *e)).collect();
+            let (they, it) = if on.len() > 1 { ("rest", "them first, the latest first") } else { ("rests", "it first") };
+            no!("I-R3", "{} {they} on {}, paying it, using what it put in, or standing where it would stand again: revert {it}", super::explain::and(&ids), name(m, *entry));
         }
     }
     v

@@ -970,10 +970,9 @@ pub(crate) enum Cmd {
     Entries {
         patterns: Vec<String>,
     },
-    /// Take an entry back: book its exact opposite. Later entries that rest
-    /// on it go with it, the latest first: those that pay it, or that spent
-    /// what it brought in. abo says which; `abo undo` takes all of it back at
-    /// once. Of an entry a statement shows, the opposite and what is booked
+    /// Take an entry back: book its exact opposite, and nothing else. While
+    /// later entries rest on it, paying it or spending what it brought in,
+    /// abo names them, to be reverted first. Its document stays. Of an entry a statement shows, the opposite and what is booked
     /// in its stead are on the account's next statement, where they come to
     /// what the bank moved. An invoice abo issued is cancelled by a credit
     /// note instead.
@@ -983,10 +982,6 @@ pub(crate) enum Cmd {
         date: Option<String>,
         /// The entry's id, as `abo entries` shows it.
         entry: String,
-        /// Another to take back with it, by its id: repeatable. Defaults to
-        /// those that rest on it.
-        #[arg(long)]
-        with: Vec<String>,
         /// Of an invoice written elsewhere: the number its credit note prints.
         #[arg(long)]
         number: Option<String>,

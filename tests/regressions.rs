@@ -1116,14 +1116,15 @@ fn a_bill_of_a_document_not_filed_is_refused() {
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
 }
 
+/// A bill's document is its record, reverted or not: it stays (MODEL.md §5.9).
 #[test]
-fn a_reverted_bills_document_can_be_taken_out() {
+fn a_reverted_bills_document_stays() {
     let dir = books("unfile-reverted", &[]);
     let (id, path) = bill_entry(&dir, "Acme", "2026-03-01", "10.00");
-    refused(&dir, &["unfile", &path], "revert the bill first");
+    refused(&dir, &["unfile", &path], "as its record");
     ok(&dir, &["revert", &id, "--date", "2026-03-02"]);
-    ok(&dir, &["unfile", &path]);
-    assert!(!dir.join(&path).exists());
+    refused(&dir, &["unfile", &path], "as its record");
+    assert!(dir.join(&path).exists());
 }
 
 #[test]
@@ -3188,7 +3189,7 @@ fn an_external_invoices_pdf_is_no_bills_document() {
     assert!(!ok(&dir, &["bills"]).contains(&pdf));
     refused(&dir, &["bill", "--document", &pdf, "--desc", "oops", "Expenses:General 100", "Liabilities:Payable"], "is the PDF of invoice 2027-001");
     refused(&dir, &["post", "--document", &pdf, "--desc", "oops", "Expenses:General 100", "Assets:Bank"], "is the PDF of invoice 2027-001");
-    refused(&dir, &["unfile", &pdf], "revert it first");
+    refused(&dir, &["unfile", &pdf], "kept with it");
 }
 
 /// A credit note could print the number of the invoice it reverses, which
@@ -6331,9 +6332,10 @@ fn a_bill_made_to_stand_again_is_held_to_its_number() {
     ok(&dir, &bill);
     ok(&dir, &["revert", "1"]);
     ok(&dir, &bill);
-    // It stands in the first one's place, so it goes as that comes back.
-    let said = ok(&dir, &["revert", "2"]);
-    assert!(said.contains("Taken back with it") && said.contains("bill 3 (Rent), by entry 4"), "{said}");
+    // It stands in the first one's place: it goes first.
+    refused(&dir, &["revert", "2"], "N8");
+    ok(&dir, &["revert", "3"]);
+    ok(&dir, &["revert", "2"]);
     assert_eq!(ok(&dir, &["bills", "--open"]).matches("Rent").count(), 1);
     assert!(ok(&dir, &["check"]).contains("No problems"));
 }
@@ -7744,9 +7746,10 @@ fn a_reversal_is_the_exact_opposite() {
     }
 }
 
-/// What later entries rest on takes them back with it, those and no others,
-/// as one change: the payments of a bill, and what was spent of dollars that
-/// were bought by mistake. The log names each; one undo brings all back.
+/// What later entries rest on is named, those and no others, the latest
+/// first, and reverted first: the payments of a bill, and what was spent of
+/// dollars bought by mistake. Each revert is one entry, which one undo takes
+/// back.
 #[test]
 fn what_rests_on_an_entry_is_taken_back_with_it() {
     let dir = books("r33-cascade", &["--vat", "none"]);
@@ -7755,34 +7758,29 @@ fn what_rests_on_an_entry_is_taken_back_with_it() {
     ok(&dir, &["pay", "1", "--amount", "40", "--date", "2026-03-02"]);
     ok(&dir, &["post", "--date", "2026-03-03", "--desc", "Pens", "Expenses:General 5", "Assets:Bank"]);
     ok(&dir, &["pay", "1", "--date", "2026-03-04"]);
+    let said = refused(&dir, &["revert", "1", "--date", "2026-03-05"], "paid by entries 2 and 4");
+    assert!(!said.contains("Pens") && said.matches("I-R3").count() == 1, "{said}");
     let was = ok(&dir, &["balance"]);
-    let said = ok(&dir, &["revert", "1", "--date", "2026-03-05"]);
-    assert!(said.contains("Reverted bill 1 (Rent): entry 7.") && said.contains("entry 4") && said.contains("by entry 5") && said.contains("entry 2") && said.contains("by entry 6") && !said.contains("Pens"), "{said}");
-    assert!(read(&dir, "abo.log").lines().last().unwrap().contains("--with=4 --with=2 -- 1"));
-    let b = ok(&dir, &["balance"]);
-    assert!(b.contains("-5.00 EUR") && !b.contains("Payable"), "{b}");
+    ok(&dir, &["revert", "4", "--date", "2026-03-05"]);
     ok(&dir, &["undo"]);
     assert_eq!(ok(&dir, &["balance"]), was);
-    // Dollars bought, moved and spent; what did not touch them stays. A day
-    // too early for what goes with it is that one's.
+    for e in ["4", "2", "1"] {
+        ok(&dir, &["revert", e, "--date", "2026-03-05"]);
+    }
+    let b = ok(&dir, &["balance"]);
+    assert!(b.contains("-5.00 EUR") && !b.contains("Payable"), "{b}");
+    // Dollars bought and spent; what did not touch them stays.
     ok(&dir, &["account", "add", "Assets:Till"]);
     ok(&dir, &["price", "add", "2026-01-01", "USD", "0.9", "EUR"]);
     let bought = entry(&dir, &["post", "--date", "2026-04-01", "--desc", "Buy", "Assets:Till 100 USD @@ 90 EUR", "Assets:Bank"]);
     let spent = entry(&dir, &["post", "--date", "2026-04-03", "--desc", "Spend", "Expenses:General 30 USD", "Assets:Till"]);
     ok(&dir, &["post", "--date", "2026-04-04", "--desc", "Ink", "Expenses:General 5", "Assets:Bank"]);
-    let said = ok(&dir, &["revert", &bought, "--date", "2026-04-02"]);
-    assert!(said.contains("dated 2026-04-03") && said.contains(&format!("entry {spent}")) && !said.contains("Ink"), "{said}");
+    let said = refused(&dir, &["revert", &bought, "--date", "2026-04-05"], &format!("entry {spent} rests on"));
+    assert!(!said.contains("Ink"), "{said}");
+    ok(&dir, &["revert", &spent, "--date", "2026-04-05"]);
+    ok(&dir, &["revert", &bought, "--date", "2026-04-05"]);
     assert!(!ok(&dir, &["balance"]).contains("USD"));
     assert!(ok(&dir, &["check"]).contains("No problems"));
-    // A payment taken back before is nought with its reversal, and stays so.
-    ok(&dir, &["bill", "--date", "2026-04-10", "--desc", "Cloud", "Expenses:General 2 USD", "Liabilities:Payable"]);
-    let cloud = ok(&dir, &["bills"]).lines().find(|l| l.contains("Cloud")).unwrap().split_whitespace().next().unwrap().to_string();
-    ok(&dir, &["pay", &cloud, "--amount", "1", "--cost", "1 EUR", "--date", "2026-04-11"]);
-    let last = entry(&dir, &["pay", &cloud, "--cost", "1 EUR", "--date", "2026-04-12"]);
-    ok(&dir, &["revert", &last, "--date", "2026-04-13"]);
-    let said = ok(&dir, &["revert", &cloud, "--date", "2026-04-14"]);
-    assert_eq!(said.matches("by entry").count(), 1, "{said}");
-    assert!(!ok(&dir, &["balance"]).contains("USD"));
     // An invoice abo issued is with the customer: never taken back so.
     ok(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-05-01"]);
     refused(&dir, &["revert", "2026-0001"], "I-R1");
@@ -7924,7 +7922,8 @@ fn a_bill_for_a_machine_and_a_decimal_comma() {
 }
 
 /// A bill reverted on a day in a closed period took unrelated later entries
-/// back with it, as the last of them moved the day past the closing.
+/// back with it, as the last of them moved the day past the closing; a revert
+/// takes one entry now, and names what rests on it.
 #[test]
 fn a_closed_day_takes_nothing_else_back() {
     let dir = books("closed-day", &[]);
@@ -7932,8 +7931,10 @@ fn a_closed_day_takes_nothing_else_back() {
     ok(&dir, &["pay", "1", "--date", "2026-08-14"]);
     ok(&dir, &["config", "set", "company.closed_through", "2026-09-30"]);
     ok(&dir, &["bill", "--date", "2026-10-02", "--desc", "Phone", "Expenses:General 9", "Liabilities:Payable"]);
-    let said = refused(&dir, &["revert", "1", "--date", "2026-08-14"], "2026-09-30");
-    assert!(!said.contains("Phone"), "{said}");
+    let said = refused(&dir, &["revert", "1", "--date", "2026-10-05"], "I-R3");
+    assert!(said.contains("entry 2") && !said.contains("Phone"), "{said}");
+    ok(&dir, &["revert", "2", "--date", "2026-10-05"]);
+    refused(&dir, &["revert", "1", "--date", "2026-08-14"], "2026-09-30");
     ok(&dir, &["revert", "1", "--date", "2026-10-05"]);
     assert!(ok(&dir, &["bills"]).lines().any(|l| l.contains("Phone") && l.contains("open")));
 }
@@ -7979,10 +7980,12 @@ fn round_34_what_goes_back_with_an_entry() {
     ok(&dir, &["pay", "1", "--date", "2026-04-15"]);
     ok(&dir, &["post", "--date", "2026-04-20", "--desc", "Coffee", "Expenses:General 5", "Assets:Bank"]);
     close(&dir, "2026-04-15");
-    let said = refused(&dir, &["revert", "3", "--date", "2026-04-12"], "first open day is 2026-04-16");
+    // The other payment stands in its place: it goes first.
+    let said = refused(&dir, &["revert", "3", "--date", "2026-04-16"], "I-P2");
     assert!(!said.contains("Coffee"), "{said}");
-    let said = ok(&dir, &["revert", "3", "--date", "2026-04-16"]);
-    assert!(said.contains("entry 4") && !said.contains("entry 5"), "{said}");
+    refused(&dir, &["revert", "4", "--date", "2026-04-12"], "first open day is 2026-04-16");
+    ok(&dir, &["revert", "4", "--date", "2026-04-16"]);
+    ok(&dir, &["revert", "3", "--date", "2026-04-16"]);
     let dir = books("r34-putback", &[]);
     ok(&dir, &["commodity", "add", "USD", "2"]);
     for a in ["Assets:Wallet", "Assets:Purse", "Expenses:Rent"] {
@@ -7996,8 +7999,10 @@ fn round_34_what_goes_back_with_an_entry() {
     ok(&dir, &["post", "--date", "2026-04-05", "--desc", "Buy2", "Assets:Purse 50 USD @@ 45 EUR", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2026-04-06", "--desc", "Move", "Assets:Wallet 50 USD", "Assets:Purse"]);
     ok(&dir, &["post", "--date", "2026-04-07", "--desc", "Spend2", "Expenses:General 50 USD", "Assets:Wallet"]);
-    let said = ok(&dir, &["revert", "3", "--date", "2026-05-01"]);
-    assert!(said.contains("entry 4") && !said.contains("entry 5") && !said.contains("entry 7"), "{said}");
+    let said = refused(&dir, &["revert", "3", "--date", "2026-05-01"], "I-E5");
+    assert!(said.matches("I-").count() == 1, "{said}");
+    ok(&dir, &["revert", "4", "--date", "2026-05-01"]);
+    ok(&dir, &["revert", "3", "--date", "2026-05-01"]);
     clean(&dir);
 }
 
@@ -8021,7 +8026,8 @@ fn round_34_commas_statements_and_credit_notes() {
     ok(&dir, &["post", "--date", "2026-01-02", "--desc", "Dollars", "Assets:Card 100 USD @@ 90 EUR", "Equity:Opening"]);
     ok(&dir, &["post", "--date", "2026-03-15", "--desc", "Repay", "Liabilities:Loan 0.01 BTC @@ 100 USD", "Assets:Card"]);
     ok(&dir, &["record", "--account", "Assets:Card", "--commodity", "USD", "--date", "2026-04-20", "--balance", "0", "--all"]);
-    refused(&dir, &["revert", "1", "--date", "2026-04-20"], "abo unrecord");
+    refused(&dir, &["revert", "1", "--date", "2026-04-20"], "entry 3 rests on");
+    refused(&dir, &["revert", "3", "--date", "2026-04-20"], "abo unrecord");
     let dir = books("r34-credit-note", &["--vat", "none"]);
     let pdf = dir.parent().unwrap().join("cn.pdf");
     std::fs::write(&pdf, "%PDF-1.4\n% CN-1\n%%EOF\n").unwrap();
@@ -8044,8 +8050,11 @@ fn round_35_gaps_and_closed_documents() {
     ok(&dir, &["post", "--date", "2026-02-08", "--desc", "X", "Expenses:General 1", "Assets:Bank"]);
     ok(&dir, &["post", "--date", "2026-02-10", "--desc", "Z", "Expenses:General 1", "Assets:Cash"]);
     ok(&dir, &["undo"]);
-    let said = ok(&dir, &["revert", "4", "--date", "2026-02-10"]);
-    assert!(said.contains("entry 5") && !said.contains("entry 6"), "{said}");
+    let said = refused(&dir, &["revert", "4", "--date", "2026-02-10"], "I-P2");
+    assert!(!said.contains("I-R3"), "{said}");
+    assert!(!said.contains("entry 7") && !said.contains("no entry has the id"), "{said}");
+    ok(&dir, &["revert", "5", "--date", "2026-02-10"]);
+    ok(&dir, &["revert", "4", "--date", "2026-02-10"]);
     let doc = file(&dir, "Kiosk", "2026-03-01");
     close(&dir, "2026-03-31");
     ok(&dir, &["bill", "--document", &doc, "--desc", "Pens", "Expenses:General 4", "Liabilities:Payable"]);
@@ -8095,6 +8104,8 @@ fn round_36_documents_reverts_and_flags() {
     ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "A", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["revert", "1", "--date", "2026-02-01"]);
     ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "B", "Expenses:General 100", "Liabilities:Payable"]);
+    refused(&dir, &["revert", "2", "--date", "2026-03-01"], "N8");
+    ok(&dir, &["revert", "3", "--date", "2026-03-01"]);
     ok(&dir, &["revert", "2", "--date", "2026-03-01"]);
     assert!(!ok(&dir, &["bills"]).contains("Filed, not booked"));
     refused(&dir, &["bill", "--document", &path, "--desc", "C", "Expenses:General 100", "Liabilities:Payable"], "the document of bill");
@@ -8102,17 +8113,31 @@ fn round_36_documents_reverts_and_flags() {
     ok(&dir, &["book-invoice", "--number", "E-1", "--date", "2026-04-01", "--desc", "E", "Assets:Receivable 500", "Income:Sales -500"]);
     ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-02"]);
     ok(&dir, &["pay", "E-1", "--amount", "100", "--date", "2026-04-03"]);
+    refused(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"], "paid by entries 7 and 8");
+    ok(&dir, &["revert", "8", "--date", "2026-04-10"]);
+    ok(&dir, &["revert", "7", "--date", "2026-04-10"]);
     ok(&dir, &["revert", "E-1", "--date", "2026-04-10", "--number", "CN-1"]);
     refused(&dir, &["revert", "9", "--date", "2026-04-11"], "entry 8 would stand again");
-    // Named with it, it goes back on its own day, and is said to go with it.
-    ok(&dir, &["bill", "--date", "2026-05-01", "--desc", "D", "Expenses:General 5", "Liabilities:Payable"]);
-    ok(&dir, &["bill", "--date", "2026-05-20", "--desc", "F", "Expenses:General 5", "Liabilities:Payable"]);
-    let said = ok(&dir, &["revert", "12", "--with", "13", "--date", "2026-05-02"]);
-    assert!(said.contains("dated 2026-05-20:") && !said.contains("rest on it"), "{said}");
     ok(&dir, &["agreement", "add", "old", "--partner", "sup", "--from", "2026-01-01", "--until", "2026-06-30"]);
     assert!(ok(&dir, &["agreement", "terminate", "old", "--until", "2027-03-01"]).contains("its last day 2026-06-30"));
     let o = abo(&dir, &["bill", "--date", "2026-07-05", "--paid-on", "2026-07-01", "--desc", "G", "Expenses:General 5", "Assets:Bank"]);
     assert!(err(&o).contains("I-E3") && !err(&o).contains("I-P2"), "{}", err(&o));
     ok(&dir, &["record", "--commodity", "", "--balance", "0", "--date", "2026-01-01"]);
     ok(&dir, &["unrecord", "--account", ""]);
+}
+
+/// An agreement's period and status are information: what falls outside
+/// them is taken, and said (MODEL.md §2.9).
+#[test]
+fn agreement_periods_warn_and_refuse_nothing() {
+    let dir = books("periods", &["--vat", "none"]);
+    ok(&dir, &["partner", "add", "acme", "--name", "Acme"]);
+    ok(&dir, &["agreement", "add", "deal", "--partner", "acme", "--from", "2026-02-01", "--until", "2026-06-30"]);
+    let o = abo(&dir, &["invoice", "--partner", "acme", "--agreement", "deal", "--item", "1|100|Work", "--date", "2026-08-01"]);
+    assert!(o.status.success() && err(&o).contains("outside agreement deal"), "{}", err(&o));
+    ok(&dir, &["agreement", "terminate", "deal", "--until", "2026-05-31"]);
+    let o = abo(&dir, &["agreement", "terminate", "deal", "--until", "2026-04-30"]);
+    assert!(o.status.success() && err(&o).contains("had ended"), "{}", err(&o));
+    let o = abo(&dir, &["agreement", "amend", "deal", "--from", "2026-07-01", "--until", "2026-12-31"]);
+    assert!(o.status.success() && err(&o).contains("added all the same"), "{}", err(&o));
 }
