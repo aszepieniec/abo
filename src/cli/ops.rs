@@ -88,7 +88,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             one(input::filing(m, sha256, ext, given(date)?, &issuer.value().unwrap_or_default(), of)?)
         }
         Cmd::Unfile { document } => one(Op::Unfile { sha256: input::filed(m, &document)? }),
-        Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, postings } => {
+        Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, total, vat, what, paid_from, postings } => {
+            let postings = match total.value() {
+                Some(t) => by_total(m, t, vat.value(), what.value(), paid_from.value())?,
+                None => postings,
+            };
             // A scan filed with it, dated as the bill: one change.
             let scanned = match &scan {
                 Some(path) => {
@@ -388,6 +392,35 @@ pub(crate) fn option_named(m: &Books, id: &str) -> Result<String> {
 /// none where not given. Of what is no debt, what it owes is not asked:
 /// paying it, or writing it off, is refused as it is. `cost`: what was
 /// paid in another commodity is `--cost`, as the refusal says.
+/// A bill's postings from its total, `total`, the VAT in it, `vat`, what it
+/// is for, `what`, and what paid it, `paid`: `what` takes the total less the
+/// VAT, the input VAT account the VAT, and the payable, or `paid`, gives the
+/// total.
+fn by_total(m: &Books, total: arg::Amount, vat: Option<arg::Amount>, what: Option<String>, paid: Option<String>) -> Result<Vec<String>> {
+    let what = what.context("--for: give the account the bill is for")?;
+    let all = total.of(m);
+    let vat = vat.map_or(model::Amount { quantity: Decimal::ZERO, commodity: all.commodity.clone() }, |v| v.of(m));
+    let input = match &m.config.vat {
+        model::Vat::Effective { input, .. } => Some(input.clone()),
+        _ => None,
+    };
+    if vat.commodity != all.commodity {
+        bail!("the VAT, --vat, is in {}, and the total, --total, in {}: give both in one currency", vat.commodity, all.commodity);
+    }
+    if all.quantity <= Decimal::ZERO || vat.quantity < Decimal::ZERO || vat.quantity >= all.quantity {
+        bail!("the total on the bill, --total, is more than nought, and the VAT in it, --vat, less than the total");
+    }
+    if input.is_none() && !vat.quantity.is_zero() {
+        bail!("VAT paid on a bill is reclaimed under none of these settings: leave --vat out, and the whole total is booked to what it is for");
+    }
+    let c = &all.commodity;
+    let from = paid.unwrap_or_else(|| m.payable().unwrap_or_else(|| m.payable_to_declare().into()));
+    let mut out = vec![format!("{what}  {} {c}", all.quantity - vat.quantity)];
+    out.extend(input.filter(|_| !vat.quantity.is_zero()).map(|a| format!("{a}  {} {c}", vat.quantity)));
+    out.push(format!("{from}  -{} {c}", all.quantity));
+    Ok(out)
+}
+
 /// What is paid or written off of the debt `id`: in what it is owed in,
 /// written or not. None where `id` is no debt: paying it is refused as it
 /// is. `cost`: where what was paid in another commodity is given.

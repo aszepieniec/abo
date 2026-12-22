@@ -655,6 +655,20 @@ pub(crate) enum Cmd {
         /// account and that is not the bill's date: on or after it.
         #[arg(long)]
         paid_on: Option<Given<Day>>,
+        /// The total on the bill, in place of postings, with --for: booked
+        /// as what it is for, less the VAT in it; that VAT; and the total,
+        /// owed on the payable, or paid --paid-from.
+        #[arg(long, requires = "what", conflicts_with = "postings")]
+        total: Option<Given<Amount>>,
+        /// The VAT in --total, reclaimed: in its currency.
+        #[arg(long, requires = "total")]
+        vat: Option<Given<Amount>>,
+        /// With --total: the account the bill is for, as `abo account` lists it.
+        #[arg(long = "for", requires = "total")]
+        what: Option<Given<String>>,
+        /// With --total: the money account that paid it when it came.
+        #[arg(long, requires = "total")]
+        paid_from: Option<Given<String>>,
         /// As `abo post` takes them.
         postings: Vec<String>,
     },

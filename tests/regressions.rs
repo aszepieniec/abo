@@ -8157,3 +8157,24 @@ fn flags_are_read_by_their_types() {
     refused(&dir, &["pay", &id, "--amount", "1,234"], "is the comma a decimal point or does it group thousands");
     ok(&dir, &["pay", &id, "--amount", "10,00", "--date", "", "--from", ""]);
 }
+
+/// A bill by its total: what it is for takes the total less the VAT, the
+/// input VAT the VAT, and the payable, or what paid it, the total.
+#[test]
+fn a_bill_is_booked_by_its_total() {
+    let dir = books("by-total", &[]);
+    let n = log_len(&dir);
+    refused(&dir, &["bill", "--desc", "x", "--date", "2026-03-01", "--total", "5", "--vat", "6", "--for", "Expenses:General"], "less than the total");
+    refused(&dir, &["bill", "--desc", "x", "--date", "2026-03-01", "--total", "5", "--vat", "1 USD", "--for", "Expenses:General"], "give both in one currency");
+    assert_eq!(log_len(&dir), n);
+    entry(&dir, &["bill", "--desc", "Hosting", "--date", "2026-03-01", "--total", "110,00", "--vat", "10", "--for", "Expenses:General"]);
+    let j = read(&dir, "journal/2026.journal");
+    let words = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<String> = j.lines().map(words).collect();
+    for l in ["Expenses:General 100.00 EUR", "Assets:VAT:Input 10.00 EUR", "Liabilities:Payable:EUR -110.00 EUR"] {
+        assert!(lines.iter().any(|x| x.starts_with(l)), "{l} in {j}");
+    }
+    ok(&dir, &["bill", "--desc", "Oven", "--date", "2026-03-02", "--total", "550", "--for", "Expenses:General", "--paid-from", "Assets:Bank"]);
+    let none = books("by-total-none", &["--vat", "none"]);
+    refused(&none, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "reclaimed under none of these settings");
+}

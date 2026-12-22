@@ -1006,7 +1006,9 @@ fn each_operation_changes_only_its_part(#[strategy(plan())] plan: Vec<Step>) {
             let relinked: Vec<_> = m.documents.iter().filter(|(h, d)| n.documents.get(*h) != Some(d)).collect();
             prop_assert!(relinked.len() <= 1);
             for (h, d) in relinked {
-                prop_assert_eq!(&n.documents[h], &Document { of: Some(Of::Entry(n.entries.len())), ..d.clone() });
+                // Booked again, it keeps the bill it was the document of.
+                let was = d.was.iter().copied().chain(d.entry()).collect();
+                prop_assert_eq!(&n.documents[h], &Document { of: Some(Of::Entry(n.entries.len())), was, ..d.clone() });
             }
             prop_assert_eq!(m.documents.len(), n.documents.len());
         }
