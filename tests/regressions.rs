@@ -364,7 +364,7 @@ fn vat_is_charged_only_as_given_to_the_account_vat_output_names() {
     ok(&dir, &["bill", "--desc", "B", "--date", "2026-03-01", "--total", "11", "--vat", "1", "--for", "Expenses:General"]);
     assert!(read(&dir, "journal/2026.journal").contains("Assets:VAT:Input                                1.00 EUR"));
     ok(&dir, &["config", "unset", "vat.input"]);
-    refused(&dir, &["bill", "--desc", "B", "--date", "2026-03-01", "--total", "11", "--vat", "1", "--for", "Expenses:General"], "config set vat.input");
+    refused(&dir, &["bill", "--desc", "B", "--date", "2026-03-01", "--total", "11", "--vat", "1", "--for", "Expenses:General"], "set vat.input to one");
     ok(&dir, &["check"]);
 }
 
@@ -6293,7 +6293,7 @@ fn a_bill_made_to_stand_again_is_held_to_its_number() {
     ok(&dir, &["revert", "1"]);
     ok(&dir, &bill);
     // It stands in the first one's place: it goes first.
-    refused(&dir, &["revert", "2"], "N8");
+    refused(&dir, &["revert", "2"], "bill 3 (Rent) rests on entry 2");
     ok(&dir, &["revert", "3"]);
     ok(&dir, &["revert", "2"]);
     assert_eq!(ok(&dir, &["bills", "--open"]).matches("Rent").count(), 1);
@@ -8023,7 +8023,7 @@ fn round_36_documents_reverts_and_flags() {
     ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "A", "Expenses:General 100", "Liabilities:Payable"]);
     ok(&dir, &["revert", "1", "--date", "2026-02-01"]);
     ok(&dir, &["bill", "--document", &path, "--number", "S-1", "--partner", "sup", "--desc", "B", "Expenses:General 100", "Liabilities:Payable"]);
-    refused(&dir, &["revert", "2", "--date", "2026-03-01"], "N8");
+    refused(&dir, &["revert", "2", "--date", "2026-03-01"], "bill 3 (B) rests on entry 2");
     ok(&dir, &["revert", "3", "--date", "2026-03-01"]);
     ok(&dir, &["revert", "2", "--date", "2026-03-01"]);
     assert!(!ok(&dir, &["bills"]).contains("Filed, not booked"));
@@ -8095,7 +8095,7 @@ fn a_bill_is_booked_by_its_total() {
     }
     ok(&dir, &["bill", "--desc", "Oven", "--date", "2026-03-02", "--total", "550", "--for", "Expenses:General", "--paid-from", "Assets:Bank"]);
     ok(&dir, &["config", "unset", "vat.input"]);
-    refused(&dir, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "config set vat.input");
+    refused(&dir, &["bill", "--desc", "x", "--total", "5", "--vat", "1", "--for", "Expenses:General"], "set vat.input to one");
 }
 
 /// Round 37: a template's lines and rate are read as `--item` and
@@ -8224,4 +8224,86 @@ fn round_38_no_blank_in_a_sentence_and_no_flag_taken_for_nothing() {
     assert!(ok(&dir, &["bs", "--date="]).contains("Balance sheet"));
     assert_eq!(ok(&dir, &["config", "get", "company.cost_method"]).trim(), "fifo");
     refused(&dir, &["agreement", "add", "h", "--partner", "p", "--from", "2026-01-01", "--template-from", "9999"], "there is no entry 9999");
+}
+
+/// Round 39: a reversal that gave a lot back was named as having taken it,
+/// and its revert asked for, which puts back a payment never meant.
+#[test]
+fn round_39_a_lot_given_back_is_not_taken() {
+    let dir = books("r39-given-back", &[]);
+    ok(&dir, &["post", "--date", "2026-01-05", "--desc", "Opening", "Assets:Bank 10000", "Equity:Opening"]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["account", "add", "Assets:Bank:USD"]);
+    ok(&dir, &["post", "--date", "2026-02-01", "--desc", "Buy USD", "Assets:Bank:USD 300 USD @@ 270 EUR", "Assets:Bank"]);
+    ok(&dir, &["invoice", "--to", "Cust", "--date", "2026-03-01", "--item", "1|1000|Work", "--currency", "USD"]);
+    ok(&dir, &["pay", "2026-0001", "--date", "2026-04-01", "--amount", "600", "--from", "Assets:Bank:USD"]);
+    ok(&dir, &["bill", "--date", "2026-05-01", "--desc", "Bill X", "Expenses:General 700 USD", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "5", "--date", "2026-05-02", "--from", "Assets:Bank:USD"]);
+    ok(&dir, &["bill", "--date", "2026-05-03", "--desc", "Bill Y", "Expenses:General 650 USD", "Liabilities:Payable"]);
+    ok(&dir, &["pay", "7", "--date", "2026-05-04", "--amount", "200", "--from", "Assets:Bank:USD"]);
+    for e in ["8", "6", "4"] {
+        ok(&dir, &["revert", e]);
+    }
+    let said = refused(&dir, &["revert", "9"], "what entry 11 took since: revert it first");
+    assert!(!said.contains("entry 10"), "{said}");
+    ok(&dir, &["revert", "11"]);
+    ok(&dir, &["revert", "9"]);
+    ok(&dir, &["check"]);
+}
+
+/// Round 39: a VAT reason given with a rate was taken and dropped unsaid.
+#[test]
+fn round_39_a_vat_reason_with_a_rate_is_refused() {
+    let dir = books("r39-reason-rate", &[]);
+    refused(&dir, &["invoice", "--to", "K", "--item", "1|100|Work", "--vat-rate", "8.1", "--vat-reason", "Reverse charge"], "leave the reason out, or give a rate of 0");
+    ok(&dir, &["invoice", "--to", "K", "--item", "1|100|Work", "--vat-rate", "0", "--vat-reason", "Reverse charge"]);
+}
+
+/// Round 39: a bill made to stand again under the number, by reverting its
+/// reversal, was not named among what rests on a revert that wants the
+/// number back.
+#[test]
+fn round_39_a_bill_standing_again_under_the_number_is_named() {
+    let dir = books("r39-standing-again", &[]);
+    ok(&dir, &["bill", "--date", "2026-02-01", "--desc", "A", "--number", "N1", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["revert", "1", "--date", "2026-03-01"]);
+    ok(&dir, &["bill", "--date", "2026-02-01", "--desc", "B", "--number", "N1", "Expenses:General 100", "Liabilities:Payable"]);
+    ok(&dir, &["revert", "3", "--date", "2026-03-02"]);
+    ok(&dir, &["revert", "2", "--date", "2026-03-02"]);
+    let said = refused(&dir, &["revert", "4", "--date", "2026-03-03"], "entry 5 rests on entry 4");
+    assert!(!said.contains("N8"), "{said}");
+    ok(&dir, &["revert", "5", "--date", "2026-03-03"]);
+    ok(&dir, &["revert", "4", "--date", "2026-03-03"]);
+    ok(&dir, &["check"]);
+}
+
+/// Round 39: unrecord of an account in a commodity, given another, took out
+/// a statement the command never named; --for with postings was dropped
+/// unsaid; I-E5 judged amounts in a commodity not declared or priced.
+#[test]
+fn round_39_a_flag_says_what_it_does_or_is_refused() {
+    let dir = books("r39-flags", &[]);
+    ok(&dir, &["commodity", "add", "USD", "2"]);
+    ok(&dir, &["price", "add", "2026-12-01", "USD", "0.9"]);
+    ok(&dir, &["post", "--date", "2026-12-01", "--desc", "open", "Assets:Bank 100", "Equity:Opening"]);
+    ok(&dir, &["post", "--date", "2026-12-01", "--desc", "usd", "Assets:Bank:USD 50 USD", "Equity:Opening -50 USD"]);
+    ok(&dir, &["record", "--account", "Assets:Bank", "--commodity", "EUR", "--date", "2026-12-02", "--balance", "100", "--all"]);
+    refused(&dir, &["unrecord", "--account", "Assets:Bank:USD", "--commodity", "EUR"], "holds no EUR");
+    ok(&dir, &["unrecord", "--account", "Assets:Bank", "--commodity", "EUR"]);
+    refused(&dir, &["bill", "--desc", "rent", "--for", "Expenses:Rent", "Expenses:General 100", "Liabilities:Payable"], "--for goes with --total");
+    ok(&dir, &["config", "set", "vat.output", "Assets:VAT:Input"]);
+    let said = refused(&dir, &["invoice", "--to", "Z", "--item", "1|10|x", "--vat-rate", "8", "--currency", "GBP"], "I-A1");
+    assert!(!said.contains("I-E5"), "{said}");
+}
+
+/// Round 39: of a template's rate and reason, one typed takes the other's
+/// place, so a rate typed under a template's reason is charged.
+#[test]
+fn round_39_a_typed_rate_or_reason_takes_the_templates_place() {
+    let dir = books("r39-typed-vat", &["--vat-output", "Liabilities:VAT:Output"]);
+    ok(&dir, &["partner", "add", "ann", "--name", "Ann"]);
+    ok(&dir, &["agreement", "add", "r", "--partner", "ann", "--from", "2026-01-01", "--template", "items=1|100|Work", "--template", "vat_rate=8.1"]);
+    assert!(ok(&dir, &["invoice", "--date", "2026-02-01", "--partner", "ann", "--agreement", "r", "--vat-reason", "Export"]).contains("no VAT: Export"));
+    refused(&dir, &["invoice", "--date", "2026-02-01", "--partner", "ann", "--agreement", "r", "--vat-rate", "8.1", "--vat-reason", "Export"], "leave the reason out");
+    refused(&dir, &["agreement", "add", "s", "--partner", "ann", "--from", "2026-01-01", "--template", "vat_rate=8.1", "--template", "vat_reason=Export"], "give one of the two");
 }

@@ -389,6 +389,11 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // nothing of VAT, or only what is written of it (MODEL.md §2.6).
             let vat = match rate {
                 None if reason.trim().is_empty() => InvoiceVat::NotRegistered,
+                // A reason says why none is charged: with a rate, one of
+                // the two is not so, and abo does not choose.
+                Some(r) if !r.is_zero() && !reason.trim().is_empty() => {
+                    return Err(No::from(format!("a VAT reason says why an invoice charges no VAT, and this one charges {}%: leave the reason out, or give a rate of 0 with it", r.normalize())));
+                }
                 Some(r) if !r.is_zero() => InvoiceVat::Charged { rate: r },
                 _ => InvoiceVat::Exempt { reason },
             };
@@ -552,6 +557,10 @@ fn build(m: &Books, op: &Op) -> Result<Books, No> {
             // The latest in it, of the account itself or of its account in it:
             // where it was recorded, whatever holds the commodity now.
             let base = m.base_of(&account).to_string();
+            // An account in a commodity holds that one alone.
+            if let Some((_, c)) = account.rsplit_once(':').filter(|(b, c)| *b == base && *c != commodity) {
+                return Err(No::from(format!("{account} is {base}'s account in {c}, and holds no {commodity}: name {base}, or the commodity {c}")));
+            }
             let key = m.statements.keys().filter(|k| k.1 == commodity && m.same(&k.0, &base)).max_by_key(|k| k.2).cloned();
             let key = key.ok_or(format!("there is no statement of {base} in {commodity}"))?;
             n.statements.remove(&key);
@@ -1447,7 +1456,11 @@ fn conditions(m: &Books, n: &Books, op: &Op, today: Date) -> Vec<Violation> {
         // that was since moved to: what it takes back.
         if m.entry(*debt).is_some_and(|e| e.kind.owed(Side::ToPay) && class(to) == "Expenses") && !m.takes_back(*debt, to) {
             let booked: Vec<String> = m.postings(*debt).into_iter().map(|p| p.account).filter(|a| class(a) == "Expenses").collect();
-            no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
+            if booked.is_empty() {
+                no!("N4", "{} was booked to no expense; what a supplier forgives is written off to income", name(m, *debt));
+            } else {
+                no!("N4", "{} was not booked to {to}, but to {}; a forgiven bill is written off to income, or against the expense it was booked to", name(m, *debt), booked.join(" and "));
+            }
         }
     }
     // A cost typed is never nought; a share of a lot may be (I-E2).

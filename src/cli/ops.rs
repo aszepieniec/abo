@@ -89,6 +89,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
         }
         Cmd::Unfile { document } => one(Op::Unfile { sha256: input::filed(m, &document)? }),
         Cmd::Bill { date, description, document, again, number, due, partner, paid_on, scan, issuer, total, vat, what, paid_from, postings } => {
+            // clap waives --for's need of --total where postings, which
+            // --total excludes, are given.
+            if total.is_none() && what.is_some() {
+                bail!("--for goes with --total; with postings, the account each is booked to is in them");
+            }
             let postings = match total {
                 Some(arg::Given::Blank) => bail!("--total is given blank: the total on the bill is needed, such as 121.00"),
                 _ => match total.value() {
@@ -173,6 +178,15 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             let day = period.as_ref().map_or(date, |p| p.from);
             let template = agreement.as_ref().and_then(|a| m.agreements.get(a)).and_then(|a| a.template_on(day)).cloned();
             let draft = like.or(template).unwrap_or_default();
+            // A rate typed takes the place of the draft's reason, and a
+            // reason typed that of its rate: of the two, one says the VAT.
+            let mut draft = draft;
+            let typed = |g: Option<bool>| g == Some(false);
+            if typed(vat_rate.as_ref().map(|g| matches!(g, Given::Blank))) && !typed(vat_reason.as_ref().map(|g| matches!(g, Given::Blank))) {
+                draft.remove("vat_reason");
+            } else if typed(vat_reason.as_ref().map(|g| matches!(g, Given::Blank))) && vat_rate.is_none() {
+                draft.remove("vat_rate");
+            }
             let text = |flag: Option<Given<String>>, k: &str| arg::over(flag, draft.get(k)).map(Option::unwrap_or_default);
             let (reference, note, vat_reason) = (text(reference, "reference")?, text(note, "note")?, text(vat_reason, "vat_reason")?);
             let currency = arg::over(currency, draft.get("currency"))?;
@@ -395,7 +409,7 @@ fn by_total(m: &Books, total: arg::Amount, vat: Option<arg::Amount>, what: Optio
         bail!("the total on the bill, --total, is more than nought, and the VAT in it, --vat, less than the total");
     }
     if input.is_none() && !vat.quantity.is_zero() {
-        bail!("--vat is booked to the account vat.input names, and none is named: name an Assets account with config set vat.input, Assets:VAT:Input say; or leave --vat out, and the whole total is booked to what it is for");
+        bail!("--vat is booked to the account vat.input names, and none is named: set vat.input to one, Assets:VAT:Input say; or leave --vat out, and the whole total is booked to what it is for");
     }
     let c = &all.commodity;
     // Paid from a money account, or owed on another liability, a card's:
@@ -504,6 +518,13 @@ impl VersionFlags {
             None => base.and_then(|v| v.template.clone()).unwrap_or_default(),
         };
         let mut template = template;
+        // Of a rate and a reason, one given takes the other's place.
+        let named = |k: &str| self.template.iter().any(|f| f.split_once('=').is_some_and(|(n, _)| n == k));
+        match (named("vat_rate"), named("vat_reason")) {
+            (true, false) => drop(template.remove("vat_reason")),
+            (false, true) => drop(template.remove("vat_rate")),
+            _ => {}
+        }
         // The first of a name replaces it; each after, a line more.
         let mut given: Vec<&str> = vec![];
         for f in &self.template {

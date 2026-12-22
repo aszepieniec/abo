@@ -850,6 +850,7 @@ wrong and stuck findings, each verified before it is counted):
 | 36, 2d78566 | 3, and 6 doubtful | 1 of the 3 | not counted | not counted |
 | 37, 91d5dd9 | 7 | 5 of the 7 | not counted | not counted |
 | 38, 78fa500 | 3 | 2 of the 3 | not counted | not counted |
+| 39, f742458 | 2, and 4 doubtful | 1 of the 2 | not counted | not counted |
 
 **Families**, as of 2026-12-07:
 
@@ -991,6 +992,32 @@ None changes what the books hold. Recorded here, to mend together:
 - **Suggestions, not defects:** `abo account list` could show where a moved
   account went; `agreement remove` could name the copies it takes out; the
   `unfile` refusal of a contract copy could point to `agreement remove`.
+
+## Swarm round 39, on abo's commands and abo-web (f742458): found and mended 2026-12-22
+
+abo-web at 2b7031f. 2 wrong and 4 doubtful, none stuck; all of abo. Each
+mended with a test in `tests/regressions.rs`. Tester 5, on abo-web shared,
+found nothing wrong or stuck.
+
+1. Wrong, of round 38's mend 2: re-standing a reversal named, as having taken
+   a lot since, a reversal that gave it back; following the advice put back a
+   payment never meant. `took_since` counts a take only on the lot's side.
+2. Wrong: `unrecord --account A:USD --commodity EUR` took out A's statement
+   in EUR; an account in a commodity holds that one alone, and it is refused.
+3. Doubtful: `--vat-reason` with a rate above nought was taken and dropped
+   unsaid (testers 3 and 4). It is refused; of a template's rate and reason,
+   one typed, or amended, takes the other's place; I-T3 refuses a template
+   with both.
+4. Doubtful: reverting a reversal whose bill's number another bill had again,
+   by its reversal reverted, was refused by N8 alone, naming nothing to
+   revert. That reversal is named under I-R3, which N8 needs.
+5. Doubtful: an invoice in a commodity not declared nor priced was refused by
+   I-E5 too, judging amounts it could not; I-E5 needs I-A1 and I-E4.
+6. Doubtful: `bill --for` with postings was taken and dropped (clap waives
+   `requires` beside a conflict); it is refused.
+
+Rough, mended besides: a write-off of a bill booked to no expense said "but
+to ;"; the bill's `vat.input` refusal named a class and a command.
 
 ## Swarm round 38, on abo's commands and abo-web (78fa500): found and mended 2026-12-22
 

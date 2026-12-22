@@ -195,7 +195,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("I-E4", "an invoice's income and VAT are in the company's currency", &["I-A1"]),
     ("N14", "income, expenses and equity in another commodity have a price by their day", &["I-E4"]),
     // Of an entry reverted twice, what is held means nothing.
-    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-E1", "I-E2", "I-P2", "I-R1", "I-R3"]),
+    ("I-E5", "an asset holds no commodity but the company's below nought, a liability none above, and what is nought is worth nothing", &["N2", "N14", "I-A1", "I-E1", "I-E2", "I-E4", "I-P2", "I-R1", "I-R3"]),
     ("I-B1", "a document is filed once, under a name of its own", &[]),
     ("I-B2", "a bill credits one liability account", &["I-A0", "I-A1", "I-A2", "I-E1"]),
     ("I-B3", "a supplier's number and due date", &[]),
@@ -219,7 +219,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("N3", "a payment or a write-off moves no VAT, and a credit realises no exchange difference", &[]),
     ("N6", "a closed period stays closed", &[]),
     ("N7", "nothing is booked on or before an account's statement", &[]),
-    ("N8", "a bill is booked once", &[]),
+    ("N8", "a bill is booked once", &["I-R3"]),
     ("N12", "an account holds one commodity at a time", &["I-A1", "I-A3", "I-E4"]),
 ];
 
@@ -1304,6 +1304,8 @@ fn partners_and_agreements(m: &Books, standing: &[bool]) -> Vec<Broken> {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} gives {d} days to pay, more than ten years");
                 } else if let Some(r) = t.get("vat_rate").and_then(|r| r.parse::<crate::cli::arg::Rate>().ok()).map(|r| r.0).filter(|r| *r < Decimal::ZERO || *r > Decimal::ONE_HUNDRED) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} has a rate of {r} percent, not 0 to 100");
+                } else if let (Some(r), Some(_)) = (t.get("vat_rate").and_then(|r| r.parse::<crate::cli::arg::Rate>().ok()).map(|r| r.0).filter(|r| !r.is_zero()), t.get("vat_reason").filter(|w| !w.trim().is_empty())) {
+                    no!("I-T3", "the invoice template of version {n} of agreement {id} has a rate of {}% and a VAT reason, which says why none is charged: give one of the two", r.normalize());
                 } else if let Some(cy) = t.get("currency").map(|c| c.trim()).filter(|cy| !cy.is_empty() && *cy != m.config.company.currency && !m.commodities.contains_key(*cy)) {
                     no!("I-T3", "the invoice template of version {n} of agreement {id} is in {cy}, which is not declared");
                 } else if let Some(i) = t.get("income").map(|i| i.trim()).filter(|i| !i.is_empty() && (class(i) != "Income" || super::exchange(m, i) || !m.accounts.contains(&m.now(i)))) {

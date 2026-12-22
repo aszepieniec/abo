@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 /// these, as a payment names its debt, or took of a lot one of them put in;
 /// of a reversal of a reversal, those that reverse what it would make
 /// reversed again; of a reversal of a bill or an invoice written elsewhere,
-/// one booked since under its number, in its place; of a reversal of a
+/// one booked or made to stand again since under its number, in its place; of a reversal of a
 /// payment, the debt's reversal. What a reversal gave back is a lot's, which
 /// others take of too: where too little is left of it, or of a debt, for the
 /// entry to stand again, it is refused for that (I-E5, I-P2). The latest first, the
@@ -44,7 +44,10 @@ pub fn resting_on(m: &Books, of: EntryId) -> Vec<EntryId> {
             _ => None,
         };
         let held = e.lots.iter().filter(|(i, _)| owed.as_ref().is_none_or(|o| m.postings(id).get(**i).is_none_or(|p| m.base_of(&p.account) != m.base_of(o)))).flat_map(|(_, s)| &s.took);
-        if names || place.is_some() && number(&e.kind) == place || held.clone().any(|(l, _)| on.contains(&l.0) && !back.contains(l)) {
+        // In its place: a bill booked since under its number, or one made to
+        // stand again since, by reverting its reversal.
+        let placed = number(&e.kind).or_else(|| e.kind.reverses().and_then(|x| m.entry(x)?.kind.reverses()).and_then(|y| number(&m.entry(y)?.kind)));
+        if names || place.is_some() && placed == place || held.clone().any(|(l, _)| on.contains(&l.0) && !back.contains(l)) {
             on.insert(id);
         }
     }
@@ -58,8 +61,10 @@ pub fn resting_on(m: &Books, of: EntryId) -> Vec<EntryId> {
 pub fn took_since(m: &Books, of: EntryId) -> Vec<EntryId> {
     let standing = m.standing();
     let Some(again) = m.entry(of).and_then(|e| e.kind.reverses()).and_then(|x| m.entry(x)) else { return vec![] };
-    let wanted: BTreeSet<_> = again.lots.values().flat_map(|s| &s.took).map(|(l, _)| *l).collect();
-    let mut by: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].lots.values().flat_map(|s| &s.took).any(|(l, _)| wanted.contains(l))).collect();
+    // A lot and the side it is taken from: a give-back, of the other sign,
+    // leaves it there to take again.
+    let wanted: BTreeSet<_> = again.lots.values().flat_map(|s| &s.took).map(|(l, t)| (*l, t.quantity.is_sign_positive())).collect();
+    let mut by: Vec<EntryId> = (of + 1..=m.entries.len()).filter(|&id| standing[id] && m.entries[id - 1].lots.values().flat_map(|s| &s.took).any(|(l, t)| wanted.contains(&(*l, t.quantity.is_sign_positive())))).collect();
     by.reverse();
     by
 }
