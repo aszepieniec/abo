@@ -10,6 +10,7 @@ dependencies = [
  "arbitrary",
  "clap",
  "deunicode",
+ "getrandom 0.3.4",
  "gix",
  "jiff 0.2.37",
  "nix",

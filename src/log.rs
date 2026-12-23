@@ -52,7 +52,7 @@ pub fn undoes(argv: &[String]) -> bool {
 /// An id for a change, drawn at random: 128 bits, as 32 hex digits.
 pub fn drawn() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

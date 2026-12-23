@@ -510,9 +510,13 @@ mod tests {
         // Nothing changed: said of every file, then of all but what differs,
         // an edit as long as what was there, made in the same instant, too.
         let status = |u: &str| super::read(&dir, &["status", "--porcelain", "-z", &format!("--untracked-files={u}"), "--", "bills", "a.txt", "journal"]);
+        // Said at all only where git's settings are read here, on Linux: on a
+        // Mac each is git's to say.
+        let reads = super::read(&dir, &["config", "-z", "--list"]).is_some();
+        let said = |a: bool| (a && reads).then(Vec::new);
         let clean = |a: bool| {
             alike(&dir);
-            assert_eq!((status("no"), status("all")), if a { (Some(vec![]), Some(vec![])) } else { (None, None) });
+            assert_eq!((status("no"), status("all")), (said(a), said(a)));
         };
         clean(true);
         let held = std::fs::read(dir.join("a.txt")).unwrap();
@@ -536,7 +540,7 @@ mod tests {
         git(&["update-index", "--no-assume-unchanged", "a.txt"]);
         write("bills/new", b"not tracked");
         alike(&dir);
-        assert_eq!((status("no"), status("all")), (Some(vec![]), None));
+        assert_eq!((status("no"), status("all")), (said(true), None));
         std::fs::remove_file(dir.join("bills/new")).unwrap();
         std::fs::create_dir_all(dir.join("bills/empty")).unwrap();
         clean(true);

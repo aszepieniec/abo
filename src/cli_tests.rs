@@ -155,7 +155,8 @@ fn open() -> (Dir, PathBuf) {
     let books = parent.0.join("test-llc");
     std::fs::create_dir_all(&books).unwrap();
     let o = abo(&books, start(), &init);
-    assert!(o.ok, "init: {}", o.stderr);
+    // Under --json what went wrong is on stdout.
+    assert!(o.ok, "init: {:?} {:?} {}", o.code, o.json, o.stderr);
     for a in [
         &["account", "add", "Expenses:Hosting"][..],
         &["account", "add", "Expenses:Other"],
@@ -1991,11 +1992,18 @@ fn corporate_commands_change_only_their_tree() {
     // Committed by hand, both ways: two names the same once folded, which
     // nothing moved onto either may write over; a directory as a Mac writes
     // it, which a path typed finds, and a rename to how it is typed fixes.
+    // Not on a disk that takes the two for one file, as a Mac's does: there
+    // are no twins there.
     let (_parent, books) = opened_bare();
-    for (p, b) in [("corporate/a\u{308}", "nfd"), ("corporate/\u{e4}", "nfc"), ("corporate/dup/A", "1"), ("corporate/dup/a", "2"), ("corporate/Pru\u{308}f/x", "x"), ("corporate/m/B\u{e4}r", "b")] {
-        std::fs::create_dir_all(books.join(p).parent().unwrap()).unwrap();
-        std::fs::write(books.join(p), b).unwrap();
-    }
+    std::fs::write(_parent.0.join("twin a\u{308}"), "").unwrap();
+    let twins = !["twin \u{e4}", "TWIN a\u{308}"].iter().any(|p| _parent.0.join(p).exists());
+    let by_hand = |pairs: &[(&str, &str)], alone: &[(&str, &str)]| {
+        for (p, b) in pairs.iter().filter(|_| twins).chain(alone) {
+            std::fs::create_dir_all(books.join(p).parent().unwrap()).unwrap();
+            std::fs::write(books.join(p), b).unwrap();
+        }
+    };
+    by_hand(&[("corporate/a\u{308}", "nfd"), ("corporate/\u{e4}", "nfc"), ("corporate/dup/A", "1"), ("corporate/dup/a", "2")], &[("corporate/Pru\u{308}f/x", "x"), ("corporate/m/B\u{e4}r", "b")]);
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand"]).unwrap();
     let run = |a: &[&str]| abo(&books, start(), &args(a));
@@ -2004,12 +2012,14 @@ fn corporate_commands_change_only_their_tree() {
         assert!(!run(a).ok, "{a:?} was taken");
         assert_eq!(head(&books), before, "{a:?}");
     };
-    refused(&["corporate", "mv", "corporate/a\u{308}", "corporate/\u{e4}"]);
-    refused(&["corporate", "mv", "corporate/dup/A", "corporate/dup/a"]);
-    refused(&["corporate", "mv", "corporate/dup", "corporate/z"]);
+    if twins {
+        refused(&["corporate", "mv", "corporate/a\u{308}", "corporate/\u{e4}"]);
+        refused(&["corporate", "mv", "corporate/dup/A", "corporate/dup/a"]);
+        refused(&["corporate", "mv", "corporate/dup", "corporate/z"]);
+        assert_eq!(std::fs::read_to_string(books.join("corporate/\u{e4}")).unwrap(), "nfc");
+    }
     refused(&["corporate", "mv", "corporate/m/.keep", "corporate/k"]);
     refused(&["corporate", "rm", "corporate/m/B\u{e4}r", "corporate/m/Ba\u{308}r"]);
-    assert_eq!(std::fs::read_to_string(books.join("corporate/\u{e4}")).unwrap(), "nfc");
     assert!(run(&["corporate", "mkdir", "corporate/Pr\u{fc}f/sub"]).ok);
     assert!(books.join("corporate/Pru\u{308}f/sub/.keep").is_file());
     assert!(run(&["corporate", "mv", "corporate/Pru\u{308}f", "corporate/Pr\u{fc}f"]).ok);
@@ -2024,18 +2034,17 @@ fn corporate_commands_change_only_their_tree() {
     // Twins committed by hand stay theirs to settle, and hold nothing else
     // up; a move carrying them, or a name abo would not give, is refused;
     // a `.Keep` keeps its directory, beside which no `.keep` is written.
-    for (p, b) in [("corporate/h/.Keep", "k"), ("corporate/h/f", "f"), ("corporate/w/\u{e4}/x", "x"), ("corporate/w/a\u{308}/y", "y"), ("corporate/c/K/x", "1"), ("corporate/c/k/y", "2"), ("corporate/b/x.", "b")] {
-        std::fs::create_dir_all(books.join(p).parent().unwrap()).unwrap();
-        std::fs::write(books.join(p), b).unwrap();
-    }
+    by_hand(&[("corporate/w/\u{e4}/x", "x"), ("corporate/w/a\u{308}/y", "y"), ("corporate/c/K/x", "1"), ("corporate/c/k/y", "2")], &[("corporate/h/.Keep", "k"), ("corporate/h/f", "f"), ("corporate/b/x.", "b")]);
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand again"]).unwrap();
     assert!(run(&["corporate", "add", &_parent.0.join("\u{df}").display().to_string(), "corporate/h"]).ok);
     assert!(!crate::corporate::files(&books).unwrap().contains_key("corporate/h/.keep"));
-    refused(&["corporate", "mv", "corporate/w", "corporate/e"]);
-    refused(&["corporate", "mv", "corporate/c", "corporate/e"]);
+    if twins {
+        refused(&["corporate", "mv", "corporate/w", "corporate/e"]);
+        refused(&["corporate", "mv", "corporate/c", "corporate/e"]);
+        refused(&["corporate", "mv", "corporate/w/a\u{308}", "corporate/w/a\u{308}/"]);
+    }
     refused(&["corporate", "mv", "corporate/b", "corporate/e"]);
-    refused(&["corporate", "mv", "corporate/w/a\u{308}", "corporate/w/a\u{308}/"]);
     assert!(run(&["corporate", "mv", "corporate/b/x.", "corporate/b/x"]).ok);
     // A `.Keep` moves with its directory, as its keep; a directory `.keep`
     // committed by hand holds nothing up; a twin is not written into.
@@ -2046,11 +2055,15 @@ fn corporate_commands_change_only_their_tree() {
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand a third time"]).unwrap();
     assert!(run(&["corporate", "mkdir", "corporate/yy"]).ok);
-    refused(&["corporate", "add", &_parent.0.join("\u{df}").display().to_string(), "corporate/c/K"]);
+    if twins {
+        refused(&["corporate", "add", &_parent.0.join("\u{df}").display().to_string(), "corporate/c/K"]);
+    }
     // A twin emptied goes; a file given as a directory, `x/`, is refused;
     // a file not committed where a `.keep` would go holds nothing up.
-    assert!(run(&["corporate", "rm", "corporate/c/k/y"]).ok);
-    assert!(!crate::corporate::files(&books).unwrap().keys().any(|p| p.starts_with("corporate/c/k/")));
+    if twins {
+        assert!(run(&["corporate", "rm", "corporate/c/k/y"]).ok);
+        assert!(!crate::corporate::files(&books).unwrap().keys().any(|p| p.starts_with("corporate/c/k/")));
+    }
     refused(&["corporate", "rm", "corporate/hh/f/"]);
     std::fs::create_dir_all(books.join("corporate/u")).unwrap();
     std::fs::write(books.join("corporate/u/f"), "f").unwrap();

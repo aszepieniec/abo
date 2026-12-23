@@ -18,6 +18,8 @@ toml = "0.8"
 # Reads every answer to init. tests/tty.rs presses its keys: run it after a bump.
 rustyline = { version = "18.0.1", default-features = false }
 deunicode = "1.6.2"
+# A change's id and a link's token, from the system's randomness, whichever it is.
+getrandom = { version = "0.3", features = ["std"] }
 # abo entries: each word a case-insensitive pattern, as hledger takes them.
 regex = "1"
 toml_edit = "0.22"

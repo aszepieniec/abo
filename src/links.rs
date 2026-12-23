@@ -63,7 +63,7 @@ pub fn make(root: &Path, label: &str, by: &str, until: Option<Date>, today: Date
         bail!("its last day is before today, so it would never answer");
     }
     let mut bytes = [0u8; 32];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    getrandom::fill(&mut bytes)?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let sha256 = store::sha256(token.as_bytes());
     let link = Link { id: sha256[..12].to_string(), label: label.into(), by: by.into(), made: now(), until, used: None, sha256, token };
