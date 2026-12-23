@@ -1564,11 +1564,17 @@ fn a_debt_paid_but_for_a_little_is_settled() {
     let id = entry(&dir, &["bill", "--date", "2026-03-03", "--desc", "Licence", "Expenses:General=40.00", "Liabilities:Payable=-40.00"]);
     ok(&dir, &["pay", &id, "--amount", "39.50", "--date", "2026-03-04"]);
     ok(&dir, &["write-off", &id, "--to", "Income:Forgiven", "--date", "2026-03-04"]);
-    assert!(ok(&dir, &["bills"]).contains("settled, 0.50 EUR written off"));
+    assert!(ok(&dir, &["bills"]).contains("99% settled / 1% written off"));
     ok(&dir, &["invoice", "--to", "Customer", "--item", "1|100|Work", "--date", "2026-03-01"]);
     ok(&dir, &["pay", "2026-0001", "--amount", "99.00", "--date", "2026-03-04"]);
     ok(&dir, &["write-off", "2026-0001", "--to", "Expenses:General", "--date", "2026-03-04"]);
-    assert!(ok(&dir, &["invoices"]).contains("settled, 1.00 EUR written off"));
+    assert!(ok(&dir, &["invoices"]).contains("99% settled / 1% written off"));
+    // Neither share reads as none, or as all.
+    let eur = |q: &str| abo::views::Amount { quantity: q.parse().unwrap(), commodity: "EUR".into() };
+    let shares = |off, owed| abo::views::shares(&eur(off), &eur(owed));
+    assert_eq!(shares("20", "100"), "80% settled / 20% written off");
+    assert_eq!(shares("80.00", "18017.03"), "99.6% settled / 0.4% written off");
+    assert_eq!(shares("99.96", "100"), "0.04% settled / 99.96% written off");
 }
 
 /// The balance sheet showed what is owed in dollars in dollars alone, beside

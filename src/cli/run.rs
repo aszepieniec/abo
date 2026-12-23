@@ -196,7 +196,7 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                         .iter()
                         .map(|b| {
                             let mut said = match &b.written_off {
-                                Some(w) => format!("settled, {} written off", w.text(" ")),
+                                Some(w) => views::shares(w, &b.owed),
                                 None if b.status == "part paid" => format!("part paid, {} open", b.open.text(" ")),
                                 None => b.status.to_string(),
                             };

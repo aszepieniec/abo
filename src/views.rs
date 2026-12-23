@@ -108,12 +108,26 @@ fn come_to(b: &Books, id: usize, standing: &[bool]) -> (&'static str, Option<Amo
     (status.map_or("", model::Status::word), None)
 }
 
+/// A debt settled but for `off` of what was `owed`, as a person reads it:
+/// `80% settled / 20% written off`. In whole percent, or as many decimals as
+/// keep either share from reading 0% or 100%.
+pub fn shares(off: &Amount, owed: &Amount) -> String {
+    let hundred = Decimal::ONE_HUNDRED;
+    if off.quantity.is_zero() || owed.quantity.is_zero() {
+        return "settled".into();
+    }
+    let share = off.quantity / owed.quantity * hundred;
+    let round = |n| model::round(share, n).normalize();
+    let share = (0..28).map(round).find(|s| !s.is_zero() && *s != hundred).unwrap_or(share);
+    format!("{}% settled / {share}% written off", hundred - share)
+}
+
 impl InvoiceRow {
     /// Its status as a person reads it: `part paid, 700.00 EUR open, overdue`.
     pub fn said(&self, space: &str) -> String {
         let mut said = match (&self.credits, &self.open, &self.written_off) {
             (Some(n), ..) => format!("credits {n}"),
-            (_, _, Some(w)) => format!("settled, {} written off", w.text(space)),
+            (_, _, Some(w)) => shares(w, &self.total),
             (_, Some(o), _) if self.status == "part paid" => format!("part paid, {} open", o.text(space)),
             (_, Some(o), _) if self.status == "open" => format!("open, {}", o.text(space)),
             _ => self.status.to_string(),
