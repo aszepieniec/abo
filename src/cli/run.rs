@@ -195,7 +195,11 @@ fn act(cli: Cli, here: PathBuf, words: Vec<String>) -> Result<()> {
                     let lines: Vec<String> = rows
                         .iter()
                         .map(|b| {
-                            let mut said = if b.status == "part paid" { format!("part paid, {} open", b.open.text(" ")) } else { b.status.to_string() };
+                            let mut said = match &b.written_off {
+                                Some(w) => format!("settled, {} written off", w.text(" ")),
+                                None if b.status == "part paid" => format!("part paid, {} open", b.open.text(" ")),
+                                None => b.status.to_string(),
+                            };
                             if b.overdue {
                                 said += ", overdue";
                             }

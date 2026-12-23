@@ -40,8 +40,10 @@ pub struct InvoiceRow {
     pub due: String,
     /// What is open, in the invoice's commodity; nothing for a credit note.
     pub open: Option<Amount>,
-    /// open, part paid, settled, cancelled, or credit note.
+    /// open, part paid, settled, written off, credited, cancelled, or credit note.
     pub status: &'static str,
+    /// Settled, but this much of it written off, not paid.
+    pub written_off: Option<Amount>,
     /// Open past its due date.
     pub overdue: bool,
     /// For a credit note, the number of the invoice it cancels.
@@ -73,6 +75,7 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
                 model::Debt::Received(r) => r.partner.as_ref().and_then(|p| b.partners.get(p)).map_or_else(|| b.entries[inv - 1].description.clone(), |p| p.lines.clone()),
             };
             let due = what.due();
+            let (status, written_off) = if credit { ("credit note", None) } else { come_to(b, id, &standing) };
             Some(InvoiceRow {
                 entry: id,
                 number,
@@ -81,7 +84,8 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
                 total: money(debt.owed.quantity * if credit { -Decimal::ONE } else { Decimal::ONE }),
                 due: due.filter(|_| !credit).map(|d| d.to_string()).unwrap_or_default(),
                 open: (!credit).then(|| money(open)),
-                status: if credit { "credit note" } else { b.status(id, &standing).map_or("", model::Status::word) },
+                status,
+                written_off,
                 overdue: !credit && b.overdue(id, &standing, today),
                 credits: credit.then(|| b.number_text(inv).unwrap_or_default()),
                 has_open: !open.is_zero(),
@@ -90,13 +94,28 @@ pub fn invoices(b: &Books, today: model::Date) -> Vec<InvoiceRow> {
         .collect()
 }
 
+/// Debt `id`'s status, as a row says it, and what of it was written off
+/// where the rest was paid: then it is settled, but for that.
+fn come_to(b: &Books, id: usize, standing: &[bool]) -> (&'static str, Option<Amount>) {
+    let status = b.status(id, standing);
+    if let (Some(model::Status::WrittenOff), Some(debt)) = (status, b.debt(id)) {
+        let (off, rest): (Vec<_>, Vec<_>) = b.payments(id, standing).into_iter().partition(|&p| b.writes_off(p) && !b.credits(p));
+        if rest.iter().any(|&p| !b.credits(p)) {
+            let sum = off.into_iter().filter_map(|p| b.takes_off(p, &debt)).sum();
+            return ("settled", Some(Amount::new(b, sum, &debt.owed.commodity)));
+        }
+    }
+    (status.map_or("", model::Status::word), None)
+}
+
 impl InvoiceRow {
     /// Its status as a person reads it: `part paid, 700.00 EUR open, overdue`.
     pub fn said(&self, space: &str) -> String {
-        let mut said = match (&self.credits, &self.open) {
-            (Some(n), _) => format!("credits {n}"),
-            (None, Some(o)) if self.status == "part paid" => format!("part paid, {} open", o.text(space)),
-            (None, Some(o)) if self.status == "open" => format!("open, {}", o.text(space)),
+        let mut said = match (&self.credits, &self.open, &self.written_off) {
+            (Some(n), ..) => format!("credits {n}"),
+            (_, _, Some(w)) => format!("settled, {} written off", w.text(space)),
+            (_, Some(o), _) if self.status == "part paid" => format!("part paid, {} open", o.text(space)),
+            (_, Some(o), _) if self.status == "open" => format!("open, {}", o.text(space)),
             _ => self.status.to_string(),
         };
         if self.overdue {
@@ -192,8 +211,10 @@ pub struct BillRow {
     pub description: String,
     pub owed: Amount,
     pub open: Amount,
-    /// open, part paid, settled or cancelled.
+    /// open, part paid, settled, written off, credited or cancelled.
     pub status: &'static str,
+    /// Settled, but this much of it written off, not paid.
+    pub written_off: Option<Amount>,
     /// Its document's path, if one is filed for it.
     pub document: Option<String>,
     /// The supplier's number for it, if the bill gave one.
@@ -218,13 +239,15 @@ pub fn bills(b: &Books, today: model::Date) -> Vec<BillRow> {
                 return None;
             }
             let open = b.open(id, &standing);
+            let (status, written_off) = come_to(b, id, &standing);
             Some(BillRow {
                 entry: id,
                 date: e.date.to_string(),
                 description: e.description.clone(),
                 owed: Amount::new(b, d.owed.quantity, &d.owed.commodity),
                 open: Amount::new(b, open, &d.owed.commodity),
-                status: b.status(id, &standing).map_or("", model::Status::word),
+                status,
+                written_off,
                 document: b.document_of(id).map(|(h, doc)| doc.path(h)),
                 number: (!more.number.is_empty()).then(|| more.number.clone()),
                 partner: more.partner.clone(),

@@ -1555,6 +1555,22 @@ fn a_debt_written_off_says_so() {
     assert!(ok(&dir, &["bills"]).contains("written off"));
 }
 
+/// An invoice paid but for a transfer's fee, the fee written off, was listed
+/// as written off, as though none of it had come in.
+#[test]
+fn a_debt_paid_but_for_a_little_is_settled() {
+    let dir = books("written-off-part", &[]);
+    ok(&dir, &["account", "add", "Income:Forgiven"]);
+    let id = entry(&dir, &["bill", "--date", "2026-03-03", "--desc", "Licence", "Expenses:General=40.00", "Liabilities:Payable=-40.00"]);
+    ok(&dir, &["pay", &id, "--amount", "39.50", "--date", "2026-03-04"]);
+    ok(&dir, &["write-off", &id, "--to", "Income:Forgiven", "--date", "2026-03-04"]);
+    assert!(ok(&dir, &["bills"]).contains("settled, 0.50 EUR written off"));
+    ok(&dir, &["invoice", "--to", "Customer", "--item", "1|100|Work", "--date", "2026-03-01"]);
+    ok(&dir, &["pay", "2026-0001", "--amount", "99.00", "--date", "2026-03-04"]);
+    ok(&dir, &["write-off", "2026-0001", "--to", "Expenses:General", "--date", "2026-03-04"]);
+    assert!(ok(&dir, &["invoices"]).contains("settled, 1.00 EUR written off"));
+}
+
 /// The balance sheet showed what is owed in dollars in dollars alone, beside
 /// hledger's own conversion accounts. Now in dollars and, beside it, euros;
 /// the conversion one line of what exchanges come to; the sheet nil.
