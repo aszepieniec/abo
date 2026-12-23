@@ -118,7 +118,7 @@ pub fn cli_main() -> std::process::ExitCode {
     // Output piped to `head`, and `head` done: end quietly, as a shell tool
     // does, not panic on the closed pipe. Rust ignores SIGPIPE by default.
     #[cfg(unix)]
-    // SAFETY: at the start of main, before any thread, the default action.
+    // SAFETY: at the start, main only waiting for this; the default action.
     unsafe {
         // Ignored: left as it was, a closed pipe is said as an error.
         let _ = nix::sys::signal::signal(nix::sys::signal::Signal::SIGPIPE, nix::sys::signal::SigHandler::SigDfl);

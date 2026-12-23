@@ -1545,6 +1545,15 @@ fn a_change_says_what_it_did() {
     assert!(ok(&dir, &["unrecord", "--account", "Assets:Cash"]).contains("statement of Assets:Cash on 2026-03-31"));
 }
 
+/// Windows gives a program's main thread 1 MB of stack, which a debug abo
+/// ran out of before it did anything.
+#[cfg(unix)]
+#[test]
+fn abo_runs_where_the_main_stack_is_small() {
+    let o = std::process::Command::new("sh").args(["-c", "ulimit -s 1024 && exec \"$0\" init --help", env!("CARGO_BIN_EXE_abo")]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+}
+
 /// A bill written off showed as settled, as though it had been paid.
 #[test]
 fn a_debt_written_off_says_so() {

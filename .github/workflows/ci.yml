@@ -79,5 +79,5 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          grep -A4 "panicked at" test.log | grep -v '^--$' | paste -sd'|' | sed 's/|thread /\nthread /g' | head -20 | while IFS= read -r l; do echo "::error::${l//|/ }"; done
-          grep -E "^test .* FAILED$|^error" test.log | head -10 | while IFS= read -r l; do echo "::error::$l"; done
+          grep -A4 "panicked at" test.log | grep -v '^--$' | paste -sd'|' - | sed 's/|thread /\nthread /g' | sed -n 1,20p | while IFS= read -r l; do echo "::error::${l//|/ }"; done || true
+          grep -E "^test .* FAILED$|^error" test.log | sed -n 1,10p | while IFS= read -r l; do echo "::error::$l"; done || true
