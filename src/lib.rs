@@ -129,13 +129,14 @@ pub fn cli_main() -> std::process::ExitCode {
         // Ignored: left as it was, a closed pipe is said as an error.
         let _ = nix::sys::signal::signal(nix::sys::signal::Signal::SIGPIPE, nix::sys::signal::SigHandler::SigDfl);
     }
-    // Windows has no such signal: println! panics, and is ended here. 109
-    // and 232 are its errors for a pipe closed, and one being closed.
-    #[cfg(windows)]
+    // Windows has no such signal, and on a Mac println! has been seen to
+    // panic before it came: that panic ends abo here. 32 is Unix's error for
+    // a closed pipe; 109 and 232 Windows', for one closed or being closed.
     {
+        const CLOSED: &[&str] = if cfg!(windows) { &["(os error 109)", "(os error 232)"] } else { &["(os error 32)"] };
         let said = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |p| {
-            let closed = |m: &str| m.starts_with("failed printing to std") && (m.ends_with("(os error 109)") || m.ends_with("(os error 232)"));
+            let closed = |m: &str| m.starts_with("failed printing to std") && CLOSED.iter().any(|e| m.ends_with(e));
             if p.payload().downcast_ref::<String>().is_some_and(|m| closed(m)) {
                 std::process::exit(141); // as a shell gives for SIGPIPE
             }
