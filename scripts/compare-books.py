@@ -603,6 +603,7 @@ commodity 1000.00 USD
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(newline="\n")  # on Windows too, as abo writes
     if sys.argv[1:] == ["--self-test"]:
         self_test()
     else:

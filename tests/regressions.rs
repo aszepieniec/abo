@@ -6577,7 +6577,9 @@ fn what_is_not_realised_is_said_by_commodity() {
     assert_eq!(read("2026-06-30"), "Exchange differences not realised 4 000.00 EUR; BTC 5 000.00 EUR; USD -1 000.00 EUR");
     assert_eq!(read("2026-07-31"), "Exchange differences not realised 0.00 EUR; BTC 5 000.00 EUR; USD -5 000.00 EUR");
     // On the PDF too; and its total beside the word, not on a row of its own.
-    if Command::new("typst").arg("--version").output().is_err() || Command::new("pdftotext").arg("-v").output().is_err() {
+    // Poppler's pdftotext: Git for Windows has Xpdf's, which lays out otherwise.
+    let poppler = Command::new("pdftotext").arg("-v").output().is_ok_and(|o| err(&o).to_lowercase().contains("poppler"));
+    if Command::new("typst").arg("--version").output().is_err() || !poppler {
         return;
     }
     let pdf = dir.join("../bs.pdf");
@@ -7507,7 +7509,8 @@ fn what_was_left_rough_is_said() {
     assert!(said.contains("bills/stray.pdf: not in the books"), "{said}");
     // The commit's message is given to git by its input, not as an argument,
     // which a system bounds.
-    let long = "a".repeat(120_000);
+    // Nor is abo's own: Windows takes 32767 characters in all.
+    let long = "a".repeat(if cfg!(windows) { 30_000 } else { 120_000 });
     ok(&dir, &["post", "--date", "2027-03-02", "--desc", &long, "Expenses:General 1", "Assets:Bank"]);
     assert!(ok(&dir, &["log"]).contains("aaaa"));
 }

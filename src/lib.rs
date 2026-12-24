@@ -123,6 +123,19 @@ pub fn cli_main() -> std::process::ExitCode {
         // Ignored: left as it was, a closed pipe is said as an error.
         let _ = nix::sys::signal::signal(nix::sys::signal::Signal::SIGPIPE, nix::sys::signal::SigHandler::SigDfl);
     }
+    // Windows has no such signal: println! panics, and is ended here. 109
+    // and 232 are its errors for a pipe closed, and one being closed.
+    #[cfg(windows)]
+    {
+        let said = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            let closed = |m: &str| m.starts_with("failed printing to std") && (m.ends_with("(os error 109)") || m.ends_with("(os error 232)"));
+            if p.payload().downcast_ref::<String>().is_some_and(|m| closed(m)) {
+                std::process::exit(141); // as a shell gives for SIGPIPE
+            }
+            said(p)
+        }));
+    }
     // Under --json a usage error is JSON too: the output is the API.
     let cli = match cli::command().try_get_matches().and_then(|m| <Cli as clap::FromArgMatches>::from_arg_matches(&m)) {
         Ok(cli) => cli,

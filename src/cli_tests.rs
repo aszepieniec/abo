@@ -2025,7 +2025,10 @@ fn corporate_commands_change_only_their_tree() {
     refused(&["corporate", "rm", "corporate/m/B\u{e4}r", "corporate/m/Ba\u{308}r"]);
     assert!(run(&["corporate", "mkdir", "corporate/Pr\u{fc}f/sub"]).ok);
     assert!(books.join("corporate/Pru\u{308}f/sub/.keep").is_file());
-    assert!(run(&["corporate", "mv", "corporate/Pru\u{308}f", "corporate/Pr\u{fc}f"]).ok);
+    // A Mac's git commits it in the one form: there is nothing to rename.
+    if crate::corporate::files(&books).unwrap().contains_key("corporate/Pru\u{308}f/x") {
+        assert!(run(&["corporate", "mv", "corporate/Pru\u{308}f", "corporate/Pr\u{fc}f"]).ok);
+    }
     let tree = crate::corporate::files(&books).unwrap().into_keys().filter(|p| p.contains("Pr")).collect::<Vec<_>>();
     assert_eq!(tree, ["corporate/Pr\u{fc}f/.keep", "corporate/Pr\u{fc}f/sub/.keep", "corporate/Pr\u{fc}f/x"]);
     // `ẞ` is `ß` is `SS` once folded.

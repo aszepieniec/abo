@@ -65,7 +65,7 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
     };
     if !result.status.success() {
         let _ = clear(); // typst may have written none
-        bail!("typst: {}", String::from_utf8_lossy(&result.stderr).trim());
+        bail!("typst: {}", in_books(root, String::from_utf8_lossy(&result.stderr).trim()));
     }
     if file {
         std::fs::rename(&part, out).with_context(|| format!("{} could not be written", out.display()))?;
@@ -73,3 +73,25 @@ pub fn typst(root: &Path, template: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What typst `said`, a file of the books named by its path in them: on
+/// Windows typst gives the whole one, `\\?\C:\…`.
+fn in_books(root: &Path, said: &str) -> String {
+    let Ok(root) = std::fs::canonicalize(root) else { return said.into() };
+    let root = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    let line = |l: &str| match l.strip_prefix(&root).and_then(|l| l.split_once(':')) {
+        Some((file, rest)) => format!("{}:{rest}", crate::repo::slashed(Path::new(file))),
+        None => l.into(),
+    };
+    said.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_file_of_the_books_is_named_by_its_path_in_them() {
+        let root = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let file = root.join("templates").join("invoice.typ");
+        let said = format!("{}:138:9: error: unclosed delimiter\nelsewhere.typ:1:2: error: x", file.display());
+        assert_eq!(super::in_books(&root, &said), "templates/invoice.typ:138:9: error: unclosed delimiter\nelsewhere.typ:1:2: error: x");
+    }
+}
