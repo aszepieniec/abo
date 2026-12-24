@@ -1374,9 +1374,9 @@ impl Store {
             if !self.problems.is_empty() {
                 return Err(amiss(AmissKind::Unreportable, format!("the books hold problems, so hledger cannot report on them:\n  {}\n`abo check` says how each is mended", listed(&self.problems, "\n  "))));
             }
-            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!("{}", crate::hledger_text(&out.stderr).trim());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(crate::hledger_text(&out.stdout))
     }
 }
 

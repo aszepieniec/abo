@@ -23,7 +23,8 @@ fn fuzz(script: &str, args: &[String]) {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fuzz").join(script);
-    let o = Command::new("python3").arg("-I").arg(path).arg(env!("CARGO_BIN_EXE_abo")).arg(&work).args(args).output().unwrap();
+    // UTF-8 whatever the locale: Windows' own cannot hold the names.
+    let o = Command::new("python3").args(["-I", "-X", "utf8"]).arg(path).arg(env!("CARGO_BIN_EXE_abo")).arg(&work).args(args).output().unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(o.status.success(), "{script} {args:?} found issues; its work is in {}:\n{said}", work.display());
     let _ = std::fs::remove_dir_all(&work);

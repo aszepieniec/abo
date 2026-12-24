@@ -86,7 +86,7 @@ pub fn read(root: &Path, m: &Books) -> Result<Vec<Entry>, String> {
             break crate::statement::hledger_json(&o.stdout).map_err(|e| format!("{}: {e}", crate::store::HAND))?;
         }
         // Read from its text, it is named `-`: named by its path again.
-        let err = String::from_utf8_lossy(&o.stderr).replacen("Error: -:", &format!("Error: {}:", path.display()), 1);
+        let err = crate::hledger_text(&o.stderr).replacen("Error: -:", &format!("Error: {}:", path.display()), 1);
         let cannot = crate::store::hledger_cannot(&err);
         let why = cannot.split_once("hledger cannot read it: ").map_or(cannot.as_str(), |(_, w)| w).to_string();
         match at_hand(&err, &path).and_then(|line| blank(&mut text, line)) {

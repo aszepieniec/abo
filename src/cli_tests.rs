@@ -1914,10 +1914,12 @@ fn corporate_commands_change_only_their_tree() {
     for n in ["corporate/old/.env", "corporate/old/d"] {
         std::fs::write(books.join(n), "untracked").unwrap();
     }
-    for n in ["*", "[d] x.pdf", "contract~"] {
+    // Windows names no file `*`.
+    let patterns: &[&str] = if cfg!(windows) { &["[d] x.pdf"] } else { &["*", "[d] x.pdf"] };
+    for n in patterns.iter().chain(&["contract~"]) {
         std::fs::write(parent.0.join(n), n).unwrap();
     }
-    for n in ["*", "[d] x.pdf"] {
+    for n in patterns {
         let o = abo(&books, start(), &args(&["corporate", "add", &src(n), "corporate/old"]));
         assert!(!o.ok && format!("{:?}{}", o.json, o.stderr).contains("reads as more than a letter"), "{:?} {}", o.json, o.stderr);
     }
@@ -1936,18 +1938,20 @@ fn corporate_commands_change_only_their_tree() {
     // same. A symbolic link committed holds every command up until it goes.
     std::fs::create_dir_all(books.join("corporate/hand/deep")).unwrap();
     std::fs::write(books.join("corporate/hand/deep/a.pdf"), "a").unwrap();
-    std::fs::write(books.join("corporate/hand/bad."), "b").unwrap();
+    // Windows leaves off a `.` at a name's end: there it is a plain name.
+    let bad = if cfg!(windows) { "corporate/hand/bad" } else { "corporate/hand/bad." };
+    std::fs::write(books.join(bad), "b").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("../../abo.toml", books.join("corporate/hand/link")).unwrap();
     crate::repo::git_in(&books, &["add", "corporate"]).unwrap();
     crate::repo::git_in(&books, &["commit", "-q", "-m", "By hand"]).unwrap();
     #[cfg(unix)]
     {
-        refuse(&["corporate", "rm", "corporate/hand/bad."]);
+        refuse(&["corporate", "rm", bad]);
         crate::repo::git_in(&books, &["rm", "-q", "corporate/hand/link"]).unwrap();
         crate::repo::git_in(&books, &["commit", "-q", "-m", "Link out"]).unwrap();
     }
-    let o = abo(&books, start(), &args(&["corporate", "rm", "corporate/hand/bad."]));
+    let o = abo(&books, start(), &args(&["corporate", "rm", bad]));
     assert!(o.ok, "{}", o.stderr);
     assert!(books.join("abo.toml").is_file());
     take(&["corporate", "mv", "corporate/hand", "corporate/kept"], &[
@@ -2050,8 +2054,10 @@ fn corporate_commands_change_only_their_tree() {
         refused(&["corporate", "mv", "corporate/c", "corporate/e"]);
         refused(&["corporate", "mv", "corporate/w/a\u{308}", "corporate/w/a\u{308}/"]);
     }
-    refused(&["corporate", "mv", "corporate/b", "corporate/e"]);
-    assert!(run(&["corporate", "mv", "corporate/b/x.", "corporate/b/x"]).ok);
+    if !cfg!(windows) {
+        refused(&["corporate", "mv", "corporate/b", "corporate/e"]);
+        assert!(run(&["corporate", "mv", "corporate/b/x.", "corporate/b/x"]).ok);
+    }
     // A `.Keep` moves with its directory, as its keep; a directory `.keep`
     // committed by hand holds nothing up; a twin is not written into.
     assert!(run(&["corporate", "mv", "corporate/h", "corporate/hh"]).ok);
@@ -2112,7 +2118,7 @@ fn the_books_do_not_read_corporate() {
     assert!(abo(&books, start(), &args(&["check"])).ok);
     // Run from inside corporate/, an abo.toml there is a file kept, not books.
     let inside = store::Store::open(&books.join("corporate/x")).unwrap();
-    assert_eq!(inside.root, books.canonicalize().unwrap());
+    assert_eq!(inside.root, dunce::canonicalize(&books).unwrap());
     assert!(abo(&books.join("corporate/x"), start(), &args(&["check"])).ok);
 }
 

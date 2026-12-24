@@ -1680,7 +1680,7 @@ fn hledger_runs(m: &Books, runs: &[&[&str]]) -> Result<Vec<String>, String> {
     let outs: Vec<_> = runs.iter().map(|args| Command::new("hledger").arg("--no-conf").arg("-f").arg(&main).args(*args).output().unwrap()).collect();
     std::fs::remove_dir_all(&dir).unwrap();
     outs.into_iter()
-        .map(|o| if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&o.stderr).into_owned()) })
+        .map(|o| if o.status.success() { Ok(crate::hledger_text(&o.stdout)) } else { Err(String::from_utf8_lossy(&o.stderr).into_owned()) })
         .collect()
 }
 

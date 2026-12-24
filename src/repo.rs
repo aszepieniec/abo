@@ -206,7 +206,8 @@ fn git_file(dir: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     let at = if absolute { dunce::canonicalize(&git).ok()? } else { PathBuf::from(".git") };
-    Some(format!("{}\n", name.map_or(at.clone(), |n| at.join(n)).to_str()?))
+    // With `/` between its parts, as git says it on Windows too.
+    Some(format!("{}\n", slashed(Path::new(name.map_or(at.clone(), |n| at.join(n)).to_str()?))))
 }
 
 /// Whether this process is one command of the command line, which keeps

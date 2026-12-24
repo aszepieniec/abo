@@ -81,6 +81,12 @@ pub(crate) fn hledger() -> std::process::Command {
     c
 }
 
+/// What hledger printed. On Windows it ends its lines with `\r\n`, whose
+/// `\r` abo would print as a `?`.
+pub(crate) fn hledger_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
 /// Looked for, not run: hledger takes 20 ms to say its version, a third of
 /// what a short command takes.
 fn installed(name: &str) -> bool {
