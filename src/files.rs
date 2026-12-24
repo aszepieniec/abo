@@ -107,6 +107,23 @@ fn bytes(root: &Path, at: &str, paths: &[String]) -> Result<Vec<Vec<u8>>> {
     if paths.is_empty() { Ok(vec![]) } else { crate::corporate::blobs(root, at, paths) }
 }
 
+/// `names` by themselves folded, for `same_file`.
+pub(crate) fn by_fold<'a>(names: impl Iterator<Item = &'a String>) -> BTreeMap<String, &'a String> {
+    names.map(|n| (crate::corporate::folded(n), n)).collect()
+}
+
+/// The one of `names`, not `p` itself, that is the same file on disk: `d.txt`
+/// for `D.TXT`, on a disk that takes the two for one, as a Mac's or Windows'.
+pub(crate) fn same_file<'a>(root: &Path, names: &BTreeMap<String, &'a String>, p: &str) -> Option<&'a String> {
+    let other = *names.get(&crate::corporate::folded(p)).filter(|o| ***o != *p)?;
+    #[cfg(unix)]
+    let id = |p: &str| std::fs::symlink_metadata(root.join(p)).ok().map(|m| (std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
+    // The name as the disk has it, whichever is asked for.
+    #[cfg(not(unix))]
+    let id = |p: &str| dunce::canonicalize(root.join(p)).ok();
+    (id(p).is_some() && id(p) == id(other)).then_some(other)
+}
+
 /// git's name for the bytes of each of `paths` that is a file on disk.
 pub(crate) fn on_disk<'a>(root: &Path, paths: impl Iterator<Item = &'a String>) -> Result<BTreeMap<&'a str, String>> {
     let there: Vec<&str> = paths.map(String::as_str).filter(|p| !p.contains('\n') && std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_file())).collect();
@@ -155,7 +172,7 @@ pub(crate) fn commit(root: &Path, base: &Base, held: &Tree, stamp: &Stamp, m: &M
     for (i, (_, b)) in m.puts.iter().enumerate() {
         let at = dir.join(i.to_string());
         std::fs::write(&at, b)?;
-        named.push(at.canonicalize()?.display().to_string());
+        named.push(dunce::canonicalize(&at)?.display().to_string());
     }
     let oids = hashes(root, &named.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
     anyhow::ensure!(oids.len() == m.puts.len(), "git did not keep every file of the change");
@@ -282,8 +299,15 @@ fn write(root: &Path, to: &str, known: &[&str], out: &mut Printed) -> Result<()>
     let disk = on_disk(root, mine.iter().chain(&theirs).copied())?;
     let oid = |t: &Tree, p: &str| t.get(p).map(|b| b.oid.clone());
     let odd = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| !m.is_file());
-    let differs = |p: &&String| disk.get(p.as_str()).cloned() != oid(&new, p) || odd(p);
-    let as_stood = |p: &str| stood.iter().any(|t| oid(t, p) == disk.get(p).cloned()) && !odd(p);
+    // A file named otherwise but for case, where the disk takes both names
+    // for one: there under its old name, which goes, so written again.
+    let old = by_fold(stood.iter().flat_map(|t| t.keys()).filter(|p| !new.contains_key(*p)));
+    let renamed: BTreeMap<&str, &String> = disk.keys().filter(|p| new.contains_key(**p)).filter_map(|p| Some((*p, same_file(root, &old, p)?))).collect();
+    let differs = |p: &&String| disk.get(p.as_str()).cloned() != oid(&new, p) || odd(p) || renamed.contains_key(p.as_str());
+    let as_stood = |p: &str| {
+        let was = renamed.get(p).map_or(p, |o| o.as_str());
+        stood.iter().any(|t| oid(t, was) == disk.get(p).cloned()) && !odd(p)
+    };
     let held_up: Vec<&str> = theirs.iter().copied().filter(differs).map(String::as_str).filter(|p| !as_stood(p)).collect();
     if !held_up.is_empty() {
         out.said.push(format!("the files on disk are left as they are: {} {} a change not committed, and the books hold another version of {}. Commit it, or take it out; then {} writes them", held_up.join(", "), if held_up.len() == 1 { "holds" } else { "hold" }, if held_up.len() == 1 { "it" } else { "them" }, Mend::Restore));
@@ -409,6 +433,7 @@ pub(crate) fn notes(root: &Path, base: &Base, held: &Tree) -> Vec<Problem> {
 /// Refused where a file of `paths`, none of abo's, holds a change on disk that
 /// is not committed: what writes there would lose it.
 pub(crate) fn committed<'a>(root: &Path, held: &Tree, paths: impl Iterator<Item = (&'a String, Option<&'a Vec<u8>>)>) -> Result<()> {
+    let folds = std::cell::OnceCell::new();
     for (p, new) in paths.filter(|(p, _)| !ours(p)) {
         let file = root.join(p);
         // A file where a directory is to be.
@@ -423,7 +448,8 @@ pub(crate) fn committed<'a>(root: &Path, held: &Tree, paths: impl Iterator<Item 
             continue;
         }
         let disk = on_disk(root, std::iter::once(p))?;
-        let same = held.get(p).map(|b| b.oid.as_str()) == disk.get(p.as_str()).map(String::as_str);
+        let was = held.get(p).or_else(|| held.get(same_file(root, folds.get_or_init(|| by_fold(held.keys())), p)?));
+        let same = was.map(|b| b.oid.as_str()) == disk.get(p.as_str()).map(String::as_str);
         if !same && std::fs::read(&file).ok().as_ref() != new {
             bail!("{p} holds a change not committed, and this change would write over it: commit it yourself, or take it out of the books, first");
         }

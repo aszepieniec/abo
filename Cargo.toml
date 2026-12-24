@@ -19,6 +19,8 @@ toml = "0.8"
 rustyline = { version = "18.0.1", default-features = false }
 deunicode = "1.6.2"
 # A change's id and a link's token, from the system's randomness, whichever it is.
+# A whole path as git takes it: on Windows, std's begins with \\?\, git's not.
+dunce = "1"
 getrandom = { version = "0.3", features = ["std"] }
 # abo entries: each word a case-insensitive pattern, as hledger takes them.
 regex = "1"

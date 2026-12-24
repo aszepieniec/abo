@@ -1010,6 +1010,7 @@ pub(crate) fn hledger_cannot(e: &str) -> String {
         e = r;
     }
     let (first, rest) = e.split_once('\n').unwrap_or((e, ""));
+    let first = crate::repo::slashed(Path::new(first.trim_end()));
     // `/…/journal/2026.journal:15:62:`, or a reason on that line.
     let place = first.trim_end_matches(':').rsplit_once("/journal/").and_then(|(_, f)| {
         let mut p = f.split(':');
@@ -1327,7 +1328,7 @@ impl Store {
         let tried = Gone(self.root.join(".abo/incoming"));
         let _ = std::fs::remove_dir_all(&tried.0);
         let who = Stamp::now(&self.root).map_err(|_| NoIdentity)?;
-        import(&tried.0, &bundle.canonicalize()?, Some((who.name, who.email)))?;
+        import(&tried.0, &dunce::canonicalize(bundle)?, Some((who.name, who.email)))?;
         crate::files::moved(&self.root, &base, &new, "abo: a file of the books taken in")?.into_iter().for_each(note);
         crate::files::print(&self.root, &new, &[&head]).said.into_iter().for_each(note);
         made(&new);

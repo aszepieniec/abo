@@ -131,7 +131,7 @@ fn at_hand(err: &str, path: &Path) -> Option<usize> {
     let parts: Vec<&str> = first.split(':').collect();
     let i = (1..parts.len()).find(|&i| parts[i].split('-').next().is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit())))?;
     let file = parts[..i].join(":");
-    let ours = std::path::Path::new(&file) == path || std::fs::canonicalize(&file).ok() == std::fs::canonicalize(path).ok();
+    let ours = std::path::Path::new(&file) == path || dunce::canonicalize(&file).ok() == dunce::canonicalize(path).ok();
     ours.then(|| parts[i].split('-').next()?.parse().ok()).flatten()
 }
 
@@ -167,8 +167,8 @@ fn entry(root: &Path, m: &Books, n: &mut Books, taken: &mut BTreeSet<model::Entr
         "-" => crate::store::HAND.to_string(),
         f => {
             let f = Path::new(f);
-            let canon = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
-            f.strip_prefix(&canon).or(f.strip_prefix(root)).map_or_else(|_| f.display().to_string(), |r| r.display().to_string())
+            let canon = dunce::canonicalize(root).unwrap_or(root.to_path_buf());
+            f.strip_prefix(&canon).or(f.strip_prefix(root)).map_or_else(|_| f.display().to_string(), |r| crate::repo::slashed(r))
         }
     };
     let date = t["tdate"].as_str().unwrap_or_default().to_string();

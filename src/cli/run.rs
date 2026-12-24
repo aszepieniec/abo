@@ -577,12 +577,15 @@ fn outside(books: &Store, path: &std::path::Path, what: &str) -> Result<()> {
     // missing are made: a part at a time, a link followed where it is met,
     // `..` taking back the part before it as resolved; a part not there yet
     // a directory to be made.
-    let mut todo: std::collections::VecDeque<std::ffi::OsString> = std::path::absolute(path)?.components().filter_map(|c| match c {
+    let whole = std::path::absolute(path)?;
+    // `/`, or on Windows the drive, `C:\`.
+    let top = |p: &std::path::Path| p.ancestors().last().unwrap_or(p).to_path_buf();
+    let mut todo: std::collections::VecDeque<std::ffi::OsString> = whole.components().filter_map(|c| match c {
         Component::Normal(n) => Some(n.to_os_string()),
         Component::ParentDir => Some("..".into()),
         _ => None,
     }).collect();
-    let mut at = PathBuf::from("/");
+    let mut at = top(&whole);
     let mut hops = 0;
     while let Some(part) = todo.pop_front() {
         if part == ".." {
@@ -596,7 +599,7 @@ fn outside(books: &Store, path: &std::path::Path, what: &str) -> Result<()> {
                 anyhow::ensure!(hops <= 40, "{}: too many links to follow", path.display());
                 let to = std::fs::read_link(&next)?;
                 if to.is_absolute() {
-                    at = PathBuf::from("/");
+                    at = top(&to);
                 }
                 for c in to.components().rev() {
                     match c {
@@ -609,7 +612,10 @@ fn outside(books: &Store, path: &std::path::Path, what: &str) -> Result<()> {
             _ => at = next,
         }
     }
-    if at.starts_with(books.root.canonicalize()?) {
+    // What of it is there, by the name the disk has for it: `/BOOKS` is
+    // `/books` on a Mac, and `RUNNER~1` a longer name on Windows.
+    let there = at.ancestors().find_map(|a| dunce::canonicalize(a).ok()).unwrap_or_default();
+    if there.starts_with(dunce::canonicalize(&books.root)?) {
         bail!("{} is in the books, or leads there; {what} is written outside them", path.display());
     }
     Ok(())

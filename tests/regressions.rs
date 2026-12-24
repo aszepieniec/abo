@@ -1840,6 +1840,11 @@ fn an_invoice_preview_changes_nothing() {
         assert!(String::from_utf8_lossy(&t.stdout).contains("PREVIEW"));
     }
     refused(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01", "--preview", "in-the-books.pdf"], "in the books");
+    // Nor by the books' name in other capitals, where that is the books.
+    let other = dir.with_file_name("TEST-LTD");
+    if cfg!(not(target_os = "linux")) && other.exists() {
+        refused(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01", "--preview", other.join("new/in-the-books.pdf").to_str().unwrap()], "in the books");
+    }
     // The number it showed is the one issued next.
     assert_eq!(json(&dir, &["invoice", "--to", "C", "--item", "1|100|x", "--date", "2026-03-01"])["number"], "2026-0001");
 }
@@ -2905,6 +2910,10 @@ fn keeps_that_differ_are_not_moved_as_one() {
     let dir = books("keeps-differ", &[]);
     std::fs::create_dir_all(dir.join("corporate/d")).unwrap();
     std::fs::write(dir.join("corporate/d/.keep"), "").unwrap();
+    // One file, on a disk that takes the two names for one, as a Mac's.
+    if dir.join("corporate/d/.KEEP").exists() {
+        return;
+    }
     std::fs::write(dir.join("corporate/d/.KEEP"), "board note").unwrap();
     git(&dir, &["add", "-A", "corporate"]);
     git(&dir, &["commit", "-qm", "by hand"]);
@@ -2914,6 +2923,29 @@ fn keeps_that_differ_are_not_moved_as_one() {
     refused(&dir, &["corporate", "rm", "corporate/d/.keep"], "goes only with it");
     ok(&dir, &["corporate", "mv", "corporate/d", "corporate/e"]);
     assert!(dir.join("corporate/e/.keep").exists());
+}
+
+/// Where the disk takes `d.txt` and `D.TXT` for one file, as a Mac's and
+/// Windows' do, a file or directory could not be renamed so.
+#[test]
+fn a_rename_in_other_capitals_keeps_the_file() {
+    let dir = books("other-capitals", &[]);
+    let names = |d: &str| {
+        let mut v: Vec<String> = std::fs::read_dir(dir.join(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    let from = dir.parent().unwrap().join("d.txt");
+    std::fs::write(&from, "minutes").unwrap();
+    ok(&dir, &["corporate", "add", from.to_str().unwrap(), "corporate/foo"]);
+    ok(&dir, &["corporate", "mv", "corporate/foo/d.txt", "corporate/foo/D.TXT"]);
+    assert_eq!(names("corporate/foo"), [".keep", "D.TXT"]);
+    ok(&dir, &["corporate", "mv", "corporate/foo", "corporate/FOO"]);
+    assert_eq!(read(&dir, "corporate/FOO/D.TXT"), "minutes");
+    assert!(names("corporate").contains(&"FOO".into()) && !names("corporate").contains(&"foo".into()));
+    ok(&dir, &["undo"]);
+    assert_eq!(names("corporate/foo"), [".keep", "D.TXT"]);
+    assert_eq!(read(&dir, "corporate/foo/D.TXT"), "minutes");
 }
 
 /// Undo opened the books again while its own change was recorded, which
@@ -3373,11 +3405,13 @@ fn subjects(dir: &Path) -> String {
 fn a_trial_never_runs_on_the_books_whatever_dir_is_typed() {
     let dir = books("trial-dir", &[]);
     let at = dir.to_string_lossy().to_string();
+    // Quoted where a shell would read a letter of it: Windows' `\`.
+    let offered = if at.contains('\\') { format!("`abo '--dir={at}' post ") } else { format!("`abo --dir={at} post ") };
     let before = subjects(&dir);
     let o = run(dir.parent().unwrap(), &["post", "--dir", &at, "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(!o.status.success() && err(&o).contains(&format!("`abo --dir={at} post ")) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
+    assert!(!o.status.success() && err(&o).contains(&offered) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
     let o = run(dir.parent().unwrap(), &["--dir", &at, "post", "--date", "2027-03-01", "--desc", "Pens", "expenses:general 5", "Assets:Cash"]);
-    assert!(err(&o).contains(&format!("`abo --dir={at} post ")) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
+    assert!(err(&o).contains(&offered) && err(&o).contains("--desc=Pens 'Expenses:General  5 EUR' 'Assets:Cash  -5 EUR'`"), "{}", err(&o));
     assert_eq!(subjects(&dir), before);
 }
 
@@ -3507,7 +3541,7 @@ fn books_kept_as_a_submodule_are_offered_what_runs() {
     // Not by `abo`, whose copy would share the submodule's git directory.
     let books = top.join("books");
     let e = err(&run(&books, &["post", "--date", "2027-01-05", "--desc", "P", "Expenses:Genral 1", "Assets:Cash"]));
-    sh(&books, &format!("ABO_TODAY={TODAY} {}", named(&e, "abo post").replacen("abo", env!("CARGO_BIN_EXE_abo"), 1)));
+    sh(&books, &format!("ABO_TODAY={TODAY} {}", named(&e, "abo post").replacen("abo", &env!("CARGO_BIN_EXE_abo").replace('\\', "/"), 1)));
     assert!(read(&books, "journal/2027.journal").contains("Expenses:General"));
 }
 
@@ -3692,7 +3726,7 @@ fn compare_books_counts_a_commodity_the_new_books_lack() {
     let old = dir.parent().unwrap().join("old.journal");
     std::fs::write(&old, "2027-01-05 Coins\n    Assets:Coins  0.5 BTC\n    Equity:Opening\n").unwrap();
     let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(&dir).output().unwrap();
-    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    let said = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
     assert!(o.status.code() == Some(1) && said.contains("Assets:Coins BTC: OLD 0.5, NEW 0, difference -0.5\n"), "{said}{}", err(&o));
     // Given a directory that is not abo's books: said in a line.
     let o = Command::new("python3").arg("-I").arg(&script).arg(&old).arg(dir.join("journal")).output().unwrap();
@@ -4586,7 +4620,8 @@ fn restore_on_books_abo_cannot_read_puts_back_their_documents() {
     assert_eq!(std::fs::read(dir.join("invoices/2027/2027-0001.pdf")).unwrap(), pdf);
     assert_eq!(std::fs::read(dir.join(&doc)).unwrap(), scan);
     assert_eq!(read(&dir, "journal/2027.journal"), j);
-    assert!(ok(&dir, &["check"]).contains("No problems"));
+    let said = ok(&dir, &["check"]);
+    assert!(said.contains("No problems"), "{said}");
     clean(&dir);
 }
 

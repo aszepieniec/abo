@@ -79,5 +79,18 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          grep -A4 "panicked at" test.log | grep -v '^--$' | paste -sd'|' - | sed 's/|thread /\nthread /g' | sed -n 1,20p | while IFS= read -r l; do echo "::error::${l//|/ }"; done || true
-          grep -E "^test .* FAILED$|^error" test.log | sed -n 1,10p | while IFS= read -r l; do echo "::error::$l"; done || true
+          # Each place that panicked once, with how often, and what it said.
+          PYTHONUTF8=1 python3 - <<'PY'
+          import re
+          log = open("test.log", encoding="utf-8", errors="replace").read()
+          seen = {}
+          for name, at, said in re.findall(r"thread '([^']+)' \(\d+\) panicked at (\S+):\n(.*?)(?=\nnote: |\n\n|\nthread '|\Z)", log, re.S):
+              if not said.startswith("Test failed"):
+                  seen.setdefault((at, said[:200]), [said, []])[1].append(name)
+          esc = lambda s: s.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          failed = sorted(set(re.findall(r"^test (\S+) .*FAILED\r?$", log, re.M)))
+          if failed:
+              print("::error::" + esc(f"{len(failed)} failed: " + " ".join(failed))[:4000])
+          for (at, _), (said, names) in sorted(seen.items(), key=lambda s: -len(s[1][1]))[:9]:
+              print("::error::" + esc(f"{len(names)}x {at} {names[0]}\n{said}")[:3000])
+          PY

@@ -82,7 +82,13 @@ def snap(b):
                 index=git(b, "ls-files", "-s", "-z")[1], files=walk(b))
 
 def untracked(b, files, t):
-    return {p: v for p, v in files.items() if v[0] != "d" and p not in t}
+    # A Mac's git writes ä as one letter, however the disk's name has it; and
+    # a file is its other name's too, where the disk takes the two for one.
+    ids = {(st.st_dev, st.st_ino) for st in (os.lstat(os.path.join(b, p)) for p in t if os.path.lexists(os.path.join(b, p)))}
+    def held(p):
+        st = os.lstat(os.path.join(b, p))
+        return p in t or (st.st_dev, st.st_ino) in ids
+    return {p: v for p, v in files.items() if v[0] != "d" and not held(p)}
 
 def blob(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
@@ -315,7 +321,9 @@ def model(op, t, b, ctx):
                 moves.append((p, np_))
             new = dict(t)
             for p, np_ in moves:
-                dk = disk_kind(b, np_)
+                # Itself, by its other name, where the disk takes both for one.
+                there = lambda k, nk: None if disk_kind(b, k) and disk_kind(b, nk) and os.path.samefile(os.path.join(b, k), os.path.join(b, nk)) else disk_kind(b, nk)
+                dk = there(p, np_)
                 if dk in ("f", "l"): raise Refuse("untracked at dest")
                 if dk == "d" and np_.lower() != p.lower(): raise Either("untracked dir at dest")
                 for k in list(t):
@@ -325,7 +333,7 @@ def model(op, t, b, ctx):
                         del new[k]
                         new[nk] = t[k]
                         if k != p:
-                            if disk_kind(b, nk) is not None and nk not in t: raise Refuse("untracked inside dest")
+                            if there(k, nk) is not None and nk not in t: raise Refuse("untracked inside dest")
             # A directory's keeps in two capitals, committed by hand, are
             # carried as one: `.keep` itself, or the first.
             for p, np_ in moves:

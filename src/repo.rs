@@ -205,7 +205,7 @@ fn git_file(dir: &Path, args: &[&str]) -> Option<String> {
     if !own || moved || hooks && settings(dir, "core.hooksPath").is_none_or(|s| !s.is_empty()) {
         return None;
     }
-    let at = if absolute { git.canonicalize().ok()? } else { PathBuf::from(".git") };
+    let at = if absolute { dunce::canonicalize(&git).ok()? } else { PathBuf::from(".git") };
     Some(format!("{}\n", name.map_or(at.clone(), |n| at.join(n)).to_str()?))
 }
 
@@ -378,7 +378,7 @@ fn a_slug_is_sixty_characters_at_most() {
 /// holds an abo.toml or an abo.log, on disk or in HEAD, but for one under another's `corporate/`, which is a
 /// file the company keeps there (MODEL.md §10), not books.
 pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
-    let dir = dir.canonicalize().with_context(|| format!("{}", dir.display()))?;
+    let dir = dunce::canonicalize(dir).with_context(|| format!("{}", dir.display()))?;
     let mut root: Option<PathBuf> = None;
     // By the disk's files, or HEAD's: one missing is a difference `abo
     // restore` mends (MODEL.md §8).
@@ -389,6 +389,12 @@ pub fn books_root(dir: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(root)
+}
+
+/// A path in the books as abo and git write it, `journal/main.journal`,
+/// whatever the system puts between its parts.
+pub(crate) fn slashed(p: &Path) -> String {
+    p.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// No symbolic link and no file with another name, a hard link, anywhere in
@@ -418,7 +424,7 @@ pub fn no_links(root: &Path) -> Result<()> {
                 continue;
             }
             let m = std::fs::symlink_metadata(&path)?;
-            let rel = path.strip_prefix(root).unwrap_or(&path).display();
+            let rel = slashed(path.strip_prefix(root).unwrap_or(&path));
             if m.is_symlink() {
                 bail!("{rel} is a symbolic link; abo works only on books that hold none, as it would read or write through it: take it out");
             } else if m.is_dir() {

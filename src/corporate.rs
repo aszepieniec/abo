@@ -363,7 +363,9 @@ fn clash(path: &str, other: &str) -> anyhow::Error {
 
 /// Nothing on disk where `rel` is to be written but what the last commit
 /// holds: no directory on its way a file, and no file there not committed.
-fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
+/// `folds`: the tree's files (`files::by_fold`), as one may be there by
+/// another name, which it is moved from: beside it, it would be refused.
+fn clear(root: &Path, rel: &str, t: &Tree, folds: &BTreeMap<String, &String>) -> Result<()> {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (i, p) in parts.iter().enumerate() {
@@ -373,7 +375,7 @@ fn clear(root: &Path, rel: &str, t: &Tree) -> Result<()> {
         if meta.is_dir() && at.join(".git").exists() {
             return Err(refused(format!("{} is a git repository of its own, which abo does not write into: take it out first", parts[..=i].join("/"))));
         }
-        if (!last && !meta.is_dir()) || (last && !t.is_file(rel)) {
+        if (!last && !meta.is_dir()) || (last && !t.is_file(rel) && (meta.is_dir() || crate::files::same_file(root, folds, rel).is_none())) {
             let at = parts[..=i].join("/");
             return Err(refused(if !last && t.is_file(&at) {
                 format!("{at} is a file, not a directory")
@@ -483,12 +485,13 @@ fn planned(s: &Store, t: &Tree, mut c: Writes, subject: String, argv: Vec<String
             }
         }
     }
+    let folds = crate::files::by_fold(t.files.keys());
     for (p, _) in &c.puts {
         if let Some(e) = t.repo(p) {
             return Err(e);
         }
         if made {
-            clear(&s.root, p, t)?;
+            clear(&s.root, p, t, &folds)?;
         }
     }
     Ok(Plan { after: s.books.clone(), argv, file: None, whats: vec![subject], puts: c.puts, gone: c.removes, exec: c.exec })

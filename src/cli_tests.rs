@@ -118,7 +118,11 @@ pub fn abo_env(dir: &Path, today: Date, args: &[String], env: &[(&str, String)])
         .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
         .output()
         .unwrap();
-    Out { ok: o.status.success(), code: o.status.code(), json: serde_json::from_slice(&o.stdout).ok(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
+    let json: Option<serde_json::Value> = serde_json::from_slice(&o.stdout).ok();
+    // Under --json a refusal is on stdout: said with the rest where a test
+    // says why it failed.
+    let refusal = json.as_ref().and_then(|j| j["error"].as_str()).unwrap_or_default();
+    Out { ok: o.status.success(), code: o.status.code(), stderr: format!("{}{refusal}", String::from_utf8_lossy(&o.stderr)), json }
 }
 
 pub fn args(a: &[&str]) -> Vec<String> {
@@ -155,8 +159,7 @@ fn open() -> (Dir, PathBuf) {
     let books = parent.0.join("test-llc");
     std::fs::create_dir_all(&books).unwrap();
     let o = abo(&books, start(), &init);
-    // Under --json what went wrong is on stdout.
-    assert!(o.ok, "init: {:?} {:?} {}", o.code, o.json, o.stderr);
+    assert!(o.ok, "init: {}", o.stderr);
     for a in [
         &["account", "add", "Expenses:Hosting"][..],
         &["account", "add", "Expenses:Other"],

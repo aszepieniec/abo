@@ -34,6 +34,11 @@ fn fuzz(script: &str, args: &[String]) {
 /// not writable, a full disk.
 #[test]
 fn corporate_commands_hold_against_a_model() {
+    // ponytail: not on Windows, where no file is named `*` or `trail.`, as
+    // its are; names and refusals of Windows' own, if it is to run there.
+    if cfg!(windows) {
+        return;
+    }
     let (from, n) = (knob("ABO_FUZZ_SEED", 0), 16 * knob("ABO_FUZZ", 1));
     fuzz("corporate.py", &[from.to_string(), (from + n).to_string()]);
 }

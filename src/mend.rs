@@ -21,7 +21,7 @@ thread_local! {
 /// A command given from `from`, naming the books by `--dir` where `named`:
 /// what is offered for them is written to run from there.
 pub(crate) fn given_from(from: &std::path::Path, named: bool) {
-    let full = |p: &std::path::Path| p.canonicalize().ok();
+    let full = |p: &std::path::Path| dunce::canonicalize(p).ok();
     let there = crate::repo::books_root(from).ok().flatten().and_then(|root| match full(&root) == full(from) {
         true => named.then(|| from.to_path_buf()),
         false => full(&root),
