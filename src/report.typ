@@ -51,7 +51,21 @@
   #v(0.7cm)
 ]
 
-#if d.bottom != none [
+// A balance sheet's liabilities and equity together, as its assets are:
+// what it does not balance by is said only when it is not nil.
+#let against = d.at("against", default: none)
+#if against != none [
+  #grid(
+    columns: (1fr, auto),
+    column-gutter: 1.2em,
+    align: (left, right),
+    text(weight: "bold")[#against.label],
+    text(weight: "bold", money(against.amounts)),
+  )
+  #v(0.7cm)
+]
+
+#if d.bottom != none and (against == none or d.bottom.amounts.any(a => float(a.quantity) != 0)) [
   #line(length: 100%, stroke: 0.5pt)
   #v(0.2cm)
   #grid(

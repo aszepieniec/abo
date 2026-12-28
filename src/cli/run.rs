@@ -648,6 +648,9 @@ pub(crate) fn statement(
                 out += &format!("  {:<49} {:>16}\n", "", money(&section.total));
             }
         }
+        if let Some(a) = &s.against {
+            out += &format!("\n  {:<49} {:>16}\n", a.label, money(&a.amounts));
+        }
         if let Some(b) = &s.bottom {
             out += &format!("\n  {:<49} {:>16}", b.label, money(&b.amounts));
         }

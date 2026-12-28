@@ -67,8 +67,13 @@ pub struct Statement {
     pub date: Option<String>,
     pub company: String,
     pub sections: Vec<Section>,
-    /// The number the whole thing exists to produce, where there is one.
+    /// The number the whole thing exists to produce, where there is one:
+    /// a balance sheet's is what it does not balance by, nil but for a fault.
     pub bottom: Option<Line>,
+    /// A balance sheet's liabilities and equity together, which the assets
+    /// come to: the sum of the two not rounded, rounded once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub against: Option<Line>,
     /// Whether that is a loss, said as a number above nought.
     #[serde(skip)]
     pub loss: bool,
@@ -136,18 +141,39 @@ fn under<'a>(lines: &'a [Valued], class: &'a str) -> impl Iterator<Item = &'a Va
     lines.iter().filter(move |l| crate::model::class(&l.account) == class)
 }
 
+/// The side of a balance sheet an account is shown on: its class's, but an
+/// asset that is owed, an overdrawn bank say, among the liabilities, and a
+/// liability paid beyond what is owed among the assets, as nothing owed is
+/// set off against what is held (OR 958c).
+fn side(l: &Valued) -> &str {
+    let class = crate::model::class(&l.account);
+    let mut q = l.value.values().filter(|q| !q.is_zero()).peekable();
+    match class {
+        "Assets" if q.peek().is_some() && q.all(|q| q.is_sign_negative()) => "Liabilities",
+        "Liabilities" if q.peek().is_some() && q.all(|q| q.is_sign_positive()) => "Assets",
+        c => c,
+    }
+}
+
 /// Income and expenses have credit balances and debit balances respectively;
 /// a reader wants both columns positive, so one side is turned over. Each
 /// account in its own commodity, and in the company's where that is
 /// another; the total in the company's. The total is the sum of the lines
 /// not rounded, rounded once where it is shown (MODEL.md §7.4).
 fn section(s: &Store, all: &[Valued], class: &str, invert: bool) -> (Section, Bag) {
+    section_of(s, under(all, class), class, invert)
+}
+
+fn section_of<'a>(s: &Store, lines_of: impl Iterator<Item = &'a Valued>, class: &str, invert: bool) -> (Section, Bag) {
     let sign = if invert { Decimal::NEGATIVE_ONE } else { Decimal::ONE };
     let home = &s.books.config.company.currency;
     let mut total = Bag::new();
     let mut lines = Vec::new();
-    for Valued { account: name, own: bag, value: valued } in under(all, class) {
+    for Valued { account: name, own: bag, value: valued } in lines_of {
         add(&mut total, valued, sign);
+        // Equity is what was put in, in the company's currency: share
+        // capital its worth, not a count of shares.
+        let bag = if crate::model::class(name) == "Equity" { valued } else { bag };
         let mut shown = Bag::new();
         add(&mut shown, bag, sign);
         let mut line = Line::new(name, amounts(&s.books, &shown));
@@ -371,6 +397,7 @@ pub fn profit_and_loss(s: &Store, period: &str) -> Result<Statement> {
         company: s.books.config.company.name.clone(),
         sections: vec![income, expenses],
         loss,
+        against: None,
         bottom: Some(match loss {
             true => {
                 let mut loss = Bag::new();
@@ -389,8 +416,9 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     let day = crate::model::ymd(date).ok_or_else(|| anyhow::anyhow!(crate::input::not_a_date(date)))?;
     let (mut all, open) = crate::figures::valued(&s.books, None, Some(day));
     called_then(s, &mut all, Some(day));
-    let (assets, asset_total) = section(s, &all, "Assets", false);
-    let (liabilities, liability_total) = section(s, &all, "Liabilities", true);
+    let on = |side_of: &'static str| all.iter().filter(move |l| side(l) == side_of);
+    let (assets, asset_total) = section_of(s, on("Assets"), "Assets", false);
+    let (liabilities, liability_total) = section_of(s, on("Liabilities"), "Liabilities", true);
     let (mut equity, mut equity_total) = section(s, &all, "Equity", true);
     // What exchanges gained on what is held or owed still: its value less its worth.
     let home = s.books.config.company.currency.clone();
@@ -430,6 +458,8 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
     add(&mut difference, &liability_total, Decimal::NEGATIVE_ONE);
     add(&mut difference, &equity_total, Decimal::NEGATIVE_ONE);
     equity.total = amounts(&s.books, &equity_total);
+    let mut against = liability_total.clone();
+    add(&mut against, &equity_total, Decimal::ONE);
 
     Ok(Statement {
         title: "Balance sheet".into(),
@@ -441,6 +471,7 @@ pub fn balance_sheet(s: &Store, date: &str) -> Result<Statement> {
         company: s.books.config.company.name.clone(),
         sections: vec![assets, liabilities, equity],
         // A commodity it comes to nought in is not said beside the rest.
+        against: Some(Line::new("Liabilities and equity", amounts(&s.books, &against))),
         bottom: Some(Line::new("Difference (should be nil)", amounts(&s.books, &rounded(&s.books, &difference).into_iter().filter(|(_, q)| !q.is_zero()).collect()))),
     })
 }

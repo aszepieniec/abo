@@ -1613,10 +1613,14 @@ fn lines_add_up_to_their_totals() {
         ok(&dir, &["post", "--date", "2026-03-01", "--desc", a, &format!("Assets:{a}=10.01 USD @@ 9.24 EUR"), "Assets:Bank"]);
     }
     ok(&dir, &["price", "add", "2026-03-02", "USD", "0.9235", "EUR"]);
-    // 10.01 USD is 9.244235 EUR: three lines of 9.24, and 27.72 under them;
+    // 10.01 USD is 9.244235 EUR: three lines of 9.24, and 27.73 under them;
     // the cent left over, the exchanges', comes to nought with what they gained.
+    // The bank, overdrawn, is among what is owed, not an asset less than nought;
+    // liabilities and equity come to what the assets do.
     let bs = ok(&dir, &["bs", "--date", "2026-03-31"]);
-    assert!(bs.matches("(9.24 EUR)").count() == 3 && bs.contains("-27.72 EUR") && bs.trim_end().ends_with("0.00 EUR"), "{bs}");
+    let owed = bs.split("\nLiabilities\n").nth(1).unwrap_or_default();
+    assert!(bs.matches("(9.24 EUR)").count() == 3 && owed.lines().next().is_some_and(|l| l.contains("Assets:Bank") && l.ends_with(" 27.72 EUR")), "{bs}");
+    assert!(bs.lines().any(|l| l.contains("Liabilities and equity") && l.ends_with(" 27.73 EUR")) && bs.trim_end().ends_with("0.00 EUR"), "{bs}");
     // At 1.00, 2.31 gained, on exchanges' line, whatever the depth.
     ok(&dir, &["price", "add", "2026-04-01", "USD", "1.00", "EUR"]);
     for depth in ["1", "2"] {
