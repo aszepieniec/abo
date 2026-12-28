@@ -125,7 +125,11 @@ pub(crate) fn read(words: &[String], m: &Books, day: model::Date, paper: Paper) 
             // Paid when it came: the bill and its payment, dated --paid-on,
             // else as the bill.
             match paid {
-                Some(p) => ops.extend([bill(p.postings, document), Op::Pay { debt: m.entries.len() + 1, date: paid_on.unwrap_or(date), amount: p.amount, from: p.from, cost: p.cost }]),
+                Some(p) => {
+                    let (debt, date) = (m.entries.len() + 1, paid_on.unwrap_or(date));
+                    ops.extend([bill(p.postings, document), Op::Pay { debt, date, amount: p.amount, from: p.from, cost: p.cost }]);
+                    ops.extend(p.also.into_iter().map(|(from, amount)| Op::Pay { debt, date, amount, from, cost: None }));
+                }
                 None => {
                     ops.push(bill(typed, document));
                     // Nothing for --paid-on to date: refused as the bill alone

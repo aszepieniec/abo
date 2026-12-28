@@ -931,6 +931,9 @@ pub struct PaidAtOnce {
     pub amount: Decimal,
     /// What was paid, when in another commodity than the debt's.
     pub cost: Option<Amount>,
+    /// Paid from more than one account, in the debt's commodity: the other
+    /// payments, each account's and what it took off.
+    pub also: Vec<(Account, Decimal)>,
 }
 
 /// The country codes of ISO 3166, and the two the EU's VAT numbers use
@@ -1860,8 +1863,11 @@ impl Books {
 
     /// Bill postings `ps` read as a bill paid when it came, in part or in
     /// full: one money account credited, debited nowhere; any other asset
-    /// debited is what was bought, a machine say; every other credit
-    /// to an expense (a discount, say) or to one liability, debited nowhere.
+    /// debited is what was bought, a machine say; a liability debited other
+    /// than the payable is what the bill clears, contributions withheld
+    /// say; every other credit to an expense (a discount, say), to an asset
+    /// that is not money (a sum owed back, set off against it) or to one
+    /// liability, debited nowhere.
     /// They are a bill crediting that liability with what the money account
     /// paid too, and a payment from the money account. The liability, when
     /// none is credited, is `payable`. Not such postings: `Ok(None)`. Such
@@ -1880,32 +1886,41 @@ impl Books {
         // An asset debited is bought: only one credited has paid.
         let money = |p: &Posting| credit(p) && moves(&p.account) && self.postable(&p.account);
         let liability = |p: &Posting| class(&p.account) == "Liabilities";
+        // What is owed: a liability credited. One debited is cleared.
+        let owed_by = |p: &Posting| liability(p) && credit(p);
         // The payable, or its account in a commodity: no other liability is
         // read as what a bill paid when it came is owed on.
         let payable = self.payable();
         let owed_on = |a: &str| payable.as_deref().is_some_and(|p| p == a || self.base_of(a) == p);
-        // What paid is debited too, a liability debited (an old bill
-        // paid), or a credit to what is neither: not a bill paid when it came.
-        // An exchange gain or loss is the payment's (N16), said below.
+        // What paid is debited too, the payable debited (an old bill
+        // paid), or a credit to income or equity: not a bill paid when it
+        // came. An exchange gain or loss is the payment's (N16), said below.
         let exchange = |p: &Posting| ops::exchange(self, &p.account);
-        if ps.iter().any(|p| (!credit(p) && (liability(p) || ps.iter().any(|q| money(q) && q.account == p.account))) || (credit(p) && !money(p) && !liability(p) && class(&p.account) != "Expenses" && !exchange(p))) {
+        let other = |p: &Posting| !matches!(class(&p.account), "Expenses" | "Assets" | "Liabilities");
+        if ps.iter().any(|p| (!credit(p) && (owed_on(&p.account) || ps.iter().any(|q| money(q) && q.account == p.account))) || (credit(p) && other(p) && !exchange(p))) {
             return Ok(None);
         }
         let mut froms: Vec<&str> = ps.iter().filter(|p| money(p)).map(|p| p.account.as_str()).collect();
         froms.sort();
         froms.dedup();
+        // Paid from several, each its own payment: in the commodity owed,
+        // at no cost, with no exchange posting.
+        let several = froms.len() > 1
+            && !ps.iter().any(exchange)
+            && ps.iter().filter(|p| money(p) || owed_by(p)).all(|p| p.cost.is_none() && p.amount.commodity == ps[0].amount.commodity);
         let from = match froms[..] {
             [] => return Ok(None),
             [a] => a.to_string(),
+            [a, ..] if several => a.to_string(),
             _ => {
                 return Err(format!(
-                    "this bill is paid from {}, and a bill paid when it came is booked as the bill and one payment, from one account: book the bill crediting what is owed, {}, with its total, then pay each part from its account",
+                    "this bill is paid from {}, and a bill paid when it came from more than one account is paid from each in what it owes, at no cost: book the bill crediting what is owed, {}, with its total, then pay each part from its account",
                     explain::and(&froms.iter().map(|a| a.to_string()).collect::<Vec<_>>()),
                     payable.clone().or_else(|| self.payable_usual()).unwrap_or_else(|| "a liability declared for it".into())
                 ))
             }
         };
-        let mut owing: Vec<&str> = ps.iter().filter(|p| liability(p)).map(|p| p.account.as_str()).collect();
+        let mut owing: Vec<&str> = ps.iter().filter(|p| owed_by(p)).map(|p| p.account.as_str()).collect();
         owing.sort();
         owing.dedup();
         let owes = match owing[..] {
@@ -1945,7 +1960,7 @@ impl Books {
             let mut postings: Vec<Posting> = rest.iter().map(|p| as_typed(p)).collect();
             postings.push(Posting { account: owes, amount: owed.clone(), cost: Some(cost) });
             let from = as_typed(paid[0]).account;
-            return Ok(Some(PaidAtOnce { postings, from, amount: -owed.quantity, cost: Some(Amount { quantity: -paid[0].amount.quantity, commodity: home.clone() }) }));
+            return Ok(Some(PaidAtOnce { postings, from, amount: -owed.quantity, cost: Some(Amount { quantity: -paid[0].amount.quantity, commodity: home.clone() }), also: vec![] }));
         }
         // What the money account paid, in what is owed: its amounts; or,
         // paid in another commodity, the cost of its one posting.
@@ -1963,15 +1978,27 @@ impl Books {
             }
             _ => return Err(format!("{from} is credited in more than one commodity: book the bill crediting what is owed with its total, then pay each part from {from}")),
         };
-        let owed: Vec<&Posting> = ps.iter().filter(|p| liability(p)).collect();
+        let owed: Vec<&Posting> = ps.iter().filter(|p| owed_by(p)).collect();
         if owed.iter().any(|p| p.cost.is_some() || p.amount.commodity != amount.commodity) {
             return Err(format!("this bill is owed on {owes} in another commodity than {from} paid: book the bill crediting {owes} with all it owes, then pay it from {from}"));
         }
         let total = Amount { quantity: amount.quantity + owed.iter().map(|p| p.amount.quantity).sum::<Decimal>(), commodity: amount.commodity.clone() };
-        let mut postings: Vec<Posting> = ps.iter().filter(|p| !money(p) && !liability(p)).map(as_typed).collect();
+        let mut postings: Vec<Posting> = ps.iter().filter(|p| !money(p) && !owed_by(p)).map(as_typed).collect();
         postings.push(Posting { account: owes, amount: total, cost: None });
-        let from = ps.iter().find(|p| money(p)).map_or(from, |p| as_typed(p).account);
-        Ok(Some(PaidAtOnce { postings, from, amount: -amount.quantity, cost }))
+        // Each account's payment, as it was typed: the first's is `from`'s.
+        let mut payments: Vec<(Account, Decimal)> = froms
+            .iter()
+            .map(|a| {
+                let mine: Vec<&Posting> = ps.iter().filter(|p| money(p) && p.account == *a).collect();
+                (as_typed(mine[0]).account, -mine.iter().map(|p| p.amount.quantity).sum::<Decimal>())
+            })
+            .collect();
+        if payments.len() == 1 {
+            let (from, _) = payments.remove(0);
+            return Ok(Some(PaidAtOnce { postings, from, amount: -amount.quantity, cost, also: vec![] }));
+        }
+        let (from, first) = payments.remove(0);
+        Ok(Some(PaidAtOnce { postings, from, amount: first, cost: None, also: payments }))
     }
 
     /// Whether `a` may be set as the payable: a liability declared, no VAT

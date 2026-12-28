@@ -599,7 +599,10 @@ pub(crate) enum Cmd {
     /// `'Expenses:General 400.00' 'Assets:VAT:Input 40.00' Liabilities:Payable`.
     /// Paid when it came, the money account it was paid from in its place,
     /// as `'Expenses:General 12.50' Assets:Bank`: booked as the bill, owed on
-    /// the payable (`bill.payable`), and its payment, as one change.
+    /// the payable (`bill.payable`), and its payment, as one change. Paid
+    /// from more than one account, a sum owed back set off say, each
+    /// credited with its part: a payment from each. A liability the bill
+    /// clears, contributions withheld say, is debited as any account is.
     Bill {
         /// Defaults to the document's date, else today.
         #[arg(long)]

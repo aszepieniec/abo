@@ -3016,15 +3016,31 @@ fn a_bill_paid_when_it_came() {
     // An asset debited is what was bought: a machine paid by card.
     let r = m.paid_at_once(&[p("Assets:Cash", 3000), p(BANK, -3000)]).unwrap().unwrap();
     assert_eq!((r.from.as_str(), &r.postings[..]), (BANK, &[p("Assets:Cash", 3000), p(PAYABLE, -3000)][..]));
-    // Not such a bill: what paid it debited too, VAT the bill charges itself.
+    // A social insurer's: the contributions withheld cleared, its own share an
+    // expense; paid in part by a sum it owes back, set off, the rest from the
+    // bank: a payment from each.
+    m.accounts.extend(["Liabilities:AHV".into(), "Assets:Refunds".into()]);
+    let ak = [p("Liabilities:AHV", 371010), p("Expenses:Hosting", 7420), p("Assets:Refunds", -198000), p(BANK, -180430)];
+    let r = m.paid_at_once(&ak).unwrap().unwrap();
+    assert_eq!(&r.postings[..], &[p("Liabilities:AHV", 371010), p("Expenses:Hosting", 7420), p(PAYABLE, -378430)][..]);
+    assert_eq!((r.from.as_str(), r.amount, &r.also[..]), (BANK, Decimal::new(180430, 2), &[("Assets:Refunds".into(), Decimal::new(198000, 2))][..]));
+    let bill = Op::Bill { date, description: "AHV".into(), postings: r.postings.clone(), document: None, again: false, more: BillMore::default() };
+    let mut n = apply(&m, &bill, today).unwrap();
+    let id = n.entries.len();
+    for (from, amount) in std::iter::once((r.from, r.amount)).chain(r.also) {
+        n = apply(&n, &Op::Pay { debt: id, date, amount, from, cost: None }, today).unwrap();
+    }
+    assert_eq!(n.open(id, &n.standing()), Decimal::ZERO);
+    // Not such a bill: what paid it debited too, VAT the bill charges itself,
+    // an old bill paid off the payable, income credited.
+    assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p(PAYABLE, 2000), p(BANK, -3000)]), Ok(None));
+    assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p("Income:Sales", -200), p(BANK, -800)]), Ok(None));
     assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p(BANK, 3000), p(BANK, -4000)]), Ok(None));
     assert_eq!(m.paid_at_once(&[p("Expenses:Hosting", 1000), p(INPUT, 81), p(OUTPUT, -81), p(BANK, -1000)]), Ok(None));
-    // Such a bill, paid from two accounts: why not, and what to do.
+    // Paid from two accounts: a payment from each.
     let split = [p("Expenses:Hosting", 1000), p("Assets:Cash", -300), p(BANK, -700)];
-    assert!(m.paid_at_once(&split).is_err_and(|e| e.contains("Assets:Bank and Assets:Cash")));
-    let bill = Op::Bill { date, description: "Pens".into(), postings: split.to_vec(), document: None, again: false, more: BillMore::default() };
-    let v = apply(&m, &bill, today).unwrap_err();
-    assert!(v.iter().any(|v| v.code == "I-B2" && v.what.contains("Assets:Bank and Assets:Cash")), "{v:?}");
+    let r = m.paid_at_once(&split).unwrap().unwrap();
+    assert_eq!((r.amount, &r.also[..]), (Decimal::new(700, 2), &[("Assets:Cash".into(), Decimal::new(300, 2))][..]));
 }
 
 /// A debt takes no exchange posting (N16): a bill posting to an exchange
